@@ -6,11 +6,11 @@ import { describe, it, expect, vi } from 'vitest';
 
 class FakeWorker {
   static last: FakeWorker;
-  posted: any[] = [];
+  posted: { type?: string; id: string; haveClothLayout?: number }[] = [];
   onmessage: ((e: { data: unknown }) => void) | null = null;
   onerror: unknown = null; onmessageerror: unknown = null;
   constructor() { FakeWorker.last = this; }
-  postMessage(m: unknown) { this.posted.push(m); }
+  postMessage(m: unknown) { this.posted.push(m as FakeWorker['posted'][number]); }
   terminate() {}
 }
 vi.stubGlobal('Worker', FakeWorker);
