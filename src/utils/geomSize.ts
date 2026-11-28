@@ -31,14 +31,14 @@ export function geomSizeProblem(geom: SizedGeom, bodyName?: string): string | nu
   if (geom.size === undefined || type === 'mesh') return null;
   const where = `Geom "${geom.name ?? '(unnamed)'}"${bodyName ? ` on body "${bodyName}"` : ''}`;
   if (!Array.isArray(geom.size)) {
-    return `${where}: size must be a list of numbers in metres, got ${JSON.stringify(geom.size)}.`;
+    return `${where}: size must be a list of numbers in millimetres, got ${JSON.stringify(geom.size)}.`;
   }
   const size = geom.size as unknown[];
   if (type === 'plane') {
     const bad = size.findIndex((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0);
     return bad < 0 ? null : `${where}: plane size[${bad}] is ${JSON.stringify(size[bad])}; it must be a number >= 0 (0 means infinite).`;
   }
-  if (size.length === 0) return `${where}: size is empty; a ${type} needs ${MEANING[type] ?? 'a positive size'} in metres.`;
+  if (size.length === 0) return `${where}: size is empty; a ${type} needs ${MEANING[type] ?? 'a positive size'} in millimetres.`;
   // With fromto, a capsule or cylinder takes its length from the two points.
   const used = Math.min(size.length, (type === 'capsule' || type === 'cylinder') && geom.fromto ? 1 : (USED[type] ?? size.length));
   for (let i = 0; i < used; i++) {
@@ -48,7 +48,8 @@ export function geomSizeProblem(geom: SizedGeom, bodyName?: string): string | nu
     // JSON makes of NaN.
     if (v === undefined && i > 0) continue;
     if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) {
-      return `${where}: size[${i}] is ${typeof v === 'number' ? String(v) : JSON.stringify(v)}; a ${type}'s size is ${MEANING[type] ?? 'its extent'} in metres and every entry must be a positive number.`;
+      // Stored in metres; said in millimetres, as every interface writes it.
+      return `${where}: size[${i}] is ${typeof v === 'number' ? String(+(v * 1000).toPrecision(12)) : JSON.stringify(v)}; a ${type}'s size is ${MEANING[type] ?? 'its extent'} in millimetres and every entry must be a positive number.`;
     }
   }
   return null;

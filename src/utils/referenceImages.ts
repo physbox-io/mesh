@@ -136,7 +136,8 @@ export function describeReferenceImage(img: ReferenceImage) {
     id: img.id,
     name: img.name,
     plane: img.plane,
-    center: img.pos,
+    // Millimetres, as the center physics_set_reference_image takes.
+    center: img.pos.map((v) => +(v * 1000).toFixed(3)),
     widthMm: +(img.width * 1000).toFixed(2),
     heightMm: +(referenceHeight(img) * 1000).toFixed(2),
     opacity: img.opacity,

@@ -399,7 +399,7 @@ describe('R2 Item 6: GET_OBJECTS names_only / namesOnly lightweight mode', () =>
       id: 'wall_1',
       name: 'Course 1',
       type: 'body',
-      pos: [0, 0, 0.03],
+      pos: [0, 0, 30],
       geomCount: 2,
       childCount: 1,
       children: [
@@ -407,7 +407,7 @@ describe('R2 Item 6: GET_OBJECTS names_only / namesOnly lightweight mode', () =>
           id: 'child_1',
           name: 'Child Bracket',
           type: 'body',
-          pos: [0.1, 0, 0],
+          pos: [100, 0, 0],
           geomCount: 1,
           childCount: 0,
         },

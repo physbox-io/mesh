@@ -24,6 +24,7 @@ import {
 import { generatedMeshMass } from '../../utils/generatedMeshMass';
 import { isFiniteNumber, isFiniteVec3, isPlainObject, pointList, toRenderVertices } from './bridgeUtils';
 import { mmToM, vecMmToM } from './mcpUnits';
+import { geomFromMcp, jointFromMcp, nodeOwnFromMcp } from '../../utils/sceneUnits';
 import { type LatticeOpSpec, runLatticeOps } from './latticeState';
 import { latticeBodyPos } from '../../utils/latticeFrame';
 import { sceneContentBounds } from '../../utils/frameScene';
@@ -36,8 +37,7 @@ import { geomSizeProblem } from '../../utils/geomSize';
 import { withoutNulls } from '../../utils/withoutNulls';
 import { applyFlexureToNode, validateFlexureInput, type FlexureDesignInput } from '../../utils/flexure';
 import { clampBodyForm } from '../../utils/cloth/bodyForm';
-import type { BodyFormMeasurements, ClothSpec } from '../../types/cloth';
-import { bodyFormFromMcp, clothFromMcp } from '../../utils/cloth/clothUnits';
+import type { BodyFormMeasurements } from '../../types/cloth';
 
 export interface PendingDeclarativeOps {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -116,53 +116,6 @@ const PARAMETRIC_POSITIVE_DIM_KEYS = [
 const PARAMETRIC_SEGMENT_KEYS = ['segments', 'radialSegments', 'tubularSegments'] as const;
 const MAX_PARAMETRIC_SEGMENTS = 512;
 
-/**
- * Converts spatial fields of an incoming MCP geom descriptor from millimetres
- * to internal SI metres. Dimensionless fields (`rgba`, `mass`, `density`,
- * `friction`, `quat`, `euler`, `mesh` scale `size`) are left untouched.
- */
-function convertRawGeomMmToM(raw: RawGeom, fallbackType?: string): RawGeom {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const out: Record<string, any> = { ...raw };
-  const effectiveType = out.type ?? fallbackType ?? 'box';
-  if (isFiniteVec3(out.pos)) out.pos = vecMmToM(out.pos);
-  if (Array.isArray(out.fromto) && out.fromto.length === 6 && out.fromto.every(isFiniteNumber)) {
-    out.fromto = vecMmToM(out.fromto);
-  }
-  if (
-    effectiveType !== 'mesh' &&
-    effectiveType !== 'plane' &&
-    Array.isArray(out.size) &&
-    out.size.every(isFiniteNumber)
-  ) {
-    out.size = vecMmToM(out.size);
-  }
-  for (const key of PARAMETRIC_POSITIVE_DIM_KEYS) {
-    if (isFiniteNumber(out[key])) out[key] = mmToM(out[key]);
-  }
-  if (Array.isArray(out.polygon)) {
-    out.polygon = out.polygon.map((p: unknown) =>
-      Array.isArray(p) && p.length >= 2 && p.every(isFiniteNumber) ? vecMmToM(p) : p,
-    );
-  }
-  if (Array.isArray(out.profile)) {
-    out.profile = out.profile.map((p: unknown) =>
-      Array.isArray(p) && p.length >= 2 && p.every(isFiniteNumber) ? vecMmToM(p) : p,
-    );
-  }
-  if (Array.isArray(out.holes)) {
-    out.holes = out.holes.map((hole: unknown) =>
-      Array.isArray(hole)
-        ? hole.map((p: unknown) => (Array.isArray(p) && p.length >= 2 && p.every(isFiniteNumber) ? vecMmToM(p) : p))
-        : hole,
-    );
-  }
-  if (isFiniteNumber(out.dentRadius)) out.dentRadius = mmToM(out.dentRadius);
-  if (isFiniteNumber(out.dentMaxDepth)) out.dentMaxDepth = mmToM(out.dentMaxDepth);
-  if (isFiniteNumber(out.dentDepthPerNs)) out.dentDepthPerNs = mmToM(out.dentDepthPerNs);
-  return out as RawGeom;
-}
-
 export const fillGeomDefaults = (
   rawG: RawGeom,
   bodyName: string,
@@ -175,7 +128,8 @@ export const fillGeomDefaults = (
   }
   // A null field is an unset one (utils/withoutNulls.ts).
   const cleaned: RawGeom = withoutNulls({ ...rawG });
-  const g: RawGeom = alreadyMetres ? cleaned : convertRawGeomMmToM(cleaned);
+  // Lengths come in as millimetres (utils/sceneUnits.ts) unless built here in metres.
+  const g: RawGeom = alreadyMetres ? cleaned : geomFromMcp(cleaned);
   const geomName = g.name ?? `${bodyName}_geom_${idx}`;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const gAny = g as Record<string, any>;
@@ -320,7 +274,7 @@ export function resolveUpdatedGeoms(
         gAny.profile !== undefined;
       if (g.type !== undefined) allPartialPatches = false;
 
-      const gM = convertRawGeomMmToM(g, existing.type);
+      const gM = geomFromMcp(g);
       let resolved: SceneGeom;
       if (!changesType && !changesVertices && existing.type === 'mesh') {
         let nextRgba: [number, number, number, number] | number[] | undefined;
@@ -402,14 +356,13 @@ const fillJoint = (
   defaultType: SceneJoint['type'] = 'free',
 ): SceneJoint => {
   const type = j.type ?? defaultType;
-  const posM = isFiniteVec3(j.pos) ? (vecMmToM(j.pos) as [number, number, number]) : j.pos;
-  const rangeM =
-    type === 'slide' && Array.isArray(j.range) && j.range.length === 2 && j.range.every(isFiniteNumber)
-      ? (vecMmToM(j.range) as [number, number])
-      : j.range;
+  // Lengths in millimetres; a slide's range and springref are lengths, a hinge's degrees.
+  const jM = jointFromMcp(j, type);
+  const posM = jM.pos;
+  const rangeM = jM.range;
   return {
     // As for geoms: springref and the crumple fields were dropped by a whitelist.
-    ...(j as SceneJoint),
+    ...(jM as SceneJoint),
     name:    j.name    ?? `${bodyName}_joint_${idx}`,
     type,
     ...(j.axis     !== undefined ? { axis: j.axis }         : {}),
@@ -528,26 +481,10 @@ export const fillBodyDefaults = (
     b.pos = bAlias.position as [number, number, number];
     delete bAlias.position;
   }
-  if (isFiniteVec3(b.pos)) {
-    b.pos = vecMmToM(b.pos) as [number, number, number];
-  }
-  if (isFiniteVec3(b.connectAnchor)) {
-    b.connectAnchor = vecMmToM(b.connectAnchor) as [number, number, number];
-  }
-  if (Array.isArray(b.curvePoints)) {
-    b.curvePoints = b.curvePoints.map((p) => (isFiniteVec3(p) ? vecMmToM(p) : p));
-  }
-  if (isFiniteNumber(b.curveWidth)) {
-    b.curveWidth = mmToM(b.curveWidth);
-  }
-  if (isFiniteNumber(b.curveThickness)) {
-    b.curveThickness = mmToM(b.curveThickness);
-  }
-  // A cloth's and a dress form's lengths come in as millimetres, as every other length over MCP.
-  if (isPlainObject(b.cloth)) b.cloth = clothFromMcp(b.cloth as ClothSpec);
-  if (isPlainObject((b as { bodyForm?: unknown }).bodyForm)) {
-    (b as { bodyForm?: Partial<BodyFormMeasurements> }).bodyForm = bodyFormFromMcp((b as { bodyForm: Partial<BodyFormMeasurements> }).bodyForm);
-  }
+  // Every length of the body's own fields (its cloth and dress form too) comes
+  // in as millimetres (utils/sceneUnits.ts); its geoms, joints and children are
+  // converted as they are filled.
+  Object.assign(b, nodeOwnFromMcp({ ...b }));
   const name = b.name ?? b.id ?? `body_${Math.random().toString(36).slice(2, 7)}`;
   const id   = b.id   ?? name;
   const breakError = resolveBreakFields(b as Record<string, unknown>, undefined);
@@ -831,7 +768,7 @@ export const fillBodyDefaults = (
     : joinMat
       ? [{
           type: (bAny.type && bAny.type !== 'body') ? bAny.type : 'ellipsoid',
-          size: bAny.size !== undefined ? bAny.size : [6, 6, 6],
+          size: bAny.size !== undefined ? bAny.size : [0.006, 0.006, 0.006],
           rgba: bodyRgba ?? [...joinMat.rgba],
           ...(bAny.mass !== undefined ? { mass: bAny.mass } : { density: bAny.density !== undefined ? bAny.density : joinMat.density }),
           ...(bAny.friction !== undefined ? { friction: bAny.friction } : {}),
@@ -844,7 +781,7 @@ export const fillBodyDefaults = (
       : b.isComposite
         ? [{
             type: (bAny.type && bAny.type !== 'body') ? bAny.type : 'capsule',
-            size: bAny.size !== undefined ? bAny.size : [12],
+            size: bAny.size !== undefined ? bAny.size : [0.012],
             rgba: bodyRgba ?? [0.76, 0.56, 0.34, 1],
             ...(bAny.mass !== undefined ? { mass: bAny.mass } : {}),
             ...(bAny.density !== undefined ? { density: bAny.density } : {}),
@@ -928,7 +865,9 @@ export const fillBodyDefaults = (
   delete rest.radialSegments;
   delete rest.tubularSegments;
 
-  const geomsAlreadyMetres = curveGeoms !== null || latticeGeoms !== null || sculptGeoms !== null;
+  // Only geoms the caller wrote are in millimetres: the body-level shorthand
+  // the synthesized geom is made of was converted with the body.
+  const geomsAlreadyMetres = curveGeoms !== null || latticeGeoms !== null || sculptGeoms !== null || b.geoms === undefined;
   const chosenGeoms = curveGeoms ?? latticeGeoms ?? sculptGeoms ?? b.geoms ?? (logical ? [] : synthesizedSingleGeom);
   const resolvedGeoms = chosenGeoms.map((g: RawGeom, i: number) =>
     fillGeomDefaults(

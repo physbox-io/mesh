@@ -216,7 +216,8 @@ describe('SCAD body-level rgba propagation (Item 5)', () => {
 
 describe('applyPaintStrokeToBody on coarse mesh geoms (Item 16)', () => {
   it('paints the center of a face on an 8-vertex mesh cube', () => {
-    const s = 0.025;
+    // Millimetres, as every interface takes them.
+    const s = 25;
     const cubeVertices = [
       -s, -s, -s,  s, -s, -s,  s,  s, -s, -s,  s, -s,
       -s, -s,  s,  s, -s,  s,  s,  s,  s, -s,  s,  s,
@@ -248,7 +249,7 @@ describe('applyPaintStrokeToBody on coarse mesh geoms (Item 16)', () => {
     const res = applyPaintStrokeToBody(body.id, {
       rgba: [0.9, 0.1, 0.1],
       radius: 8,
-      at: [0, 0, s * 1000], // exact center of top face, ~35 mm from the 8 corners
+      at: [0, 0, s], // exact center of top face, ~35 mm from the 8 corners
     });
     expect(res.ok).toBe(true);
     expect(res.dabsLanded).toBe(1);

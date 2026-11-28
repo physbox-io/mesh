@@ -449,7 +449,7 @@ describe('Item 8: fast vessel/planter hollowing on sculpts', () => {
     expect(res.watertight).toBe(true);
     // Pocket depth 20mm from z=0.04 stops at z=0.02; bottom of sphere at z=-0.04 is untouched.
     const bounds = res.bounds as { min: number[]; max: number[] };
-    expect(bounds.min[2]).toBeCloseTo(-0.04, 3);
+    expect(bounds.min[2]).toBeCloseTo(-40, 0);
   });
 });
 

@@ -16,7 +16,14 @@
 /** What a unit-less field is. All are left as they are; the tag says why. */
 export type Unitless =
   | 'fraction' | 'deg' | 'ratio' | 'count' | 'index' | 'dir'
-  | 'text' | 'flag' | 'rgba' | 'seconds' | 'newtons' | 'modulus' | 'density' | 'markup' | 'refs';
+  | 'text' | 'flag' | 'rgba' | 'seconds' | 'newtons' | 'modulus' | 'density' | 'markup' | 'refs'
+  | 'rad' | 'kg' | 'velocity' | 'volume' | 'inertia' | 'hertz'
+  /** The field's name says its unit (`…Mm`, `…Mm3`, `…Hz`, `…M`), and it crosses in that unit. */
+  | 'named'
+  /** Working state or an opaque blob a tool owns: crosses exactly as stored. */
+  | 'stored'
+  /** A one-off request read by its own code (in mm where it has lengths), never stored. */
+  | 'request';
 
 export type UnitNode =
   | 'len'
@@ -25,8 +32,12 @@ export type UnitNode =
   | { table: () => UnitTable<object>; bare?: 'len' }
   /** `then` when `when` holds of the object the field is in; else left as it is. */
   | { when: (parent: Record<string, unknown>) => boolean; then: UnitNode }
-  /** A list of rows (tuples): only these columns are lengths. */
-  | { columns: number[] };
+  /** A list of rows (tuples), or one flat row: only these columns are lengths. */
+  | { columns: number[] }
+  /** A record keyed by anything, each value read by `each`. */
+  | { each: UnitNode }
+  /** Lengths written as text: every number in a space-separated string. */
+  | 'lenText';
 
 /** Every key of every member of a union. */
 type AllKeys<T> = T extends unknown ? keyof T : never;
@@ -53,11 +64,20 @@ function lengths(v: unknown, f: (x: number) => number): unknown {
 function convertNode(v: unknown, node: UnitNode, f: (x: number) => number, parent: Record<string, unknown>): unknown {
   if (v === undefined || v === null) return v;
   if (node === 'len') return lengths(v, f);
+  if (node === 'lenText') {
+    if (typeof v !== 'string') return lengths(v, f);
+    return v.split(/(\s+)/).map((t) => (t.trim() && Number.isFinite(Number(t)) ? String(f(Number(t))) : t)).join('');
+  }
   if (typeof node === 'string') return v;
   if ('when' in node) return node.when(parent) ? convertNode(v, node.then, f, parent) : v;
   if ('columns' in node) {
     if (!Array.isArray(v)) return v;
+    if (v.every(isNum)) return v.map((x, i) => (node.columns.includes(i) ? f(x) : x));
     return v.map((row) => (Array.isArray(row) ? row.map((x, i) => (node.columns.includes(i) && isNum(x) ? f(x) : x)) : row));
+  }
+  if ('each' in node) {
+    if (!isObj(v)) return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, convertNode(x, node.each, f, v)]));
   }
   if (isObj(v)) return convertByTable(v, node.table(), f);
   if (Array.isArray(v)) {

@@ -38,13 +38,13 @@ const model = (ids: string[], masses: number[]): ModelMirror => ({
 describe('summarizeGeom', () => {
   it('carries fromto, so a capsule written end to end does not read as a stub pill', () => {
     const s = summarizeGeom({ name: 'spoke', type: 'capsule', size: [0.0012], fromto: [0, 0, 0, 0.15, 0, 0] } as SceneGeom);
-    expect(s).toMatchObject({ type: 'capsule', size: [0.0012], fromto: [0, 0, 0, 0.15, 0, 0] });
+    expect(s).toMatchObject({ type: 'capsule', size: [1.2], fromto: [0, 0, 0, 150, 0, 0] });
   });
 
-  it('rounds float noise to the micron', () => {
+  it('rounds float noise to the micron, in millimetres', () => {
     const s = summarizeGeom({ name: 'b', type: 'box', size: [0.1 + 0.2, 0.01, 0.01], pos: [1 / 3, 0, 0] } as SceneGeom);
-    expect(s.size).toEqual([0.3, 0.01, 0.01]);
-    expect(s.pos).toEqual([0.333333, 0, 0]);
+    expect(s.size).toEqual([300, 10, 10]);
+    expect(s.pos).toEqual([333.333, 0, 0]);
   });
 });
 
