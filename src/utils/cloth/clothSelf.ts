@@ -265,7 +265,7 @@ export class SelfContacts {
       const SC = this.scratch, F = g.found, inval = g.inval, R = g.rev, RS = g.revStart;
       const gen = ahead ? ++g.invalGen : 0;
       for (let ai = 0; ai < g.activeCount; ai++) {
-        let src = SC, o = 0;
+        let src: Float64Array = SC, o = 0;
         if (ahead && inval[ai] !== gen) { src = F; o = 7 * ai; } else searchOne(g, x, mv, ai, reach2, reachHair, SC, 0);
         const pushed = this.push(g, x, prev, w, mv, ai, src, o);
         if (ahead && pushed >= 0) {
