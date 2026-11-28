@@ -13,13 +13,13 @@
 import type { BodyFormMeasurements, EdgeProfile, GarmentDraft, GarmentCurve, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
 import { draftLines, mirrorSide } from './garmentCurves';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
-import { formLimbs, type LimbName } from './formLimbs';
+import { DRAFT_ELBOW, ELBOW_ROOM, formLimbs, type LimbName } from './formLimbs';
 import { garmentSettings } from './garments';
 import { CLOTH_MATERIALS } from './clothMesh';
 import { bodiceDarts, dartLines, dartNear, type DartLine } from './garmentDarts';
 import { lapelCuts } from './garmentCollars';
 import { edgeOf } from './edgeProfile';
-import { CAP_NEED } from './garmentFullness';
+import { CAP_NEED, capEase } from './garmentFullness';
 
 /** A part of the form, or a web: a sheet strung between a limb's underside and the body's side, as a batwing is. */
 export type Part = 'skin' | LimbName | 'webL' | 'webR';
@@ -76,6 +76,13 @@ export type GarmentSeam =
   | { kind: 'roundLimb'; limb: LimbName; n: number; at?: number }
   /** A ring round a limb, `s` along it: a tube past a bent joint cut in two there, each half straight enough to lie flat. */
   | { kind: 'limbRing'; name: string; limb: LimbName; s: number }
+  /**
+   * A dart round a limb at `s` along it, from the seam under it round the
+   * back to its point at the back (`toward`, square to the limb at its root:
+   * the way the point lies, carried along with the limb, so it is cut in the
+   * same place whatever the pose): an elbow's dart.
+   */
+  | { kind: 'limbDart'; name: string; limb: LimbName; s: number; toward: number[] }
   /** Along a plane, within its mask; `open`: cut and left open. */
   | ({ kind: 'plane' } & GarmentPlaneSeam)
   /** A dart: a slit from its apex along a line on the garment (garmentDarts). */
@@ -169,6 +176,8 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // are run on across them and trimmed back to where they cross.
   const armholes: GarmentSeam[] = [], underarms: GarmentSeam[] = [];
   const sleeveOff = standOff(Math.max(0.03, d.ease * 0.5), layer);
+  /** Set-in sleeves that run on over the elbow's room to bend (FormLimb.room): how much longer their backs are cut there (garmentShell's elbow ease), about. */
+  const overElbow = new Map<LimbName, number>();
   for (const arm of ['armL', 'armR'] as const) {
     const len = !fromWaist ? armSleeve(arm) : 0;
     if (len > 0.03) {
@@ -187,6 +196,12 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
         armholes.push({ kind: 'partBoundary', name: `armhole${arm.slice(3)}`, a: 'skin', b: arm, within: 0.45 });
         underarms.push({ kind: 'alongLimb', name: `underarm${arm.slice(3)}`, limb: arm, over: false });
         if (sleeveLen > limb.path.jointAt && (limb.straight ?? limb.path).bend > RING_BEND) underarms.push({ kind: 'limbRing', name: `elbow${arm.slice(3)}`, limb: arm, s: limb.path.jointAt });
+        const room = limb.room;
+        if (room && sleeveLen > room.at + room.width / 2) {
+          // The outside of the further bend, at the sleeve's distance off the line, over the stretch of line the bend takes.
+          const sec = limb.section(room.at), r = Math.max(sec.w, sec.h) + sleeveOff;
+          overElbow.set(arm, (r * ((ELBOW_ROOM - DRAFT_ELBOW) * Math.PI) / 180) / room.width);
+        }
       }
     }
   }
@@ -265,6 +280,20 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
         : [{ name: 'capR', apex: { limb: 'armR' as const, along: 0.12, face: [0, 0, 1] }, direction: [1, 0, 1] }];
     for (const line of dartLines(capSpecs, form)) {
       if (!dartNear(own, line.apex.point, 0.04 * s)) seams.push({ kind: 'dart', ...line });
+    }
+  }
+  // A sleeve over the elbow is cut longer at the back there (elbow ease,
+  // garmentShell), eased into its underarm seam as far as the fabric eases
+  // (capEase); what it cannot ease is a dart from that seam round the back to
+  // the point of the elbow, as a fitted sleeve's is (a knit gives, as at the
+  // cap). A draft's own dart at the elbow stands for it.
+  if (d.darts !== false && !batwing && mat.give < CAP_NEED) {
+    for (const [arm, need] of overElbow) {
+      if (need <= capEase(d.material)) continue;
+      const limb = limbs[arm], at = limb.path.at(limb.path.jointAt);
+      if (own.some((o) => o.apex.point && Math.hypot(o.apex.point[0] - at[0], o.apex.point[1] - at[1], o.apex.point[2] - at[2]) < 0.1 * s)) continue;
+      // The bend's outside: away from the way the elbow turns, at the root.
+      seams.push({ kind: 'limbDart', name: `elbowDart${arm.slice(3)}`, limb: arm, s: limb.path.jointAt, toward: [0, 1, 0] });
     }
   }
   addDraftPlanes(draft, cuts, seams);
