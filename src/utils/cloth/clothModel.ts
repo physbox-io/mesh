@@ -786,7 +786,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     // Each panel's piece as cut: its group, its points' shell points, its outline; classified once all are cut.
     const cutPieces: { group: number; name: string; ids: number[]; outline: number[]; near?: number[] }[] = [];
     const flats = shell.panels.map((panel, k) => {
-      const flat = flattenPanel(panel.name, shell.cut ?? shell.points, shell.tris, panel.tris, seamPaths, 15, panel.upAxis, panelEdgeEase(shell, sides, k));
+      const flat = flattenPanel(panel.name, shell.cut ?? shell.points, shell.tris, panel.tris, seamPaths, 15, panel.upAxis, panelEdgeEase(shell, sides, k), shell.lengthen);
       if (ease < 0 || bandEase < 0) {
         const girths = panelGirths(flat.points);
         for (let i = 0; i < flat.uv.length; i++) flat.uv[i] = [flat.uv[i][0] * uScale(flat.points[i], girths[i]), flat.uv[i][1]];

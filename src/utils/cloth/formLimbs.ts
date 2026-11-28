@@ -44,6 +44,15 @@ export interface FormLimb {
    * are cut on (garmentShell). The same object as `path` when it is so.
    */
   straight?: LimbPath;
+  /**
+   * Room over a joint for the limb to bend past its drafted line (an elbow to
+   * ELBOW_ROOM): the joint's distance along the line, the stretch of line its
+   * bend there takes, and the line bent so, and at the bends between
+   * (`reach`, beside `straight`, every ROOM_STEP degrees: a bend between
+   * gathers more length in places than the furthest). What a sleeve's elbow
+   * ease is cut from (garmentShell), whatever the pose.
+   */
+  room?: { at: number; width: number; reach: LimbPath[] };
   /** Root to end, along the line. */
   length: number;
   /** How far the rounded start reaches before `0`, if not the start section's own size. */
@@ -63,6 +72,18 @@ export interface FormLimb {
  * sleeve 5.0% (4.7%).
  */
 export const DRAFT_ELBOW = 15;
+
+/**
+ * The elbow's bend a sleeve is cut to have room for, degrees: a working bend,
+ * past the drafted line (DRAFT_ELBOW). The back of the sleeve is cut that much
+ * longer over the elbow, as a sleeve's elbow ease (garmentShell), so a bent
+ * arm does not stretch it; on a straighter arm the ease lies in soft folds
+ * over the elbow. Cut without it, a jacket's sleeve on the default form (80
+ * degrees) stretched 11-14% at the elbow (p99).
+ */
+export const ELBOW_ROOM = 90;
+/** The bends, degrees apart, between the drafted line and ELBOW_ROOM that a sleeve's elbow ease covers. */
+const ROOM_STEP = 15;
 
 /** Where the elbow falls along the arm: the upper arm is the longer of the two. */
 const ELBOW_AT = 0.55;
@@ -232,6 +253,7 @@ function arm(m: BodyFormMeasurements, side: 1 | -1): FormLimb {
   };
   return {
     name: side > 0 ? 'armL' : 'armR', path, straight, length: A + handL, endCap: 0.014 * S,
+    room: { at: m.armLength * ELBOW_AT, width: 2 * 0.08 * S * Math.tan((ELBOW_ROOM * Math.PI) / 360), reach: Array.from({ length: Math.ceil((ELBOW_ROOM - DRAFT_ELBOW) / ROOM_STEP) }, (_, k) => makeLimbPath(origin, [side * Math.cos(th), 0, -Math.sin(th)], [0, -1, 0], m.armLength * ELBOW_AT, m.armLength, Math.min(ELBOW_ROOM, DRAFT_ELBOW + (k + 1) * ROOM_STEP), 0.08 * S)) },
     section(s) {
       const [w, h] = armHandProfile(s);
       const uHand = s > A ? Math.min(1, (s - A) / handL) : 0;

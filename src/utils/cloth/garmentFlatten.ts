@@ -467,7 +467,16 @@ const EASE_BAND = 0.03;
  * free to lie that much longer along the seam, and that much of its stretch
  * along the seam is not counted as strain.
  */
-export function flattenPanel(name: string, shellPoints: number[][], shellTris: number[], panelTris: number[], seamPaths: number[][] = [], arapIters = 15, upAxis: number[] = [0, 0, 1], edgeEase?: (a: number, b: number) => number): FlatPiece {
+/**
+ * Cloth cut longer than the surface it is flattened from (an elbow's ease,
+ * garmentShell's lengthen): each shell point where the surface would be with
+ * the limb bent each way it has room for (`reach`, one set of points per
+ * bend), and the way along the limb (`dir`, unit). Each triangle lies flat as
+ * long that way as the longest it is at any of them.
+ */
+export interface PanelLengthen { reach: number[][][]; dir: number[][] }
+
+export function flattenPanel(name: string, shellPoints: number[][], shellTris: number[], panelTris: number[], seamPaths: number[][] = [], arapIters = 15, upAxis: number[] = [0, 0, 1], edgeEase?: (a: number, b: number) => number, lengthen?: PanelLengthen): FlatPiece {
   const n0 = shellPoints.length;
   const seams = new Set<number>();
   for (const path of seamPaths) for (let k = 1; k < path.length; k++) { const a = path[k - 1], b = path[k]; seams.add(a < b ? a * n0 + b : b * n0 + a); }
@@ -477,6 +486,53 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
     return { name, points, uv: P.map(() => [0, 0] as V2), tris, outline: outlineOf(P.length, tris), maxStrain: 0, strain95: 0, areaChange: 0 };
   }
   const frames = triangleFrames(P, tris);
+  // Cut longer (`lengthen`): each triangle's shape to lie flat stretched
+  // along the limb by as much longer as it is there bent to its room (its
+  // corners at `reach`), and that stretch not counted as strain.
+  const longer = new Map<number, { by: number; dir: V2 }>();
+  if (lengthen) for (let t = 0; t < tris.length; t += 3) {
+    const g = [points[tris[t]], points[tris[t + 1]], points[tris[t + 2]]];
+    if (lengthen.reach.every((set) => g.every((k) => set[k] === shellPoints[k]))) continue;
+    const A = P[tris[t]], B = P[tris[t + 1]], C = P[tris[t + 2]];
+    const e1 = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], e2 = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+    const l1 = Math.hypot(e1[0], e1[1], e1[2]) || 1e-12, x = e1.map((v) => v / l1);
+    const nn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const y = [nn[1] * x[2] - nn[2] * x[1], nn[2] * x[0] - nn[0] * x[2], nn[0] * x[1] - nn[1] * x[0]], yl = Math.hypot(y[0], y[1], y[2]) || 1e-12;
+    const d3 = [0, 1, 2].map((k) => lengthen.dir[g[0]][k] + lengthen.dir[g[1]][k] + lengthen.dir[g[2]][k]);
+    const dx = d3[0] * x[0] + d3[1] * x[1] + d3[2] * x[2], dy = (d3[0] * y[0] + d3[1] * y[1] + d3[2] * y[2]) / yl, dl = Math.hypot(dx, dy);
+    if (dl < 1e-6) continue;
+    const dir: V2 = [dx / dl, dy / dl];
+    // The map from the triangle flat to it bent (F = [r1 r2] [c1 c2]^-1), and how far it takes `dir`.
+    const fp = frames[t / 3].p, c1 = [fp[1][0] - fp[0][0], fp[1][1] - fp[0][1]], c2 = [fp[2][0] - fp[0][0], fp[2][1] - fp[0][1]];
+    const det = c1[0] * c2[1] - c1[1] * c2[0];
+    if (Math.abs(det) < 1e-14) continue;
+    const a1 = (dir[0] * c2[1] - dir[1] * c2[0]) / det, a2 = (c1[0] * dir[1] - c1[1] * dir[0]) / det;
+    let by = 0;
+    for (const set of lengthen.reach) {
+      const R = g.map((k) => set[k]);
+      const r1 = [R[1][0] - R[0][0], R[1][1] - R[0][1], R[1][2] - R[0][2]], r2 = [R[2][0] - R[0][0], R[2][1] - R[0][1], R[2][2] - R[0][2]];
+      by = Math.max(by, Math.hypot(a1 * r1[0] + a2 * r2[0], a1 * r1[1] + a2 * r2[1], a1 * r1[2] + a2 * r2[2]) - 1);
+    }
+    if (by > 1e-4) longer.set(t / 3, { by, dir });
+  }
+  // The seams along the limb there may lie longer too, by as much: the
+  // extra is eased into them, as a sleeve's back is eased onto its front at
+  // the elbow (a piece longer over the elbow's point than at its edges could
+  // not lie flat).
+  if (longer.size) {
+    // Each seam edge by as much as the most the cloth beside it lengthens, so
+    // a seam takes in no more than its own stretch of the piece does.
+    const most = new Map<number, number>();
+    for (const [t, L] of longer) for (let j = 0; j < 3; j++) { const g = points[tris[3 * t + j]]; most.set(g, Math.max(most.get(g) ?? 0, L.by)); }
+    const given = edgeEase;
+    edgeEase = (ga, gb) => Math.max(given?.(ga, gb) ?? 0, Math.min(most.get(ga) ?? 0, most.get(gb) ?? 0));
+  }
+  const target = longer.size ? frames.map((f, t) => {
+    const L = longer.get(t);
+    if (!L) return f;
+    const p0 = f.p[0];
+    return { area: f.area, p: f.p.map((q) => { const along = (q[0] - p0[0]) * L.dir[0] + (q[1] - p0[1]) * L.dir[1]; return [q[0] + L.by * along * L.dir[0], q[1] + L.by * along * L.dir[1]] as V2; }) };
+  }) : frames;
   // Pin the two points furthest apart, at their true distance, along u. A
   // panel across the body's middle (x = 0: a front, a back) is pinned at the
   // two ends of its centre line instead, so a piece the same either side
@@ -525,7 +581,7 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
   }
   if (ma !== mb && midFar >= 0.6 * far && midFar > 1e-6) { far = midFar; a = ma; b = mb; }
   if (a === b || !(far > 1e-9)) { a = 0; b = 1; far = Math.max(1e-6, Math.hypot(P[0][0] - P[1][0], P[0][1] - P[1][1], P[0][2] - P[1][2])); }
-  let uv = lscm(P.length, tris, frames, [[a, [0, 0]], [b, [far, 0]]]);
+  let uv = lscm(P.length, tris, target, [[a, [0, 0]], [b, [far, 0]]]);
   const eased: EasedTri[] = [];
   if (edgeEase) {
     const has = new Set<number>();
@@ -562,7 +618,7 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
     }
   }
   const easeOf = new Map(eased.map((et) => [et.t, et]));
-  const frames3 = eased.length ? frames.map((f) => ({ p: f.p.map((q) => [q[0], q[1]] as V2), area: f.area })) : frames;
+  const frames3 = eased.length || longer.size ? target.map((f) => ({ p: f.p.map((q) => [q[0], q[1]] as V2), area: f.area })) : frames;
   // Edges where the piece was slit open along an internal seam or dart (both sides
   // in this piece, sharing shell endpoints) sew back to each other, so keep both
   // sides true to their shared 3D length.
@@ -675,6 +731,12 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
         const fp = frames[t / 3].p, ex = fp[(e + 1) % 3][0] - fp[e][0], ey = fp[(e + 1) % 3][1] - fp[e][1], el2 = ex * ex + ey * ey || 1e-18;
         allowed = (et.ease * (ex * et.dir[0] + ey * et.dir[1]) ** 2) / el2;
         edgeEaseOut![t + e] = allowed;
+      }
+      const L = longer.get(t / 3);
+      if (L) {
+        const fp = frames[t / 3].p, ex = fp[(e + 1) % 3][0] - fp[e][0], ey = fp[(e + 1) % 3][1] - fp[e][1], el2 = ex * ex + ey * ey || 1e-18;
+        // Exactly as the triangle was stretched: an edge at an angle to it lengthens less than the stretch times cos^2 once it is large.
+        allowed += Math.sqrt(1 + ((1 + L.by) ** 2 - 1) * ((ex * L.dir[0] + ey * L.dir[1]) ** 2 / el2)) - 1;
       }
       if (l3 > 1e-6) { const st0 = l2 / l3 - 1, st = st0 > 0 ? Math.max(0, st0 - allowed) : st0; strains.push([Math.abs(st), frames[t / 3].area / 3]); if (Math.abs(st) > Math.abs(maxStrain)) maxStrain = st; }
     }

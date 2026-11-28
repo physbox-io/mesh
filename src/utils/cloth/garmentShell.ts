@@ -17,8 +17,9 @@
 import type { BodyFormMeasurements, GarmentDraft, GarmentPlane } from '../../types/cloth';
 import { clothSpecProblems } from './clothValidate';
 import { bodyFormGeoms, bodyFormSection, bodyLandmarks, formSkin } from './bodyForm';
-import { formLimbs, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
+import { ELBOW_ROOM, formLimbs, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
 import type { LimbPath } from './limbPath';
+import type { PanelLengthen } from './garmentFlatten';
 import { gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ } from './formSdf';
 import { CLOTH_MATERIALS } from './clothMesh';
 import { garmentSettings } from './garments';
@@ -60,6 +61,8 @@ export interface GarmentShell {
   part?: string[];
   /** How far each point was let down from where it was cut to hang on the form, metres (garmentShell's hang). */
   hang?: number[];
+  /** Cloth cut longer than the shell, by point (an elbow's ease): what its pieces are flattened with (flattenPanel's lengthen). */
+  lengthen?: PanelLengthen;
   /** Diagnostic warnings emitted during shell construction (e.g. curves that missed all panels or produced zero split edges). */
   warnings?: string[];
 }
@@ -905,14 +908,47 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // root), onto the limb's drafted line; easing in from the root, where the
   // two lines are one. Cut as posed, a sleeve on a bent elbow was seamed
   // across there and changing the pose changed the pattern.
+  // Elbow ease: over a joint with room to bend past its drafted line
+  // (FormLimb.room), the cloth cut longer along the limb by what bending it
+  // that far adds at the cloth's place round the line: the length of its line
+  // over the joint on the bent line (`reach`) less on the drafted one, the
+  // outside of the bend longer, none taken from the crook; worked in over the
+  // stretch of line the bend takes. Flattened that much longer (flattenPanel's
+  // lengthen), as a sleeve's back is cut longer than its front and eased in at
+  // the elbow; the same pattern whatever the pose.
+  const easeOf = new Map<number[], { reach: number[][]; dir: number[] }>();
+  // The lines a point over a limb is carried between, each turning on the
+  // radius the tube round the limb is modelled on (as `limbs`): the posed
+  // line, the drafted one, and the one bent to the joint's room. Carried by
+  // the form's own sharper turn, a point in the crook (nearer the turn's
+  // centre than the cloth stands off) found its distance along the limb
+  // bunched, and a sleeve's crook was cut short there.
+  const carryLines = new Map<Part, { posed: LimbPath; line: LimbPath; reach?: LimbPath[]; width: number } | null>();
+  const linesOf = (part: Part, l: FormLimb) => {
+    if (!carryLines.has(part)) {
+      const c = covers.get(part), line = l.straight ?? l.path;
+      const radii = c ? l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + H_MAX; }) : null;
+      const round = (path: LimbPath) => (radii && path.joints.some((j) => j.bend > 0) ? path.refillet(radii) : path);
+      const room = l.room, rad = room && radii ? radii[radii.length - 1] : 0;
+      carryLines.set(part, { posed: limbs[part as LimbName]?.path ?? l.path, line: round(line), ...(room ? { reach: room.reach.map(round) } : {}), width: room ? Math.max(room.width, 2 * rad * Math.tan((ELBOW_ROOM * Math.PI) / 360)) : 0 });
+    }
+    return carryLines.get(part)!;
+  };
   const cut = points.map((p) => {
-    if (!draftedLimbs.size) return p.slice();
-    const l = draftedLimbs.get(nearest(p));
+    const part = nearest(p), drafted = draftedLimbs.get(part), l = drafted ?? (part === 'skin' || part === 'webL' || part === 'webR' ? undefined : rawLimbs[part]);
     if (!l) return p.slice();
-    const cl = l.path.closest(p, l.length + 0.2);
-    const v = l.straight!.carry(l.path.carry([p[0] - cl.p[0], p[1] - cl.p[1], p[2] - cl.p[2]], cl.s, 0), 0, cl.s), c = l.straight!.at(cl.s);
+    const ls = linesOf(part, l)!, line = drafted ? ls.line : ls.posed;
+    const cl = ls.posed.closest(p, l.length + 0.2);
+    const v = drafted ? line.carry(ls.posed.carry([p[0] - cl.p[0], p[1] - cl.p[1], p[2] - cl.p[2]], cl.s, 0), 0, cl.s) : [p[0] - cl.p[0], p[1] - cl.p[1], p[2] - cl.p[2]];
+    const c = line.at(cl.s);
     const u = Math.min(1, Math.max(0, cl.s / ((DRAFT_BLEND * form.height) / 1.75))), w = u * u * (3 - 2 * u);
-    return [0, 1, 2].map((k) => p[k] + (c[k] + v[k] - p[k]) * w);
+    const at = drafted ? [0, 1, 2].map((k) => p[k] + (c[k] + v[k] - p[k]) * w) : p.slice();
+    // Where it would be with the limb bent to its room: carried from the drafted line onto that one.
+    if (l.room && ls.reach && cl.s > l.room.at - ls.width) {
+      const v0 = line.carry(v, cl.s, 0);
+      easeOf.set(p, { reach: ls.reach.map((r) => { const rc = r.at(cl.s), rv = r.carry(v0, 0, cl.s); return [0, 1, 2].map((k) => at[k] + (rc[k] + rv[k] - c[k] - v[k]) * w); }), dir: line.tangent(cl.s) });
+    }
+    return at;
   });
   // A skirt (`skin` carried below the seat, not cut into trouser legs) keeps its
   // exact standing pattern (`cut`), while its starting 3D placement (`points`)
@@ -1012,6 +1048,11 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   const asCut = shell.points.map((p) => liftedOf.get(p) ?? p);
   shell.part = asCut.map((p) => nearest(p));
   shell.hang = shell.points.map((p) => letDownBy.get(p) ?? 0);
+  if (easeOf.size) {
+    const C = shell.cut ?? shell.points;
+    const nReach = Math.max(...[...easeOf.values()].map((e) => e.reach.length));
+    shell.lengthen = { reach: Array.from({ length: nReach }, (_, k) => shell.points.map((p, i) => easeOf.get(p)?.reach[k] ?? C[i])), dir: shell.points.map((p) => easeOf.get(p)?.dir ?? [0, 0, 1]) };
+  }
   shell.girth = asCut.map((p, i) => {
     const part = shell.part![i] as Part, limb = limbOf(part);
     if (!limb) return perimeter(bodyFormSection(form, Math.min(L.hpsZ, p[2])).radii);

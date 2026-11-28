@@ -8,13 +8,13 @@ import type { BodyFormMeasurements, GarmentDraft } from '../src/types/cloth';
 import { DRAFT_ELBOW } from '../src/utils/cloth/formLimbs';
 
 /** Each panel's flat piece: its name, its area (m2) and outline's length (m), and strain95. */
-function pattern(draft: GarmentDraft, pose: Partial<BodyFormMeasurements>) {
+function pattern(draft: GarmentDraft, pose: Partial<BodyFormMeasurements>, eased = false) {
   const form = clampBodyForm(pose);
   const shell = garmentShell(draft, form);
   const st = garmentSettings(draft);
   const sides = fullSides(shell, st.fullness, st.material);
   return new Map(shell.panels.map((p, k) => {
-    const f = flattenPanel(p.name, shell.cut ?? shell.points, shell.tris, p.tris, shell.seams.map((s) => s.path), 15, p.upAxis, panelEdgeEase(shell, sides, k));
+    const f = flattenPanel(p.name, shell.cut ?? shell.points, shell.tris, p.tris, shell.seams.map((s) => s.path), 15, p.upAxis, panelEdgeEase(shell, sides, k), eased ? shell.lengthen : undefined);
     let area = 0, rim = 0;
     for (let t = 0; t < f.tris.length; t += 3) { const [a, b, c] = [f.uv[f.tris[t]], f.uv[f.tris[t + 1]], f.uv[f.tris[t + 2]]]; area += Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2; }
     for (let i = 0; i < f.outline.length; i++) { const a = f.uv[f.outline[i]], b = f.uv[f.outline[(i + 1) % f.outline.length]]; rim += Math.hypot(b[0] - a[0], b[1] - a[1]); }
@@ -38,6 +38,32 @@ describe('the pattern is cut on the form as drafted, whatever its pose', () => {
         expect(Math.abs(b.area - a.area) / a.area, `${nm} area at ${elbowBend}`).toBeLessThan(0.015);
         expect(Math.abs(b.rim - a.rim) / a.rim, `${nm} outline at ${elbowBend}`).toBeLessThan(0.015);
         expect(b.strain, `${nm} strain at ${elbowBend}`).toBeLessThan(0.05);
+      }
+    }
+  }, 400000);
+
+  // Elbow ease (garmentShell's lengthen): the back of a sleeve cut longer over
+  // the elbow for any bend up to ELBOW_ROOM, as the model flattens it, the
+  // same whatever the pose. Without it a jacket's sleeve on an 80 degree elbow
+  // stretched 11-14% there (p99). Measured: the sleeve's area 3.8% more.
+  it("a sleeve's elbow ease: cut longer over the elbow, the same at any bend", () => {
+    const draft = { garment: 'jacket', trims: [] } as GarmentDraft;
+    const plain = pattern(draft, { elbowBend: DRAFT_ELBOW }), straight = pattern(draft, { elbowBend: DRAFT_ELBOW }, true);
+    for (const nm of ['sleeveL', 'sleeveR']) {
+      expect(straight.get(nm)!.area / plain.get(nm)!.area, nm).toBeGreaterThan(1.025);
+      // The front and the body pieces have none.
+      expect(straight.get('back')!.area).toBeCloseTo(plain.get('back')!.area, 6);
+    }
+    for (const elbowBend of [0, 80, 130]) {
+      const bent = pattern(draft, { elbowBend }, true);
+      // Measured: area and outline within 0.7% at 0 and 80 degrees; at 130,
+      // 2.3-2.7% and 0.9-1.4% (the shell over so sharp a bend is modelled
+      // short in the crook, and the ease is measured from where it is cut).
+      const within = elbowBend > 90 ? 0.03 : 0.015;
+      for (const nm of ['sleeveL', 'sleeveR']) {
+        const a = straight.get(nm)!, b = bent.get(nm)!;
+        expect(Math.abs(b.area - a.area) / a.area, `${nm} area at ${elbowBend}`).toBeLessThan(within);
+        expect(Math.abs(b.rim - a.rim) / a.rim, `${nm} outline at ${elbowBend}`).toBeLessThan(within);
       }
     }
   }, 400000);
