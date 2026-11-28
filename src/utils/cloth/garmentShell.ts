@@ -890,9 +890,14 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // Let down to where it hangs: each point to where it was lifted from (a
   // point a cut made, found as the lift there gives it).
   const lifted = points.map((p) => p.slice());
+  // How far each point is let down, by the point (compact() renumbers them):
+  // what `hang` reports. Not lifted less cut: the cut is carried onto a
+  // limb's drafted line, so that difference is the pose too.
+  const letDownBy = new Map<number[], number>();
   for (const p of points) {
     let z = p[2] - sinkAt(p);
     for (let it = 0; it < 4; it++) z = p[2] - sinkAt([p[0], p[1], z]);
+    letDownBy.set(p, p[2] - z);
     p[2] = z;
   }
   // Cut as drafted, not as posed: each point over a limb carried, at its
@@ -1006,7 +1011,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   points.forEach((p, i) => liftedOf.set(p, lifted[i]));
   const asCut = shell.points.map((p) => liftedOf.get(p) ?? p);
   shell.part = asCut.map((p) => nearest(p));
-  shell.hang = asCut.map((p, i) => p[2] - (shell.cut ?? shell.points)[i][2]);
+  shell.hang = shell.points.map((p) => letDownBy.get(p) ?? 0);
   shell.girth = asCut.map((p, i) => {
     const part = shell.part![i] as Part, limb = limbOf(part);
     if (!limb) return perimeter(bodyFormSection(form, Math.min(L.hpsZ, p[2])).radii);
