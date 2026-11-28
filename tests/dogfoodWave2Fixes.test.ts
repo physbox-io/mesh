@@ -130,4 +130,19 @@ describe('Dogfooding Wave 1 & Wave 2 regression tests', () => {
     expect(node.flexure?.kind).toBe('serpentine');
     expect(node.geoms.some((g) => g.name.startsWith('flexure_'))).toBe(true);
   });
+
+  // A body read back with get_scene carries its flexure already applied; a
+  // joint range tuned by hand since then used to be re-derived from the spec.
+  it('keeps a hand-tuned flexure joint when the applied spec comes back unchanged', () => {
+    const built = fillBodyDefaults({
+      id: 'flap', name: 'flap', pos: [0, 0, 40],
+      joints: [{ name: 'flap_hinge', type: 'hinge', axis: [1, 0, 0] }],
+      geoms: [{ name: 'leaf', type: 'box', size: [500, 500, 100] }],
+      flexure: { kind: 'blade', filament: 'tpu', thicknessMm: 0.6, lengthMm: 14, widthMm: 6 },
+    }, false, new Map());
+    const tuned = { ...built, joints: [{ ...built.joints[0], range: [-135, 15] }] };
+    const again = fillBodyDefaults(tuned as never, false, new Map());
+    expect(again.joints[0].range).toEqual([-135, 15]);
+    expect(again.flexure).toEqual(built.flexure);
+  });
 });

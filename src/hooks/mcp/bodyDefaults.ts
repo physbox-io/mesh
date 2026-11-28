@@ -1051,7 +1051,10 @@ export const fillBodyDefaults = (
       if (!applied) {
         throw new Error(`Body '${out.name || out.id}': flexure requires a 'hinge' or 'slide' joint on the body.`);
       }
-      out = applied.node;
+      // A flexure read back (get_scene) is the spec already applied: its joint
+      // may since have been tuned by hand, and re-deriving it would undo that.
+      const alreadyApplied = JSON.stringify(applied.node.flexure) === JSON.stringify(bAny.flexure);
+      out = alreadyApplied ? { ...applied.node, joints: out.joints } : applied.node;
     }
     checkIncomingBody(out, resolvedJoints.length > 0);
     if (declarativeOps) opsMap.set(id, declarativeOps);
