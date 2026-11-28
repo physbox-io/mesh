@@ -33,6 +33,10 @@
 const ETA = 5e-5;
 /** A crossed pair is at its crossing within this, metres (a few triangles). */
 const AT_CROSSING = 0.03;
+/** In a crossing with another piece, and with its own (setTangled). */
+const TANGLED_OTHER = 1, TANGLED_SELF = 2;
+/** Two in crossings (`a`, `b`: their tangled bits) left free of each other: both in one of their kind, one piece (`same`) or two. */
+const tangledFree = (a: number, b: number, same: boolean) => (a & b & (same ? TANGLED_SELF : TANGLED_OTHER)) !== 0;
 /** Rounds of pushing apart before impact zones. */
 const PUSH_ROUNDS = 4;
 /** Rounds of impact zones before everything that met is held where it began. */
@@ -78,7 +82,7 @@ export interface CcdArrays {
   tris: Int32Array; edges: Int32Array; root: Int32Array; onCloth: Uint8Array;
   pB: Float64Array; moved: Uint8Array; tB: Float64Array; tRange: Int32Array; eB: Float64Array; eRange: Int32Array;
   start: Int32Array; entries: Int32Array; eStart: Int32Array; eEntries: Int32Array;
-  nearFlags: Uint8Array; tangledPoint: Uint8Array; tangledTri: Uint8Array;
+  nearFlags: Uint8Array; tangledPoint: Uint8Array; tangledTri: Uint8Array; piece: Int32Array;
 }
 
 /** A look's bounds and hash, as its loops read them. */
@@ -118,9 +122,16 @@ export class ClothCcd {
    * round them stretched where it caught (a pleated skirt to 12% at p99).
    */
   private onCloth: Uint8Array;
-  /** Per point and per triangle, whether it is in a crossing (both flagged: the pair is left free). */
+  /**
+   * Per point and per triangle, whether it is in a crossing, and with what:
+   * TANGLED_OTHER with another piece, TANGLED_SELF with its own (a fold through
+   * itself). A pair is left free only if both are in a crossing of their kind
+   * (tangledFree).
+   */
   tangledPoint: Uint8Array;
   tangledTri: Uint8Array;
+  /** Each point's piece: the cloth joined to it by triangles (not by stitches). */
+  private piece: Int32Array;
   private anyTangled = false;
   // The hash, reused.
   private start: Int32Array;
@@ -183,6 +194,11 @@ export class ClothCcd {
     for (let t = 0; t < tris.length; t++) this.onCloth[tris[t]] = 1;
     this.tangledPoint = share(new Uint8Array(n));
     this.tangledTri = share(new Uint8Array(nt));
+    const piece = Int32Array.from({ length: n }, (_, i) => i);
+    const find = (i: number): number => { while (piece[i] !== i) { piece[i] = piece[piece[i]]; i = piece[i]; } return i; };
+    for (let t = 0; t < tris.length; t += 3) { const a = find(tris[t]); piece[find(tris[t + 1])] = a; piece[find(tris[t + 2])] = a; }
+    for (let i = 0; i < n; i++) piece[i] = find(i);
+    this.piece = share(piece);
   }
 
   /**
@@ -190,14 +206,23 @@ export class ClothCcd {
    * points of each crossing's edge and triangle, and every triangle with one
    * of them. No more: a pair is free only if both are in it, so what is
    * crossed can come back through, and nothing round it can cross (left free
-   * 2 cm round each, crossings spread as it ran, 335 to 716).
+   * 2 cm round each, crossings spread as it ran, 335 to 716). And only in a
+   * crossing of their kind: two points of one piece only if that piece
+   * crosses itself, two of different pieces only if each crosses another.
+   * Freed for being through another piece (a sleeve through a handle), one
+   * piece's own points were free of each other there, and an eased sleeve
+   * folding at the elbow went through itself round the handle and held it.
    */
   setTangled(crossings: { a: number; b: number; t: number }[] | null) {
     this.tangledPoint.fill(0); this.tangledTri.fill(0); this.anyTangled = false;
     if (!crossings || !crossings.length) return;
     const T = this.tris;
-    for (const c of crossings) { this.tangledPoint[c.a] = 1; this.tangledPoint[c.b] = 1; for (let k = 0; k < 3; k++) this.tangledPoint[T[3 * c.t + k]] = 1; }
-    for (let t = 0; t < T.length / 3; t++) if (this.tangledPoint[T[3 * t]] || this.tangledPoint[T[3 * t + 1]] || this.tangledPoint[T[3 * t + 2]]) this.tangledTri[t] = 1;
+    const P = this.tangledPoint;
+    for (const c of crossings) {
+      const kind = this.piece[c.a] === this.piece[T[3 * c.t]] ? TANGLED_SELF : TANGLED_OTHER;
+      P[c.a] |= kind; P[c.b] |= kind; for (let k = 0; k < 3; k++) P[T[3 * c.t + k]] |= kind;
+    }
+    for (let t = 0; t < T.length / 3; t++) this.tangledTri[t] = P[T[3 * t]] | P[T[3 * t + 1]] | P[T[3 * t + 2]];
     this.anyTangled = true;
   }
 
@@ -261,7 +286,7 @@ export class ClothCcd {
       tris: this.tris, edges: this.edges, root: this.root, onCloth: this.onCloth,
       pB: this.pB, moved: this.moved, tB: this.tB, tRange: this.tRange, eB: this.eB, eRange: this.eRange,
       start: this.start, entries: this.entries, eStart: this.eStart, eEntries: this.eEntries,
-      nearFlags: this.nearFlags, tangledPoint: this.tangledPoint, tangledTri: this.tangledTri,
+      nearFlags: this.nearFlags, tangledPoint: this.tangledPoint, tangledTri: this.tangledTri, piece: this.piece,
     };
   }
 
@@ -510,7 +535,7 @@ export class ClothCcd {
         eB[o + 3 + a] = pB[p0 + 3 + a] > pB[p1 + 3 + a] ? pB[p0 + 3 + a] : pB[p1 + 3 + a];
       }
     }
-    const anyTangled = this.anyTangled, tangledPoint = this.tangledPoint, tangledTri = this.tangledTri, hasFree = !!this.freePairs;
+    const anyTangled = this.anyTangled, tangledPoint = this.tangledPoint, tangledTri = this.tangledTri, piece = this.piece, hasFree = !!this.freePairs;
     const ptStart = this.cPtStart, pt = this.cPt;
     for (let p = 0; p < n; p++) {
       const s0 = ptStart[p], s1 = ptStart[p + 1];
@@ -523,7 +548,7 @@ export class ClothCcd {
         const q = 6 * t;
         if (ph0 < tB[q] || ph1 < tB[q + 1] || ph2 < tB[q + 2] || pl0 > tB[q + 3] || pl1 > tB[q + 4] || pl2 > tB[q + 5]) continue;
         if (hasFree && this.freeOf(p, i0)) continue;
-        if (anyTangled && tangledPoint[p] && tangledTri[t] && pointTriDist(x0, p, i0, i1, i2) < AT_CROSSING) continue;
+        if (anyTangled && tangledFree(tangledPoint[p], tangledTri[t], piece[p] === piece[i0]) && pointTriDist(x0, p, i0, i1, i2) < AT_CROSSING) continue;
         if (pointTriangle(x0, x1, p, i0, i1, i2)) return true;
       }
     }
@@ -539,7 +564,7 @@ export class ClothCcd {
         const q = 6 * f;
         if (eh0 < eB[q] || eh1 < eB[q + 1] || eh2 < eB[q + 2] || el0 > eB[q + 3] || el1 > eB[q + 4] || el2 > eB[q + 5]) continue;
         if (hasFree && this.freeOf(a0, b0)) continue;
-        if (anyTangled && (tangledPoint[a0] || tangledPoint[a1]) && (tangledPoint[b0] || tangledPoint[b1]) && segDist(x0, a0, a1, b0, b1) < AT_CROSSING) continue;
+        if (anyTangled && tangledFree(tangledPoint[a0] | tangledPoint[a1], tangledPoint[b0] | tangledPoint[b1], piece[a0] === piece[b0]) && segDist(x0, a0, a1, b0, b1) < AT_CROSSING) continue;
         if (edgeEdge(x0, x1, a0, a1, b0, b1)) return true;
       }
     }
@@ -733,7 +758,7 @@ export function edgeFill(A: CcdArrays, L: CcdLook, e0: number, e1: number, cur: 
  * is returned, keep a triangle from being tested twice for a point.
  */
 export function pointTriRange(A: CcdArrays, L: CcdLook, x0: Float64Array, x1: Float64Array, p0: number, p1: number, stamp: Int32Array, gen: number, freeOf: ((a: number, b: number) => boolean) | null, out: Hit[]): number {
-  const { tris: T, root, onCloth, pB, moved, tB, start, entries: triEntries, nearFlags, tangledPoint, tangledTri } = A;
+  const { tris: T, root, onCloth, pB, moved, tB, start, entries: triEntries, nearFlags, tangledPoint, tangledTri, piece } = A;
   const { r0, r1, r2, r3, r4, r5, invCell, invCoarse, mask, useNear, anyTangled } = L;
   let tGen = gen;
   for (let p = p0; p < p1; p++) {
@@ -759,7 +784,7 @@ export function pointTriRange(A: CcdArrays, L: CcdLook, x0: Float64Array, x1: Fl
         if (ph0 < tB[q] || ph1 < tB[q + 1] || ph2 < tB[q + 2] || pl0 > tB[q + 3] || pl1 > tB[q + 4] || pl2 > tB[q + 5]) continue;
         if (rp === root[i0] || rp === root[i1] || rp === root[i2]) continue;
         if (freeOf && freeOf(p, i0)) continue;
-        if (anyTangled && tangledPoint[p] && tangledTri[t] && pointTriDist(x0, p, i0, i1, i2) < AT_CROSSING) continue;
+        if (anyTangled && tangledFree(tangledPoint[p], tangledTri[t], piece[p] === piece[i0]) && pointTriDist(x0, p, i0, i1, i2) < AT_CROSSING) continue;
         const h = pointTriangle(x0, x1, p, i0, i1, i2);
         if (h) out.push(h);
       }
@@ -770,7 +795,7 @@ export function pointTriRange(A: CcdArrays, L: CcdLook, x0: Float64Array, x1: Fl
 
 /** Edges e0..e1 against their later edges in the look's hash: every meeting, in edge order, into `out` (see pointTriRange). */
 export function edgeEdgeRange(A: CcdArrays, L: CcdLook, x0: Float64Array, x1: Float64Array, e0: number, e1: number, stamp: Int32Array, gen: number, freeOf: ((a: number, b: number) => boolean) | null, out: Hit[]): number {
-  const { edges: E, root, moved, eB, eRange, eStart, eEntries: edgeEntries, tangledPoint } = A;
+  const { edges: E, root, moved, eB, eRange, eStart, eEntries: edgeEntries, tangledPoint, piece } = A;
   const { mask, anyTangled } = L;
   let eGen = gen;
   for (let e = e0; e < e1; e++) {
@@ -794,7 +819,7 @@ export function edgeEdgeRange(A: CcdArrays, L: CcdLook, x0: Float64Array, x1: Fl
         const rb0 = root[b0], rb1 = root[b1];
         if (ra0 === rb0 || ra0 === rb1 || ra1 === rb0 || ra1 === rb1) continue;
         if (freeOf && freeOf(a0, b0)) continue;
-        if (anyTangled && (tangledPoint[a0] || tangledPoint[a1]) && (tangledPoint[b0] || tangledPoint[b1]) && segDist(x0, a0, a1, b0, b1) < AT_CROSSING) continue;
+        if (anyTangled && tangledFree(tangledPoint[a0] | tangledPoint[a1], tangledPoint[b0] | tangledPoint[b1], piece[a0] === piece[b0]) && segDist(x0, a0, a1, b0, b1) < AT_CROSSING) continue;
         const h = edgeEdge(x0, x1, a0, a1, b0, b1);
         if (h) out.push(h);
       }
