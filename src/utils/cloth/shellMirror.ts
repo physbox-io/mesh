@@ -45,7 +45,9 @@ class Buckets {
   private cells = new Map<number, number[]>();
   /** A cell's key: cells that hash alike share a bucket, which only adds candidates. */
   private static key = (i: number, j: number, l: number) => ((i * 73856093) ^ (j * 19349663) ^ (l * 83492791)) | 0;
-  constructor(private cell: number, boxes: (k: number) => [number[], number[]], n: number) {
+  private cell: number;
+  constructor(cell: number, boxes: (k: number) => [number[], number[]], n: number) {
+    this.cell = cell;
     for (let k = 0; k < n; k++) {
       const [lo, hi] = boxes(k);
       const a = lo.map((v) => Math.floor(v / cell)), b = hi.map((v) => Math.floor(v / cell));

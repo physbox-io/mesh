@@ -487,7 +487,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // Drafted the same either side, or not (shellMirror): where it is cut, how
   // far it hangs, how it is sculpted and where it stands off the form, each
   // the same at a point's mirror image.
-  let sameSides = true;
+  let sameSides: boolean;
   {
     const m = (p: number[]) => [-p[0], p[1], p[2]];
     let field = 0, drafted = 0;
