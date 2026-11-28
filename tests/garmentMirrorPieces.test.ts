@@ -4,6 +4,7 @@ import type { GarmentDraft } from '../src/types/cloth';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { garmentShell } from '../src/utils/cloth/garmentShell';
 import { clothModel } from '../src/utils/cloth/clothModel';
+import { bodyFormGeoms } from '../src/utils/cloth/bodyForm';
 import { layoutPattern, type PatternPiece } from '../src/utils/cloth/patternSvg';
 import { patternLayoutOptions } from '../src/utils/cloth/patternExport';
 
@@ -155,4 +156,17 @@ describe('a garment the same either side is cut the same either side', () => {
     const untold = patternOf('tshirt', {}, true);
     expect(untold.layout.pieces.find((p) => p.names.includes('sleeveL'))!.names).toEqual(['sleeveL']);
   }, 120_000);
+
+  it("the form's arms and hands are each other's mirror images (the thenar on each palm)", () => {
+    const geoms = new Map(bodyFormGeoms(form.bodyForm!, 'form').map((g) => [g.name, g]));
+    for (const [l, r] of [['form_armL', 'form_armR'], ['form_thumbL', 'form_thumbR'], ['form_legL', 'form_legR']]) {
+      const a = geoms.get(l)!.vertices!, b = geoms.get(r)!.vertices!;
+      const at = new Set<string>();
+      for (let i = 0; i < b.length; i += 3) at.add(`${Math.round(b[i] * 1e5)},${Math.round(b[i + 1] * 1e5)},${Math.round(b[i + 2] * 1e5)}`);
+      let miss = 0;
+      for (let i = 0; i < a.length; i += 3) if (!at.has(`${Math.round(-a[i] * 1e5)},${Math.round(a[i + 1] * 1e5)},${Math.round(a[i + 2] * 1e5)}`)) miss++;
+      // Rounding to 10 microns can split a pair either side of a step: a few, not a hand.
+      expect(miss, l).toBeLessThan(0.01 * a.length / 3);
+    }
+  });
 });
