@@ -1045,6 +1045,12 @@ What to know before changing it:
   `components/inspector/garment/`; every control writes the field MCP writes, with the same default.
 - **Sewing pattern.** The Pattern card on Main, or `physics_export_cut` with `sheet_mode: 'soft_goods'`,
   lays the flat pieces out as an SVG in mm (`patternSvg.ts`).
+- **Helper threads.** In a cross-origin isolated tab the physics worker starts up to four cloth helper
+  threads (`clothPool.ts`, `workers/clothHelperWorker.ts`). The solver's arrays live in shared memory,
+  and body contact (by point) and each stretch pass's constraints (by island: garments no constraint
+  joins) are split over them. A share touches no particle another touches, so the cloth is bit-identical
+  to one thread (`tests/clothPool.test.ts`). A loop that splits lives in `clothKernels.ts`, which both
+  sides run, and the helpers import only `clothShapes.ts` of the colliders, not the scene code.
 - **It is slow.** A cloth scene runs well below real time; give it 2 to 3 simulated seconds to settle
   before judging the drape.
 
