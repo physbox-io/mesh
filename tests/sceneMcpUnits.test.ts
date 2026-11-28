@@ -40,6 +40,7 @@ function sample(table: Table, depth = 0): { mm: Record<string, unknown>; m: Reco
     if (node === 'lenText') { mm[key] = `${LEN_MM} 1`; m[key] = `${LEN_MM / 1000} 0.001`; lengths += 2; continue; }
     if (typeof node === 'string') { mm[key] = UNITLESS; m[key] = UNITLESS; continue; }
     if ('when' in node) continue; // sampled by the cases below
+    if ('mm' in node) { mm[node.mm] = LEN_MM; m[key] = LEN_MM / 1000; lengths++; continue; }
     if ('columns' in node) {
       const row = (f: (x: number) => number) => Array.from({ length: 6 }, (_, i) => (node.columns.includes(i) ? f(LEN_MM) : UNITLESS));
       mm[key] = row((x) => x); m[key] = row((x) => x / 1000); lengths += node.columns.length;
@@ -110,6 +111,21 @@ describe('scene units at the MCP boundary', () => {
     expect(s.joints[1]).toEqual({ name: 's', type: 'slide', range: [0, 0.05], springref: 0.01 });
     expect(s.acousticString).toEqual(node.acousticString);
     expect(s.windInstrument).toEqual(node.windInstrument);
+  });
+
+  it('gives metre-named lengths back renamed in mm, and takes the old names as metres', () => {
+    const stored = {
+      id: 'horn', name: 'horn', pos: [0, 0, 0], children: [], joints: [],
+      windInstrument: { exciter: 'brass_lip', breathKPa: 3, embouchureHz: 200, boreLengthM: 1.4, bellRadiusM: 0.06, valveJoints: [{ jointName: 'v1', semitones: 2, strokeM: 0.012 }] },
+      geoms: [{ name: 'g', type: 'mesh', size: [1], textures: [{ pattern: 'flutes', options: { pitchMm: 4 }, depthM: -0.0005, borderM: 0.002, seedAt: [0, 0, 0.01] }] }],
+    };
+    const out = nodeToMcp(stored) as unknown as { windInstrument: unknown; geoms: Array<{ textures: unknown[] }> };
+    expect(out.windInstrument).toEqual({ exciter: 'brass_lip', breathKPa: 3, embouchureHz: 200, boreLengthMm: 1400, bellRadiusMm: 60, valveJoints: [{ jointName: 'v1', semitones: 2, strokeMm: 12 }] });
+    expect(out.geoms[0].textures[0]).toEqual({ pattern: 'flutes', options: { pitchMm: 4 }, depthMm: -0.5, borderMm: 2, seedAt: [0, 0, 10] });
+    expect(JSON.stringify(out)).not.toMatch(/"(boreLengthM|bellRadiusM|strokeM|depthM|borderM)"/);
+    expect(nodeFromMcp(out)).toStrictEqual(stored);
+    // The old names, in metres, are still taken.
+    expect((nodeFromMcp({ windInstrument: { exciter: 'reed', boreLengthM: 0.5 } }) as never as { windInstrument: unknown }).windInstrument).toEqual({ exciter: 'reed', boreLengthM: 0.5 });
   });
 
   it('builds bodies from millimetres the way build_scene, update_scene and add_object fill them', () => {

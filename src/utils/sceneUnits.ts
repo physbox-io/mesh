@@ -7,8 +7,10 @@
  * table converts both ways, so what a reply gives, a write takes back as it was.
  *
  * Mesh vertex arrays are lengths like any other and cross in millimetres too.
- * Fields whose name carries a unit (`…Mm`, `…M`, `…Hz`) cross in that unit;
- * speeds, masses, volumes, angles, forces and densities stay SI as named.
+ * A length stored under a metre name (`boreLengthM`, a texture's `depthM`)
+ * crosses renamed (`boreLengthMm`, `depthMm`), the old name still taken as an
+ * alias in metres; fields named in another unit (`…Mm`, `…Hz`) cross in it.
+ * Speeds, masses, volumes, angles, forces and densities stay SI as named.
  */
 
 import type {
@@ -44,7 +46,8 @@ const POCKET: UnitTable<PocketSpec & { at: number[]; normal: number[] }> = {
   floorRadiusMm: 'named', at: 'len', normal: 'dir',
 };
 const TEXTURE: UnitTable<SurfaceTextureT> = {
-  pattern: 'text', options: 'stored', depthM: 'named', borderM: 'named', cellM: 'named', seedAt: 'len', seedNormal: 'dir',
+  pattern: 'text', options: 'stored',
+  depthM: { mm: 'depthMm' }, borderM: { mm: 'borderMm' }, cellM: { mm: 'cellMm' }, seedAt: 'len', seedNormal: 'dir',
   creaseDeg: 'deg', maxTiltDeg: 'deg', projection: 'text', twistDeg: 'deg', scale: 'ratio', color: 'rgba',
 };
 const FACE_SPLIT: UnitTable<FaceSplitT> = { at: 'len', normal: 'dir', seeds: 'len' };
@@ -97,9 +100,14 @@ const FLEXURE: UnitTable<FlexureSpec> = {
   kind: 'text', filament: 'text', thicknessMm: 'named', lengthMm: 'named', widthMm: 'named', folds: 'count', archRiseMm: 'named',
   stiffness: 'ratio', maxTravel: 'named', bridgeNodeId: 'refs',
 };
+type ToneHole = NonNullable<WindInstrumentSpec['toneholeJoints']>[number];
+type Valve = NonNullable<WindInstrumentSpec['valveJoints']>[number];
+const TONE_HOLE: UnitTable<ToneHole> = { jointName: 'text', axialFraction: 'fraction', diameterMm: 'named' };
+const VALVE: UnitTable<Valve> = { jointName: 'text', semitones: 'ratio', strokeM: { mm: 'strokeMm' } };
 const WIND: UnitTable<WindInstrumentSpec> = {
-  exciter: 'text', breathKPa: 'named', embouchureHz: 'named', boreLengthM: 'named', mouthRadiusM: 'named', bellRadiusM: 'named',
-  flareExponent: 'ratio', toneholeJoints: 'named', valveJoints: 'named',
+  exciter: 'text', breathKPa: 'named', embouchureHz: 'named',
+  boreLengthM: { mm: 'boreLengthMm' }, mouthRadiusM: { mm: 'mouthRadiusMm' }, bellRadiusM: { mm: 'bellRadiusMm' },
+  flareExponent: 'ratio', toneholeJoints: sub(() => TONE_HOLE), valveJoints: sub(() => VALVE),
 };
 const STRING: UnitTable<AcousticStringSpec> = {
   material: 'text', diameterMm: 'named', tensionN: 'named', pluckPos: 'fraction', resonatorNodeId: 'refs', nonlinearPitchDroop: 'ratio',

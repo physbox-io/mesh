@@ -37,7 +37,13 @@ export type UnitNode =
   /** A record keyed by anything, each value read by `each`. */
   | { each: UnitNode }
   /** Lengths written as text: every number in a space-separated string. */
-  | 'lenText';
+  | 'lenText'
+  /**
+   * A length stored in metres under a name that says so (`boreLengthM`): it
+   * crosses as `mm`, in millimetres, and is never given back under the stored
+   * name. The stored name is still taken, in metres, as an alias.
+   */
+  | { mm: string };
 
 /** Every key of every member of a union. */
 type AllKeys<T> = T extends unknown ? keyof T : never;
@@ -70,6 +76,7 @@ function convertNode(v: unknown, node: UnitNode, f: (x: number) => number, paren
   }
   if (typeof node === 'string') return v;
   if ('when' in node) return node.when(parent) ? convertNode(v, node.then, f, parent) : v;
+  if ('mm' in node) return lengths(v, f);
   if ('columns' in node) {
     if (!Array.isArray(v)) return v;
     if (v.every(isNum)) return v.map((x, i) => (node.columns.includes(i) ? f(x) : x));
@@ -93,7 +100,24 @@ export function convertByTable<T>(obj: T, table: UnitTable<T> | UnitTable<object
   const t = table as Record<string, UnitNode>;
   for (const key of Object.keys(obj)) {
     const node = t[key];
-    if (node !== undefined) out[key] = convertNode(obj[key], node, f, obj);
+    if (node === undefined || (typeof node === 'object' && 'mm' in node)) continue;
+    out[key] = convertNode(obj[key], node, f, obj);
+  }
+  // Renamed lengths: metres stored under one name, millimetres across the boundary under another.
+  const toMm = f === metresToMm;
+  for (const [key, node] of Object.entries(t)) {
+    if (typeof node !== 'object' || !('mm' in node)) continue;
+    if (toMm) {
+      if (key in obj) {
+        const v = (obj as Record<string, unknown>)[key];
+        delete out[key];
+        out[node.mm] = lengths(v, f);
+      }
+    } else if (node.mm in obj) {
+      const v = (obj as Record<string, unknown>)[node.mm];
+      delete out[node.mm];
+      out[key] = lengths(v, f);
+    }
   }
   return out as T;
 }
