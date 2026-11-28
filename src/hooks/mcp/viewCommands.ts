@@ -7,7 +7,7 @@
 import { useViewQuality, usePathTraceStatus } from '../../store/viewQualityStore';
 import { useCapture } from '../../store/captureStore';
 import { useSoundStore } from '../../store/soundStore';
-import { renderViewportNow } from '../../utils/viewportCapture';
+import { renderViewportNow, isSoftwareWebGL } from '../../utils/viewportCapture';
 import { authoredQuat, orientationOf } from '../../utils/bodyOrientation';
 import { useStore, getPhysicsWorkerClient } from '../../store/useStore';
 import { PRINT_CONTACT_TIME } from '../../utils/contactClasses';
@@ -284,15 +284,22 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
           const unsub = usePathTraceStatus.subscribe((st) => {
             if (st.phase === 'done' || (st.phase === 'rendering' && st.samples >= target)) finish();
           });
-          const timer = setTimeout(finish, 45_000);
+          const waitTimeoutMs = isSoftwareWebGL(gl as unknown as { getContext?: () => WebGLRenderingContext | WebGL2RenderingContext | null })
+            ? 25_000
+            : 45_000;
+          const timer = setTimeout(finish, waitTimeoutMs);
           const cur = usePathTraceStatus.getState();
           if (cur.phase === 'done' || (cur.phase === 'rendering' && cur.samples >= target)) finish();
         });
       }
       actualRenderSamples = usePathTraceStatus.getState().samples;
-      if ((actualRenderSamples ?? 0) === 0) {
-        // Path tracer produced 0 samples (e.g. software WebGL shader compile timeout);
-        // draw the raster view instead of returning a blank black canvas.
+      // The WebGL context does not set preserveDrawingBuffer, so by the time
+      // the Promise/timeout resolves, the canvas may have been swapped/cleared
+      // to black. Synchronously re-blit the accumulated path-traced frame in
+      // this task before reading toDataURL(), falling back to raster if 0 samples.
+      const presented = (actualRenderSamples ?? 0) > 0 && win?._physics_presentPathTrace?.() === true;
+      if (!presented) {
+        if ((actualRenderSamples ?? 0) > 0) actualRenderSamples = 0;
         if (clean) restoreOutlines = suppressComposerOutlines(win?._physics_composer);
         renderViewportNow();
       }
@@ -906,12 +913,12 @@ export const viewCommands: McpCommands = {
       choosingTheRightTool: {
         ruleOfThumb: 'Build detailed scenes in ONE call to physics_build_scene (or add parts with physics_add_object) using declarative body features instead of making 20 sequential tool calls or hand-writing raw triangle arrays.',
         mechanicalPartsWithHolesThreadsRounding: 'Use primitive geoms + declarative `cuts: [...]`, `roundEdges: [...]`, `patterns: [...]`, and `paint: [...]` directly on the body descriptor in physics_build_scene / physics_add_object / physics_update_object, OR boolean geoms (`csg: "difference" | "intersection"`).',
-        extruded2DProfilesWithHoles: 'Use `type: "extrude"` (or `"prism"`) with `polygon: [[x,y], ...]` (metres), optional `holes: [[[x,y], ...]]`, and `height` (metres) on a geom or body.',
-        turnedOrAxisymmetricParts: 'Use `type: "lathe"` (or `"revolve"`) with `profile: [[r,z], ...]` (metres) on a geom or body, OR a declarative lattice `{ lattice: { empty: true, subdiv: 1, ops: [{ op: "revolve", profile: [[xMm,0,zMm], ...] }] } }`.',
-        conesWedgesToriTubes: 'Use parametric geom types directly: `cone` (`size: [r, hh]`), `pyramid` (`size: [hx, hy, hh]`), `wedge` (`size: [hx, hy, hz]`), `torus` (`size: [R, r]`), `tube` / `pipe` (`size: [outerR, innerR, hh]`).',
+        extruded2DProfilesWithHoles: 'Use `type: "extrude"` (or `"prism"`) with `polygon: [[x,y], ...]` (mm), optional `holes: [[[x,y], ...]]`, and `height` (mm) on a geom or body.',
+        turnedOrAxisymmetricParts: 'Use `type: "lathe"` (or `"revolve"`) with `profile: [[r,z], ...]` (mm) on a geom or body, OR a declarative lattice `{ lattice: { empty: true, subdiv: 1, ops: [{ op: "revolve", profile: [[xMm,0,zMm], ...] }] } }`.',
+        conesWedgesToriTubes: 'Use parametric geom types directly: `cone` (`size: [r, hh]` mm), `pyramid` (`size: [hx, hy, hh]` mm), `wedge` (`size: [hx, hy, hz]` mm), `torus` (`size: [R, r]` mm), `tube` / `pipe` (`size: [outerR, innerR, hh]` mm).',
         subdivisionAndGridPolyhedra: 'Use declarative `lattice: { sizeMm: 40, subdiv: 1, thicknessMm: 0, ops: [{ op: "extrude" | "inset" | "bevel" | "bevel_edges" | "circle" | "revolve" | "bridge" | "faces" | "delete_faces" | "sharpen" | "dimension" | "orient" | "smooth" | "wall", ... }] }` on the body, or pass `ops: [...]` to `physics_create_lattice`.',
         organicClayShapes: 'Use declarative `sculpt: { base: "sphere" | "cube" | "cylinder" | "humanoid" | "quadruped" | "bird" | "fish" | "hand" | "head", strokes: [...], cuts: [...] }` on the body, or pass batch `strokes: [...]` to `physics_sculpt`.',
-        curvedTracksAndRamps: 'Set `isCurve: true` and `curvePoints: [[x,y,z], ...]` (Z-up metres) on the body.',
+        curvedTracksAndRamps: 'Set `isCurve: true` and `curvePoints: [[x,y,z], ...]` (Z-up mm) on the body.',
         compliantFlexures: 'Set declarative `flexure: { kind: "blade" | "cross_pivot" | "serpentine" | "bistable", filament?: "pla" | "petg" | "abs" | "asa" | "tpu", thicknessMm?, lengthMm?, widthMm?, folds?, archRiseMm?, jointName?, targetDeflection? }` on a hinged/sliding body, or use `physics_build_mechanism` families `compliant_gripper`, `parallel_flexure`, `cantilever_pawl`.',
         ropesCablesChains: 'Set `isComposite: true`, `compositeType: "cable"`, `compositeCount`, `compositeSize` on the body.',
         customPolyhedra: 'If you must supply raw triangles (`type: "mesh"`), pass `verticesZUp: [x0,y0,z0, ...]` in standard MuJoCo Z-up metres (auto-converted to Y-up `vertices` and `renderVertices`, with inside-out closed meshes auto-flipped). Avoid hand-typing hundreds of coordinates when `extrude`, `lathe`, `lattice`, or `scad` can express the shape in 5 lines.',
@@ -924,13 +931,13 @@ export const viewCommands: McpCommands = {
         cylinder:  'radius and half-height [r, hh]',
         ellipsoid: 'semi-axes [rx, ry, rz]',
         plane:     'ignored by MuJoCo (infinite plane) — set to [0, 0, 1] or any non-zero',
-        cone:      '[radius, halfHeight] (or `radius` and `height` fields in metres) — auto-generates a closed outward-wound cone mesh',
-        pyramid:   '[hx, hy, halfHeight] (or `width`, `depth`, `height` in metres) — 4-sided pyramid mesh',
-        wedge:     '[hx, hy, hz] (or `width`, `depth`, `height` in metres) — right-triangular prism / ramp mesh',
-        torus:     '[majorRadius, tubeRadius] (or `majorRadius`, `tubeRadius` in metres) — watertight torus ring in XY plane around Z axis',
-        tube:      '[outerRadius, innerRadius, halfHeight] (or `outerRadius`, `innerRadius`, `height` in metres; alias `pipe` / `hollow_cylinder`) — hollow cylinder / pipe mesh',
-        extrude:   '2D polygon prism (alias `prism`): provide `polygon: [[x,y], ...]` in metres, optional `holes: [[[x,y], ...]]`, and `height` in metres (or `size: [halfHeight]`; with neither it is 0.1 m tall). Centered on Z by default (`centered: false` spans z=0..height).',
-        lathe:     'revolved 2D profile around Z axis (alias `revolve`): provide `profile: [[r,z], ...]` in metres and optional `segments` (default 24).',
+        cone:      '[radius, halfHeight] in mm (or `radius` and `height` fields in mm) — auto-generates a closed outward-wound cone mesh',
+        pyramid:   '[hx, hy, halfHeight] in mm (or `width`, `depth`, `height` in mm) — 4-sided pyramid mesh',
+        wedge:     '[hx, hy, hz] in mm (or `width`, `depth`, `height` in mm) — right-triangular prism / ramp mesh',
+        torus:     '[majorRadius, tubeRadius] in mm (or `majorRadius`, `tubeRadius` in mm) — watertight torus ring in XY plane around Z axis',
+        tube:      '[outerRadius, innerRadius, halfHeight] in mm (or `outerRadius`, `innerRadius`, `height` in mm; alias `pipe` / `hollow_cylinder`) — hollow cylinder / pipe mesh',
+        extrude:   '2D polygon prism (alias `prism`): provide `polygon: [[x,y], ...]` in mm, optional `holes: [[[x,y], ...]]`, and `height` in mm (or `size: [halfHeight]` in mm; with neither it is 100 mm tall). Centered on Z by default (`centered: false` spans z=0..height).',
+        lathe:     'revolved 2D profile around Z axis (alias `revolve`): provide `profile: [[r,z], ...]` in mm and optional `segments` (default 24).',
         mesh:      'arbitrary triangle mesh via `verticesZUp` (preferred, Z-up metres) or `vertices` (Three.js Y-up metres) + `faces`. Defaults to `dynamic: true` so body `pos`/`euler`/`quat` and geom `pos`/`euler`/`quat` always position the mesh in Z-up space.',
       },
       jointTypes: ['hinge', 'slide', 'ball', 'free'],
@@ -939,7 +946,7 @@ export const viewCommands: McpCommands = {
         type:        'GeomType (see geomTypes — includes parametric mesh shorthands cone, pyramid, wedge, torus, tube, extrude, lathe)',
         size:        'number[] — interpretation depends on type (see geomSizes)',
         rgba:        'number[4] — [r, g, b, a] each 0-1, default white opaque',
-        pos:         'number[3] — local offset from body origin in Z-up metres, NOT world-space (works on all geoms including dynamic meshes)',
+        pos:         'number[3] — local offset from body origin in Z-up millimetres, NOT world-space (works on all geoms including dynamic meshes)',
         quat:        'number[4] — [w, x, y, z] rotation quaternion',
         euler:       'number[3] — [roll, pitch, yaw] in degrees, alternative to quat',
         fromto:      'number[6] — [x1,y1,z1, x2,y2,z2] for capsule/cylinder endpoints (overrides size/pos/quat)',
@@ -953,9 +960,9 @@ export const viewCommands: McpCommands = {
         verticesZUp: 'number[] — PREFERRED for custom meshes: flat [x0,y0,z0, x1,y1,z1, ...] in standard MuJoCo Z-up metres. Automatically populates Three.js Y-up `vertices` and `renderVertices`, and auto-flips closed meshes if wound inside-out.',
         vertices:    'number[] — flat array of vertex positions for mesh type: [x0,y0,z0, x1,y1,z1, ...] in Three.js Y-up space (optional if `verticesZUp` or `renderVertices` is provided)',
         faces:       'number[] — flat array of triangle indices for mesh type: [i0,j0,k0, i1,j1,k1, ...]. Closed meshes with uniformly inverted winding are automatically flipped outward.',
-        polygon:     'number[][] — for `type: "extrude"`: 2D `[x, y]` vertices in metres',
-        holes:       'number[][][] — for `type: "extrude"`: optional array of 2D `[x, y]` hole loops in metres',
-        profile:     'number[][] — for `type: "lathe"`: 2D `[r, z]` profile points in metres revolved around Z',
+        polygon:     'number[][] — for `type: "extrude"`: 2D `[x, y]` vertices in millimetres',
+        holes:       'number[][][] — for `type: "extrude"`: optional array of 2D `[x, y]` hole loops in millimetres',
+        profile:     'number[][] — for `type: "lathe"`: 2D `[r, z]` profile points in millimetres revolved around Z',
         dynamic:     'boolean — defaults to `true` for all mesh geoms so body `pos`/`euler` work in Z-up space',
         csg:         `'union'|'difference'|'intersection' — boolean modifier (default 'union'). A geom marked 'difference' is CUT OUT of the union of the body's other geoms instead of being added to it: one ellipsoid plus a slimmer ellipsoid marked 'difference' is a ring. The body is compiled to a single mesh; set collision on the body to choose how it collides.`,
         thread:      `{ pitch: number, left?: boolean, fit?: number } — on any cylinder. On one marked 'difference' the hole is tapped; on any other the cylinder becomes a threaded rod (external ISO thread), which makes the body a boolean one. pitch and fit are in METRES (M6 coarse is 0.001). The cylinder's radius is the thread's MAJOR radius, so an M8 rod (radius 0.004, pitch 0.00125) screws into an M8 tapped hole as drawn. For holes, declarative cuts or physics_cut's threadPitchMm is easier.`,
@@ -974,7 +981,7 @@ export const viewCommands: McpCommands = {
         flexure:       'FlexureDesignInput — declarative monolithic compliant flexure replacing a rigid hinge or slide joint: `{ kind: "blade"|"cross_pivot"|"serpentine"|"bistable", filament?: "pla"|"petg"|"abs"|"asa"|"tpu", thicknessMm?, lengthMm?, widthMm?, folds? (2..8 for serpentine), archRiseMm? (for bistable), jointName?, targetDeflection? (deg for hinge, mm for slide) }`. Computes spring stiffness, travel limits, yield safety factor, and deformable bending leaf geoms automatically.',
         roundEdges:    'DeclarativeRound[] | DeclarativeRound — `{ edges?: "all"|"top"|"bottom"|"vertical"|"inside"|number[], sizeMm: number, mode?: "round"|"bevel" }` (or array of them; alias `roundings`) applied automatically after cuts',
         patterns:      'DeclarativePattern[] — array of surface textures `{ at: [xMm,yMm,zMm], normal?: [nx,ny,nz], pattern: "knurl"|"hex"|"ribs"|"grid"|"wave"|"dimples"|"voronoi"|"flutes"|"threads"|"text", depthMm?: number, emboss?: boolean, options?: {...} }` applied automatically to the body faces',
-        paint:         'DeclarativePaint[] — array of paint strokes `{ at: [x,y,z] | [[x,y,z],...], rgba: [r,g,b,a?], radius?: number, flow?: number, geomName?: string }` (in metres) applied automatically after CSG',
+        paint:         'DeclarativePaint[] — array of paint strokes `{ at: [x,y,z] | [[x,y,z],...], rgba: [r,g,b,a?], radius?: number, flow?: number, geomName?: string }` (in millimetres) applied automatically after CSG',
         lattice:       '`{ sizeMm?: number, empty?: boolean, subdiv?: 0|1|2, thicknessMm?: number, ops?: LatticeOp[] }` — builds a lattice body inline in a single pass. Each op in `ops` is `{ op: "extrude"|"inset"|"bevel"|"bevel_edges"|"circle"|"revolve"|"bridge"|"faces"|"delete_faces"|"sharpen"|"dimension"|"orient"|"smooth"|"wall", ... }` in mm.',
         sculpt:        '`{ base?: "sphere"|"cube"|"cylinder"|"humanoid"|"quadruped"|"bird"|"fish"|"hand"|"head", strokes?: SculptStroke[], cuts?: SculptCut[] }` — builds a sculpted clay body inline in a single pass.',
         joints:        'SceneJoint[] — joints attaching this body to its parent',

@@ -1,5 +1,25 @@
 import { physicsGlobals } from '../physicsGlobals';
 
+const SOFTWARE_RENDERER_RE = /swiftshader|llvmpipe|software|microsoft basic render/i;
+
+/**
+ * Returns true when the active WebGL context is backed by a CPU software
+ * rasterizer (e.g. headless Chromium SwiftShader or Mesa llvmpipe).
+ */
+export function isSoftwareWebGL(gl?: { getContext?: () => WebGLRenderingContext | WebGL2RenderingContext | null } | null): boolean {
+  try {
+    const ctx = gl?.getContext?.();
+    if (!ctx) return false;
+    const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+    const renderer = dbg
+      ? String(ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '')
+      : String(ctx.getParameter(ctx.RENDERER) ?? '');
+    return SOFTWARE_RENDERER_RE.test(renderer);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Draws a frame of the viewport now and returns its canvas, or null before
  * the renderer is up.
