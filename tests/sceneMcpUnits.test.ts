@@ -295,6 +295,11 @@ describe('docs promise no metre lengths', () => {
     .split(/(?<=[.;!?])\s+|\n/)
     .filter((s) => /\bmet(re|er)s?\b|\(m\)|\bin m\b/i.test(s) && !ALLOWED.test(s));
 
+  it('mcp-docs.json', async () => {
+    const fs = await import('fs');
+    expect(offending(fs.readFileSync('mcp-docs.json', 'utf8'))).toEqual([]);
+  });
+
   it('the copilot prompt', async () => {
     const fs = await import('fs');
     expect(offending(fs.readFileSync('src/components/systemInstructions.txt', 'utf8'))).toEqual([]);
