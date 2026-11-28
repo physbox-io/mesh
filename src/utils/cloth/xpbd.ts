@@ -749,7 +749,13 @@ export class ClothSim {
         // and CCD impact responses never pump energy into a permanent limit cycle.
         for (let c = 0; c < 3; c++) v[k + c] = 0.5 * ((x[k + c] - from[k + c]) / span);
         this.prev[k] = x[k]; this.prev[k + 1] = x[k + 1]; this.prev[k + 2] = x[k + 2];
+        this.skip[i] = 0;
       }
+      // What it moved back off other cloth, back out of the bodies: one layer
+      // pushed off another went into the body under it (a shirt's sleeve under
+      // a jacket's, 1.4 mm into the elbow), and a look reads the state straight
+      // after this pass, before any substep collides it again.
+      this.collide(CLOTH_THICKNESS, false);
     }
     from.set(x);
   }
