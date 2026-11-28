@@ -25,6 +25,7 @@ import { useStore } from '../src/store/useStore';
 import { PRESETS } from '../src/presets/presetScenes';
 import { stateNode, objectReply } from '../src/utils/objectReply';
 import { frameToMcp } from '../src/utils/historyUnits';
+import { mergeAndNormalizeNodes, serializeNodesCompact } from '../src/utils/sceneNodes';
 
 type Table = Record<string, UnitNode>;
 const LEN_MM = 123.5;
@@ -256,5 +257,46 @@ describe('scene units at the MCP boundary', () => {
       expect(failures).toEqual([]);
       expect(count.numbers).toBeGreaterThan(10_000);
     }, 300_000);
+  });
+});
+
+describe('the in-app copilot', () => {
+  const named = Object.entries(PRESETS as Record<string, { scene?: SceneGraph }>).filter(([, p]) => p.scene?.nodes?.length);
+
+  // AICopilotPanel and usePictureToPart show the copilot nodeToMcp of the scene
+  // and run nodeFromMcp on what it writes back, before the merge.
+  it('writes every preset back in mm and lands as the same metres would', () => {
+    const count = { numbers: 0, inexact: 0 };
+    for (const [name, p] of named) {
+      const nodes = p.scene!.nodes;
+      const viaMm = mergeAndNormalizeNodes(nodes.map(nodeToMcp).map(nodeFromMcp), [], true);
+      const direct = mergeAndNormalizeNodes(nodes, [], true);
+      // Ids and clashing names are made up at random; compare everything else.
+      const noIds = (v: unknown): unknown => Array.isArray(v) ? v.map(noIds)
+        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'id' && k !== 'name').map(([k, x]) => [k, noIds(x)])) : v;
+      same(noIds(viaMm), noIds(direct), name, count);
+    }
+    expect(count.numbers).toBeGreaterThan(10_000);
+  });
+
+  it('is shown millimetres', () => {
+    const box: SceneNode = { id: 'b', name: 'b', type: 'body', pos: [0, 0, 0.05], geoms: [{ name: 'g', type: 'box', size: [0.01, 0.02, 0.03] }], joints: [], children: [] };
+    const shown = serializeNodesCompact([box].map(nodeToMcp));
+    expect(shown[0].pos).toEqual([0, 0, 50]);
+    expect(shown[0].geoms![0].size).toEqual([10, 20, 30]);
+  });
+});
+
+describe('docs promise no metre lengths', () => {
+  // OpenSCAD source compiles in metres; newton-metres, cubic metres and m/s
+  // are not lengths; fabric is bought by the metre; a body "flung metres" is prose.
+  const ALLOWED = /newton-metres|cubic metres|metres and yards|flung metres|about a metre|scale\(\[0\.001|OpenSCAD|SCAD|MuJoCo units are meters|millimeters causes|m\/s/;
+  const offending = (text: string): string[] => text
+    .split(/(?<=[.;!?])\s+|\n/)
+    .filter((s) => /\bmet(re|er)s?\b|\(m\)|\bin m\b/i.test(s) && !ALLOWED.test(s));
+
+  it('the copilot prompt', async () => {
+    const fs = await import('fs');
+    expect(offending(fs.readFileSync('src/components/systemInstructions.txt', 'utf8'))).toEqual([]);
   });
 });
