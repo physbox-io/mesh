@@ -399,8 +399,10 @@ const CLEAR = 0.01;
  * A handbag on the left forearm: a pouch of two leather pieces seamed round
  * the sides and bottom, a handle from each over the arm and the sleeve on
  * it (`over`, the garment worn there). Its face square to the forearm.
+ * `place`: placed `s` along the arm with its handles `over` metres over it,
+ * instead of as near the elbow as they clear the sleeve.
  */
-function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: number, over: SceneNode): SceneNode {
+export function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: number, over: SceneNode, place?: { s: number; over: number }): SceneNode {
   const arm = formLimbs(fm).armL;
   // A gusset of `gap` * 2 between its faces, round the sides and bottom: a bag with depth.
   const W = 0.21, H = 0.15, drop = 0.07, gap = 0.025, handleW = 0.025;
@@ -417,7 +419,8 @@ function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: number,
     // Over the arm wherever a strap is (`gap` either way along the forearm,
     // and its width), and over its rise there: the strap is level, the arm not.
     const out = gap + handleW / 2, rise = (Math.abs(T[2]) / lt) * out;
-    return { sec: arm.section(q), along, U: [-along[1], along[0], 0], armR: Math.max(...[-1, -0.5, 0, 0.5, 1].map((f) => clearOf(q + f * out))) + rise };
+    const sec = arm.section(q);
+    return { sec, along, U: [-along[1], along[0], 0], armR: place ? Math.max(sec.w, sec.h) + place.over : Math.max(...[-1, -0.5, 0, 0.5, 1].map((f) => clearOf(q + f * out))) + rise };
   };
   // A handle's arch over the arm, in its piece's plane (`side`), on the form.
   const reach = 0.0575;
@@ -437,8 +440,8 @@ function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: number,
     const p = [0, 1, 2].map((c) => p0[c] + along[c] * e * handleW), c = arm.path.closest(p, arm.length);
     return Math.hypot(p[0] - c.p[0], p[1] - c.p[1], p[2] - c.p[2]) >= clearOf(c.s) - 1e-9;
   }))); };
-  let s = arm.path.jointAt + 0.18 * (arm.length - arm.path.jointAt);
-  while (!clear(s) && s < arm.length - 0.1) s += 0.005;
+  let s = place?.s ?? arm.path.jointAt + 0.18 * (arm.length - arm.path.jointAt);
+  if (!place) while (!clear(s) && s < arm.length - 0.1) s += 0.005;
   const { sec, along, U, armR } = across(s), Z = [0, 0, 1];
   const top = sec.c[2] - armR - drop;
   const centre = [sec.c[0] + x, sec.c[1], top - H / 2];
