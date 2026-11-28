@@ -142,10 +142,6 @@ export function mirrorShell(shell: GarmentShell): { shell: GarmentShell; report:
   for (let t = 0; t < T0.length; t += 3) for (let e = 0; e < 3; e++) { const a = P0[T0[t + e]], b = P0[T0[t + ((e + 1) % 3)]]; edgeSum += Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
   const edge = edgeSum / T0.length;
   report.edge = edge;
-  // A cheap first look: about as much of it either side.
-  let left = 0, right = 0;
-  for (const p of P0) { if (p[0] > 2 * edge) left++; else if (p[0] < -2 * edge) right++; }
-  if (Math.abs(left - right) > 0.1 * Math.max(left, right) + 10) return keep('more of it one side');
 
   // ---- Cut along the middle, through every triangle across it.
   const pts = P0.map((p) => p.slice()), cut0 = shell.cut ?? P0;
