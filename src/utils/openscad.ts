@@ -321,6 +321,18 @@ export function isCompilerReady(): boolean {
  * run in parallel across workers, while identical concurrent sources share one
  * compile and each caller receives its own isolated arrays.
  */
+/**
+ * A body's OpenSCAD source compiled into the scene's metres: source written in
+ * millimetres (`scadUnits: 'mm'`, OpenSCAD's own convention) is scaled by
+ * 1/1000 after compiling; metre source (stored scenes) is taken as it is.
+ */
+export async function compileBodyScad(scadCode: string, units: 'mm' | 'm' | undefined): Promise<CompiledScad> {
+  const compiled = await compileSCAD(scadCode);
+  if (units !== 'mm') return compiled;
+  const scale = (v: number[]) => v.map((x) => x / 1000);
+  return { ...compiled, vertices: scale(compiled.vertices), renderVertices: scale(compiled.renderVertices) };
+}
+
 export async function compileSCAD(scadCode: string): Promise<CompiledScad> {
   const cached = compileCache.get(scadCode);
   if (cached) {

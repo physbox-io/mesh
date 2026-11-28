@@ -214,7 +214,7 @@ describe('parseSTL primitive inference', () => {
     expect(c.holes[0].radius).toBeCloseTo(0.02, 3);
     expect(c.holes[0].depth).toBeCloseTo(0.1, 5);
     expect(r.scadCsg).toContain('difference()');
-    expect(r.scadCsg).toContain('hole_d = 0.04;');
+    expect(r.scadCsg).toContain('hole_d = 40;');
     expect(r.shapeSummary).toMatch(/1 through-hole Ø40.0mm/);
   });
 
@@ -228,7 +228,7 @@ describe('parseSTL primitive inference', () => {
     expect(c.holes[0].center[1]).toBeCloseTo(-0.01, 4);
     expect(c.holes[0].radius).toBeCloseTo(0.005, 4);
     // Hole offsets are relative to the primitive's centre, which is the origin here.
-    expect(r.scadCsg).toMatch(/for \(p = \[\[0\.02, -0\.01\]\]\)/);
+    expect(r.scadCsg).toMatch(/for \(p = \[\[20, -10\]\]\)/);
     expect(r.scadCsg).toContain('translate([p[0], p[1], 0])');
     expect(r.shapeSummary).toMatch(/box 100\.0mm × 60\.0mm × 8\.0mm with 1 through-hole Ø10\.0mm/);
   });
@@ -269,7 +269,7 @@ describe('parseSTL array inference', () => {
     expect(r.inferredSpacing!.count).toBe(4);
     expect(r.inferredSpacing!.delta).toBeCloseTo(0.05, 6);
     expect(r.scadCsg).toContain('element_count = 4;');
-    expect(r.scadCsg).toContain('spacing = 0.05;');
+    expect(r.scadCsg).toContain('spacing = 50;');
     expect(r.scadCsg).toContain('translate([0, i * spacing, 0]) element();');
     // The parametric mesh repeats ONE element, not the whole model.
     expect(r.scadParametric).toContain('module element()');

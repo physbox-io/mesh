@@ -7,6 +7,8 @@ import { WebGLPathTracer, ShapedAreaLight, DenoiseMaterial } from 'three-gpu-pat
 import { useStore } from '../../store/useStore';
 import { useSection } from '../../store/sectionStore';
 import { useViewQuality, usePathTraceStatus, type PathTracePhase } from '../../store/viewQualityStore';
+import { physicsGlobals } from '../../physicsGlobals';
+import { isSoftwareWebGL } from '../../utils/viewportCapture';
 import type { BackgroundId } from '../../types/scene';
 import { BACKGROUND_LIGHTING } from '../../utils/backgroundScenery';
 import { buildTracedEquirectTexture } from '../../utils/backgroundTextures';
@@ -78,7 +80,11 @@ function createEngine(gl: THREE.WebGLRenderer): Engine | null {
     // The raster frame underneath is the composer's, drawn already; the
     // tracer's own fallback would draw the live scene a second time, raw.
     pt.rasterizeScene = false;
-    pt.bounces = 5;
+    const software = isSoftwareWebGL(gl);
+    pt.bounces = software ? 2 : 5;
+    if (software) {
+      pt.renderScale = 0.5;
+    }
     // The BVH is built in a worker (see workers/meshBvhWorker.ts): a sculpt
     // and its mould came to 600 k triangles and 3 s of frozen page.
     const bvhWorker = new MeshBvhWorkerClient();
@@ -209,8 +215,31 @@ export function PathTracedView({ background }: { background: string }) {
       return;
     }
     engineRef.current = engine;
+    physicsGlobals._physics_presentPathTrace = () => {
+      if (engineRef.current !== engine || state.current.building || engine.pathTracer.samples < engine.pathTracer.minSamples) {
+        return false;
+      }
+      const pt = engine.pathTracer;
+      const prevPaused = pt.pausePathTracing;
+      const prevFade = pt.fadeDuration;
+      const prevToneMapping = gl.toneMapping;
+      pt.pausePathTracing = true;
+      pt.fadeDuration = 0;
+      gl.toneMapping = THREE.NeutralToneMapping;
+      try {
+        pt.renderSample();
+        return true;
+      } catch {
+        return false;
+      } finally {
+        pt.pausePathTracing = prevPaused;
+        pt.fadeDuration = prevFade;
+        gl.toneMapping = prevToneMapping;
+      }
+    };
     const s = state.current;
     return () => {
+      physicsGlobals._physics_presentPathTrace = undefined;
       engineRef.current = null;
       engine.bvhWorker.dispose();
       engine.pathTracer.dispose();

@@ -27,6 +27,7 @@ import type { SceneGeom, SceneNode } from '../src/types/scene';
 const mockCompileImpl = vi.fn<(scad: string) => Promise<CompiledScad>>();
 vi.mock('../src/utils/openscad', () => ({
   compileSCAD: (scad: string) => mockCompileImpl(scad),
+  compileBodyScad: (scad: string) => mockCompileImpl(scad),
   isCompilerReady: () => true,
   loadCompiler: () => Promise.resolve(),
   setScadCompileListener: () => {},
@@ -313,14 +314,14 @@ describe('scadMesh, scadColliders, scadLibrary, and scadSource fixes', () => {
       pos: [0, 0, 0],
       geoms: [{ type: 'cylinder', size: [0.05], fromto: [0, 0, 0, 0, 0, 0.8] }],
     } as unknown as SceneNode;
-    expect(generateScadForNode(cylNode)).toContain('height = 0.800;');
+    expect(generateScadForNode(cylNode)).toContain('height = 800;');
 
     const capNode = {
       id: 'cap_scad',
       pos: [0, 0, 0],
       geoms: [{ type: 'capsule', size: [0.03], fromto: [0, 0, -0.3, 0, 0, 0.3] }],
     } as unknown as SceneNode;
-    expect(generateScadForNode(capNode)).toContain('height = 0.300;');
+    expect(generateScadForNode(capNode)).toContain('height = 300;');
   });
 });
 

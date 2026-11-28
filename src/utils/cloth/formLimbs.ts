@@ -274,7 +274,8 @@ function arm(m: BodyFormMeasurements, side: 1 | -1): FormLimb {
       const thenarAmp = 0.0042 * S * Math.sin(Math.PI * smooth(0.02, 0.55, uHand));
       const shape = (ang: number): [number, number] => {
         const ca = Math.cos(ang), sa = Math.sin(ang);
-        const thn = thenarAmp * Math.max(0, ca) ** 1.6 * Math.max(0, -sa * 0.75 + 0.35);
+        // Round the right hand the other way from the left's (its section's up is the left's mirrored and turned over): the same side of each palm.
+        const thn = thenarAmp * Math.max(0, ca) ** 1.6 * Math.max(0, -side * sa * 0.75 + 0.35);
         return [ca * (w + thn), sa * (h + 0.65 * thn)];
       };
       return { ...sec, shape };

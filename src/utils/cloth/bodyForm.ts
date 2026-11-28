@@ -621,7 +621,8 @@ function bodyFormGeomsRaw(m: BodyFormMeasurements, prefix: string, tune: Tapes =
     // Tapered anatomical thumb emerging smoothly from the radial-palmar thenar eminence.
     const thumbStation = (u: number, outOff: number, palmOff: number, w: number, h: number) => {
       const hs = limb.section(A + u * handL);
-      const p = hs.c.map((v, k) => v + hs.side[k] * outOff * s - hs.up[k] * palmOff * s);
+      // Toward the palm: the right hand's section up is the left's mirrored and turned over.
+      const p = hs.c.map((v, k) => v + hs.side[k] * outOff * s - side * hs.up[k] * palmOff * s);
       return { p, w: w * s, h: h * s, side: hs.side };
     };
     const tSecs = [

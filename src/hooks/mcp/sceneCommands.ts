@@ -11,7 +11,7 @@ import { digestTelemetry } from '../../utils/telemetryDigest';
 import { useStore, getPhysicsWorkerClient } from '../../store/useStore';
 import { clearBreakage } from '../../store/breakage';
 import { compileToMJCF } from '../../utils/mjcf';
-import { compileSCAD } from '../../utils/openscad';
+import { compileBodyScad } from '../../utils/openscad';
 import { makePresetNoteCard, updateOrCreateNotecard, type NoteCard } from '../../utils/noteCards';
 import { compileCsgNodes, pendingColliderBodies, resolveBodyFormsForBuild } from '../useCsgCompile';
 import { headlessImpactWarning } from '../../utils/headlessLimits';
@@ -28,7 +28,7 @@ import { unpackMeshArrays } from '../../utils/meshPacking';
 import type { SceneGraph, SceneNode, SceneGeom } from '../../types/scene';
 import { restingPos } from '../../utils/spawnPlacement';
 import type { RawNode } from '../../utils/sceneNodes';
-import { bboxOf, stockReport } from '../../utils/sceneSummary';
+import { bboxMm, bboxOf, stockReport } from '../../utils/sceneSummary';
 import { framingPatch } from '../../store/sceneFraming';
 import { BACKGROUND_OPTIONS, isBackgroundId, withEnvironment } from '../../store/sceneEnvironment';
 import type { HeadlessResult } from '../../workers/physicsWorkerProtocol';
@@ -36,6 +36,10 @@ import {
   type PhysicsWindow, workerStatusNow, countBodies, type Msg, HEADLESS_WAIT_FOR_COLLIDERS_MS,
   SUSPICIOUSLY_LARGE_DIAGONAL_M, findNodeInScene, isPlainObject, isFiniteNumber, isFiniteVec3,
 } from './bridgeUtils';
+import { graphFromMcp } from '../../utils/sceneUnits';
+import { frameToMcp } from '../../utils/historyUnits';
+import { metresToMm } from '../../utils/unitTable';
+import { vecMToMm } from './mcpUnits';
 import { fillBodyDefaults, applyPendingTuneTo, type PendingDeclarativeOps } from './bodyDefaults';
 import { useSoundStore } from '../../store/soundStore';
 import { settleScene } from './settleScene';
@@ -207,8 +211,11 @@ export const sceneCommands: McpCommands = {
         ...(impacts.dented.length ? { dented: impacts.dented } : {}),
       };
     }
+    const types = jointTypes(reportGraph);
     return {
       ...reply,
+      // Positions in millimetres, as every length over MCP (utils/historyUnits.ts).
+      ...(reply.trajectory ? { trajectory: reply.trajectory.map((f) => frameToMcp(f, types)) } : {}),
       ...(impacts.shattered.length ? { shattered: impacts.shattered } : {}),
       ...(impacts.dented.length ? { dented: impacts.dented } : {}),
     };
@@ -490,6 +497,7 @@ export const sceneCommands: McpCommands = {
         name: effectiveName,
         pos: nodePos,
         scad: parsed.scadParametric,
+        scadUnits: 'mm',
         geoms: [{ type: 'mesh', size: [1], dynamic: isDynamic } as SceneGeom],
         joints,
         children: [],
@@ -500,6 +508,7 @@ export const sceneCommands: McpCommands = {
         name: effectiveName,
         pos: nodePos,
         scad: parsed.scadRaw,
+        scadUnits: 'mm',
         geoms: [{ type: 'mesh', size: [1], dynamic: isDynamic } as SceneGeom],
         joints,
         children: [],
@@ -510,6 +519,7 @@ export const sceneCommands: McpCommands = {
         name: effectiveName,
         pos: nodePos,
         scad: parsed.scadCsg,
+        scadUnits: 'mm',
         geoms: [{ type: 'mesh', size: [1], dynamic: isDynamic } as SceneGeom],
         joints,
         children: [],
@@ -591,7 +601,8 @@ export const sceneCommands: McpCommands = {
       nodeId: id,
       name: effectiveName,
       ...(freshReplacing ? { replaced: true } : {}),
-      posM: (updatedNodes.length && findNodeInScene(updatedNodes, id)?.pos) || nodePos,
+      // Millimetres, as every MCP length.
+      posMm: vecMToMm((updatedNodes.length && findNodeInScene(updatedNodes, id)?.pos) || nodePos),
       importMode: mode,
       appliedScale: parsed.appliedScale,
       vertCount: parsed.vertices.length / 3,
@@ -599,8 +610,8 @@ export const sceneCommands: McpCommands = {
       ...(collider ? { colliderFaceCount: collider.colliderTriangles } : {}),
       ...(warnings.length ? { warnings } : {}),
       subComponentCount: parsed.subComponents.length,
-      inferredSpacing: parsed.inferredSpacing,
-      boundingBox: parsed.boundingBox,
+      inferredSpacing: parsed.inferredSpacing && { ...parsed.inferredSpacing, delta: metresToMm(parsed.inferredSpacing.delta) },
+      boundingBox: Object.fromEntries(Object.entries(parsed.boundingBox).map(([k, v]) => [k, v.map(metresToMm)])),
       scadCode: newNode.scad,
     };
   },
@@ -609,22 +620,31 @@ export const sceneCommands: McpCommands = {
       return { ok: false, error: 'Missing or invalid scad parameter (must be a string)' };
     }
     const scadCode = msg.scad;
+    // Millimetres, as a body's scad is written over MCP; 'm' checks a body whose source predates that.
+    const units: 'mm' | 'm' = msg.scadUnits === 'm' ? 'm' : 'mm';
     try {
-      const result = await compileSCAD(scadCode);
+      const result = await compileBodyScad(scadCode, units);
       if (!result || result.faces.length === 0) {
         return { ok: false, error: 'Compilation produced an empty mesh (0 faces)' };
       }
       const bbox = bboxOf(result.renderVertices || result.vertices);
       const sizeM = bbox ? [0, 1, 2].map(a => bbox.max[a] - bbox.min[a]) : undefined;
       const diagonalM = sizeM ? Math.hypot(...sizeM) : undefined;
-      const warning = diagonalM !== undefined && diagonalM > SUSPICIOUSLY_LARGE_DIAGONAL_M
-        ? `Compiled mesh bounding box is ${sizeM!.map(v => v.toFixed(2)).join(' x ')} meters (diagonal ${diagonalM.toFixed(1)}m) — did you forget to wrap your design in scale([0.001,0.001,0.001])? MuJoCo units are meters, so millimeter-scale OpenSCAD designs compile 1000x too large without it.`
-        : undefined;
+      const sizeText = sizeM ? `${sizeM.map(v => +(v * 1000).toPrecision(3)).join(' x ')} mm` : '';
+      // A design 1000x off is the one scale mistake there is: a leftover
+      // scale([0.001, ...]) from metre-era source, or millimetres checked as metres.
+      const warning = diagonalM === undefined ? undefined
+        : diagonalM > SUSPICIOUSLY_LARGE_DIAGONAL_M
+          ? `Compiled bounding box is ${sizeText}, over ${SUSPICIOUSLY_LARGE_DIAGONAL_M} m across: is it scaled up by 1000 somewhere?`
+          : diagonalM < 0.002 && units === 'mm'
+            ? `Compiled bounding box is ${sizeText}: scad is millimetres, so a scale([0.001, 0.001, 0.001]) left in it makes the part 1000x too small.`
+            : undefined;
       return {
         ok: true,
         vertCount: (result.renderVertices || result.vertices || []).length / 3,
         faceCount: (result.faces || []).length / 3,
-        boundingBoxM: bbox,
+        // Millimetres, as every MCP length.
+        boundingBoxMm: bboxMm(bbox),
         ...(warning ? { warning } : {}),
       };
     } catch (e) {
@@ -722,7 +742,8 @@ export const sceneCommands: McpCommands = {
       };
     } else {
       const { nodes: _nodes, noteCards: cards, ...fields } = rawScene;
-      sceneFields = fields;
+      // Get_scene's own answer: its lengths (cast prep, pictures, water) are millimetres.
+      sceneFields = graphFromMcp(fields);
       if (Array.isArray(cards)) noteCards = cards as NoteCard[];
     }
     if (typeof msg.name === 'string' && msg.name.trim()) {

@@ -73,6 +73,6 @@ describe('physics_get_object reply', () => {
     const stale = bodyWorldPositions([arm()], { model: { _idMaps: { body: { grip: 4 } } }, data: { xpos }, stale: new Set(['grip']) });
     expect(stale.get('grip')!.source).toBe('authored');
     const r = objectReply(arm(), { world: authored }) as { children: Array<{ children: Array<{ worldPos: number[] }> }> };
-    expect(r.children[0].children[0].worldPos).toEqual([0, 0, 0.17]);
+    expect(r.children[0].children[0].worldPos).toEqual([0, 0, 170]);
   });
 });

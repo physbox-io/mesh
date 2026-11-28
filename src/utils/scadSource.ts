@@ -1,85 +1,77 @@
 import type { SceneNode } from '../types/scene';
 
+/**
+ * OpenSCAD for a body that has none yet, in millimetres: OpenSCAD's own
+ * units, and what the body is then marked as (SceneNode.scadUnits 'mm').
+ */
 export function generateScadForNode(node: SceneNode): string {
   const geom = node.geoms?.[0];
   if (!geom) return '// No geometry found';
-  
+  /** Metres as millimetres, to the hundredth. */
+  const mm = (m: number) => +(m * 1000).toFixed(2);
+
   if (node.isWedge) {
-    const w = node.width || 2.0;
-    const h = node.height || 0.5;
-    const d = node.depth || 1.0;
-    return `// Wedge shape\nwidth = ${w.toFixed(3)}; // [0.1:0.05:3.0]\nheight = ${h.toFixed(3)}; // [0.1:0.05:2.0]\ndepth = ${d.toFixed(3)}; // [0.1:0.05:2.0]\nlinear_extrude(height=depth, center=true)\n  polygon([[0,0], [width,0], [0,height]]);`;
+    const w = mm(node.width || 2.0), h = mm(node.height || 0.5), d = mm(node.depth || 1.0);
+    return `// Wedge shape\nwidth = ${w}; // [100:50:3000]\nheight = ${h}; // [100:50:2000]\ndepth = ${d}; // [100:50:2000]\nlinear_extrude(height=depth, center=true)\n  polygon([[0,0], [width,0], [0,height]]);`;
   }
-  
+
   if (node.isPyramid) {
-    const w = node.width || 0.5;
-    const d = node.depth || 0.5;
-    const h = node.height || 0.5;
-    return `// Pyramid shape\nwidth = ${w.toFixed(3)}; // [0.1:0.05:2.0]\ndepth = ${d.toFixed(3)}; // [0.1:0.05:2.0]\nheight = ${h.toFixed(3)}; // [0.1:0.05:2.0]\nlinear_extrude(height=height, scale=0)\n  square([width, depth], center=true);`;
+    const w = mm(node.width || 0.5), d = mm(node.depth || 0.5), h = mm(node.height || 0.5);
+    return `// Pyramid shape\nwidth = ${w}; // [100:50:2000]\ndepth = ${d}; // [100:50:2000]\nheight = ${h}; // [100:50:2000]\nlinear_extrude(height=height, scale=0)\n  square([width, depth], center=true);`;
   }
-  
+
   if (node.isCone) {
-    const r = node.radius || 0.3;
-    const h = node.height || 0.6;
-    return `// Cone shape\nradius = ${r.toFixed(3)}; // [0.1:0.05:2.0]\nheight = ${h.toFixed(3)}; // [0.1:0.05:2.0]\ncylinder(h=height, r1=radius, r2=0, center=false, $fn=24);`;
+    const r = mm(node.radius || 0.3), h = mm(node.height || 0.6);
+    return `// Cone shape\nradius = ${r}; // [100:50:2000]\nheight = ${h}; // [100:50:2000]\ncylinder(h=height, r1=radius, r2=0, center=false, $fn=24);`;
   }
 
   if (node.isTorus) {
-    const R = node.majorRadius || 0.4;
-    const r = node.tubeRadius || 0.1;
-    return `// Torus shape\nmajor_r = ${R.toFixed(3)}; // [0.1:0.05:2.0]\ntube_r = ${r.toFixed(3)}; // [0.02:0.01:1.0]\nrotate_extrude($fn=24) translate([major_r, 0, 0]) circle(r=tube_r, $fn=16);`;
+    const R = mm(node.majorRadius || 0.4), r = mm(node.tubeRadius || 0.1);
+    return `// Torus shape\nmajor_r = ${R}; // [100:50:2000]\ntube_r = ${r}; // [20:10:1000]\nrotate_extrude($fn=24) translate([major_r, 0, 0]) circle(r=tube_r, $fn=16);`;
   }
 
   if (node.isTube) {
-    const r1 = node.innerRadius || 0.2;
-    const r2 = node.outerRadius || 0.3;
-    const h = node.height || 0.5;
-    return `// Tube shape\ninner_r = ${r1.toFixed(3)}; // [0.05:0.05:2.0]\nouter_r = ${r2.toFixed(3)}; // [0.1:0.05:2.5]\nheight = ${h.toFixed(3)}; // [0.1:0.05:2.0]\ndifference() {\n  cylinder(h=height, r=outer_r, center=true, $fn=24);\n  cylinder(h=height + 0.02, r=inner_r, center=true, $fn=24);\n}`;
+    const r1 = mm(node.innerRadius || 0.2), r2 = mm(node.outerRadius || 0.3), h = mm(node.height || 0.5);
+    return `// Tube shape\ninner_r = ${r1}; // [50:50:2000]\nouter_r = ${r2}; // [100:50:2500]\nheight = ${h}; // [100:50:2000]\ndifference() {\n  cylinder(h=height, r=outer_r, center=true, $fn=24);\n  cylinder(h=height + 20, r=inner_r, center=true, $fn=24);\n}`;
   }
-  
+
   if (node.id.includes('gear')) {
-    const r = geom.size?.[0] || 0.5;
-    return `// Gear shape\nradius = ${r}; // [0.1:0.05:2.0]\ndifference() {\n  cylinder(h=0.08, r=radius, center=true, $fn=30);\n  cylinder(h=0.12, r=0.08, center=true, $fn=16);\n}`;
+    const r = mm(geom.size?.[0] || 0.5);
+    return `// Gear shape\nradius = ${r}; // [100:50:2000]\ndifference() {\n  cylinder(h=80, r=radius, center=true, $fn=30);\n  cylinder(h=120, r=80, center=true, $fn=16);\n}`;
   }
 
   switch (geom.type) {
     case 'ellipsoid': {
-      const rx = geom.size?.[0] || 0.3;
-      const ry = geom.size?.[1] || 0.2;
-      const rz = geom.size?.[2] || 0.15;
-      return `// Ellipsoid shape\nrx = ${rx.toFixed(3)}; // [0.05:0.05:2.0]\nry = ${ry.toFixed(3)}; // [0.05:0.05:2.0]\nrz = ${rz.toFixed(3)}; // [0.05:0.05:2.0]\nscale([rx, ry, rz]) sphere(r=1, $fn=24);`;
+      const rx = mm(geom.size?.[0] || 0.3), ry = mm(geom.size?.[1] || 0.2), rz = mm(geom.size?.[2] || 0.15);
+      return `// Ellipsoid shape\nrx = ${rx}; // [50:50:2000]\nry = ${ry}; // [50:50:2000]\nrz = ${rz}; // [50:50:2000]\nscale([rx, ry, rz]) sphere(r=1, $fn=24);`;
     }
     case 'box': {
-      const sx = (geom.size?.[0] || 0.2) * 2;
-      const sy = (geom.size?.[1] || 0.2) * 2;
-      const sz = (geom.size?.[2] || 0.2) * 2;
-      return `// Box shape\nsx = ${sx.toFixed(3)}; // [0.1:0.05:3.0]\nsy = ${sy.toFixed(3)}; // [0.1:0.05:3.0]\nsz = ${sz.toFixed(3)}; // [0.1:0.05:3.0]\ncube([sx, sy, sz], center=true);`;
+      const sx = mm((geom.size?.[0] || 0.2) * 2), sy = mm((geom.size?.[1] || 0.2) * 2), sz = mm((geom.size?.[2] || 0.2) * 2);
+      return `// Box shape\nsx = ${sx}; // [100:50:3000]\nsy = ${sy}; // [100:50:3000]\nsz = ${sz}; // [100:50:3000]\ncube([sx, sy, sz], center=true);`;
     }
     case 'sphere': {
-      const r = geom.size?.[0] || 0.2;
-      return `// Sphere shape\nradius = ${r.toFixed(3)}; // [0.1:0.05:2.0]\nsphere(r=radius, $fn=24);`;
+      const r = mm(geom.size?.[0] || 0.2);
+      return `// Sphere shape\nradius = ${r}; // [100:50:2000]\nsphere(r=radius, $fn=24);`;
     }
     case 'cylinder': {
-      const r = geom.size?.[0] || 0.2;
       const fromtoHalf = geom.fromto && geom.fromto.length >= 6
         ? Math.hypot(geom.fromto[3] - geom.fromto[0], geom.fromto[4] - geom.fromto[1], geom.fromto[5] - geom.fromto[2]) / 2
         : undefined;
-      const h = (geom.size?.[1] ?? fromtoHalf ?? 0.1) * 2;
-      return `// Cylinder shape\nradius = ${r.toFixed(3)}; // [0.1:0.05:2.0]\nheight = ${h.toFixed(3)}; // [0.1:0.05:3.0]\ncylinder(h=height, r=radius, center=true, $fn=24);`;
+      const r = mm(geom.size?.[0] || 0.2), h = mm((geom.size?.[1] ?? fromtoHalf ?? 0.1) * 2);
+      return `// Cylinder shape\nradius = ${r}; // [100:50:2000]\nheight = ${h}; // [100:50:3000]\ncylinder(h=height, r=radius, center=true, $fn=24);`;
     }
     case 'capsule': {
-      const r = geom.size?.[0] || 0.04;
       const fromtoHalf = geom.fromto && geom.fromto.length >= 6
         ? Math.hypot(geom.fromto[3] - geom.fromto[0], geom.fromto[4] - geom.fromto[1], geom.fromto[5] - geom.fromto[2]) / 2
         : undefined;
-      const h = geom.size?.[1] ?? fromtoHalf ?? 0.2;
-      return `// Capsule shape\nradius = ${r.toFixed(3)}; // [0.01:0.01:1.0]\nheight = ${h.toFixed(3)}; // [0.05:0.05:2.0]\nhull() {\n  translate([0, 0, -height]) sphere(r=radius, $fn=16);\n  translate([0, 0, height]) sphere(r=radius, $fn=16);\n}`;
+      const r = mm(geom.size?.[0] || 0.04), h = mm(geom.size?.[1] ?? fromtoHalf ?? 0.2);
+      return `// Capsule shape\nradius = ${r}; // [10:10:1000]\nheight = ${h}; // [50:50:2000]\nhull() {\n  translate([0, 0, -height]) sphere(r=radius, $fn=16);\n  translate([0, 0, height]) sphere(r=radius, $fn=16);\n}`;
     }
     case 'mesh': {
-      return `// Mesh geometry representation\n// Note: editing this will overwrite the manual vertices\ncube([0.5, 0.5, 0.5], center=true);`;
+      return `// Mesh geometry representation\n// Note: editing this will overwrite the manual vertices\ncube([500, 500, 500], center=true);`;
     }
     default:
-      return `// Primitive shape (${geom.type})\ncube([0.4, 0.4, 0.4], center=true);`;
+      return `// Primitive shape (${geom.type})\ncube([400, 400, 400], center=true);`;
   }
 }
 

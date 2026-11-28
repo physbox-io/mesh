@@ -32,6 +32,7 @@ export interface PhysicsWindow extends Window {
     render: () => void;
     setSize?: (width: number, height: number, updateStyle?: boolean) => void;
   };
+  _physics_presentPathTrace?: () => boolean;
 }
 
 /**
@@ -223,11 +224,9 @@ export const toRenderVertices = (vertices: number[]): number[] => {
  */
 export const HEADLESS_WAIT_FOR_COLLIDERS_MS = 45_000;
 
-// Bounding-box diagonal above this (in MuJoCo meters) on a freshly-compiled
-// SCAD mesh almost always means the source forgot the required
-// scale([0.001,0.001,0.001]) wrapper and compiled at millimeter scale by
-// mistake (a 183x132x11mm part is ~0.2m across; the same part un-scaled
-// is ~183m across) rather than an intentionally huge object.
+// Bounding-box diagonal above this (metres) on a freshly compiled SCAD mesh
+// almost always means a scale mistake of 1000 (millimetre numbers in metre
+// source, a 183 mm part becoming 183 m) rather than an intentionally huge object.
 export const SUSPICIOUSLY_LARGE_DIAGONAL_M = 20;
 
 /**

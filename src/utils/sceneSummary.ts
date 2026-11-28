@@ -39,6 +39,9 @@ export const bboxOf = (flatVerts: number[] | undefined) => {
  * A collider carries only Y-up `vertices`, and measuring those reported its
  * box with Y and Z swapped beside the visual mesh's.
  */
+/** A bounding box in millimetres. */
+export const bboxMm = (b: { min: number[]; max: number[] } | null | undefined) => b && { min: mm(b.min)!, max: mm(b.max)! };
+
 export const geomBboxOf = (g: SceneGeom) => {
   if (g.renderVertices?.length) return bboxOf(g.renderVertices);
   const b = bboxOf(g.vertices);
@@ -299,6 +302,8 @@ export function staleBodies(current: SceneGraph, built: SceneGraph | null): Set<
 
 /** To the micron: authored numbers come back as written, float noise does not. */
 const um = (v: number[] | undefined) => v?.map((x) => (typeof x === 'number' ? +x.toFixed(6) : x));
+/** Metres to millimetres (to the micron), as every MCP reply gives lengths. */
+const mm = (v: number[] | undefined) => v?.map((x) => (typeof x === 'number' ? Math.round(x * 1e6) / 1e3 : x));
 
 /**
  * How a body actually reaches the contact solver.
@@ -420,16 +425,16 @@ export const summarizeGeom = (g: SceneGeom) => ({
   ...(g.csg && g.csg !== 'union' ? { csg: g.csg } : {}),
   ...(g.csgDerived ? { generated: g.csgDerived } : {}),
   ...(g.role ? { role: g.role } : {}),
-  ...(g.pos ? { pos: um(g.pos) } : {}),
+  ...(g.pos ? { pos: mm(g.pos) } : {}),
   ...(g.quat ? { quat: um(g.quat) } : g.euler ? { euler: um(g.euler) } : {}),
   ...(g.type === 'mesh'
     ? {
         vertCount: (g.renderVertices || g.vertices || []).length / 3,
         faceCount: (g.faces || []).length / 3,
-        bbox: geomBboxOf(g),
+        bbox: bboxMm(geomBboxOf(g)),
         ...meshIntegrity(g),
       }
-    : { size: um(g.size), ...(g.fromto ? { fromto: um(g.fromto) } : {}) }),
+    : { size: mm(g.size), ...(g.fromto ? { fromto: mm(g.fromto) } : {}) }),
 });
 
 /*
@@ -568,7 +573,7 @@ function geomListing(node: SceneNode, full: boolean): Record<string, unknown> {
     out.geoms = [];
     out.bodyForm = {
       figure: node.bodyForm.figure,
-      heightM: +node.bodyForm.height.toFixed(3),
+      heightMm: Math.round(node.bodyForm.height * 1e4) / 10,
       partGeoms: parts.length,
       ...(needsBodyFormBuild(node) ? { pending: true } : {}),
     };
@@ -603,7 +608,7 @@ function worldPosOf(node: SceneNode, world: Map<string, BodyWorldPos> | undefine
   if (!w) return {};
   const p = node.pos || [0, 0, 0];
   if (w.pos.every((v, i) => Math.abs(v - (p[i] ?? 0)) < 1e-6)) return {};
-  return { worldPos: um(w.pos), worldPosSource: w.source };
+  return { worldPos: mm(w.pos), worldPosSource: w.source };
 }
 
 function summarizeCloth(node: SceneNode, model: ModelMirror | null, stale: boolean): Record<string, unknown> | null {
@@ -639,7 +644,7 @@ export const summarizeNode = (node: SceneNode, ctx: SummaryContext): Record<stri
   return {
     id: node.id,
     name: node.name,
-    pos: um(node.pos),
+    pos: mm(node.pos),
     ...worldPosOf(node, ctx.world),
     ...(inertial ? { inertial: stale ? { ...inertial, stale: true } : inertial } : {}),
     ...(node.quat ? { quat: um(node.quat) } : {}),
@@ -649,7 +654,7 @@ export const summarizeNode = (node: SceneNode, ctx: SummaryContext): Record<stri
     ...(ctx.full && node.bodyForm ? {
       bodyForm: {
         figure: node.bodyForm.figure,
-        heightM: +node.bodyForm.height.toFixed(3),
+        heightMm: Math.round(node.bodyForm.height * 1e4) / 10,
         ...(needsBodyFormBuild(node) ? { pending: true } : {}),
       },
     } : {}),

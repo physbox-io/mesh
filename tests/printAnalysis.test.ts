@@ -4,10 +4,11 @@ import { createDShaftHubNode } from '../src/utils/hardwareComponents';
 import type { SceneGraph } from '../src/types/scene';
 
 describe('printAnalysis & hardwareComponents', () => {
-  it('creates the D-shaft hub with meter-scaling SCAD', () => {
+  it('creates the D-shaft hub with millimetre SCAD', () => {
     const dshaft = createDShaftHubNode(5.0);
     expect(dshaft.name).toContain('5mm D-Shaft Hub');
-    expect(dshaft.scad).toContain('scale(0.001)');
+    expect(dshaft.scad).not.toContain('scale(0.001)');
+    expect(dshaft.scadUnits).toBe('mm');
   });
 
   it('evaluates structural, thin wall, and pin weak spots', () => {

@@ -5,7 +5,7 @@
 import { clothNamesIn, clothWarningsFor } from '../../store/clothStatus';
 import { useStore } from '../../store/useStore';
 import { clearBreakage } from '../../store/breakage';
-import { compileSCAD } from '../../utils/openscad';
+import { compileBodyScad } from '../../utils/openscad';
 import { compileCsgNodes, pendingColliderBodies } from '../useCsgCompile';
 import type { SceneGraph, SceneNode } from '../../types/scene';
 import { type PhysicsWindow, countBodies } from './bridgeUtils';
@@ -71,7 +71,7 @@ export const autoCompileScad = async (
       if (attempt > 0) await new Promise(r => setTimeout(r, 100));
       try {
         // `collect` only ever pushes a node that has one.
-        const result = await compileSCAD(node.scad!);
+        const result = await compileBodyScad(node.scad!, node.scadUnits);
         // A technically-valid but empty STL (zero triangles) doesn't throw in
         // compileSCAD but is just as much a failed compile - retry it too.
         if (result.faces.length === 0) {

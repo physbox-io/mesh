@@ -27,6 +27,7 @@ import { ontoField, surfaceNet } from './surfaceNets';
 import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
 import { boundaryLoops, clipSurface, refineNear, collapseShortBoundaryEdges, compact, healFlatTriangles, splitAlong, splitPanels } from './garmentSurface';
 import { dartSlit } from './garmentDarts';
+import { mirrorShell } from './shellMirror';
 import { profileAt, turnRound } from './edgeProfile';
 import { sculptDabs, sculptField } from './garmentSculpt';
 import { sculptDarts } from './sculptDarts';
@@ -63,6 +64,8 @@ export interface GarmentShell {
   hang?: number[];
   /** Cloth cut longer than the shell, by point (an elbow's ease): what its pieces are flattened with (flattenPanel's lengthen). */
   lengthen?: PanelLengthen;
+  /** Each point's mirror image across the middle (x = 0), where the garment is the same either side (shellMirror): a point on the middle its own. */
+  mirror?: number[];
   /** Diagnostic warnings emitted during shell construction (e.g. curves that missed all panels or produced zero split edges). */
   warnings?: string[];
 }
@@ -89,6 +92,8 @@ const BLEND_REACH = 7 * BLEND;
 const BRIDGE = 0.04;
 const HUG_GIVE = 0.4;
 
+/** How far, metres, a garment's cuts, hang, sculpting and surface off the form may differ between a point and its mirror image for it to be the same either side. */
+const SAME_SIDES = 5e-4;
 /** Shell area, m^2, past which low-curvature regions coarsen toward cloth spacing. */
 const COARSEN_FROM_M2 = 4;
 
@@ -481,7 +486,26 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     }
     for (let i = 0; i < points.length; i++) size[i] = count[i] ? size[i] / count[i] : H;
   }
-  const clipped = clipSurface(points, tris, (p) => plan.cuts.reduce((v, c) => Math.min(v, cutValue(c, p)), 1));
+  const cutsAt = (p: number[]) => plan.cuts.reduce((v, c) => Math.min(v, cutValue(c, p)), 1);
+  // Drafted the same either side, or not (shellMirror): where it is cut, how
+  // far it hangs, how it is sculpted and where it stands off the form, each
+  // the same at a point's mirror image.
+  let sameSides: boolean;
+  {
+    const m = (p: number[]) => [-p[0], p[1], p[2]];
+    let field = 0, drafted = 0;
+    for (const p of points) {
+      const a = cutsAt(p), b = cutsAt(m(p));
+      if (Math.min(Math.abs(a), Math.abs(b)) < 2 * H) drafted = Math.max(drafted, Math.abs(a - b));
+      // What the cuts take away need not be the same either side (a hand past a cuff).
+      if (Math.max(a, b) < -2 * H) continue;
+      const u = [p[0], p[1], p[2] - sinkAt(p)];
+      drafted = Math.max(drafted, Math.abs(sinkAt(m(p)) - sinkAt(p)), Math.abs(sculpt.at(m(u)) - sculpt.at(u)));
+      field = Math.max(field, Math.abs(fieldAt(m(u)) - fieldAt(u)));
+    }
+    sameSides = Math.max(field, drafted) <= SAME_SIDES;
+  }
+  const clipped = clipSurface(points, tris, cutsAt);
   tris = clipped.tris;
   const sizeAt = Array.from(size);
   for (const [k, id] of clipped.crossing) { const [a, b] = k.split(',').map(Number); sizeAt[id] = (size[a] + size[b]) / 2; }
@@ -1059,7 +1083,8 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     const sec = limb.section(Math.min(limb.length, Math.max(0, alongLimb(part, p))));
     return Math.PI * (3 * (sec.w + sec.h) - Math.sqrt((3 * sec.w + sec.h) * (sec.w + 3 * sec.h)));
   });
-  return shell;
+  // The same either side, cut the same either side: its left half and that half's mirror image.
+  return sameSides ? mirrorShell(shell).shell : shell;
 }
 
 /** Runs of two points, each split in two through the point let into its edge, if one was. */

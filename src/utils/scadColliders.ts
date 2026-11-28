@@ -107,9 +107,9 @@ export function meshPieces(verts: number[], faces: number[]): number[][][] {
 }
 
 /** One convex hull per separate piece of the collision compile, in the part's own frame. */
-export async function scadProxyHulls(scad: string): Promise<Hull[]> {
-  const { compileSCAD } = await import('./openscad');
-  const compiled = await compileSCAD(collisionVariant(scad));
+export async function scadProxyHulls(scad: string, units?: 'mm' | 'm'): Promise<Hull[]> {
+  const { compileBodyScad } = await import('./openscad');
+  const compiled = await compileBodyScad(collisionVariant(scad), units);
   const verts = compiled.renderVertices;
   const hulls = meshPieces(verts, compiled.faces)
     .map((pts) => convexHullOf(pts))

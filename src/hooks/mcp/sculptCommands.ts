@@ -19,9 +19,12 @@ import { restingPos } from '../../utils/spawnPlacement';
 import { viewCentre } from '../../utils/liveCamera';
 import type { SculptUndoEntry } from '../../utils/sculptMesh';
 import { collectNodeIds, waitForNewNode, type Msg, pointList, resolveParent, findNodeInScene } from './bridgeUtils';
-import { sculptHistory, SCULPT_HISTORY_DEPTH, sculptMeshOf, applySculptCutResult, sculptTarget } from './sculptState';
+import { sculptHistory, SCULPT_HISTORY_DEPTH, sculptMeshOf, applySculptCutResult, sculptTarget, sculptReplyMm } from './sculptState';
 import { mmToM, vecMToMm, vecMmToM } from './mcpUnits';
 import type { McpCommands } from './types';
+import { metresToMm } from '../../utils/unitTable';
+
+const sculptSummaryMm = (mesh: Parameters<typeof sculptSummary>[0]) => sculptReplyMm(sculptSummary(mesh));
 
 const bodySculptQueues = new Map<string, Promise<unknown>>();
 
@@ -110,7 +113,7 @@ export const sculptCommands: McpCommands = {
       pos: after?.pos ? vecMToMm(after.pos) : undefined,
       ...(parent ? { parent: parent.id } : {}),
       base: after?.sculptBase,
-      ...sculptSummary(sculptMeshOf(after)),
+      ...sculptSummaryMm(sculptMeshOf(after)),
     };
   },
   SET_SCULPT_BASE: async (msg) => {
@@ -130,7 +133,7 @@ export const sculptCommands: McpCommands = {
       liveStore.setSculptBase(targetId, base);
       sculptHistory.delete(targetId);
       const after = findNodeInScene(useStore.getState().sceneGraph.nodes, targetId);
-      return { ok: true, id: targetId, base, ...sculptSummary(sculptMeshOf(after)), undoDepth: 0 };
+      return { ok: true, id: targetId, base, ...sculptSummaryMm(sculptMeshOf(after)), undoDepth: 0 };
     });
   },
   RESIZE_SCULPT: async (msg) => {
@@ -164,7 +167,7 @@ export const sculptCommands: McpCommands = {
       // would drag those vertices back to it.
       sculptHistory.delete(targetId);
       const after = findNodeInScene(useStore.getState().sceneGraph.nodes, targetId);
-      return { ok: true, id: targetId, ...sculptSummary(sculptMeshOf(after)), undoDepth: 0 };
+      return { ok: true, id: targetId, ...sculptSummaryMm(sculptMeshOf(after)), undoDepth: 0 };
     });
   },
   SCULPT: async (msg) => {
@@ -316,7 +319,7 @@ export const sculptCommands: McpCommands = {
           applied: Number(lastResult.applied ?? 0),
           missed: Array.isArray(lastResult.missed) ? lastResult.missed.length : 0,
           moved: lastResult.moved ?? 0,
-          maxDisplacement: lastResult.maxDisplacement,
+          maxDisplacement: metresToMm(lastResult.maxDisplacement),
           ...(lastResult.topologyChanged ? { topologyChanged: true } : {}),
         });
 
@@ -367,7 +370,7 @@ export const sculptCommands: McpCommands = {
       const { applied: _a, missed: _m, moved: _v, maxDisplacement: _d, topologyChanged: _t, ...meshFields } = lastResult ?? ({} as Partial<ReturnType<typeof applySculptStroke>>);
       return {
         ok: true, id: targetId,
-        ...(batch ? meshFields : lastResult ?? {}),
+        ...sculptReplyMm(batch ? meshFields : lastResult ?? {}),
         ...(batch ? {
           strokesApplied: validatedStrokes.length,
           dabsApplied: perStroke.reduce((n, r) => n + r.applied, 0),
@@ -398,7 +401,7 @@ export const sculptCommands: McpCommands = {
       const { vertices, renderVertices, faces } = toSceneGeom(mesh);
       liveStore.updateNodeGeom(targetId, { vertices, renderVertices, faces }, geomIndex);
 
-      return { ok: true, id: targetId, undoDepth: stack.length, ...sculptSummary(mesh) };
+      return { ok: true, id: targetId, undoDepth: stack.length, ...sculptSummaryMm(mesh) };
     });
   },
   /*
@@ -565,7 +568,7 @@ export const sculptCommands: McpCommands = {
     if (!points.length || points.some((p: unknown) => !isFiniteVec3(p))) {
       throw new Error("at must be [x, y, z] or a list of them, in the body's own frame in millimetres");
     }
-    return { ok: true, id: targetId, points: probeSurface(sculptMeshOf(node, geomIndex), points) };
+    return sculptReplyMm({ ok: true, id: targetId, points: probeSurface(sculptMeshOf(node, geomIndex), points) });
   },
   GET_SCULPT: async (msg, { store }) => {
     const { targetId } = msg as Msg<{ targetId: string }>;
@@ -576,7 +579,7 @@ export const sculptCommands: McpCommands = {
       name: node.name,
       ...(node.isSculpt ? { base: node.sculptBase } : { geom: node.geoms[geomIndex].name }),
       edited: !!node.sculptEdited,
-      ...sculptSummary(sculptMeshOf(node, geomIndex)),
+      ...sculptSummaryMm(sculptMeshOf(node, geomIndex)),
     };
   },
 };

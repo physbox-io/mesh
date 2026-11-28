@@ -16,7 +16,8 @@ import { promotePosedStaticMeshes } from './meshGeomTransforms';
 
 export interface GeomActions {
   updateNodeGeom: (id: string, updates: Partial<SceneGeom>, geomIndex?: number) => void;
-  updateNodeScad: (id: string, scadCode: string, compiledData: { vertices: number[], faces: number[], renderVertices: number[] }, skipRecompile?: boolean, skipHistory?: boolean) => void;
+  /** `units`, when given, says what the source is written in (SceneNode.scadUnits); left out, the body's stays. */
+  updateNodeScad: (id: string, scadCode: string, compiledData: { vertices: number[], faces: number[], renderVertices: number[] }, skipRecompile?: boolean, skipHistory?: boolean, units?: 'mm' | 'm') => void;
   // --- CSG (boolean modifiers) ---
   deleteNodeGeom: (nodeId: string, geomIndex: number) => void;
   /**
@@ -159,7 +160,7 @@ export function geomActions({ set, get }: SliceDeps): GeomActions {
       get().recompile(newScene, undefined, structural, undefined, structural);
     },
 
-    updateNodeScad: (id, scad, compiledData, skipRecompile, skipHistory) => {
+    updateNodeScad: (id, scad, compiledData, skipRecompile, skipHistory, units) => {
       if (!skipHistory) {
         get().recordInteraction('node-scad');
       }
@@ -169,6 +170,7 @@ export function geomActions({ set, get }: SliceDeps): GeomActions {
         for (const node of nodes) {
           if (node.id === id || node.name === id) {
             node.scad = scad;
+            if (units) node.scadUnits = units;
             if (!node.geoms) {
               node.geoms = [];
             }
@@ -207,6 +209,7 @@ export function geomActions({ set, get }: SliceDeps): GeomActions {
             delete meshGeom.baseVertices;
             delete meshGeom.baseRenderVertices;
             delete meshGeom.baseColliderVertices;
+            delete meshGeom.paint;
             dropStaleColliders(node);
             delete node.tunedPitchHz;
             return true;

@@ -755,3 +755,84 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
   const darts = inner.filter(sewnShut);
   return { name, points, uv, tris, outline: outer, ...(darts.length ? { darts } : {}), maxStrain, strain95, areaChange: area2 / Math.max(1e-12, area3) - 1, ...(edgeEaseOut ? { edgeEase: edgeEaseOut } : {}) };
 }
+
+/**
+ * The mirror image of a flattened piece, as the piece across the body's
+ * middle from it (shellMirror): each point its shell point's mirror image,
+ * flat across (u to -u), each triangle and loop run the other way round so
+ * it still faces up. Flattened apart, the two came out a millimetre apart
+ * where nothing asked them to.
+ */
+export function mirrorFlat(flat: FlatPiece, mirror: number[], name: string): FlatPiece {
+  const tris: number[] = [];
+  for (let t = 0; t < flat.tris.length; t += 3) tris.push(flat.tris[t], flat.tris[t + 2], flat.tris[t + 1]);
+  // Corner j's edge (j to j+1) of (a, c, b) is corner 2 - j's of (a, b, c): a-c is c-a, c-b is b-c, b-a is a-b.
+  const edgeEase = flat.edgeEase && flat.tris.map((_, c) => flat.edgeEase![c - (c % 3) + 2 - (c % 3)]);
+  return {
+    ...flat,
+    name,
+    points: flat.points.map((g) => mirror[g]),
+    uv: flat.uv.map(([u, v]) => [u === 0 ? 0 : -u, v] as V2),
+    tris,
+    outline: flat.outline.slice().reverse(),
+    ...(flat.darts ? { darts: flat.darts.map((l) => l.slice().reverse()) } : {}),
+    ...(edgeEase ? { edgeEase } : {}),
+  };
+}
+
+/**
+ * A piece across the body's middle that is its own mirror image (shellMirror),
+ * made exactly so flat: turned so its middle runs up it (u = 0), and each
+ * point and its mirror image's point set halfway between where the two
+ * flattened, mirrored. Flattened in point order, a front came out up to
+ * 0.6 mm off its own mirror image, and its two sides weighed and pulled
+ * differently. `panelTris` the panel's triangles, in the piece's order;
+ * the piece as it was if it is not its own mirror image.
+ */
+export function symmetricFlat(flat: FlatPiece, panelTris: number[], shellTris: number[], mirror: number[]): FlatPiece {
+  if (flat.tris.length !== 3 * panelTris.length) return flat;
+  const key = (a: number, b: number, c: number) => { const r = [a, b, c], k = r.indexOf(Math.min(a, b, c)); return `${r[k]},${r[(k + 1) % 3]},${r[(k + 2) % 3]}`; };
+  const at = new Map<string, number>();
+  panelTris.forEach((t, i) => at.set(key(shellTris[3 * t], shellTris[3 * t + 1], shellTris[3 * t + 2]), i));
+  const mate = new Int32Array(flat.uv.length).fill(-1);
+  for (let i = 0; i < panelTris.length; i++) {
+    const s = [0, 1, 2].map((q) => shellTris[3 * panelTris[i] + q]);
+    const j = at.get(key(mirror[s[0]], mirror[s[2]], mirror[s[1]]));
+    if (j === undefined) return flat;
+    const sj = [0, 1, 2].map((q) => shellTris[3 * panelTris[j] + q]);
+    for (let q = 0; q < 3; q++) {
+      const c = sj.indexOf(mirror[s[q]]), l = flat.tris[3 * i + q], lm = flat.tris[3 * j + c];
+      if (mate[l] >= 0 && mate[l] !== lm) return flat;
+      mate[l] = lm;
+    }
+  }
+  for (let l = 0; l < mate.length; l++) if (mate[l] < 0 || mate[mate[l]] !== l) return flat;
+  // Its middle: across it the way each point lies from its mirror image's, halfway between them.
+  const uv = flat.uv;
+  let dx = 0, dy = 0;
+  for (let l = 0; l < uv.length; l++) {
+    const m = mate[l]; if (m === l) continue;
+    let ex = uv[l][0] - uv[m][0], ey = uv[l][1] - uv[m][1];
+    if (ex * dx + ey * dy < 0 || (dx === 0 && dy === 0 && ex < 0)) { ex = -ex; ey = -ey; }
+    dx += ex; dy += ey;
+  }
+  const dl = Math.hypot(dx, dy);
+  if (dl < 1e-12) return flat;
+  dx /= dl; dy /= dl;
+  let c = 0;
+  for (let l = 0; l < uv.length; l++) c += ((uv[l][0] + uv[mate[l]][0]) * dx + (uv[l][1] + uv[mate[l]][1]) * dy) / 2;
+  c /= uv.length;
+  // Turned so that runs along u, up the piece still up it (a turn, not a flip: it faces as it did).
+  const turned = uv.map(([u, v]) => [u * dx + v * dy - c, -u * dy + v * dx] as V2);
+  const out = turned.map((q) => q.slice() as V2);
+  for (let l = 0; l < out.length; l++) {
+    const m = mate[l];
+    if (m === l) { out[l] = [0, turned[l][1]]; continue; }
+    if (m < l) continue;
+    const u = (turned[l][0] - turned[m][0]) / 2, v = (turned[l][1] + turned[m][1]) / 2;
+    out[l] = [u, v]; out[m] = [u === 0 ? 0 : -u, v];
+  }
+  let v0 = Infinity, v1 = -Infinity;
+  for (const q of out) { v0 = Math.min(v0, q[1]); v1 = Math.max(v1, q[1]); }
+  return { ...flat, uv: out.map(([u, v]) => [u, v - (v0 + v1) / 2] as V2) };
+}

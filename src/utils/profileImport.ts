@@ -781,8 +781,8 @@ const fmt = (v: number) => {
 };
 
 /**
- * The part as OpenSCAD: millimetres inside, scaled to the app's metres, with
- * `thickness` as a customizer slider. Each shape is one polygon (outline, then
+ * The part as OpenSCAD in millimetres, OpenSCAD's own units (the body says so
+ * with `scadUnits: 'mm'`), with `thickness` as a customizer slider. Each shape is one polygon (outline, then
  * its holes as further paths); the shapes are unioned.
  */
 export function profileScad(profile: Profile, thicknessMm: number = PROFILE_DEFAULTS.thicknessMm, label = 'Profile'): string {
@@ -808,9 +808,9 @@ export function profileScad(profile: Profile, thicknessMm: number = PROFILE_DEFA
   // stray one hid the thickness slider.
   const title = label.replace(/[\r\n{}]+/g, ' ').trim();
   const body = profile.cutouts?.length
-    ? ['scale(0.001) linear_extrude(height=thickness) difference() {', '  union() {', ...polygons(profile.shapes, '    '), '  }',
+    ? ['linear_extrude(height=thickness) difference() {', '  union() {', ...polygons(profile.shapes, '    '), '  }',
        '  union() {', ...polygons(profile.cutouts, '    '), '  }', '}']
-    : ['scale(0.001) linear_extrude(height=thickness) union() {', ...polygons(profile.shapes, '    '), '}'];
+    : ['linear_extrude(height=thickness) union() {', ...polygons(profile.shapes, '    '), '}'];
   return [
     `// ${title}: ${fmt(profile.widthMm)} x ${fmt(profile.heightMm)} mm outline`,
     `thickness = ${fmt(t)}; // [0.4:0.2:${fmt(Math.max(50, t))}]`,
@@ -830,7 +830,9 @@ export function profileNode(profile: Profile, opts: { name?: string; thicknessMm
     id,
     name,
     pos: opts.pos ?? [0, 0, 0],
+    // Millimetres, OpenSCAD's own units (SceneNode.scadUnits).
     scad: profileScad(profile, opts.thicknessMm ?? PROFILE_DEFAULTS.thicknessMm, name),
+    scadUnits: 'mm',
     geoms: [{ name: `${id}_geom`, type: 'mesh', size: [1], dynamic: true }],
     joints: [{ name: `${id}_free`, type: 'free' }],
     children: [],

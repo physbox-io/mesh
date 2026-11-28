@@ -40,7 +40,7 @@ export const latticeCommands: McpCommands = {
     const parent = resolveParent(useStore.getState().sceneGraph.nodes, msg.parent);
     if (pos !== undefined) {
       if (!Array.isArray(pos) || pos.length !== 3 || pos.some((v: unknown) => typeof v !== 'number' || !Number.isFinite(v))) {
-        throw new Error('pos must be [x, y, z] finite numbers in metres');
+        throw new Error('pos must be [x, y, z] finite numbers in millimetres');
       }
     }
     if (sizeMm !== undefined && !(typeof sizeMm === 'number' && Number.isFinite(sizeMm) && sizeMm >= 0 && sizeMm <= 200_000)) {

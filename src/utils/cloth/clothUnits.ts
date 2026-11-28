@@ -137,13 +137,3 @@ export const bodyFormFromMcp = <T extends Partial<BodyFormMeasurements>>(m: T): 
 export const bodyFormToMcp = <T extends Partial<BodyFormMeasurements>>(m: T): T => convertByTable(m, BODY_FORM_UNITS, metresToMm);
 export const formAsBuiltToMcp = <T extends Partial<BodyFormMeasurements & { outseam: number }>>(m: T): T => convertByTable(m, BODY_FORM_AS_BUILT, metresToMm);
 export const draftToMcp = (d: GarmentDraft): GarmentDraft => convertByTable(d, GARMENT_DRAFT_UNITS, metresToMm);
-
-/** A body as MCP gives it: its cloth and dress form in millimetres, and its children's. Nothing else is changed. */
-export function nodeClothToMcp<N extends { cloth?: ClothSpec; bodyForm?: BodyFormMeasurements; children?: N[] }>(node: N): N {
-  if (!node || typeof node !== 'object') return node;
-  const out = { ...node };
-  if (node.cloth) out.cloth = clothToMcp(node.cloth);
-  if (node.bodyForm) out.bodyForm = bodyFormToMcp(node.bodyForm);
-  if (Array.isArray(node.children)) out.children = node.children.map(nodeClothToMcp);
-  return out;
-}
