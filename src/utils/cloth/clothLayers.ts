@@ -11,7 +11,10 @@
  * cloth moves meanwhile, touches). At each rebuild every particle lists the
  * triangles of its cell truly near enough to matter before the next, and
  * between rebuilds only those are tested; most list none. One that has moved
- * since (more than half the margin) looks in its own cell again instead.
+ * since (more than half the margin) looks in its own cell again instead. Of
+ * a list, a triangle whose distance at the listing, less how far the particle
+ * and the triangle's corners have moved since, is still past the reach is not
+ * looked at: it cannot be the nearest within reach.
  */
 
 import type { ClothModel } from './clothModel';
@@ -65,9 +68,15 @@ interface Group {
    */
   candStart: Int32Array;
   cand: Int32Array;
+  /** Each listed triangle's distance from its particle at the listing. */
+  candD: Float64Array;
   /** Per particle: its slot in candStart, or -1 for no triangle near. */
   slot: Int32Array;
   xp: Float64Array;
+  /** The triangles' corners (global, each once), where each was at the listing, and how far each has moved since (scratch). */
+  corners: Int32Array;
+  cornerXp: Float64Array;
+  cornerMoved: Float64Array;
 }
 
 const hash = (ix: number, iy: number, iz: number, mask: number) => ((Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) >>> 0) & mask;
@@ -114,8 +123,12 @@ export class LayerContacts {
   private sinceBuild = REBUILD;
   private settling = false;
 
+  /** Per global particle: how far it has moved since its group's listing (corners only; scratch). */
+  private moved: Float64Array;
+
   constructor(pieces: { model: ClothModel; base: number }[], w: Float64Array) {
     this.w = w;
+    this.moved = new Float64Array(w.length);
     const layers = [...new Set(pieces.map((p) => p.model.layer))].sort((a, b) => a - b);
     for (const layer of layers) {
       const outerAtLayer = pieces.filter((p) => p.model.layer === layer);
@@ -139,7 +152,7 @@ export class LayerContacts {
           const nt = (t1 - t0) / 3;
           for (let t = 0; t < nt; t++) outward.push(model.outward ? 1 : 0);
           const buckets = nextPow2(Math.max(1024, 2 * nt));
-          this.groups.push({ tris: Int32Array.from(tris), outward: Uint8Array.from(outward), particles: Int32Array.from(particles), mu: Float64Array.from(mu), buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(particles.length) });
+          this.groups.push({ tris: Int32Array.from(tris), outward: Uint8Array.from(outward), particles: Int32Array.from(particles), mu: Float64Array.from(mu), buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(particles.length, tris) });
         }
       }
       // Reciprocal pass for this layer: keep outer garment triangles clear of concentric inner particles.
@@ -161,7 +174,7 @@ export class LayerContacts {
         if (!innerParticles.length) continue;
         const nt = outerTris.length / 3;
         const buckets = nextPow2(Math.max(1024, 2 * nt));
-        this.groups.push({ tris: Int32Array.from(outerTris), outward: Uint8Array.from(outerOutward), particles: Int32Array.from(innerParticles), mu: Float64Array.from(innerMu), pushTris: true, buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(innerParticles.length) });
+        this.groups.push({ tris: Int32Array.from(outerTris), outward: Uint8Array.from(outerOutward), particles: Int32Array.from(innerParticles), mu: Float64Array.from(innerMu), pushTris: true, buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(innerParticles.length, outerTris) });
       }
     }
     // Cloth against itself and non-concentric cloth: clothSelf.
@@ -201,6 +214,14 @@ export class LayerContacts {
       if (rebuild) { this.build(g, x, reach + 1.5 * MOVE_MARGIN); listNear(g, x, reach + 1.5 * MOVE_MARGIN); }
       const T = g.tris, mask = g.mask, B = g.box, reach2 = reach * reach, xp = g.xp, slot = g.slot;
       const stray2 = (0.5 * MOVE_MARGIN) ** 2;
+      // How far each corner has moved since the listing (pushes this group
+      // makes to them are added as it makes them), by global particle.
+      const C = g.corners, CX = g.cornerXp, mv = this.moved;
+      for (let q = 0; q < C.length; q++) {
+        const kq = 3 * C[q], o = 3 * q, dx = x[kq] - CX[o], dy = x[kq + 1] - CX[o + 1], dz = x[kq + 2] - CX[o + 2];
+        mv[C[q]] = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+      const CD = g.candD, reachHair = reach * (1 + 1e-9) + 1e-12;
       for (let pi = 0; pi < g.particles.length; pi++) {
         const i = g.particles[pi], k = 3 * i, o3 = 3 * pi;
         const px = x[k], py = x[k + 1], pz = x[k + 2];
@@ -211,9 +232,15 @@ export class LayerContacts {
           // be within the reach now (they move no more than the hash allows).
           const s = slot[pi];
           if (s < 0) continue;
+          const mp = Math.sqrt(mx * mx + my * my + mz * mz);
           for (let e = g.candStart[s]; e < g.candStart[s + 1]; e++) {
-            const t = g.cand[e];
-            const a = 3 * T[3 * t], bb = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2];
+            const t = g.cand[e], t3 = 3 * t;
+            // Its distance at the listing, less how far it and the triangle
+            // have moved since, is the least it can be now: past the reach,
+            // it cannot be the nearest within it.
+            const ma = mv[T[t3]], mb = mv[T[t3 + 1]], mc = mv[T[t3 + 2]];
+            if (CD[e] - mp - (ma > mb ? (ma > mc ? ma : mc) : (mb > mc ? mb : mc)) > reachHair) continue;
+            const a = 3 * T[t3], bb = 3 * T[t3 + 1], c = 3 * T[t3 + 2];
             closest(px, py, pz, x, a, bb, c, out);
             const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
             if (d2 < best2) { best2 = d2; bq0 = out[0]; bq1 = out[1]; bq2 = out[2]; bt = t; }
@@ -278,21 +305,21 @@ export class LayerContacts {
             x[a] += nx * p0; x[a + 1] += ny * p0; x[a + 2] += nz * p0;
             contactN[a] += nx * p0; contactN[a + 1] += ny * p0; contactN[a + 2] += nz * p0;
             contactDisp[a] += pdx * p0; contactDisp[a + 1] += pdy * p0; contactDisp[a + 2] += pdz * p0;
-            contactPush[v0] += p0; contactMu[v0] += mu * p0;
+            contactPush[v0] += p0; contactMu[v0] += mu * p0; mv[v0] += p0;
           }
           const p1 = b1 * w[v1] * scale;
           if (p1 > 0) {
             x[bb] += nx * p1; x[bb + 1] += ny * p1; x[bb + 2] += nz * p1;
             contactN[bb] += nx * p1; contactN[bb + 1] += ny * p1; contactN[bb + 2] += nz * p1;
             contactDisp[bb] += pdx * p1; contactDisp[bb + 1] += pdy * p1; contactDisp[bb + 2] += pdz * p1;
-            contactPush[v1] += p1; contactMu[v1] += mu * p1;
+            contactPush[v1] += p1; contactMu[v1] += mu * p1; mv[v1] += p1;
           }
           const p2 = b2 * w[v2] * scale;
           if (p2 > 0) {
             x[c] += nx * p2; x[c + 1] += ny * p2; x[c + 2] += nz * p2;
             contactN[c] += nx * p2; contactN[c + 1] += ny * p2; contactN[c + 2] += nz * p2;
             contactDisp[c] += pdx * p2; contactDisp[c + 1] += pdy * p2; contactDisp[c + 2] += pdz * p2;
-            contactPush[v2] += p2; contactMu[v2] += mu * p2;
+            contactPush[v2] += p2; contactMu[v2] += mu * p2; mv[v2] += p2;
           }
           continue;
         }
@@ -355,11 +382,13 @@ export class LayerContacts {
 
 const out = [0, 0, 0];
 
-/** Empty candidate lists for a group of `np` particles (listNear fills them). */
-function lists(np: number) {
+/** Empty candidate lists for a group of `np` particles against triangles `tris` (listNear fills them). */
+function lists(np: number, tris: ArrayLike<number>) {
+  const corners = Int32Array.from(new Set(Array.from(tris))).sort();
   return {
-    candStart: new Int32Array(np + 1), cand: new Int32Array(1024),
+    candStart: new Int32Array(np + 1), cand: new Int32Array(1024), candD: new Float64Array(1024),
     slot: new Int32Array(np).fill(-1), xp: new Float64Array(3 * np).fill(Infinity),
+    corners, cornerXp: new Float64Array(3 * corners.length), cornerMoved: new Float64Array(corners.length),
   };
 }
 
@@ -370,6 +399,8 @@ function lists(np: number) {
  */
 function listNear(g: Group, x: Float64Array, keep: number) {
   const T = g.tris, B = g.box, mask = g.mask, keep2 = keep * keep, xp = g.xp, slot = g.slot;
+  const C = g.corners, CX = g.cornerXp;
+  for (let q = 0; q < C.length; q++) { const k = 3 * C[q], o = 3 * q; CX[o] = x[k]; CX[o + 1] = x[k + 1]; CX[o + 2] = x[k + 2]; }
   let count = 0, total = 0;
   g.candStart[0] = 0;
   for (let pi = 0; pi < g.particles.length; pi++) {
@@ -383,9 +414,13 @@ function listNear(g: Group, x: Float64Array, keep: number) {
       const t = g.entries[e], o = 6 * t;
       if (px < B[o] || py < B[o + 1] || pz < B[o + 2] || px > B[o + 3] || py > B[o + 4] || pz > B[o + 5]) continue;
       closest(px, py, pz, x, 3 * T[3 * t], 3 * T[3 * t + 1], 3 * T[3 * t + 2], out);
-      const dx = px - out[0], dy = py - out[1], dz = pz - out[2];
-      if (dx * dx + dy * dy + dz * dz > keep2) continue;
-      if (total >= g.cand.length) { const grown = new Int32Array(g.cand.length * 2); grown.set(g.cand); g.cand = grown; }
+      const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > keep2) continue;
+      if (total >= g.cand.length) {
+        const grown = new Int32Array(g.cand.length * 2); grown.set(g.cand); g.cand = grown;
+        const grownD = new Float64Array(grown.length); grownD.set(g.candD); g.candD = grownD;
+      }
+      g.candD[total] = Math.sqrt(d2);
       g.cand[total++] = t;
     }
     if (total > from) { slot[pi] = count++; g.candStart[count] = total; }
