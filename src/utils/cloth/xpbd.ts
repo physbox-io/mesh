@@ -19,19 +19,19 @@ import * as THREE from 'three';
 import type { ClothModel, ClothTrim, FlatPattern } from './clothModel';
 import type { ClothMaterialName, ClothPatternPrint } from '../../types/cloth';
 import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../../workers/physicsWorkerProtocol';
-import { LayerContacts } from './clothLayers';
+import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
 import { SelfContacts } from './clothSelf';
 import { BoardShapes, type Board } from './clothBoards';
 import { contourStep, findCrossings, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
-import { ClothCcd } from './clothCcd';
+import { ClothCcd, type CcdSplit, type Hit } from './clothCcd';
 import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
 import {
-  collideRange, islandPlans, solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan,
-  solveRodBendsRange, solveRodLinksRange, wholePlan, type ConstraintArrays, type ContactArrays, type PassPlan,
+  airPlan, airRange, collideRange, islandPlans, solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan,
+  solveRodBendsRange, solveRodLinksRange, wholePlan, type AirArrays, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
 } from './clothKernels';
 import {
-  clothPool, clothPoolWanted, shareArray, CMD_COLLIDE, CMD_PASS, CTL_I0, CTL_I1, CTL_I2,
-  PAR_H2, PAR_MARGIN, PAR_MOVE_SCALE, PAR_THICK, PAR_TIME, type ClothPool, type HelperState,
+  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_EE, CMD_CCD_PT, CMD_COLLIDE, CMD_LAYER, CMD_PASS, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
+  HIT_CAP, HIT_SIZE, PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_THICK, PAR_TIME, type ClothPool, type HelperState,
 } from './clothPool';
 import { clothBendRigidity } from './clothMesh';
 
@@ -122,8 +122,6 @@ let UNTANGLE_BUDGET = 3000;
  * zones still; clothCcd now looks at cloth points only.)
  */
 const CCD_EVERY = 8;
-
-const SKIN_FRICTION = 0.02;
 
 /**
  * Force square to a sheet, over dynamic pressure times area, with the flow at
@@ -273,6 +271,7 @@ export class ClothSim {
   time = 0;
   /** The arrays the solver's loops run over (clothKernels), and each collider's pose and friction as they read them. */
   private ks: ConstraintArrays & ContactArrays;
+  private air: AirArrays;
   private poseInv: Float64Array; private poseWorld: Float64Array; private posePrev: Float64Array; private colMu: Float64Array;
   /** A stretch pass's constraints: all of them, or one share per thread (null: one island, nothing to share). */
   private passPlan: PassPlan;
@@ -291,8 +290,8 @@ export class ClothSim {
     // In shared memory if helper threads may run its loops (clothPool).
     const share = clothPoolWanted();
     const sh = <T extends Float64Array | Int32Array | Int8Array | Uint8Array>(a: T): T => (share ? shareArray(a) : a);
-    this.x = sh(new Float64Array(3 * n)); this.prev = sh(new Float64Array(3 * n)); this.v = new Float64Array(3 * n);
-    this.w = sh(new Float64Array(n)); this.ext = new Float64Array(3 * n); this.floatUntil = new Float64Array(n);
+    this.x = sh(new Float64Array(3 * n)); this.prev = sh(new Float64Array(3 * n)); this.v = sh(new Float64Array(3 * n));
+    this.w = sh(new Float64Array(n)); this.ext = sh(new Float64Array(3 * n)); this.floatUntil = new Float64Array(n);
     const E: number[] = [], ER: number[] = [], EM: number[] = [], EA: number[] = [], EP: number[] = [];
     const B: number[] = [], BR: number[] = [], BA: number[] = [], BC: number[] = [], BS: (number | undefined)[] = [], BP: number[] = [], BSI: number[] = [];
     const EL: number[] = [], ELF: number[] = [], ELR: number[] = [], ELA: number[] = [];
@@ -302,12 +301,12 @@ export class ClothSim {
     this.ties = [];
     const nPieces = this.pieces.length;
     this.pieceFlatArea = new Float64Array(nPieces);
-    this.pieceChord = new Float64Array(nPieces);
-    this.pieceAccForceSum = new Float64Array(nPieces);
-    this.pieceAccRelSpeedAreaSum = new Float64Array(nPieces);
-    this.pieceAccAlphaAreaSum = new Float64Array(nPieces);
-    this.pieceAccAreaSum = new Float64Array(nPieces);
-    this.pieceAccTipMax = new Float64Array(nPieces);
+    this.pieceChord = sh(new Float64Array(nPieces));
+    this.pieceAccForceSum = sh(new Float64Array(nPieces));
+    this.pieceAccRelSpeedAreaSum = sh(new Float64Array(nPieces));
+    this.pieceAccAlphaAreaSum = sh(new Float64Array(nPieces));
+    this.pieceAccAreaSum = sh(new Float64Array(nPieces));
+    this.pieceAccTipMax = sh(new Float64Array(nPieces));
     this.pieceAccBendRateSum = new Float64Array(nPieces);
     this.pieceAccBendCount = new Int32Array(nPieces);
     this.pieceAccStrainRateSum = new Float64Array(nPieces);
@@ -490,7 +489,7 @@ export class ClothSim {
     this.stitches = Int32Array.from(S); this.stitchSew = Float64Array.from(SS); this.stitchGap = new Float64Array(S.length / 2);
     this.stitchOn = new Uint8Array(S.length / 2).fill(1); this.stitchClose = new Float64Array(S.length / 2);
     for (const z of this.zips) z.stitch.forEach((k, j) => { this.stitchOn[k] = z.at[j] <= z.fastened + 1e-9 ? 1 : 0; });
-    this.tris = Int32Array.from(T); this.triCd = Float64Array.from(TC); this.triPiece = Int32Array.from(TP);
+    this.tris = sh(Int32Array.from(T)); this.triCd = sh(Float64Array.from(TC)); this.triPiece = sh(Int32Array.from(TP));
     this.colliders = colliders;
     this.wakeCylinders = [];
     for (let ci = 0; ci < colliders.length; ci++) {
@@ -525,7 +524,8 @@ export class ClothSim {
     this.inv = colliders.map(() => new THREE.Matrix4());
     this.worldBox = sh(new Float64Array(6 * colliders.length));
     this.ccdBefore = new Float64Array(3 * n);
-    this.layers = new LayerContacts(this.pieces, this.w);
+    this.layers = new LayerContacts(this.pieces, this.w, share ? shareArray : undefined);
+    this.layers.split = this.layerSplit;
     this.self = new SelfContacts(this.pieces, this.w, this.stitches, this.x);
     const boards: Board[] = [];
     for (const pc of this.pieces) for (const b of pc.model.boards ?? []) boards.push({ ...b, particles: b.particles.map((q) => pc.base + q) });
@@ -577,6 +577,11 @@ export class ClothSim {
       poseInv: this.poseInv, poseWorld: this.poseWorld, posePrev: this.posePrev,
       colliders,
     };
+    this.air = {
+      x: this.x, v: this.v, w: this.w, ext: this.ext, tris: this.tris, triCd: this.triCd, triPiece: this.triPiece, pieceChord: this.pieceChord, worldInit: this.worldInit,
+      pieceAccForceSum: this.pieceAccForceSum, pieceAccRelSpeedAreaSum: this.pieceAccRelSpeedAreaSum, pieceAccAlphaAreaSum: this.pieceAccAlphaAreaSum,
+      pieceAccAreaSum: this.pieceAccAreaSum, pieceAccTipMax: this.pieceAccTipMax,
+    };
     this.passPlan = wholePlan(this.ks);
     if (share) this.joinPool();
   }
@@ -596,7 +601,7 @@ export class ClothSim {
     for (let i = 0; i < this.tackP.length; i++) tk.push(this.tackP[i], this.tackA[i], this.tackP[i], this.tackB[i], this.tackP[i], this.tackC[i]);
     joins.push(tk);
     for (const pc of this.pieces) for (const b of pc.model.boards ?? []) { const bj: number[] = []; for (let q = 1; q < b.particles.length; q++) bj.push(pc.base + b.particles[0], pc.base + b.particles[q]); joins.push(bj); }
-    this.islandShares = islandPlans(this.ks, this.n, joins, pool.helpers + 1);
+    this.islandShares = islandPlans(this.ks, this.n, joins, pool.helpers + 1, this.tris);
     const shareGrid = (g: SdfGrid) => {
       let d = sharedGrids.get(g);
       if (!d) { d = shareArray(g.d); sharedGrids.set(g, d); }
@@ -606,7 +611,7 @@ export class ClothSim {
       body: c.body, geom: c.geom, friction: c.friction, bounds: c.bounds, local: null,
       shape: c.shape.kind === 'sdf' ? { kind: 'sdf', grid: shareGrid(c.shape.grid) } : c.shape,
     })) as unknown as Collider[];
-    const state: HelperState = { ...this.ks, colliders, plans: this.islandShares ?? [] };
+    const state: HelperState = { ...this.ks, colliders, plans: this.islandShares ?? [], air: this.air };
     if (pool.attach(this, state)) this.pool = pool;
   }
 
@@ -790,10 +795,76 @@ export class ClothSim {
     if (!this.ccd) {
       const m = (this.tangleMesh ??= untangleMesh(this.n, this.tris, this.stitches));
       // Tacked points get no exception: one tacked flat onto a triangle (no offset) and let pass it went through it by millimetres, and its edges with it.
-      this.ccd = new ClothCcd(this.n, this.tris, m.root);
+      this.ccd = new ClothCcd(this.n, this.tris, m.root, this.x.buffer instanceof SharedArrayBuffer ? shareArray : undefined);
+      this.ccd.split = this.ccdSplit;
     }
     return this.ccd;
   }
+
+  /** The ccd arrays as the helpers hold them (clothCcd's version), and the step's ends and meeting buffers they read. */
+  private ccdHeld = -1;
+  private ccdX0: Float64Array | null = null;
+  private ccdX1: Float64Array | null = null;
+  private ccdHits: Float64Array[] = [];
+
+  /** The layer groups as the helpers hold them (LayerContacts' version). */
+  private layersHeld = -1;
+
+  /** A layer group's loop split by particle over the helper threads (LayerContacts.split). */
+  private layerSplit = (gi: number, count: number, look: LayerLook): boolean => {
+    const pool = count >= ClothSim.splitFrom ? this.helpers() : null;
+    if (!pool) return false;
+    const L = this.layers;
+    if (this.layersHeld !== L.version) {
+      if (!pool.update(this, { layers: { ...L.arrays(), contactN: this.contactN, contactPush: this.contactPush, contactMu: this.contactMu, contactDisp: this.contactDisp } })) return false;
+      this.layersHeld = L.version;
+    }
+    const ctl = pool.ctl, par = pool.params, parts = pool.helpers + 1;
+    ctl[CTL_I0] = count; ctl[CTL_I1] = parts; ctl[CTL_I2] = gi; ctl[CTL_I3] = look.settled ? 1 : 0;
+    par[PAR_REACH] = look.reach; par[PAR_MAX_DEPTH] = look.maxDepth; par[PAR_THICK] = look.thick;
+    pool.start(CMD_LAYER);
+    layerRange(L.arrays().groups[gi], L.buffers(this.x, this.prev, this.contactN, this.contactPush, this.contactMu, this.contactDisp), look, 0, Math.floor(count / parts));
+    pool.join();
+    return true;
+  };
+
+  /** A continuous-collision look's loop split over the helper threads (clothCcd.CcdSplit). */
+  private ccdSplit: CcdSplit = (kind, count, look, x0, x1, own) => {
+    const pool = count >= ClothSim.splitFrom * 4 ? this.helpers() : null;
+    const ccd = this.ccd;
+    if (!pool || !ccd) return null;
+    if (!this.ccdX0) {
+      this.ccdX0 = shareArray(new Float64Array(3 * this.n)); this.ccdX1 = shareArray(new Float64Array(3 * this.n));
+      this.ccdHits = Array.from({ length: pool.helpers }, () => shareArray(new Float64Array(HIT_CAP * HIT_SIZE)));
+      this.ccdHeld = -1;
+    }
+    if (this.ccdHeld !== ccd.version) {
+      if (!pool.update(this, { ccd: { ...ccd.arrays(), x0: this.ccdX0, x1: this.ccdX1!, hits: this.ccdHits } })) return null;
+      this.ccdHeld = ccd.version;
+    }
+    this.ccdX0.set(x0);
+    const ownX1 = x1 === this.x;
+    if (!ownX1) this.ccdX1!.set(x1);
+    const ctl = pool.ctl, par = pool.params, parts = pool.helpers + 1;
+    ctl[CTL_I0] = count; ctl[CTL_I1] = parts; ctl[CTL_I3] = look.mask; ctl[CTL_I4] = look.useNear ? 1 : 0; ctl[CTL_I5] = look.anyTangled ? 1 : 0; ctl[CTL_I6] = ownX1 ? 0 : 1;
+    par[PAR_R0] = look.r0; par[PAR_R0 + 1] = look.r1; par[PAR_R0 + 2] = look.r2; par[PAR_R0 + 3] = look.r3; par[PAR_R0 + 4] = look.r4; par[PAR_R0 + 5] = look.r5;
+    par[PAR_INV_CELL] = look.invCell; par[PAR_INV_COARSE] = look.invCoarse;
+    pool.start(kind === 'pt' ? CMD_CCD_PT : CMD_CCD_EE);
+    const out: Hit[] = [];
+    own(0, Math.floor(count / parts), out);
+    pool.join();
+    // In order: this thread's share first, then each helper's (one that found more than its buffer holds is looked at again here).
+    for (let h = 0; h < pool.helpers; h++) {
+      const found = ctl[CTL_HITS + h];
+      if (found < 0) { own(Math.floor(((h + 1) * count) / parts), Math.floor(((h + 2) * count) / parts), out); continue; }
+      const buf = this.ccdHits[h];
+      for (let q = 0; q < found; q++) {
+        const o = HIT_SIZE * q;
+        out.push({ v0: buf[o], v1: buf[o + 1], v2: buf[o + 2], v3: buf[o + 3], c0: buf[o + 4], c1: buf[o + 5], c2: buf[o + 6], c3: buf[o + 7], nx: buf[o + 8], ny: buf[o + 9], nz: buf[o + 10] });
+      }
+    }
+    return out;
+  };
 
   /**
    * Nothing through cloth over the substeps since the last look: what met is
@@ -847,114 +918,18 @@ export class ClothSim {
     if (recordAero) {
       for (let pi = 0; pi < this.pieces.length; pi++) this.pieceSubstepsCounted[pi]++;
     }
-    const x = this.x, v = this.v, T = this.tris, W = this.w, ext = this.ext;
-    // Passive explicit-Euler cap per substep: aerodynamic force cannot reverse
-    // relative air velocity within a single substep.
-    const maxAccelPerSpeed = 0.35 / CLOTH_SUBSTEP;
-    for (let t = 0; t < T.length; t += 3) {
-      const i0 = T[t], i1 = T[t + 1], i2 = T[t + 2];
-      const a = 3 * i0, b = 3 * i1, c = 3 * i2;
-      const vtx = (v[a] + v[b] + v[c]) / 3, vty = (v[a + 1] + v[b + 1] + v[c + 1]) / 3, vtz = (v[a + 2] + v[b + 2] + v[c + 2]) / 3;
-      if (!hasMeanWind && vtx * vtx + vty * vty + vtz * vtz < 1e-8) continue;
-      const ux = x[b] - x[a], uy = x[b + 1] - x[a + 1], uz = x[b + 2] - x[a + 2];
-      const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
-      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (len < 1e-12) continue;
-      const area = len / 2; nx /= len; ny /= len; nz /= len;
-      let wx = wx0, wy = wy0, wz = wz0;
-      const needCentroid = !!gustAt || doTurbulence;
-      const cx = needCentroid ? (x[a] + x[b] + x[c]) / 3 : 0;
-      const cy = needCentroid ? (x[a + 1] + x[b + 1] + x[c + 1]) / 3 : 0;
-      const cz = needCentroid ? (x[a + 2] + x[b + 2] + x[c + 2]) / 3 : 0;
-      if (gustAt) {
-        const g = gustAt(wx0, wy0, cx, cy, cz, simTime);
-        wx = g[0] * kaimalMod; wy = g[1] * kaimalMod; wz = g[2] * kaimalMod;
-      } else if (doTurbulence) {
-        const sAdv = cx * uxWind + cy * uyWind - 0.72 * meanSpeed * simTime;
-        const sLat = -cx * uyWind + cy * uxWind;
-        const eddy1 = Math.sin(4.7 * sAdv + 6.1 * cz + 1.9 * simTime);
-        const eddy2 = Math.cos(8.3 * sAdv - 5.3 * sLat + 3.7 * simTime);
-        const longMod = kaimalMod * (1.0 + 0.075 * eddy1 + 0.03 * eddy2);
-        const latMod = meanSpeed * (0.065 * eddy2 + 0.035 * Math.sin(11.9 * cz + 7.1 * sLat - 4.3 * simTime));
-        wx = wx0 * longMod - uyWind * latMod;
-        wy = wy0 * longMod + uxWind * latMod;
-        wz = wz0 * kaimalMod + meanSpeed * 0.03 * Math.sin(6.4 * sAdv + 2.8 * simTime);
-      }
-      if (nWake > 0 && wakeCyls) {
-        const triIdx = t / 3;
-        const chordRef = this.pieceChord[this.triPiece[triIdx]] || 0.5;
-        for (let wi = 0; wi < nWake; wi++) {
-          const wc = wakeCyls[wi];
-          if (!this.worldInit[wc.ci]) continue;
-          const abx = wc.bx - wc.ax, aby = wc.by - wc.ay, abz = wc.bz - wc.az;
-          const ab2 = abx * abx + aby * aby + abz * abz;
-          if (ab2 < 1e-10) continue;
-          const tSeg = Math.max(0, Math.min(1, ((cx - wc.ax) * abx + (cy - wc.ay) * aby + (cz - wc.az) * abz) / ab2));
-          const px = wc.ax + abx * tSeg, py = wc.ay + aby * tSeg, pz = wc.az + abz * tSeg;
-          const dx = cx - px, dy = cy - py, dz = cz - pz;
-          const D = wc.diam;
-          if (Math.abs(dz) > 2.5 * D + 0.04 && Math.abs(abz) > 0.5 * Math.sqrt(ab2)) continue;
-          const sStream = dx * uxWind + dy * uyWind;
-          if (sStream <= 0 || sStream >= 16 * D) continue;
-          const sCross = -dx * uyWind + dy * uxWind;
-          if (Math.abs(sCross) >= 3.2 * D) continue;
-          const abLen = Math.sqrt(ab2);
-          const axUx = abx / abLen, axUy = aby / abLen, axUz = abz / abLen;
-          // Transverse wake velocity direction: wind × cylinder_axis (perpendicular to both flow and mast)
-          let pvx = uyWind * axUz, pvy = -uxWind * axUz, pvz = uxWind * axUy - uyWind * axUx;
-          const pvLen = Math.hypot(pvx, pvy, pvz);
-          if (pvLen > 1e-6) {
-            pvx /= pvLen; pvy /= pvLen; pvz /= pvLen;
-          } else {
-            pvx = -uyWind; pvy = uxWind; pvz = 0;
-          }
-          const dEff = Math.max(D, Math.min(0.28 * chordRef, 3.2 * D));
-          const fWake = Math.max(2.5, Math.min(14.0, (0.20 * meanSpeed) / dEff));
-          const envStream = Math.exp(-sStream / (14 * D));
-          const ratioCross = sCross / (2.2 * D);
-          const envCross = Math.exp(-ratioCross * ratioCross);
-          const phase = 2 * Math.PI * fWake * (simTime - sStream / (0.72 * meanSpeed)) + 0.8 * cz;
-          const uWake = 0.36 * meanSpeed * envStream * envCross * Math.sin(phase);
-          wx += pvx * uWake;
-          wy += pvy * uWake;
-          wz += pvz * uWake;
-        }
-      }
-      const rx = wx - vtx, ry = wy - vty, rz = wz - vtz;
-      const s2 = rx * rx + ry * ry + rz * rz;
-      if (s2 < 1e-8) continue;
-      const s = Math.sqrt(s2), vn = rx * nx + ry * ny + rz * nz;
-      const sinAlpha = Math.min(1, Math.abs(vn) / s);
-      const triIdx = t / 3;
-      const qa = (0.5 * env.airDensity * s2 * area) / 3;
-      // Direct Hoerner/Rayleigh normal coefficient without redundant sin(asin(sinAlpha)) round-trip.
-      const cn = this.triCd[triIdx] * ((2.2 * sinAlpha) / (1 + 1.2 * sinAlpha));
-      const pn = (vn >= 0 ? 1 : -1) * qa * cn;
-      const tx = rx - vn * nx, ty = ry - vn * ny, tz = rz - vn * nz, pt = (qa * SKIN_FRICTION) / s;
-      const fx = pn * nx + pt * tx, fy = pn * ny + pt * ty, fz = pn * nz + pt * tz;
-      const fMag = Math.sqrt(fx * fx + fy * fy + fz * fz);
-      if (recordAero) {
-        const pi = this.triPiece[triIdx];
-        // Total force across all 3 corners of this triangle is 3 * fMag
-        this.pieceAccForceSum[pi] += 3 * fMag;
-        this.pieceAccRelSpeedAreaSum[pi] += s * area;
-        this.pieceAccAlphaAreaSum[pi] += ((Math.asin(sinAlpha) * 180) / Math.PI) * area;
-        this.pieceAccAreaSum[pi] += area;
-        const vTriMag = Math.sqrt(vtx * vtx + vty * vty + vtz * vtz);
-        const effTip = Math.max(s, vTriMag);
-        if (effTip > this.pieceAccTipMax[pi]) this.pieceAccTipMax[pi] = effTip;
-      }
-      const maxAccel = maxAccelPerSpeed * s;
-      const applyCorner = (idx: number, k3: number) => {
-        const wi = W[idx];
-        if (!wi) return;
-        const aMag = wi * fMag;
-        const sc = aMag > maxAccel ? maxAccel / aMag : 1;
-        ext[k3] += wi * sc * fx; ext[k3 + 1] += wi * sc * fy; ext[k3 + 2] += wi * sc * fz;
-      };
-      applyCorner(i0, a); applyCorner(i1, b); applyCorner(i2, c);
-    }
+    const look: AirLook = { wx0, wy0, wz0, meanSpeed, hasMeanWind, doTurbulence, uxWind, uyWind, kaimalMod, simTime, recordAero, airDensity: env.airDensity, maxAccelPerSpeed: 0.35 / CLOTH_SUBSTEP };
+    const nt = this.tris.length / 3;
+    // Gusts and wakes are read here alone; without them, split by island over the helper threads if there are.
+    const pool = !gustAt && nWake === 0 && this.islandShares ? this.helpers() : null;
+    if (!pool) { airRange(this.air, look, 0, nt, gustAt, wakeCyls); return; }
+    const par = pool.params;
+    par[PAR_AIR] = wx0; par[PAR_AIR + 1] = wy0; par[PAR_AIR + 2] = wz0; par[PAR_AIR + 3] = meanSpeed; par[PAR_AIR + 4] = uxWind; par[PAR_AIR + 5] = uyWind;
+    par[PAR_AIR + 6] = kaimalMod; par[PAR_AIR + 7] = simTime; par[PAR_AIR + 8] = env.airDensity; par[PAR_AIR + 9] = look.maxAccelPerSpeed;
+    pool.ctl[CTL_I0] = (hasMeanWind ? 1 : 0) | (doTurbulence ? 2 : 0) | (recordAero ? 4 : 0);
+    pool.start(CMD_AIR);
+    airPlan(this.air, look, this.islandShares![0]);
+    pool.join();
   }
 
   private settled = false;

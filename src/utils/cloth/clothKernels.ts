@@ -284,7 +284,7 @@ function kindArrays(S: ConstraintArrays): [Int32Array, number][] {
  * tacks, boards: what is solved between the passes' kinds, on one thread).
  * Null when the cloth is one island, or the share would leave the others idle.
  */
-export function islandPlans(S: ConstraintArrays, n: number, joins: ArrayLike<number>[], threads: number): PassPlan[] | null {
+export function islandPlans(S: ConstraintArrays, n: number, joins: ArrayLike<number>[], threads: number, tris: Int32Array = new Int32Array(0)): PassPlan[] | null {
   if (threads < 2) return null;
   const root = new Int32Array(n);
   for (let i = 0; i < n; i++) root[i] = i;
@@ -315,6 +315,20 @@ export function islandPlans(S: ConstraintArrays, n: number, joins: ArrayLike<num
       k = e;
     }
   });
+  // Triangles (the air), by their first corner's island: a triangle's corners are joined by its edges.
+  const triRuns: number[][] = runs.map(() => []);
+  {
+    const count = tris.length / 3;
+    let k = 0;
+    while (k < count) {
+      const isl = islandOf(tris[3 * k]);
+      let e = k + 1;
+      while (e < count && islandOf(tris[3 * e]) === isl) e++;
+      if (isl >= triRuns.length) triRuns.push([]);
+      triRuns[isl].push(k, e);
+      k = e;
+    }
+  }
   const islands = runs.length;
   if (islands < 2) return null;
   const total = load.reduce((a, b) => a + b, 0);
@@ -341,6 +355,11 @@ export function islandPlans(S: ConstraintArrays, n: number, joins: ArrayLike<num
       out.push(pairs.length);
       for (const [a, b] of pairs) out.push(a, b);
     }
+    const tr: [number, number][] = [];
+    for (const isl of isls) for (let q = 0; q < triRuns[isl].length; q += 2) tr.push([triRuns[isl][q], triRuns[isl][q + 1]]);
+    tr.sort((a, b) => a[0] - b[0]);
+    out.push(tr.length);
+    for (const [a, b] of tr) out.push(a, b);
     return Int32Array.from(out);
   });
 }
@@ -475,4 +494,150 @@ export function collideRange(S: ContactArrays, a0: number, a1: number, margin: n
       contactMu[i] += mu * depth;
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Air.
+
+/** Skin friction of air along the cloth, against the normal pressure's coefficient. */
+const SKIN_FRICTION = 0.02;
+
+/** A wake behind a slender body: its axis, world and diameter (xpbd). */
+export interface WakeCylinder { ci: number; diam: number; ax: number; ay: number; az: number; bx: number; by: number; bz: number }
+
+/** What the air's loop reads and writes, by triangle and by piece. */
+export interface AirArrays {
+  x: Float64Array; v: Float64Array; w: Float64Array; ext: Float64Array;
+  tris: Int32Array; triCd: Float64Array; triPiece: Int32Array; pieceChord: Float64Array; worldInit: Uint8Array;
+  pieceAccForceSum: Float64Array; pieceAccRelSpeedAreaSum: Float64Array; pieceAccAlphaAreaSum: Float64Array; pieceAccAreaSum: Float64Array; pieceAccTipMax: Float64Array;
+}
+
+/** The air as one substep sees it (see ClothSim.externalForces). */
+export interface AirLook {
+  wx0: number; wy0: number; wz0: number; meanSpeed: number; hasMeanWind: boolean; doTurbulence: boolean;
+  uxWind: number; uyWind: number; kaimalMod: number; simTime: number; recordAero: boolean; airDensity: number; maxAccelPerSpeed: number;
+}
+
+/**
+ * Wind and still-air drag on triangles t0..t1, as accelerations of their
+ * corners (into ext), and each piece's air telemetry. Gusts and wakes only
+ * where given (the solver's own thread).
+ */
+export function airRange(A: AirArrays, L: AirLook, t0: number, t1: number,
+  gustAt: ((wx: number, wy: number, x: number, y: number, z: number, timeSec: number) => [number, number, number]) | undefined,
+  wakeCyls: WakeCylinder[] | null) {
+  const x = A.x, v = A.v, T = A.tris, W = A.w, ext = A.ext;
+  const { wx0, wy0, wz0, meanSpeed, hasMeanWind, doTurbulence, uxWind, uyWind, kaimalMod, simTime, recordAero, airDensity, maxAccelPerSpeed } = L;
+  const nWake = wakeCyls ? wakeCyls.length : 0;
+  for (let t = 3 * t0; t < 3 * t1; t += 3) {
+    const i0 = T[t], i1 = T[t + 1], i2 = T[t + 2];
+    const a = 3 * i0, b = 3 * i1, c = 3 * i2;
+    const vtx = (v[a] + v[b] + v[c]) / 3, vty = (v[a + 1] + v[b + 1] + v[c + 1]) / 3, vtz = (v[a + 2] + v[b + 2] + v[c + 2]) / 3;
+    if (!hasMeanWind && vtx * vtx + vty * vty + vtz * vtz < 1e-8) continue;
+    const ux = x[b] - x[a], uy = x[b + 1] - x[a + 1], uz = x[b + 2] - x[a + 2];
+    const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (len < 1e-12) continue;
+    const area = len / 2; nx /= len; ny /= len; nz /= len;
+    let wx = wx0, wy = wy0, wz = wz0;
+    const needCentroid = !!gustAt || doTurbulence;
+    const cx = needCentroid ? (x[a] + x[b] + x[c]) / 3 : 0;
+    const cy = needCentroid ? (x[a + 1] + x[b + 1] + x[c + 1]) / 3 : 0;
+    const cz = needCentroid ? (x[a + 2] + x[b + 2] + x[c + 2]) / 3 : 0;
+    if (gustAt) {
+      const g = gustAt(wx0, wy0, cx, cy, cz, simTime);
+      wx = g[0] * kaimalMod; wy = g[1] * kaimalMod; wz = g[2] * kaimalMod;
+    } else if (doTurbulence) {
+      const sAdv = cx * uxWind + cy * uyWind - 0.72 * meanSpeed * simTime;
+      const sLat = -cx * uyWind + cy * uxWind;
+      const eddy1 = Math.sin(4.7 * sAdv + 6.1 * cz + 1.9 * simTime);
+      const eddy2 = Math.cos(8.3 * sAdv - 5.3 * sLat + 3.7 * simTime);
+      const longMod = kaimalMod * (1.0 + 0.075 * eddy1 + 0.03 * eddy2);
+      const latMod = meanSpeed * (0.065 * eddy2 + 0.035 * Math.sin(11.9 * cz + 7.1 * sLat - 4.3 * simTime));
+      wx = wx0 * longMod - uyWind * latMod;
+      wy = wy0 * longMod + uxWind * latMod;
+      wz = wz0 * kaimalMod + meanSpeed * 0.03 * Math.sin(6.4 * sAdv + 2.8 * simTime);
+    }
+    if (nWake > 0 && wakeCyls) {
+      const triIdx = t / 3;
+      const chordRef = A.pieceChord[A.triPiece[triIdx]] || 0.5;
+      for (let wi = 0; wi < nWake; wi++) {
+        const wc = wakeCyls[wi];
+        if (!A.worldInit[wc.ci]) continue;
+        const abx = wc.bx - wc.ax, aby = wc.by - wc.ay, abz = wc.bz - wc.az;
+        const ab2 = abx * abx + aby * aby + abz * abz;
+        if (ab2 < 1e-10) continue;
+        const tSeg = Math.max(0, Math.min(1, ((cx - wc.ax) * abx + (cy - wc.ay) * aby + (cz - wc.az) * abz) / ab2));
+        const px = wc.ax + abx * tSeg, py = wc.ay + aby * tSeg, pz = wc.az + abz * tSeg;
+        const dx = cx - px, dy = cy - py, dz = cz - pz;
+        const D = wc.diam;
+        if (Math.abs(dz) > 2.5 * D + 0.04 && Math.abs(abz) > 0.5 * Math.sqrt(ab2)) continue;
+        const sStream = dx * uxWind + dy * uyWind;
+        if (sStream <= 0 || sStream >= 16 * D) continue;
+        const sCross = -dx * uyWind + dy * uxWind;
+        if (Math.abs(sCross) >= 3.2 * D) continue;
+        const abLen = Math.sqrt(ab2);
+        const axUx = abx / abLen, axUy = aby / abLen, axUz = abz / abLen;
+        // Transverse wake velocity direction: wind × cylinder_axis (perpendicular to both flow and mast)
+        let pvx = uyWind * axUz, pvy = -uxWind * axUz, pvz = uxWind * axUy - uyWind * axUx;
+        const pvLen = Math.hypot(pvx, pvy, pvz);
+        if (pvLen > 1e-6) {
+          pvx /= pvLen; pvy /= pvLen; pvz /= pvLen;
+        } else {
+          pvx = -uyWind; pvy = uxWind; pvz = 0;
+        }
+        const dEff = Math.max(D, Math.min(0.28 * chordRef, 3.2 * D));
+        const fWake = Math.max(2.5, Math.min(14.0, (0.20 * meanSpeed) / dEff));
+        const envStream = Math.exp(-sStream / (14 * D));
+        const ratioCross = sCross / (2.2 * D);
+        const envCross = Math.exp(-ratioCross * ratioCross);
+        const phase = 2 * Math.PI * fWake * (simTime - sStream / (0.72 * meanSpeed)) + 0.8 * cz;
+        const uWake = 0.36 * meanSpeed * envStream * envCross * Math.sin(phase);
+        wx += pvx * uWake;
+        wy += pvy * uWake;
+        wz += pvz * uWake;
+      }
+    }
+    const rx = wx - vtx, ry = wy - vty, rz = wz - vtz;
+    const s2 = rx * rx + ry * ry + rz * rz;
+    if (s2 < 1e-8) continue;
+    const s = Math.sqrt(s2), vn = rx * nx + ry * ny + rz * nz;
+    const sinAlpha = Math.min(1, Math.abs(vn) / s);
+    const triIdx = t / 3;
+    const qa = (0.5 * airDensity * s2 * area) / 3;
+    // Direct Hoerner/Rayleigh normal coefficient without redundant sin(asin(sinAlpha)) round-trip.
+    const cn = A.triCd[triIdx] * ((2.2 * sinAlpha) / (1 + 1.2 * sinAlpha));
+    const pn = (vn >= 0 ? 1 : -1) * qa * cn;
+    const tx = rx - vn * nx, ty = ry - vn * ny, tz = rz - vn * nz, pt = (qa * SKIN_FRICTION) / s;
+    const fx = pn * nx + pt * tx, fy = pn * ny + pt * ty, fz = pn * nz + pt * tz;
+    const fMag = Math.sqrt(fx * fx + fy * fy + fz * fz);
+    if (recordAero) {
+      const pi = A.triPiece[triIdx];
+      // Total force across all 3 corners of this triangle is 3 * fMag
+      A.pieceAccForceSum[pi] += 3 * fMag;
+      A.pieceAccRelSpeedAreaSum[pi] += s * area;
+      A.pieceAccAlphaAreaSum[pi] += ((Math.asin(sinAlpha) * 180) / Math.PI) * area;
+      A.pieceAccAreaSum[pi] += area;
+      const vTriMag = Math.sqrt(vtx * vtx + vty * vty + vtz * vtz);
+      const effTip = Math.max(s, vTriMag);
+      if (effTip > A.pieceAccTipMax[pi]) A.pieceAccTipMax[pi] = effTip;
+    }
+    // Passive explicit-Euler cap per substep: aerodynamic force cannot reverse
+    // relative air velocity within a single substep.
+    const maxAccel = maxAccelPerSpeed * s;
+    // Each corner, by its inverse mass, capped.
+    const w0 = W[i0], w1 = W[i1], w2 = W[i2];
+    if (w0) { const aMag = w0 * fMag, sc = aMag > maxAccel ? maxAccel / aMag : 1; ext[a] += w0 * sc * fx; ext[a + 1] += w0 * sc * fy; ext[a + 2] += w0 * sc * fz; }
+    if (w1) { const aMag = w1 * fMag, sc = aMag > maxAccel ? maxAccel / aMag : 1; ext[b] += w1 * sc * fx; ext[b + 1] += w1 * sc * fy; ext[b + 2] += w1 * sc * fz; }
+    if (w2) { const aMag = w2 * fMag, sc = aMag > maxAccel ? maxAccel / aMag : 1; ext[c] += w2 * sc * fx; ext[c + 1] += w2 * sc * fy; ext[c + 2] += w2 * sc * fz; }
+  }
+}
+
+/** A thread's share of the air: the triangle runs after its pass plan's kinds (islandPlans). */
+export function airPlan(A: AirArrays, L: AirLook, plan: PassPlan) {
+  let o = 0;
+  for (let kind = 0; kind < CONSTRAINT_KINDS; kind++) o += 1 + 2 * plan[o];
+  const count = plan[o++];
+  for (let r = 0; r < count; r++, o += 2) airRange(A, L, plan[o], plan[o + 1], undefined, null);
 }

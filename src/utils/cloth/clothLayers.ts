@@ -44,7 +44,7 @@ const MAX_DEPTH = 0.03;
  */
 const SETTLE_DEPTH = 0.08;
 
-interface Group {
+export interface LayerGroup {
   /** Triangles in the spatial hash, by particle (global indices). */
   tris: Int32Array;
   /** Whether each faces out (a garment's do): its outside is then its normal's side, not just the side a point was on. */
@@ -118,17 +118,27 @@ export function isLayeredPair(inner: ClothModel, outer: ClothModel): boolean {
 }
 
 export class LayerContacts {
-  private groups: Group[] = [];
+  private groups: LayerGroup[] = [];
   private w: Float64Array;
   private sinceBuild = REBUILD;
   private settling = false;
 
   /** Per global particle: how far it has moved since its group's listing (corners only; scratch). */
   private moved: Float64Array;
+  /** Arrays in shared memory for helper threads (clothPool), or as they are. */
+  private sh: <T extends Float64Array | Int32Array | Uint8Array>(a: T) => T;
+  /** Bumped whenever a group's array is made anew (helpers hold the old one). */
+  version = 0;
+  /**
+   * Runs group `gi`'s loop over `count` particles split over helper threads
+   * (this thread's share too), if it can now; set by the solver.
+   */
+  split: ((gi: number, count: number, look: LayerLook) => boolean) | null = null;
 
-  constructor(pieces: { model: ClothModel; base: number }[], w: Float64Array) {
+  constructor(pieces: { model: ClothModel; base: number }[], w: Float64Array, share: <T extends Float64Array | Int32Array | Uint8Array>(a: T) => T = (a) => a) {
     this.w = w;
-    this.moved = new Float64Array(w.length);
+    this.sh = share;
+    this.moved = share(new Float64Array(w.length));
     const layers = [...new Set(pieces.map((p) => p.model.layer))].sort((a, b) => a - b);
     for (const layer of layers) {
       const outerAtLayer = pieces.filter((p) => p.model.layer === layer);
@@ -152,7 +162,7 @@ export class LayerContacts {
           const nt = (t1 - t0) / 3;
           for (let t = 0; t < nt; t++) outward.push(model.outward ? 1 : 0);
           const buckets = nextPow2(Math.max(1024, 2 * nt));
-          this.groups.push({ tris: Int32Array.from(tris), outward: Uint8Array.from(outward), particles: Int32Array.from(particles), mu: Float64Array.from(mu), buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(particles.length, tris) });
+          this.groups.push(this.shared({ tris: Int32Array.from(tris), outward: Uint8Array.from(outward), particles: Int32Array.from(particles), mu: Float64Array.from(mu), buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(particles.length, tris) }));
         }
       }
       // Reciprocal pass for this layer: keep outer garment triangles clear of concentric inner particles.
@@ -174,13 +184,30 @@ export class LayerContacts {
         if (!innerParticles.length) continue;
         const nt = outerTris.length / 3;
         const buckets = nextPow2(Math.max(1024, 2 * nt));
-        this.groups.push({ tris: Int32Array.from(outerTris), outward: Uint8Array.from(outerOutward), particles: Int32Array.from(innerParticles), mu: Float64Array.from(innerMu), pushTris: true, buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(innerParticles.length, outerTris) });
+        this.groups.push(this.shared({ tris: Int32Array.from(outerTris), outward: Uint8Array.from(outerOutward), particles: Int32Array.from(innerParticles), mu: Float64Array.from(innerMu), pushTris: true, buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(innerParticles.length, outerTris) }));
       }
     }
     // Cloth against itself and non-concentric cloth: clothSelf.
   }
 
   get active() { return this.groups.length > 0; }
+
+  /** A group with the arrays its loop reads in shared memory. */
+  private shared(g: LayerGroup): LayerGroup {
+    const sh = this.sh;
+    return { ...g, tris: sh(g.tris), outward: sh(g.outward), particles: sh(g.particles), mu: sh(g.mu), start: sh(g.start), entries: sh(g.entries), box: sh(g.box), candStart: sh(g.candStart), cand: sh(g.cand), candD: sh(g.candD), slot: sh(g.slot), xp: sh(g.xp) };
+  }
+
+  /** The groups and the arrays their loops read and write, as a helper thread is handed them. */
+  arrays(): { groups: LayerGroup[]; moved: Float64Array } { return { groups: this.groups, moved: this.moved }; }
+
+  private bufs: LayerBuffers | null = null;
+  /** The solver's arrays as a group's loop reads them. */
+  buffers(x: Float64Array, prev: Float64Array, contactN: Float64Array, contactPush: Float64Array, contactMu: Float64Array, contactDisp: Float64Array): LayerBuffers {
+    const b = this.bufs;
+    if (b && b.x === x && b.prev === prev && b.contactN === contactN && b.contactPush === contactPush && b.contactMu === contactMu && b.contactDisp === contactDisp) return b;
+    return (this.bufs = { x, prev, w: this.w, moved: this.moved, contactN, contactPush, contactMu, contactDisp });
+  }
 
   /**
    * Keeps outer particles `thick` clear of inner cloth; records the contact
@@ -198,22 +225,19 @@ export class LayerContacts {
     settle = false,
     settled = false,
   ) {
-    const minSep = thick * 1.2;
     // Into and out of the settle the reach changes, so the hash is rebuilt for it.
     const switched = settle !== this.settling;
     this.settling = settle;
     const rebuild = switched || (step && ++this.sinceBuild >= REBUILD);
     if (rebuild) this.sinceBuild = 0;
-    const w = this.w;
-    for (const g of this.groups) {
+    for (let gi = 0; gi < this.groups.length; gi++) {
+      const g = this.groups[gi];
       const deep = settle && !g.pushTris && g.outward[0] === 1;
       const reach = deep ? SETTLE_DEPTH : g.pushTris || g.outward[0] ? thick * 2.5 : thick * 2;
       const maxDepth = deep ? SETTLE_DEPTH : MAX_DEPTH;
       // Grown by half the margin more than the triangles can move, for how far
       // a particle may move from where it was listed before it looks again.
-      if (rebuild) { this.build(g, x, reach + 1.5 * MOVE_MARGIN); listNear(g, x, reach + 1.5 * MOVE_MARGIN); }
-      const T = g.tris, mask = g.mask, B = g.box, reach2 = reach * reach, xp = g.xp, slot = g.slot;
-      const stray2 = (0.5 * MOVE_MARGIN) ** 2;
+      if (rebuild) { this.build(g, x, reach + 1.5 * MOVE_MARGIN); if (listNear(g, x, reach + 1.5 * MOVE_MARGIN, this.sh)) this.version++; }
       // How far each corner has moved since the listing (pushes this group
       // makes to them are added as it makes them), by global particle.
       const C = g.corners, CX = g.cornerXp, mv = this.moved;
@@ -221,129 +245,15 @@ export class LayerContacts {
         const kq = 3 * C[q], o = 3 * q, dx = x[kq] - CX[o], dy = x[kq + 1] - CX[o + 1], dz = x[kq + 2] - CX[o + 2];
         mv[C[q]] = Math.sqrt(dx * dx + dy * dy + dz * dz);
       }
-      const CD = g.candD, reachHair = reach * (1 + 1e-9) + 1e-12;
-      for (let pi = 0; pi < g.particles.length; pi++) {
-        const i = g.particles[pi], k = 3 * i, o3 = 3 * pi;
-        const px = x[k], py = x[k + 1], pz = x[k + 2];
-        let best2 = reach2, bq0 = 0, bq1 = 0, bq2 = 0, bt = -1;
-        const mx = px - xp[o3], my = py - xp[o3 + 1], mz = pz - xp[o3 + 2];
-        if (mx * mx + my * my + mz * mz <= stray2) {
-          // Near where it was listed: its list holds every triangle that can
-          // be within the reach now (they move no more than the hash allows).
-          const s = slot[pi];
-          if (s < 0) continue;
-          const mp = Math.sqrt(mx * mx + my * my + mz * mz);
-          for (let e = g.candStart[s]; e < g.candStart[s + 1]; e++) {
-            const t = g.cand[e], t3 = 3 * t;
-            // Its distance at the listing, less how far it and the triangle
-            // have moved since, is the least it can be now: past the reach,
-            // it cannot be the nearest within it.
-            const ma = mv[T[t3]], mb = mv[T[t3 + 1]], mc = mv[T[t3 + 2]];
-            if (CD[e] - mp - (ma > mb ? (ma > mc ? ma : mc) : (mb > mc ? mb : mc)) > reachHair) continue;
-            const a = 3 * T[t3], bb = 3 * T[t3 + 1], c = 3 * T[t3 + 2];
-            closest(px, py, pz, x, a, bb, c, out);
-            const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best2) { best2 = d2; bq0 = out[0]; bq1 = out[1]; bq2 = out[2]; bt = t; }
-          }
-        } else {
-          const b = hash(Math.floor(px * INV_CELL), Math.floor(py * INV_CELL), Math.floor(pz * INV_CELL), mask);
-          const e0 = g.start[b], e1 = g.start[b + 1];
-          if (e0 === e1) continue;
-          for (let e = e0; e < e1; e++) {
-            const t = g.entries[e], o = 6 * t;
-            if (px < B[o] || py < B[o + 1] || pz < B[o + 2] || px > B[o + 3] || py > B[o + 4] || pz > B[o + 5]) continue;
-            const a = 3 * T[3 * t], bb = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2];
-            closest(px, py, pz, x, a, bb, c, out);
-            const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best2) { best2 = d2; bq0 = out[0]; bq1 = out[1]; bq2 = out[2]; bt = t; }
-          }
-        }
-        if (bt < 0) continue;
-        const a = 3 * T[3 * bt], bb = 3 * T[3 * bt + 1], c = 3 * T[3 * bt + 2];
-        const ux = x[bb] - x[a], uy = x[bb + 1] - x[a + 1], uz = x[bb + 2] - x[a + 2];
-        const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
-        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
-        if (nl < 1e-14) continue;
-        nx /= nl; ny /= nl; nz /= nl;
-        if (g.pushTris) {
-          const sd = (bq0 - px) * nx + (bq1 - py) * ny + (bq2 - pz) * nz;
-          // Only push when the inner particle projects onto the outer triangle (not past an open hem/edge).
-          if (best2 - sd * sd > 0.0035 * 0.0035) continue;
-          const wx = bq0 - x[a], wy = bq1 - x[a + 1], wz = bq2 - x[a + 2];
-          const d00 = ux * ux + uy * uy + uz * uz, d01 = ux * vx + uy * vy + uz * vz, d11 = vx * vx + vy * vy + vz * vz;
-          const d20 = wx * ux + wy * uy + wz * uz, d21 = wx * vx + wy * vy + wz * vz, den = d00 * d11 - d01 * d01;
-          if (den < 1e-20) continue;
-          const b1 = (d11 * d20 - d01 * d21) / den, b2 = (d00 * d21 - d01 * d20) / den, b0 = 1 - b1 - b2;
-          const qpx = b0 * prev[a] + b1 * prev[bb] + b2 * prev[c];
-          const qpy = b0 * prev[a + 1] + b1 * prev[bb + 1] + b2 * prev[c + 1];
-          const qpz = b0 * prev[a + 2] + b1 * prev[bb + 2] + b2 * prev[c + 2];
-          const was = (qpx - prev[k]) * nx + (qpy - prev[k + 1]) * ny + (qpz - prev[k + 2]) * nz;
-          // Once settled (live run with CCD active), never pull an outer triangle outward across an inner-layer point that is already on its exterior (+n) side.
-          if (settled && was < 0) {
-            const outSd = -sd;
-            if (w[i] <= 0 || outSd >= thick || outSd < -MAX_DEPTH) continue;
-            const depth = thick - outSd;
-            const dtx = ((x[a] - prev[a]) + (x[bb] - prev[bb]) + (x[c] - prev[c])) / 3;
-            const dty = ((x[a + 1] - prev[a + 1]) + (x[bb + 1] - prev[bb + 1]) + (x[c + 1] - prev[c + 1])) / 3;
-            const dtz = ((x[a + 2] - prev[a + 2]) + (x[bb + 2] - prev[bb + 2]) + (x[c + 2] - prev[c + 2])) / 3;
-            x[k] += nx * depth; x[k + 1] += ny * depth; x[k + 2] += nz * depth;
-            contactN[k] += nx * depth; contactN[k + 1] += ny * depth; contactN[k + 2] += nz * depth;
-            contactDisp[k] += dtx * depth; contactDisp[k + 1] += dty * depth; contactDisp[k + 2] += dtz * depth;
-            contactPush[i] += depth; contactMu[i] += g.mu[pi] * depth;
-            continue;
-          }
-          if (sd >= minSep || sd < -MAX_DEPTH) continue;
-          const depth = minSep - sd;
-          const v0 = T[3 * bt], v1 = T[3 * bt + 1], v2 = T[3 * bt + 2];
-          const sum = b0 * b0 * w[v0] + b1 * b1 * w[v1] + b2 * b2 * w[v2];
-          if (sum <= 0) continue;
-          const pdx = x[k] - prev[k], pdy = x[k + 1] - prev[k + 1], pdz = x[k + 2] - prev[k + 2];
-          const mu = g.mu[pi], scale = depth / sum;
-          const p0 = b0 * w[v0] * scale;
-          if (p0 > 0) {
-            x[a] += nx * p0; x[a + 1] += ny * p0; x[a + 2] += nz * p0;
-            contactN[a] += nx * p0; contactN[a + 1] += ny * p0; contactN[a + 2] += nz * p0;
-            contactDisp[a] += pdx * p0; contactDisp[a + 1] += pdy * p0; contactDisp[a + 2] += pdz * p0;
-            contactPush[v0] += p0; contactMu[v0] += mu * p0; mv[v0] += p0;
-          }
-          const p1 = b1 * w[v1] * scale;
-          if (p1 > 0) {
-            x[bb] += nx * p1; x[bb + 1] += ny * p1; x[bb + 2] += nz * p1;
-            contactN[bb] += nx * p1; contactN[bb + 1] += ny * p1; contactN[bb + 2] += nz * p1;
-            contactDisp[bb] += pdx * p1; contactDisp[bb + 1] += pdy * p1; contactDisp[bb + 2] += pdz * p1;
-            contactPush[v1] += p1; contactMu[v1] += mu * p1; mv[v1] += p1;
-          }
-          const p2 = b2 * w[v2] * scale;
-          if (p2 > 0) {
-            x[c] += nx * p2; x[c + 1] += ny * p2; x[c + 2] += nz * p2;
-            contactN[c] += nx * p2; contactN[c + 1] += ny * p2; contactN[c + 2] += nz * p2;
-            contactDisp[c] += pdx * p2; contactDisp[c + 1] += pdy * p2; contactDisp[c + 2] += pdz * p2;
-            contactPush[v2] += p2; contactMu[v2] += mu * p2; mv[v2] += p2;
-          }
-          continue;
-        }
-        const dtx = ((x[a] - prev[a]) + (x[bb] - prev[bb]) + (x[c] - prev[c])) / 3;
-        const dty = ((x[a + 1] - prev[a + 1]) + (x[bb + 1] - prev[bb + 1]) + (x[c + 1] - prev[c + 1])) / 3;
-        const dtz = ((x[a + 2] - prev[a + 2]) + (x[bb + 2] - prev[bb + 2]) + (x[c + 2] - prev[c + 2])) / 3;
-        if (settled || !g.outward[bt]) {
-          const was = (prev[k] - bq0 + dtx) * nx + (prev[k + 1] - bq1 + dty) * ny + (prev[k + 2] - bq2 + dtz) * nz;
-          if (was < 0) { nx = -nx; ny = -ny; nz = -nz; }
-        }
-        const sd = (px - bq0) * nx + (py - bq1) * ny + (pz - bq2) * nz;
-        const target = g.outward[bt] ? minSep : thick;
-        if (sd >= target || sd < -maxDepth) continue;
-        const depth = target - sd;
-        x[k] += nx * depth; x[k + 1] += ny * depth; x[k + 2] += nz * depth;
-        contactN[k] += nx * depth; contactN[k + 1] += ny * depth; contactN[k + 2] += nz * depth;
-        contactDisp[k] += dtx * depth; contactDisp[k + 1] += dty * depth; contactDisp[k + 2] += dtz * depth;
-        contactPush[i] += depth; contactMu[i] += g.mu[pi] * depth;
-      }
+      const look: LayerLook = { reach, maxDepth, thick, settled };
+      // Each outer point moves itself alone (but for an outer garment's
+      // corners pushed off an inner layer): split over helper threads if there are.
+      if (g.pushTris || !this.split || !this.split(gi, g.particles.length, look)) layerRange(g, this.buffers(x, prev, contactN, contactPush, contactMu, contactDisp), look, 0, g.particles.length);
     }
   }
 
   /** The hash of the group's triangles, by counting sort into buckets. */
-  private build(g: Group, x: Float64Array, reach: number) {
+  private build(g: LayerGroup, x: Float64Array, reach: number) {
     const T = g.tris, nt = T.length / 3, start = g.start, fill = g.fill, range = g.range, B = g.box, buckets = g.buckets, mask = g.mask;
     start.fill(0);
     let total = 0;
@@ -368,7 +278,7 @@ export class LayerContacts {
       }
     }
     for (let b = 0; b < buckets; b++) start[b + 1] += start[b];
-    if (g.entries.length < total) g.entries = new Int32Array(Math.ceil(total * 1.25));
+    if (g.entries.length < total) { g.entries = this.sh(new Int32Array(Math.ceil(total * 1.25))); this.version++; }
     fill.set(start.subarray(0, buckets));
     for (let t = 0; t < nt; t++) {
       const o = 6 * t;
@@ -381,6 +291,147 @@ export class LayerContacts {
 }
 
 const out = [0, 0, 0];
+
+/** What a group's contact loop reads of a call. */
+export interface LayerLook { reach: number; maxDepth: number; thick: number; settled: boolean }
+
+/** The solver's arrays a group's contact loop reads and writes. */
+export interface LayerBuffers {
+  x: Float64Array; prev: Float64Array; w: Float64Array; moved: Float64Array;
+  contactN: Float64Array; contactPush: Float64Array; contactMu: Float64Array; contactDisp: Float64Array;
+}
+
+/**
+ * Group `g`'s particles p0..p1 kept clear of its triangles (see
+ * LayerContacts.collide): each moves itself, unless the group pushes an
+ * outer garment's triangles off inner cloth (`pushTris`).
+ */
+export function layerRange(g: LayerGroup, Bf: LayerBuffers, L: LayerLook, p0: number, p1: number) {
+  const { x, prev, w, moved: mv, contactN, contactPush, contactMu, contactDisp } = Bf;
+  const { reach, maxDepth, thick, settled } = L;
+  const minSep = thick * 1.2;
+  const T = g.tris, mask = g.mask, B = g.box, reach2 = reach * reach, xp = g.xp, slot = g.slot;
+  const stray2 = (0.5 * MOVE_MARGIN) ** 2;
+  const CD = g.candD, reachHair = reach * (1 + 1e-9) + 1e-12;
+  for (let pi = p0; pi < p1; pi++) {
+    const i = g.particles[pi], k = 3 * i, o3 = 3 * pi;
+    const px = x[k], py = x[k + 1], pz = x[k + 2];
+    let best2 = reach2, bq0 = 0, bq1 = 0, bq2 = 0, bt = -1;
+    const mx = px - xp[o3], my = py - xp[o3 + 1], mz = pz - xp[o3 + 2];
+    if (mx * mx + my * my + mz * mz <= stray2) {
+      // Near where it was listed: its list holds every triangle that can
+      // be within the reach now (they move no more than the hash allows).
+      const s = slot[pi];
+      if (s < 0) continue;
+      const mp = Math.sqrt(mx * mx + my * my + mz * mz);
+      for (let e = g.candStart[s]; e < g.candStart[s + 1]; e++) {
+        const t = g.cand[e], t3 = 3 * t;
+        // Its distance at the listing, less how far it and the triangle
+        // have moved since, is the least it can be now: past the reach,
+        // it cannot be the nearest within it.
+        const ma = mv[T[t3]], mb = mv[T[t3 + 1]], mc = mv[T[t3 + 2]];
+        if (CD[e] - mp - (ma > mb ? (ma > mc ? ma : mc) : (mb > mc ? mb : mc)) > reachHair) continue;
+        const a = 3 * T[t3], bb = 3 * T[t3 + 1], c = 3 * T[t3 + 2];
+        closest(px, py, pz, x, a, bb, c, out);
+        const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best2) { best2 = d2; bq0 = out[0]; bq1 = out[1]; bq2 = out[2]; bt = t; }
+      }
+    } else {
+      const b = hash(Math.floor(px * INV_CELL), Math.floor(py * INV_CELL), Math.floor(pz * INV_CELL), mask);
+      const e0 = g.start[b], e1 = g.start[b + 1];
+      if (e0 === e1) continue;
+      for (let e = e0; e < e1; e++) {
+        const t = g.entries[e], o = 6 * t;
+        if (px < B[o] || py < B[o + 1] || pz < B[o + 2] || px > B[o + 3] || py > B[o + 4] || pz > B[o + 5]) continue;
+        const a = 3 * T[3 * t], bb = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2];
+        closest(px, py, pz, x, a, bb, c, out);
+        const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best2) { best2 = d2; bq0 = out[0]; bq1 = out[1]; bq2 = out[2]; bt = t; }
+      }
+    }
+    if (bt < 0) continue;
+    const a = 3 * T[3 * bt], bb = 3 * T[3 * bt + 1], c = 3 * T[3 * bt + 2];
+    const ux = x[bb] - x[a], uy = x[bb + 1] - x[a + 1], uz = x[bb + 2] - x[a + 2];
+    const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl < 1e-14) continue;
+    nx /= nl; ny /= nl; nz /= nl;
+    if (g.pushTris) {
+      const sd = (bq0 - px) * nx + (bq1 - py) * ny + (bq2 - pz) * nz;
+      // Only push when the inner particle projects onto the outer triangle (not past an open hem/edge).
+      if (best2 - sd * sd > 0.0035 * 0.0035) continue;
+      const wx = bq0 - x[a], wy = bq1 - x[a + 1], wz = bq2 - x[a + 2];
+      const d00 = ux * ux + uy * uy + uz * uz, d01 = ux * vx + uy * vy + uz * vz, d11 = vx * vx + vy * vy + vz * vz;
+      const d20 = wx * ux + wy * uy + wz * uz, d21 = wx * vx + wy * vy + wz * vz, den = d00 * d11 - d01 * d01;
+      if (den < 1e-20) continue;
+      const b1 = (d11 * d20 - d01 * d21) / den, b2 = (d00 * d21 - d01 * d20) / den, b0 = 1 - b1 - b2;
+      const qpx = b0 * prev[a] + b1 * prev[bb] + b2 * prev[c];
+      const qpy = b0 * prev[a + 1] + b1 * prev[bb + 1] + b2 * prev[c + 1];
+      const qpz = b0 * prev[a + 2] + b1 * prev[bb + 2] + b2 * prev[c + 2];
+      const was = (qpx - prev[k]) * nx + (qpy - prev[k + 1]) * ny + (qpz - prev[k + 2]) * nz;
+      // Once settled (live run with CCD active), never pull an outer triangle outward across an inner-layer point that is already on its exterior (+n) side.
+      if (settled && was < 0) {
+        const outSd = -sd;
+        if (w[i] <= 0 || outSd >= thick || outSd < -MAX_DEPTH) continue;
+        const depth = thick - outSd;
+        const dtx = ((x[a] - prev[a]) + (x[bb] - prev[bb]) + (x[c] - prev[c])) / 3;
+        const dty = ((x[a + 1] - prev[a + 1]) + (x[bb + 1] - prev[bb + 1]) + (x[c + 1] - prev[c + 1])) / 3;
+        const dtz = ((x[a + 2] - prev[a + 2]) + (x[bb + 2] - prev[bb + 2]) + (x[c + 2] - prev[c + 2])) / 3;
+        x[k] += nx * depth; x[k + 1] += ny * depth; x[k + 2] += nz * depth;
+        contactN[k] += nx * depth; contactN[k + 1] += ny * depth; contactN[k + 2] += nz * depth;
+        contactDisp[k] += dtx * depth; contactDisp[k + 1] += dty * depth; contactDisp[k + 2] += dtz * depth;
+        contactPush[i] += depth; contactMu[i] += g.mu[pi] * depth;
+        continue;
+      }
+      if (sd >= minSep || sd < -MAX_DEPTH) continue;
+      const depth = minSep - sd;
+      const v0 = T[3 * bt], v1 = T[3 * bt + 1], v2 = T[3 * bt + 2];
+      const sum = b0 * b0 * w[v0] + b1 * b1 * w[v1] + b2 * b2 * w[v2];
+      if (sum <= 0) continue;
+      const pdx = x[k] - prev[k], pdy = x[k + 1] - prev[k + 1], pdz = x[k + 2] - prev[k + 2];
+      const mu = g.mu[pi], scale = depth / sum;
+      const p0 = b0 * w[v0] * scale;
+      if (p0 > 0) {
+        x[a] += nx * p0; x[a + 1] += ny * p0; x[a + 2] += nz * p0;
+        contactN[a] += nx * p0; contactN[a + 1] += ny * p0; contactN[a + 2] += nz * p0;
+        contactDisp[a] += pdx * p0; contactDisp[a + 1] += pdy * p0; contactDisp[a + 2] += pdz * p0;
+        contactPush[v0] += p0; contactMu[v0] += mu * p0; mv[v0] += p0;
+      }
+      const p1 = b1 * w[v1] * scale;
+      if (p1 > 0) {
+        x[bb] += nx * p1; x[bb + 1] += ny * p1; x[bb + 2] += nz * p1;
+        contactN[bb] += nx * p1; contactN[bb + 1] += ny * p1; contactN[bb + 2] += nz * p1;
+        contactDisp[bb] += pdx * p1; contactDisp[bb + 1] += pdy * p1; contactDisp[bb + 2] += pdz * p1;
+        contactPush[v1] += p1; contactMu[v1] += mu * p1; mv[v1] += p1;
+      }
+      const p2 = b2 * w[v2] * scale;
+      if (p2 > 0) {
+        x[c] += nx * p2; x[c + 1] += ny * p2; x[c + 2] += nz * p2;
+        contactN[c] += nx * p2; contactN[c + 1] += ny * p2; contactN[c + 2] += nz * p2;
+        contactDisp[c] += pdx * p2; contactDisp[c + 1] += pdy * p2; contactDisp[c + 2] += pdz * p2;
+        contactPush[v2] += p2; contactMu[v2] += mu * p2; mv[v2] += p2;
+      }
+      continue;
+    }
+    const dtx = ((x[a] - prev[a]) + (x[bb] - prev[bb]) + (x[c] - prev[c])) / 3;
+    const dty = ((x[a + 1] - prev[a + 1]) + (x[bb + 1] - prev[bb + 1]) + (x[c + 1] - prev[c + 1])) / 3;
+    const dtz = ((x[a + 2] - prev[a + 2]) + (x[bb + 2] - prev[bb + 2]) + (x[c + 2] - prev[c + 2])) / 3;
+    if (settled || !g.outward[bt]) {
+      const was = (prev[k] - bq0 + dtx) * nx + (prev[k + 1] - bq1 + dty) * ny + (prev[k + 2] - bq2 + dtz) * nz;
+      if (was < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    }
+    const sd = (px - bq0) * nx + (py - bq1) * ny + (pz - bq2) * nz;
+    const target = g.outward[bt] ? minSep : thick;
+    if (sd >= target || sd < -maxDepth) continue;
+    const depth = target - sd;
+    x[k] += nx * depth; x[k + 1] += ny * depth; x[k + 2] += nz * depth;
+    contactN[k] += nx * depth; contactN[k + 1] += ny * depth; contactN[k + 2] += nz * depth;
+    contactDisp[k] += dtx * depth; contactDisp[k + 1] += dty * depth; contactDisp[k + 2] += dtz * depth;
+    contactPush[i] += depth; contactMu[i] += g.mu[pi] * depth;
+  }
+}
+
 
 /** Empty candidate lists for a group of `np` particles against triangles `tris` (listNear fills them). */
 function lists(np: number, tris: ArrayLike<number>) {
@@ -397,7 +448,8 @@ function lists(np: number, tris: ArrayLike<number>) {
  * them in its cell (box-tested, in hash order), kept only if within `keep`
  * of it; and where it is now.
  */
-function listNear(g: Group, x: Float64Array, keep: number) {
+function listNear(g: LayerGroup, x: Float64Array, keep: number, sh: <T extends Float64Array | Int32Array>(a: T) => T): boolean {
+  let grew = false;
   const T = g.tris, B = g.box, mask = g.mask, keep2 = keep * keep, xp = g.xp, slot = g.slot;
   const C = g.corners, CX = g.cornerXp;
   for (let q = 0; q < C.length; q++) { const k = 3 * C[q], o = 3 * q; CX[o] = x[k]; CX[o + 1] = x[k + 1]; CX[o + 2] = x[k + 2]; }
@@ -417,14 +469,16 @@ function listNear(g: Group, x: Float64Array, keep: number) {
       const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > keep2) continue;
       if (total >= g.cand.length) {
-        const grown = new Int32Array(g.cand.length * 2); grown.set(g.cand); g.cand = grown;
-        const grownD = new Float64Array(grown.length); grownD.set(g.candD); g.candD = grownD;
+        const grown = sh(new Int32Array(g.cand.length * 2)); grown.set(g.cand); g.cand = grown;
+        const grownD = sh(new Float64Array(grown.length)); grownD.set(g.candD); g.candD = grownD;
+        grew = true;
       }
       g.candD[total] = Math.sqrt(d2);
       g.cand[total++] = t;
     }
     if (total > from) { slot[pi] = count++; g.candStart[count] = total; }
   }
+  return grew;
 }
 
 /** Closest point on triangle (a, b, c), given as offsets into x, to p (Ericson); into `o`. */

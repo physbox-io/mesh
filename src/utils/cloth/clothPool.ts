@@ -15,23 +15,49 @@
  * `setClothPool`; the cloth it serves is the last that attached.
  */
 
-import type { ConstraintArrays, ContactArrays, PassPlan } from './clothKernels';
+import type { AirArrays, ConstraintArrays, ContactArrays, PassPlan } from './clothKernels';
 import type { Collider } from './clothColliders';
+import type { CcdArrays } from './clothCcd';
+import type { LayerBuffers, LayerGroup } from './clothLayers';
 
 /** The control word layout (Int32 slots of `ctl`). */
 export const CTL_CMD = 0, CTL_GEN = 1, CTL_PENDING = 2, CTL_ACK = 3, CTL_I0 = 4, CTL_I1 = 5, CTL_I2 = 6, CTL_DEAD = 7;
-export const CTL_INTS = 16;
+export const CTL_I3 = 8, CTL_I4 = 9, CTL_I5 = 10, CTL_I6 = 11;
+/** Per helper, from here: how many meetings it found (continuous collision), or -1 if more than its buffer holds. */
+export const CTL_HITS = 16;
+export const CTL_INTS = 32;
 /** Float parameters of a share. */
 export const PAR_MARGIN = 0, PAR_MOVE_SCALE = 1, PAR_H2 = 2, PAR_TIME = 3, PAR_THICK = 4;
-export const PARAMS = 8;
+/** A continuous-collision look's bounds (6) and cell sizes. */
+export const PAR_R0 = 5, PAR_INV_CELL = 11, PAR_INV_COARSE = 12;
+/** A layer group's contact reach and depth. */
+export const PAR_REACH = 13, PAR_MAX_DEPTH = 14;
+/** The air of a substep: wind (3), mean speed, its heading (2), turbulence, time, density, drag cap. */
+export const PAR_AIR = 16;
+export const PARAMS = 32;
 
-export const CMD_DETACH = 1, CMD_PASS = 2, CMD_COLLIDE = 3;
+export const CMD_DETACH = 1, CMD_PASS = 2, CMD_COLLIDE = 3, CMD_RELOAD = 4, CMD_CCD_PT = 5, CMD_CCD_EE = 6, CMD_LAYER = 7, CMD_AIR = 8;
+
+/** Meetings a helper's buffer holds, each as 11 numbers (clothCcd's Hit). */
+export const HIT_CAP = 4096;
+export const HIT_SIZE = 11;
+
+/** What a helper reads of continuous collision: the look's arrays, the step's two ends when not the solver's own, and a buffer per helper for what it finds. */
+export interface HelperCcd extends CcdArrays {
+  x0: Float64Array;
+  x1: Float64Array;
+  hits: Float64Array[];
+}
 
 /** What a helper is handed: the solver's arrays (shared), its plans, the colliders (their grids shared). */
 export interface HelperState extends ConstraintArrays, Omit<ContactArrays, 'colliders'> {
   colliders: Collider[];
   /** Per helper (index h): its share of a stretch pass, or null for none. */
   plans: (PassPlan | null)[];
+  air: AirArrays;
+  ccd?: HelperCcd;
+  /** The layer groups, and the contact arrays their loops write. */
+  layers?: { groups: LayerGroup[] } & Omit<LayerBuffers, 'x' | 'prev' | 'w'>;
 }
 
 /** A helper thread as the pool talks to it: a browser Worker, or a Node worker_threads one adapted. */
@@ -111,6 +137,26 @@ export class ClothPool {
     this.owner = owner;
     this.attached = true;
     return true;
+  }
+
+  /**
+   * Gives the helpers new arrays for the cloth they hold (`patch` over what
+   * they were handed): they leave their wait, take it, and wait again. False
+   * (the solver then runs alone) if they do not answer.
+   */
+  update(owner: object, patch: Partial<HelperState>, timeoutMs = 5000): boolean {
+    if (!this.serves(owner)) return false;
+    Atomics.store(this.ctl, CTL_ACK, 0);
+    for (let h = 0; h < this.helpers; h++) this.ports[h].postMessage({ type: 'update', patch });
+    this.start(CMD_RELOAD);
+    this.join();
+    const until = performance.now() + timeoutMs;
+    for (;;) {
+      const a = Atomics.load(this.ctl, CTL_ACK);
+      if (a >= this.helpers) return true;
+      if (Atomics.load(this.ctl, CTL_DEAD) || performance.now() > until) { this.dead = true; return false; }
+      Atomics.wait(this.ctl, CTL_ACK, a, 50);
+    }
   }
 
   /** Lets the held cloth go: the helpers leave their wait and return to their messages. */
