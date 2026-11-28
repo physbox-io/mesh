@@ -20,6 +20,7 @@ import type {
 } from '../types/scene';
 import type { FaceSplit as FaceSplitT, SurfaceTexture as SurfaceTextureT } from './surfaceTexture';
 import type { PocketSpec } from './pocketCutter';
+import type { PaintLayer } from './vertexPaint';
 import { BODY_FORM_UNITS, CLOTH_UNITS } from './cloth/clothUnits';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitNode, type UnitTable } from './unitTable';
 
@@ -46,9 +47,14 @@ const POCKET: UnitTable<PocketSpec & { at: number[]; normal: number[] }> = {
   floorRadiusMm: 'named', at: 'len', normal: 'dir',
 };
 const TEXTURE: UnitTable<SurfaceTextureT> = {
-  pattern: 'text', options: 'stored',
+  // The pattern dialog's own values: every length in them is already millimetres (…Mm keys, text outlines).
+  pattern: 'text', options: 'named',
   depthM: { mm: 'depthMm' }, borderM: { mm: 'borderMm' }, cellM: { mm: 'cellMm' }, seedAt: 'len', seedNormal: 'dir',
   creaseDeg: 'deg', maxTiltDeg: 'deg', projection: 'text', twistDeg: 'deg', scale: 'ratio', color: 'rgba',
+};
+/** Brushed colour: segment counts (or a refined mesh's edge in microns), vertex indices and colours; no metres. */
+const PAINT: UnitTable<PaintLayer & { paintedVertices: number; colors: unknown }> = {
+  res: 'count', idx: 'index', rgba: 'rgba', paintedVertices: 'count', colors: 'rgba',
 };
 const FACE_SPLIT: UnitTable<FaceSplitT> = { at: 'len', normal: 'dir', seeds: 'len' };
 const BBOX: UnitTable<{ min: number[]; max: number[] }> = { min: 'len', max: 'len' };
@@ -56,7 +62,7 @@ const BBOX: UnitTable<{ min: number[]; max: number[] }> = { min: 'len', max: 'le
 export const GEOM_UNITS: UnitTable<SceneGeom & GeomShorthand & GeomReplyFields> = {
   pocket: sub(() => POCKET), id: 'text', name: 'text', type: 'text', size: 'len', csg: 'text', role: 'text',
   bend: sub(() => BEND), csgDerived: 'text', colliderOf: 'text', internal: 'flag', rgba: 'rgba',
-  paint: 'stored', textures: sub(() => TEXTURE), faceSplits: sub(() => FACE_SPLIT),
+  paint: sub(() => PAINT), textures: sub(() => TEXTURE), faceSplits: sub(() => FACE_SPLIT),
   fromto: 'len', pos: 'len', quat: 'dir', euler: 'deg', mass: 'kg', density: 'density',
   contype: 'flag', conaffinity: 'flag', condim: 'count', friction: 'ratio', glow: 'fraction', wallContactTime: 'seconds',
   solref: 'ratio', solimp: 'ratio', margin: 'len', gap: 'len', maxHullVert: 'count', stableMesh: 'flag',

@@ -128,6 +128,17 @@ describe('scene units at the MCP boundary', () => {
     expect((nodeFromMcp({ windInstrument: { exciter: 'reed', boreLengthM: 0.5 } }) as never as { windInstrument: unknown }).windInstrument).toEqual({ exciter: 'reed', boreLengthM: 0.5 });
   });
 
+  it('classifies pattern options and paint: no metres in either, so they cross as stored', () => {
+    const geom = {
+      name: 'g', type: 'box', size: [0.01, 0.01, 0.01],
+      paint: { res: [700], idx: [1, 2], rgba: [255, 0, 0, 255, 0, 255, 0, 255] },
+      textures: [{ pattern: 'text', options: { text: 'A', heightMm: 8, offsetXMm: 2, outline: '0,0 1,1' }, depthM: -0.0004, seedAt: [0, 0, 0.005] }],
+    };
+    const out = nodeToMcp({ id: 'b', name: 'b', pos: [0, 0, 0], geoms: [geom], joints: [], children: [] }) as unknown as { geoms: typeof geom[] };
+    expect(out.geoms[0].paint).toEqual(geom.paint);
+    expect(out.geoms[0].textures[0].options).toEqual(geom.textures[0].options);
+  });
+
   it('builds bodies from millimetres the way build_scene, update_scene and add_object fill them', () => {
     const b = fillBodyDefaults({
       name: 'b', pos: [0, 0, 100], width: 40,
