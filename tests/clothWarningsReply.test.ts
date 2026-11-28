@@ -19,6 +19,8 @@ import { clothModel } from '../src/utils/cloth/clothModel';
 import { objectCommands } from '../src/hooks/mcp/objectCommands';
 import { useStore } from '../src/store/useStore';
 import { clothWarningsOf, noteClothWarnings, useClothStatus } from '../src/store/clothStatus';
+// MCP takes a cloth's lengths in millimetres.
+import { clothToMcp } from '../src/utils/cloth/clothUnits';
 
 /** What the worker does on a build: models each cloth and posts what it warned of, by name. */
 const workerBuild = () => {
@@ -51,7 +53,7 @@ describe('cloth warnings in the reply that caused them', () => {
     useStore.setState({ sceneGraph: { nodes: [form, skirt, other] } });
     const r = await objectCommands.UPDATE_OBJECT({
       targetId: 'skirt',
-      updates: { cloth: { ...skirt.cloth!, garment: { ...skirt.cloth!.garment!, trims: [{ kind: 'button', along: 'placket' }] } } },
+      updates: { cloth: clothToMcp({ ...skirt.cloth!, garment: { ...skirt.cloth!.garment!, trims: [{ kind: 'button', along: 'placket' }] } }) },
     } as never, { store: useStore.getState() } as never) as { ok: boolean; clothWarnings?: string[] };
     expect(r.ok).toBe(true);
     expect(r.clothWarnings).toHaveLength(1);
@@ -67,7 +69,7 @@ describe('cloth warnings in the reply that caused them', () => {
     const skirt = garmentNode('skirt', 'skirt', { garment: 'skirt' }, form);
     useStore.setState({ sceneGraph: { nodes: [form, skirt] } });
     const r = await objectCommands.UPDATE_OBJECT({
-      targetId: 'skirt', updates: { cloth: { ...skirt.cloth!, garment: { ...skirt.cloth!.garment!, length: 0.4 } } },
+      targetId: 'skirt', updates: { cloth: clothToMcp({ ...skirt.cloth!, garment: { ...skirt.cloth!.garment!, length: 0.4 } }) },
     } as never, { store: useStore.getState() } as never) as { ok: boolean; clothWarnings?: string[] };
     expect(r.ok).toBe(true);
     expect(r.clothWarnings).toBeUndefined();
@@ -78,7 +80,7 @@ describe('cloth warnings in the reply that caused them', () => {
     const skirt = garmentNode('skirt', 'skirt', { garment: 'skirt' }, form);
     useStore.setState({ sceneGraph: { nodes: [form, skirt] } });
     const r = await objectCommands.UPDATE_OBJECT({
-      targetId: 'skirt', updates: { cloth: { ...skirt.cloth!, garment: { ...skirt.cloth!.garment!, garment: 'shorts' } } },
+      targetId: 'skirt', updates: { cloth: clothToMcp({ ...skirt.cloth!, garment: { ...skirt.cloth!.garment!, garment: 'shorts' } } as never) },
     } as never, { store: useStore.getState() } as never) as { ok: boolean; error?: string };
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/"shorts", which is not one of: tshirt, dress, skirt/);

@@ -33,6 +33,8 @@ import {
 } from './bridgeUtils';
 import { sculptHistory } from './sculptState';
 import { mmToM, vecMmToM } from './mcpUnits';
+import { bodyFormFromMcp, clothFromMcp } from '../../utils/cloth/clothUnits';
+import type { BodyFormMeasurements, ClothSpec } from '../../types/cloth';
 import {
   normalizeRgba, fillGeomDefaults, fillJointDefaults, resolveUpdatedGeoms, resolveBreakFields,
   fillBodyDefaults, parseTuneTo, applyTuneTo, applyPendingTuneTo, type PendingDeclarativeOps,
@@ -234,6 +236,9 @@ export const objectCommands: McpCommands = {
     if (typeof updates.curveThickness === 'number' && Number.isFinite(updates.curveThickness)) {
       updates.curveThickness = mmToM(updates.curveThickness);
     }
+    // A cloth's and a dress form's lengths come in as millimetres (utils/cloth/clothUnits).
+    if (isPlainObject(updates.cloth)) updates.cloth = clothFromMcp(updates.cloth as ClothSpec);
+    if (isPlainObject(updates.bodyForm)) updates.bodyForm = bodyFormFromMcp(updates.bodyForm as BodyFormMeasurements);
     if (updates.joints !== undefined) {
       if (!Array.isArray(updates.joints) || !updates.joints.every(isPlainObject)) {
         return { ok: false, error: 'joints must be an array of joint objects' };

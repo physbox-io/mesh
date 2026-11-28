@@ -26,6 +26,7 @@ import { CLOTH_MATERIALS } from './cloth/clothMesh';
 import { garmentSettings } from './cloth/garments';
 import { bodyFormLandmarksSummary, clothNodeSummary } from './cloth/clothSummary';
 import { formMeasurementsShown } from './cloth/formMeasurements';
+import { bodyFormToMcp, clothToMcp, draftToMcp, formAsBuiltToMcp, nodeClothToMcp } from './cloth/clothUnits';
 import { solveAeroAcousticVoice, solveClothSnapPulse } from './aeroAcoustics';
 
 /** A paint layer as its colours, each with the vertices it covers, most first. */
@@ -88,7 +89,7 @@ const generatedCollider = (g: SceneGeom) => g.csgDerived === 'collider' || !!g.c
 export const stateNode = (node: SceneNode): SceneNode => {
   const geoms = node.geoms || [];
   const pieces = geoms.filter(generatedCollider).length;
-  const out = stripMeshArrays({ ...node, geoms: pieces ? geoms.filter((g) => !generatedCollider(g)) : geoms, children: [] } as SceneNode);
+  const out = nodeClothToMcp(stripMeshArrays({ ...node, geoms: pieces ? geoms.filter((g) => !generatedCollider(g)) : geoms, children: [] } as SceneNode));
   return { ...out, ...(pieces ? { colliderGeoms: pieces } : {}), children: (node.children || []).map(stateNode) } as SceneNode;
 };
 
@@ -271,14 +272,22 @@ function replyNode(node: SceneNode, opts: ObjectReplyOptions): Record<string, un
   const exact = geoms.filter((g) => g.contactClass);
   const { csgScad, ...rest } = node;
   const world = opts.world?.get(node.id);
-  const clothSummary = node.cloth ? clothNodeSummary(node, opts) : null;
+  // Lengths in millimetres, as MCP reads and writes them (utils/cloth/clothUnits).
+  const summary = node.cloth ? clothNodeSummary(node, opts) : null;
+  const clothSummary = summary?.draftResolved ? { ...summary, draftResolved: draftToMcp(summary.draftResolved) } : summary;
   const formLandmarks = node.bodyForm ? bodyFormLandmarksSummary(node.bodyForm) : null;
-  // Every measurement as built, those left unset filled from the rest, as the Measurements card shows them.
+  // Every measurement as built, those left unset filled from the rest, as the Measurements card shows them (to 0.1 mm).
   const formAsBuilt = node.bodyForm
-    ? Object.fromEntries(Object.entries(formMeasurementsShown(node.bodyForm)).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(4) : v]))
+    ? formAsBuiltToMcp(Object.fromEntries(Object.entries(formMeasurementsShown(node.bodyForm)).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(4) : v])))
     : null;
   return {
-    ...stripMeshArrays({ ...rest, geoms: listed.map(withMeshChecks), children: [] } as SceneNode),
+    ...stripMeshArrays({
+      ...rest,
+      ...(rest.cloth ? { cloth: clothToMcp(rest.cloth) } : {}),
+      ...(rest.bodyForm ? { bodyForm: bodyFormToMcp(rest.bodyForm) } : {}),
+      geoms: listed.map(withMeshChecks),
+      children: [],
+    } as SceneNode),
     ...(summarizeCurve ? {
       geomCount: baseListed.length,
       curve: {

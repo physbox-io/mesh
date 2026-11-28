@@ -43,7 +43,7 @@ function oneOf(out: Problems, where: string, value: unknown, allowed: readonly s
 
 function finite(out: Problems, where: string, value: unknown): void {
   if (value == null) return;
-  if (typeof value !== 'number' || !Number.isFinite(value)) out.push(`${where} is ${JSON.stringify(value)}, not a finite number (metres).`);
+  if (typeof value !== 'number' || !Number.isFinite(value)) out.push(`${where} is ${JSON.stringify(value)}, not a finite number.`);
 }
 
 /** A list field: unset, or an array of plain objects, each checked by `each`. */
@@ -66,7 +66,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   material(out, at, g.material);
   for (const k of DRAFT_NUMBERS) finite(out, `${at}.${k}`, g[k]);
   if (g.top != null && g.top !== 'neck' && g.top !== 'waist' && !(typeof g.top === 'number' && Number.isFinite(g.top))) {
-    out.push(`${at}.top is ${JSON.stringify(g.top)}: use 'neck', 'waist' or a height above the floor in metres.`);
+    out.push(`${at}.top is ${JSON.stringify(g.top)}: use 'neck', 'waist' or a height above the floor.`);
   }
   oneOf(out, `${at}.over`, g.over, FORM_LIMBS);
   list(out, `${at}.trims`, g.trims, (t, w) => { oneOf(out, `${w}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${w}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); oneOf(out, `${w}.lap`, t.lap, ['left', 'right']); finite(out, `${w}.spacing`, t.spacing); finite(out, `${w}.size`, t.size); });
@@ -106,7 +106,7 @@ export function clothSpecProblems(cloth: unknown, at = 'cloth'): string[] {
   oneOf(out, `${at}.layout`, cloth.layout, ['worn', 'pieces']);
   finite(out, `${at}.layer`, cloth.layer);
   finite(out, `${at}.spacing`, cloth.spacing);
-  if (typeof cloth.spacing === 'number' && cloth.spacing <= 0) out.push(`${at}.spacing must be more than 0 (metres).`);
+  if (typeof cloth.spacing === 'number' && cloth.spacing <= 0) out.push(`${at}.spacing must be more than 0.`);
   finite(out, `${at}.sewTime`, cloth.sewTime);
   list(out, `${at}.pieces`, cloth.pieces, (p, w) => {
     material(out, w, p.material);
