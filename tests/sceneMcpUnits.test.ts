@@ -329,8 +329,9 @@ describe('the in-app copilot', () => {
 
 describe('docs promise no metre lengths', () => {
   // OpenSCAD source compiles in metres; newton-metres, cubic metres and m/s
-  // are not lengths; fabric is bought by the metre; a body "flung metres" is prose.
-  const ALLOWED = /newton-metres|cubic metres|metres and yards|flung metres|about a metre|scale\(\[0\.001|OpenSCAD|SCAD|MuJoCo units are meters|millimeters causes|m\/s|scadUnits: 'm'/;
+  // are not lengths; fabric is bought by the metre; a body "flung metres" is prose;
+  // a script works in SI and says so.
+  const ALLOWED = /newton-metres|cubic metres|metres and yards|flung metres|about a metre|scale\(\[0\.001|OpenSCAD|SCAD|MuJoCo units are meters|millimeters causes|m\/s|scadUnits: 'm'|INSIDE A SCRIPT|[Ii]nside a script|as in every script/;
   const offending = (text: string): string[] => text
     .split(/(?<=[.;!?])\s+|\n/)
     .filter((s) => /\bmet(re|er)s?\b|\(m\)|\bin m\b/i.test(s) && !ALLOWED.test(s));
@@ -343,5 +344,20 @@ describe('docs promise no metre lengths', () => {
   it('the copilot prompt', async () => {
     const fs = await import('fs');
     expect(offending(fs.readFileSync('src/components/systemInstructions.txt', 'utf8'))).toEqual([]);
+  });
+});
+
+describe('scripts', () => {
+  // A script works in SI (its numbers feed straight into the physics); it can
+  // read a position in mm, as every other interface gives one.
+  it('offers api.getPositionMm beside the SI api.getPosition', async () => {
+    const fs = await import('fs');
+    const src = fs.readFileSync('src/workers/physicsWorker.ts', 'utf8');
+    const at = src.indexOf('getPositionMm: (bodyName?: string) =>');
+    expect(at).toBeGreaterThan(-1);
+    expect(src.slice(at, at + 400)).toMatch(/dat\.xpos\[bId \* 3\] \* 1000/);
+    for (const doc of ['src/components/systemInstructions.txt', 'mcp-docs.json', 'src/components/inspector/ScriptEditorCard.tsx', 'src/components/docs/DocsModal.tsx']) {
+      expect(fs.readFileSync(doc, 'utf8'), doc).toContain('getPositionMm');
+    }
   });
 });

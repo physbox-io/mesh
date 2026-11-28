@@ -189,8 +189,9 @@ Every joint constrains motion of the body relative to its parent:
 CONTROL SCRIPT API
 ═══════════════════════════════════════════
 A body's `script` runs as a function of `api` every physics step. Always write `api.` (a bare getTime() throws). bodyName defaults to the script's own body.
+UNITS INSIDE A SCRIPT ARE SI, unlike the scene nodes: positions and raycast distances in metres, speeds m/s, forces N, angles rad, a slide joint's position m, so physics written in a script needs no conversion (x + v * dt). api.getPositionMm(bodyName) gives a position in mm, as the nodes, telemetry and every reply give it.
   api.getPosition(bodyName), api.getVelocity(bodyName), api.getAngularVelocity(bodyName) -> [x, y, z]
-    (position of the body origin; velocity of that same point, world frame; angular velocity in the world frame. Telemetry and physics_run_headless frames use the same conventions for pos/vel/angvel, and read bodies and joints at the same instant.)
+    (position of the body origin, m (SI, as in every script); velocity of that same point, world frame; angular velocity in the world frame. Telemetry and physics_run_headless frames read the same points at the same instant, positions in mm.)
   api.getOrientation(bodyName) -> row-major 3x3 world rotation, 9 numbers (column 0 = the body's X axis in world space)
   api.setPosition(pos, bodyName), api.setVelocity(vel, bodyName), api.setAngularVelocity(w, bodyName) (world frame on a free body; a number for a hinge/slide body)
   api.getMass(bodyName), api.getJointPosition(jointName), api.getJointVelocity(jointName)
