@@ -20,21 +20,19 @@ export function createDShaftHubNode(shaftDiameterMm = 5.0): SceneNode {
 
   const scad = `// 3D Printed ${shaftDiameterMm}mm D-Shaft Motor Hub
 $fn = 48;
-scale(0.001) {
-  difference() {
-    cylinder(r = ${shaftDiameterMm / 2 + 5.0}, h = 15, center = false);
-    // D-shaft bore
-    translate([0, 0, -0.1])
-      intersection() {
-        cylinder(r = ${shaftDiameterMm / 2 + 0.12}, h = 15.2, center = false);
-        translate([-${shaftDiameterMm}, -${shaftDiameterMm / 2 + 0.12 - 0.5}, 0])
-          cube([${shaftDiameterMm * 2}, ${shaftDiameterMm * 2}, 15.2]);
-      }
-    // M3 Set screw hole (enters -Y wall onto the D-flat)
-    translate([0, 0, 7.5])
-      rotate([90, 0, 0])
-        cylinder(r = 1.45, h = ${shaftDiameterMm + 6}, center = false);
-  }
+difference() {
+  cylinder(r = ${shaftDiameterMm / 2 + 5.0}, h = 15, center = false);
+  // D-shaft bore
+  translate([0, 0, -0.1])
+    intersection() {
+      cylinder(r = ${shaftDiameterMm / 2 + 0.12}, h = 15.2, center = false);
+      translate([-${shaftDiameterMm}, -${shaftDiameterMm / 2 + 0.12 - 0.5}, 0])
+        cube([${shaftDiameterMm * 2}, ${shaftDiameterMm * 2}, 15.2]);
+    }
+  // M3 Set screw hole (enters -Y wall onto the D-flat)
+  translate([0, 0, 7.5])
+    rotate([90, 0, 0])
+      cylinder(r = 1.45, h = ${shaftDiameterMm + 6}, center = false);
 }
 `;
 
@@ -44,6 +42,7 @@ scale(0.001) {
     pos: [0, 0, 0],
     rot: [0, 0, 0],
     scad,
+    scadUnits: 'mm',
     csgEnabled: true,
     type: 'body',
     isHardwareComponent: true,

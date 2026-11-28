@@ -206,7 +206,8 @@ api.applyForce([force, 0, 0]);
           </p>
           {[
             { group: 'Read body state', rows: [
-              ['api.getPosition(bodyName?)', 'World position [x, y, z] in metres (×1000 for mm).'],
+              ['api.getPosition(bodyName?)', 'World position [x, y, z] in metres, SI like every number a script works with.'],
+              ['api.getPositionMm(bodyName?)', 'The same in millimetres, as the rest of the app shows positions.'],
               ['api.getVelocity(bodyName?)', 'Linear velocity [vx, vy, vz] in m/s.'],
               ['api.getAngularVelocity(bodyName?)', 'Angular velocity [wx, wy, wz] in rad/s.'],
               ['api.getOrientation(bodyName?)', 'Rotation as a flat 9-element matrix.'],

@@ -8,7 +8,7 @@ import { scriptSyntaxError, scriptWarnings } from '../../utils/scriptCheck';
 import { useStore, getPhysicsWorkerClient } from '../../store/useStore';
 import { framingPatch } from '../../store/sceneFraming';
 import { freeJointPose, touchesPose } from '../../utils/livePose';
-import { compileSCAD } from '../../utils/openscad';
+import { compileBodyScad } from '../../utils/openscad';
 import { updateOrCreateNotecard } from '../../utils/noteCards';
 import { compileCsgNodes } from '../useCsgCompile';
 import { cutAlongPlaneOffThread } from '../../utils/printSplitClient';
@@ -32,9 +32,7 @@ import {
   isPlainObject, isFiniteNumber, isFiniteVec3,
 } from './bridgeUtils';
 import { sculptHistory } from './sculptState';
-import { mmToM, vecMmToM } from './mcpUnits';
-import { bodyFormFromMcp, clothFromMcp } from '../../utils/cloth/clothUnits';
-import type { BodyFormMeasurements, ClothSpec } from '../../types/cloth';
+import { nodeOwnFromMcp } from '../../utils/sceneUnits';
 import {
   normalizeRgba, fillGeomDefaults, fillJointDefaults, resolveUpdatedGeoms, resolveBreakFields,
   fillBodyDefaults, parseTuneTo, applyTuneTo, applyPendingTuneTo, type PendingDeclarativeOps,
@@ -221,24 +219,9 @@ export const objectCommands: McpCommands = {
       if (k === 'id' || k === 'name' || k === 'pos') delete updates[k];
       else updates[k] = undefined;
     }
-    if (isFiniteVec3(updates.pos)) {
-      updates.pos = vecMmToM(updates.pos) as [number, number, number];
-    }
-    if (isFiniteVec3(updates.connectAnchor)) {
-      updates.connectAnchor = vecMmToM(updates.connectAnchor) as [number, number, number];
-    }
-    if (Array.isArray(updates.curvePoints)) {
-      updates.curvePoints = updates.curvePoints.map((p: unknown) => (isFiniteVec3(p) ? vecMmToM(p) : p)) as number[][];
-    }
-    if (typeof updates.curveWidth === 'number' && Number.isFinite(updates.curveWidth)) {
-      updates.curveWidth = mmToM(updates.curveWidth);
-    }
-    if (typeof updates.curveThickness === 'number' && Number.isFinite(updates.curveThickness)) {
-      updates.curveThickness = mmToM(updates.curveThickness);
-    }
-    // A cloth's and a dress form's lengths come in as millimetres (utils/cloth/clothUnits).
-    if (isPlainObject(updates.cloth)) updates.cloth = clothFromMcp(updates.cloth as ClothSpec);
-    if (isPlainObject(updates.bodyForm)) updates.bodyForm = bodyFormFromMcp(updates.bodyForm as BodyFormMeasurements);
+    // Every length of the body's own fields (cloth and dress form too) comes in
+    // as millimetres (utils/sceneUnits.ts); geoms and joints as they are filled.
+    Object.assign(updates, nodeOwnFromMcp({ ...updates }));
     if (updates.joints !== undefined) {
       if (!Array.isArray(updates.joints) || !updates.joints.every(isPlainObject)) {
         return { ok: false, error: 'joints must be an array of joint objects' };
@@ -458,12 +441,12 @@ export const objectCommands: McpCommands = {
 
     try {
       if (updates.scad !== undefined) {
-        let compiled: Awaited<ReturnType<typeof compileSCAD>> | null = null;
+        let compiled: Awaited<ReturnType<typeof compileBodyScad>> | null = null;
         let lastErr: unknown = null;
         for (let attempt = 0; attempt < 3 && !compiled; attempt++) {
           if (attempt > 0) await new Promise(r => setTimeout(r, 100));
           try {
-            const result = await compileSCAD(updates.scad);
+            const result = await compileBodyScad(updates.scad, updates.scadUnits ?? target.scadUnits);
             if (result.faces.length === 0) {
               lastErr = new Error('Compile produced an empty mesh (0 faces)');
               continue;

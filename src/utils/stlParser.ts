@@ -453,8 +453,9 @@ function classify(vertices: number[], faces: number[]): { fit: PrimitiveFit; hol
 // OpenSCAD emission
 // ---------------------------------------------------------------------------
 
+/** A length in the mesh's metres, written in millimetres (to 0.1 µm): the generated OpenSCAD is millimetres. */
 const fmt = (v: number): string => {
-  const r = Number(v.toFixed(6));
+  const r = Number((v * 1000).toFixed(4));
   return Object.is(r, -0) ? '0' : String(r);
 };
 
@@ -887,7 +888,7 @@ export function parseSTL(
 
   // --- Generated OpenSCAD --------------------------------------------------
 
-  const scadRaw = dense ? '' : `// Auto-generated OpenSCAD polyhedron for ${partName} (Z-up, metres)
+  const scadRaw = dense ? '' : `// Auto-generated OpenSCAD polyhedron for ${partName} (Z-up, mm)
 ${emitPolyhedron(zUpVerts, faces, '')}`;
 
   // Parametric mesh: the real geometry, scaled by sliders. When the model is a
@@ -898,7 +899,7 @@ ${emitPolyhedron(zUpVerts, faces, '')}`;
   const sizeY = boundingBox.size[1] || 1;
   const sizeZ = boundingBox.size[2] || 1;
 
-  let scadParametric = `// Parametric OpenSCAD for ${partName} — scaled mesh (Z-up, metres)
+  let scadParametric = `// Parametric OpenSCAD for ${partName} — scaled mesh (Z-up, mm)
 size_x = ${fmt(sizeX)}; ${slider(sizeX)}
 size_y = ${fmt(sizeY)}; ${slider(sizeY)}
 size_z = ${fmt(sizeZ)}; ${slider(sizeZ)}
@@ -940,7 +941,7 @@ ${emitPolyhedron(zUpVerts, faces, '  ')}
   } else if (subComponents.length === 1) {
     const c = subComponents[0];
     const vars = emitFitVars(c.fit, c.holes, '');
-    scadCsg = `// Parametric CSG for ${partName} (Z-up, metres)
+    scadCsg = `// Parametric CSG for ${partName} (Z-up, mm)
 // ${summaries[0]}
 ${vars ? `${vars}\n` : ''}
 ${emitIslandBody(c, '', '')}
@@ -953,7 +954,7 @@ ${emitIslandBody(c, '', '')}
     const elementVars = emitFitVars(arrayElement.fit, arrayElement.holes, '');
     // `emitIslandBody` already places `element()` at its own centre (or baked
     // polyhedron coordinates), so the loop only steps along `axisIndex`.
-    scadCsg = `// Parametric CSG for ${partName} (Z-up, metres)
+    scadCsg = `// Parametric CSG for ${partName} (Z-up, mm)
 // ${inferredSpacing.count} × ${elementSummary}, spaced along ${inferredSpacing.axis.toUpperCase()}
 ${elementVars ? `${elementVars}\n` : ''}element_count = ${inferredSpacing.count}; // [1:1:40]
 spacing = ${fmt(inferredSpacing.delta)}; ${slider(inferredSpacing.delta)}
@@ -974,7 +975,7 @@ for (i = [0 : element_count - 1])
         body: emitIslandBody(c, prefix, '  '),
       };
     });
-    scadCsg = `// Parametric CSG for ${partName} (Z-up, metres)
+    scadCsg = `// Parametric CSG for ${partName} (Z-up, mm)
 // Recognised ${subComponents.length} parts
 ${blocks.map(b => b.vars).join('\n\n')}
 

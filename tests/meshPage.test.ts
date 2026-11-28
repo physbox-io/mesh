@@ -10,7 +10,7 @@ const box = (id: string, pos: number[], children: SceneNode[] = []): SceneNode =
 describe('mesh pages', () => {
   const nodes = [box('parent', [1, 0, 0], [box('child', [0, 0, 0.5])])];
 
-  it('pages a geom\'s triangles in world metres, with the next offset', () => {
+  it('pages a geom\'s triangles in world millimetres, with the next offset', () => {
     const first = meshPage(nodes, 'child', { limit: 5 });
     if ('error' in first) throw new Error(first.error);
     expect(first.geom).toBe('child_g');
@@ -20,8 +20,8 @@ describe('mesh pages', () => {
     // Placed by the parent's pose as well as its own.
     for (const t of first.triangles) {
       for (let k = 0; k < 9; k += 3) {
-        expect(Math.abs(t[k] - 1)).toBeCloseTo(0.01, 6);
-        expect(Math.abs(t[k + 2] - 0.5)).toBeCloseTo(0.01, 6);
+        expect(Math.abs(t[k] - 1000)).toBeCloseTo(10, 3);
+        expect(Math.abs(t[k + 2] - 500)).toBeCloseTo(10, 3);
       }
     }
     const last = meshPage(nodes, 'child', { offset: 10, limit: 5 });

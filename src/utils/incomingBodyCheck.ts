@@ -77,7 +77,7 @@ function checkGeom(body: string, g: SceneGeom): void {
   }
   for (const [field, length] of [['size', undefined], ['pos', 3], ['quat', 4], ['euler', 3], ['fromto', 6]] as const) {
     const bad = badNumbers((g as unknown as Record<string, unknown>)[field], length);
-    if (bad) throw new Error(`${where}: ${field}${bad.startsWith('[') ? '' : ' '}${bad}. Lengths are metres and angles degrees, written as plain numbers.`);
+    if (bad) throw new Error(`${where}: ${field}${bad.startsWith('[') ? '' : ' '}${bad}. Lengths are millimetres and angles degrees, written as plain numbers.`);
   }
 }
 
@@ -90,7 +90,7 @@ export function checkIncomingBody(node: SceneNode, moves: boolean): void {
   const body = node.name || node.id;
   for (const [field, length] of [['pos', 3], ['quat', 4], ['euler', 3]] as const) {
     const bad = badNumbers((node as unknown as Record<string, unknown>)[field], length);
-    if (bad) throw new Error(`Body '${body}': ${field}${bad.startsWith('[') ? '' : ' '}${bad}. Positions are metres, angles degrees, written as plain numbers.`);
+    if (bad) throw new Error(`Body '${body}': ${field}${bad.startsWith('[') ? '' : ' '}${bad}. Positions are millimetres, angles degrees, written as plain numbers.`);
   }
   for (const j of node.joints || []) {
     for (const [field, length] of [['axis', 3], ['pos', 3], ['range', 2]] as const) {
@@ -108,7 +108,7 @@ export function checkIncomingBody(node: SceneNode, moves: boolean): void {
   if (!moves || node.isComposite || node.scad || node.shatterFrom !== undefined) return;
   const across = solidAcross(node);
   if (across !== null && across < SMALLEST_MOVING_BODY_M) {
-    throw new Error(`Body '${body}' is ${+(across * 1000).toFixed(3)} mm across at most, too small for MuJoCo to weigh as a moving body (it needs to be at least ${SMALLEST_MOVING_BODY_M * 1000} mm). Sizes are metres and half-sizes: a 5 mm cube is size [0.0025, 0.0025, 0.0025]. Make it bigger, or fix it in place (static: true).`);
+    throw new Error(`Body '${body}' is ${+(across * 1000).toFixed(3)} mm across at most, too small for MuJoCo to weigh as a moving body (it needs to be at least ${SMALLEST_MOVING_BODY_M * 1000} mm). Sizes are millimetres and half-sizes: a 5 mm cube is size [2.5, 2.5, 2.5]. Make it bigger, or fix it in place (static: true).`);
   }
 }
 

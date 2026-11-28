@@ -170,13 +170,14 @@ describe('otsuThreshold', () => {
 });
 
 describe('profileScad', () => {
-  it('has a thickness slider, extrudes in mm, scales to metres, and lists holes as paths', () => {
+  it('has a thickness slider, extrudes in mm unscaled (the body is marked mm), and lists holes as paths', () => {
     const p = svgProfile(`<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20">
       <path fill-rule="evenodd" d="M0 0 H20 V20 H0 Z M5 5 H15 V15 H5 Z"/></svg>`);
     const scad = profileScad(p, 4, 'plate');
     const vars = parseScadVariables(scad);
     expect(vars.find((v) => v.name === 'thickness')?.value).toBe(4);
-    expect(scad).toMatch(/scale\(0\.001\) linear_extrude\(height=thickness\)/);
+    expect(scad).toMatch(/^linear_extrude\(height=thickness\)/m);
+    expect(scad).not.toContain('scale(');
     expect(scad).toMatch(/paths=\[\[0,1,2,3\],\[4,5,6,7\]\]/);
   });
 });

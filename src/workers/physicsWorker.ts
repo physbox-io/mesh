@@ -542,6 +542,12 @@ const createScriptApi = (node: SceneNode): Record<string, unknown> => {
       const bId = _body('getPosition', bodyName);
       return bId !== -1 ? [dat.xpos[bId * 3], dat.xpos[bId * 3 + 1], dat.xpos[bId * 3 + 2]] : [0, 0, 0];
     },
+    // The same in millimetres, as every interface outside a script gives positions.
+    getPositionMm: (bodyName?: string) => {
+      const dat = data!;
+      const bId = _body('getPositionMm', bodyName);
+      return bId !== -1 ? [dat.xpos[bId * 3] * 1000, dat.xpos[bId * 3 + 1] * 1000, dat.xpos[bId * 3 + 2] * 1000] : [0, 0, 0];
+    },
     getVelocity: (bodyName?: string) => {
       const dat = data!;
       const bId = _body('getVelocity', bodyName);

@@ -511,7 +511,7 @@ export async function decomposeNodeColliders(node: SceneNode, ctx?: HfieldNodeCo
     const verdict = decompositionVerdict(node, { volume, hullVolume });
     const mass = colliderMass(node, source, volume);
     try {
-      const proxies = await scadProxyHulls(node.scad!);
+      const proxies = await scadProxyHulls(node.scad!, node.scadUnits);
       if (proxies.length > 0) {
         const geoms = hullsToColliderGeoms(proxies, baseName, colliderTemplateOf(source, source.rgba ?? [0.3, 0.6, 0.9, 1]), mass);
         return {

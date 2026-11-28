@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { X, Brain, Wand2, Loader2, AlertCircle, HelpCircle, Activity, Printer, Send, CheckCircle2, RefreshCw, Trash2 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { compileSCAD } from '../utils/openscad';
+import { compileBodyScad } from '../utils/openscad';
 import { updateOrCreateNotecard } from '../utils/noteCards';
 import { mergeAndNormalizeNodes, serializeNodesCompact, type RawNode } from '../utils/sceneNodes';
+import { nodeFromMcp, nodeToMcp } from '../utils/sceneUnits';
 import type { SceneNode } from '../types/scene';
 import {
   readMaxTokens,
@@ -60,6 +61,18 @@ interface ChatMessage {
    */
   timestamp?: number;
 }
+
+/** A body without its vertex arrays (the compact snapshot drops them anyway), so only what is shown is converted to mm. */
+const VERTEX_ARRAYS = ['vertices', 'renderVertices', 'baseVertices', 'baseRenderVertices', 'baseColliderVertices', 'colliderVertices', 'colliderFaces', 'faces'] as const;
+const withoutVertexArrays = (n: SceneNode): SceneNode => ({
+  ...n,
+  geoms: (n.geoms || []).map((g) => {
+    const rest = { ...g };
+    for (const k of VERTEX_ARRAYS) delete rest[k];
+    return rest;
+  }),
+  children: (n.children || []).map(withoutVertexArrays),
+});
 
 const getTimestamp = () => Date.now();
 let idCounter = 0;
@@ -565,7 +578,8 @@ export default function AICopilotPanel({ onClose, messages: propsMessages, setMe
     ? `The response hit the ${readMaxTokens().toLocaleString()}-token limit and was cut off before the scene JSON was complete, so nothing was applied. Raise "Copilot Max Response Tokens" in Global Settings, or ask for a smaller change.`
     : 'The response did not contain a usable scene graph, so nothing was applied.';
 
-  const getSerializedNodesCompact = () => serializeNodesCompact(useStore.getState().sceneGraph.nodes);
+  // The copilot reads and writes millimetres, as every interface does (utils/sceneUnits.ts); the store keeps metres.
+  const getSerializedNodesCompact = () => serializeNodesCompact(useStore.getState().sceneGraph.nodes.map((n) => nodeToMcp(withoutVertexArrays(n))));
 
   // Returns the names of any bodies whose SCAD failed to compile. Callers must
   // surface these: updateScene has already committed the new scad source by the
@@ -597,7 +611,7 @@ export default function AICopilotPanel({ onClose, messages: propsMessages, setMe
         if (attempt > 0) await new Promise(r => setTimeout(r, 120));
         try {
           // scadNodes only ever collects a node that has one.
-          const result = await compileSCAD(node.scad!);
+          const result = await compileBodyScad(node.scad!, node.scadUnits);
           if (result && result.faces && result.faces.length > 0) {
             compiled = result;
           } else {
@@ -900,7 +914,7 @@ Based on these functional clarifications and your physical analysis:
         let mergedNodes: RawNode[] | null = null;
         if (nodes && Array.isArray(nodes)) {
           const latestNodes = useStore.getState().sceneGraph.nodes;
-          const rawMerged = mergeAndNormalizeNodes(nodes, latestNodes, true);
+          const rawMerged = mergeAndNormalizeNodes(nodes.map(nodeFromMcp), latestNodes, true);
           if (rawMerged.length > 0) {
             const { nodes: prepared, opsMap } = prepareDeclarativeNodes(rawMerged);
             const hasScad = hasScadNodes(prepared);
@@ -1038,7 +1052,7 @@ Based on these functional clarifications and your physical analysis:
         let mergedNodes: RawNode[] | null = null;
         if (nodes && Array.isArray(nodes)) {
           const latestNodes = useStore.getState().sceneGraph.nodes;
-          const rawMerged = mergeAndNormalizeNodes(nodes, latestNodes, false);
+          const rawMerged = mergeAndNormalizeNodes(nodes.map(nodeFromMcp), latestNodes, false);
           if (rawMerged.length > 0) {
             const { nodes: prepared, opsMap } = prepareDeclarativeNodes(rawMerged);
             const hasScad = hasScadNodes(prepared);
@@ -1136,7 +1150,7 @@ CRITICAL INSTRUCTIONS:
         const { markdown, questions, proposedModifications, nodes, noteCardMarkdown } = parseAIResponse(response.text);
         if (nodes && Array.isArray(nodes) && nodes.length > 0) {
           const latestNodes = useStore.getState().sceneGraph.nodes;
-          const rawMerged = mergeAndNormalizeNodes(nodes, latestNodes, false);
+          const rawMerged = mergeAndNormalizeNodes(nodes.map(nodeFromMcp), latestNodes, false);
           if (rawMerged.length > 0) {
             const { nodes: prepared, opsMap } = prepareDeclarativeNodes(rawMerged);
             const hasScad = hasScadNodes(prepared);
@@ -1244,7 +1258,7 @@ If modifying the 3D scene graph, include the updated "nodes" array in \`\`\`json
         let mergedNodes: RawNode[] | null = null;
         if (nodes && Array.isArray(nodes)) {
           const latestNodes = useStore.getState().sceneGraph.nodes;
-          const rawMerged = mergeAndNormalizeNodes(nodes, latestNodes, false);
+          const rawMerged = mergeAndNormalizeNodes(nodes.map(nodeFromMcp), latestNodes, false);
           if (rawMerged.length > 0) {
             const { nodes: prepared, opsMap } = prepareDeclarativeNodes(rawMerged);
             const hasScad = hasScadNodes(prepared);

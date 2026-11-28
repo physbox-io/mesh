@@ -16,6 +16,7 @@ import { renderViewportNow } from '../../utils/viewportCapture';
 import { settleScene } from '../../hooks/mcp/settleScene';
 import { runPictureToPart, sizeMm, type LoopProgress, type LoopReport } from '../../utils/pictureToPart';
 import type { SceneNode } from '../../types/scene';
+import { nodeFromMcp, nodeToMcp } from '../../utils/sceneUnits';
 
 /** Mesh arrays and compile results: the builder needs the program, not its output. */
 const BULKY = new Set([
@@ -172,7 +173,8 @@ export function usePictureToPart(sceneSystem: string) {
             ctl.abort();
             return { ok: false, error: 'The scene was modified externally.' };
           }
-          const normalized = mergeAndNormalizeNodes(nodes, [], true);
+          // The builder writes millimetres, as every interface does; the store keeps metres.
+          const normalized = mergeAndNormalizeNodes(nodes.map(nodeFromMcp), [], true);
           if (!normalized.length) return { ok: false, error: 'The nodes were empty once normalised.' };
           const replacesScene = isFirstApply;
           isFirstApply = false;
@@ -189,7 +191,7 @@ export function usePictureToPart(sceneSystem: string) {
           return { ok: true };
         },
         sceneChanged: externallyEdited,
-        partNodes: () => lean(useStore.getState().sceneGraph.nodes) as RawNode[],
+        partNodes: () => (lean(useStore.getState().sceneGraph.nodes) as RawNode[]).map(nodeToMcp),
         partTriangles: () => collectSceneTriangles(useStore.getState().sceneGraph).tris,
         render: (view) => renderFrom(view, ctl.signal),
         bestView: (tris, photo, near, signal) => bestViewOffThread(tris, photo, near, signal ?? ctl.signal),

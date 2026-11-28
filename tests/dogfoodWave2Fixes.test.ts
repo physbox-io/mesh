@@ -10,6 +10,7 @@ import {
   makeStrutNode,
 } from '../src/utils/tubeAndWireExporter';
 import { fillBodyDefaults } from '../src/hooks/mcp/bodyDefaults';
+import { nodeToMcp } from '../src/utils/sceneUnits';
 import type { SceneGraph } from '../src/types/scene';
 
 /** Build a closed triangle soup for an axis-aligned box [x0..x1, y0..y1, z0..z1] in mm. */
@@ -129,5 +130,21 @@ describe('Dogfooding Wave 1 & Wave 2 regression tests', () => {
     );
     expect(node.flexure?.kind).toBe('serpentine');
     expect(node.geoms.some((g) => g.name.startsWith('flexure_'))).toBe(true);
+  });
+
+  // A body read back with get_scene carries its flexure already applied; a
+  // joint range tuned by hand since then used to be re-derived from the spec.
+  it('keeps a hand-tuned flexure joint when the applied spec comes back unchanged', () => {
+    const built = fillBodyDefaults({
+      id: 'flap', name: 'flap', pos: [0, 0, 40],
+      joints: [{ name: 'flap_hinge', type: 'hinge', axis: [1, 0, 0] }],
+      geoms: [{ name: 'leaf', type: 'box', size: [5, 5, 1] }],
+      flexure: { kind: 'blade', filament: 'tpu', thicknessMm: 0.6, lengthMm: 14, widthMm: 6 },
+    }, false, new Map());
+    const tuned = { ...built, joints: [{ ...built.joints[0], range: [-135, 15] }] };
+    // As get_scene gives it: millimetres (utils/sceneUnits.ts).
+    const again = fillBodyDefaults(nodeToMcp(tuned) as never, false, new Map());
+    expect(again.joints[0].range).toEqual([-135, 15]);
+    expect(again.flexure).toEqual(built.flexure);
   });
 });

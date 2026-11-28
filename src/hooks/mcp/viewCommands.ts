@@ -39,7 +39,9 @@ import { withEnvironment } from '../../store/sceneEnvironment';
 import type { HistoryQuery } from '../../workers/physicsWorkerProtocol';
 import { type PhysicsWindow, workerStatusNow, type Msg, findNodeInScene } from './bridgeUtils';
 import { stateNode } from '../../utils/objectReply';
-import { nodeClothToMcp } from '../../utils/cloth/clothUnits';
+import { graphToMcp } from '../../utils/sceneUnits';
+import { metresToMm } from '../../utils/unitTable';
+import { frameToMcp } from '../../utils/historyUnits';
 import { sealCheckFor } from './bodyFeatures';
 import { bodyNamer, jointTypes, resolveBodyFilter } from '../../utils/headlessReport';
 import { digestTelemetry } from '../../utils/telemetryDigest';
@@ -404,8 +406,8 @@ export const viewCommands: McpCommands = {
       // Mesh arrays stripped as physics_get_objects strips them: one
       // carved tray made this reply 2.8 MB. include_meshes asks for them.
       sceneGraph: msg.includeMeshes === true
-        ? { ...store.sceneGraph, nodes: (store.sceneGraph.nodes || []).map(nodeClothToMcp) }
-        : { ...store.sceneGraph, nodes: (store.sceneGraph.nodes || []).map(stateNode) },
+        ? graphToMcp(store.sceneGraph)
+        : { ...graphToMcp({ ...store.sceneGraph, nodes: [] }), nodes: (store.sceneGraph.nodes || []).map(stateNode) },
       isPlaying:    store.isPlaying,
       // Loaded means the worker holds a model of THIS scene. The store's
       // flag goes true on the first build and stays true, so on its own
@@ -495,8 +497,8 @@ export const viewCommands: McpCommands = {
   // Everything UPDATE_SCENE needs to put the scene back as it was: the
   // environment and the note cards live outside the graph, so they are added.
   GET_SCENE: async (_msg, { store }) => ({
-    // A cloth's and a dress form's lengths in millimetres, as UPDATE_SCENE takes them back.
-    ...withEnvironment({ ...store.sceneGraph, nodes: (store.sceneGraph.nodes || []).map(nodeClothToMcp) }, store),
+    // Every length in millimetres (utils/sceneUnits.ts), as UPDATE_SCENE takes them back.
+    ...graphToMcp(withEnvironment(store.sceneGraph, store)),
     noteCards: getPhysicsWindow()?._physics_getNoteCards?.() ?? [],
   }),
   GET_SCENE_SUMMARY: async (_msg, { store }) => {
@@ -621,7 +623,9 @@ export const viewCommands: McpCommands = {
     return { ok: true, ...describeReferenceImage(placed), referenceImages: listed(images) };
   },
   GET_TELEMETRY: async () => {
-    return getPhysicsWorkerClient().getTelemetry().then(t => t || { error: 'No simulation telemetry available' });
+    // Positions in millimetres, as every length over MCP (utils/historyUnits.ts).
+    const types = jointTypes(useStore.getState().sceneGraph);
+    return getPhysicsWorkerClient().getTelemetry().then(t => (t ? frameToMcp(t, types) : { error: 'No simulation telemetry available' }));
   },
   GET_HISTORY: async (msg, { store }) => {
     // The worker holds up to 5000 frames, ~14 MB of JSON when full. No
@@ -667,7 +671,8 @@ export const viewCommands: McpCommands = {
       };
     }
     return {
-      total, returned: frames.length, stride, frames,
+      total, returned: frames.length, stride,
+      frames: frames.map((f) => frameToMcp(f, jointTypes(latestGraph))),
       ...(filter.unknown.length ? { warning: `bodies: no body has the name or id ${filter.unknown.map((u) => `"${u}"`).join(', ')}.` } : {}),
     };
   },
@@ -678,7 +683,7 @@ export const viewCommands: McpCommands = {
         id: n.id,
         name: n.name,
         type: n.type,
-        pos: n.pos,
+        pos: n.pos && vecMToMm(n.pos),
         geomCount: (n.geoms || []).length,
         childCount: (n.children || []).length,
         ...(n.children?.length ? { children: n.children.map(summarize) } : {}),
@@ -778,9 +783,16 @@ export const viewCommands: McpCommands = {
       snap: snap !== false,
       withinMm: typeof withinMm === 'number' ? withinMm : 3,
     });
+    // Every length in millimetres, as every MCP reply (the metres the drawn scene works in stay behind).
+    const { distance: _metres, ...reading } = measured;
+    void _metres;
+    const endMm = <E extends { at: number[] }>(e: E): E => ({ ...e, at: e.at.map(metresToMm) });
     return {
       ok: true,
-      ...measured,
+      ...reading,
+      from: endMm(reading.from),
+      to: endMm(reading.to),
+      ...(reading.corner ? { corner: endMm(reading.corner) } : {}),
       // True whenever any end matched a scene feature, even if the caller's
       // input coordinate was already exact (movedByMm === 0).
       snapped: measured.snapped,
@@ -915,13 +927,13 @@ export const viewCommands: McpCommands = {
         mechanicalPartsWithHolesThreadsRounding: 'Use primitive geoms + declarative `cuts: [...]`, `roundEdges: [...]`, `patterns: [...]`, and `paint: [...]` directly on the body descriptor in physics_build_scene / physics_add_object / physics_update_object, OR boolean geoms (`csg: "difference" | "intersection"`).',
         extruded2DProfilesWithHoles: 'Use `type: "extrude"` (or `"prism"`) with `polygon: [[x,y], ...]` (mm), optional `holes: [[[x,y], ...]]`, and `height` (mm) on a geom or body.',
         turnedOrAxisymmetricParts: 'Use `type: "lathe"` (or `"revolve"`) with `profile: [[r,z], ...]` (mm) on a geom or body, OR a declarative lattice `{ lattice: { empty: true, subdiv: 1, ops: [{ op: "revolve", profile: [[xMm,0,zMm], ...] }] } }`.',
-        conesWedgesToriTubes: 'Use parametric geom types directly: `cone` (`size: [r, hh]` mm), `pyramid` (`size: [hx, hy, hh]` mm), `wedge` (`size: [hx, hy, hz]` mm), `torus` (`size: [R, r]` mm), `tube` / `pipe` (`size: [outerR, innerR, hh]` mm).',
+        conesWedgesToriTubes: 'Use parametric geom types directly: `cone` (`size: [r, hh]`), `pyramid` (`size: [hx, hy, hh]`), `wedge` (`size: [hx, hy, hz]`), `torus` (`size: [R, r]`), `tube` / `pipe` (`size: [outerR, innerR, hh]`).',
         subdivisionAndGridPolyhedra: 'Use declarative `lattice: { sizeMm: 40, subdiv: 1, thicknessMm: 0, ops: [{ op: "extrude" | "inset" | "bevel" | "bevel_edges" | "circle" | "revolve" | "bridge" | "faces" | "delete_faces" | "sharpen" | "dimension" | "orient" | "smooth" | "wall", ... }] }` on the body, or pass `ops: [...]` to `physics_create_lattice`.',
         organicClayShapes: 'Use declarative `sculpt: { base: "sphere" | "cube" | "cylinder" | "humanoid" | "quadruped" | "bird" | "fish" | "hand" | "head", strokes: [...], cuts: [...] }` on the body, or pass batch `strokes: [...]` to `physics_sculpt`.',
         curvedTracksAndRamps: 'Set `isCurve: true` and `curvePoints: [[x,y,z], ...]` (Z-up mm) on the body.',
         compliantFlexures: 'Set declarative `flexure: { kind: "blade" | "cross_pivot" | "serpentine" | "bistable", filament?: "pla" | "petg" | "abs" | "asa" | "tpu", thicknessMm?, lengthMm?, widthMm?, folds?, archRiseMm?, jointName?, targetDeflection? }` on a hinged/sliding body, or use `physics_build_mechanism` families `compliant_gripper`, `parallel_flexure`, `cantilever_pawl`.',
         ropesCablesChains: 'Set `isComposite: true`, `compositeType: "cable"`, `compositeCount`, `compositeSize` on the body.',
-        customPolyhedra: 'If you must supply raw triangles (`type: "mesh"`), pass `verticesZUp: [x0,y0,z0, ...]` in standard MuJoCo Z-up metres (auto-converted to Y-up `vertices` and `renderVertices`, with inside-out closed meshes auto-flipped). Avoid hand-typing hundreds of coordinates when `extrude`, `lathe`, `lattice`, or `scad` can express the shape in 5 lines.',
+        customPolyhedra: 'If you must supply raw triangles (`type: "mesh"`), pass `verticesZUp: [x0,y0,z0, ...]` in Z-up millimetres (auto-converted to Y-up `vertices` and `renderVertices`, with inside-out closed meshes auto-flipped). Avoid hand-typing hundreds of coordinates when `extrude`, `lathe`, `lattice`, or `scad` can express the shape in 5 lines.',
       },
       geomTypes: ['box', 'sphere', 'capsule', 'cylinder', 'ellipsoid', 'plane', 'cone', 'pyramid', 'wedge', 'torus', 'tube', 'extrude', 'lathe', 'mesh'],
       geomSizes: {
@@ -931,14 +943,14 @@ export const viewCommands: McpCommands = {
         cylinder:  'radius and half-height [r, hh]',
         ellipsoid: 'semi-axes [rx, ry, rz]',
         plane:     'ignored by MuJoCo (infinite plane) — set to [0, 0, 1] or any non-zero',
-        cone:      '[radius, halfHeight] in mm (or `radius` and `height` fields in mm) — auto-generates a closed outward-wound cone mesh',
-        pyramid:   '[hx, hy, halfHeight] in mm (or `width`, `depth`, `height` in mm) — 4-sided pyramid mesh',
-        wedge:     '[hx, hy, hz] in mm (or `width`, `depth`, `height` in mm) — right-triangular prism / ramp mesh',
-        torus:     '[majorRadius, tubeRadius] in mm (or `majorRadius`, `tubeRadius` in mm) — watertight torus ring in XY plane around Z axis',
-        tube:      '[outerRadius, innerRadius, halfHeight] in mm (or `outerRadius`, `innerRadius`, `height` in mm; alias `pipe` / `hollow_cylinder`) — hollow cylinder / pipe mesh',
-        extrude:   '2D polygon prism (alias `prism`): provide `polygon: [[x,y], ...]` in mm, optional `holes: [[[x,y], ...]]`, and `height` in mm (or `size: [halfHeight]` in mm; with neither it is 100 mm tall). Centered on Z by default (`centered: false` spans z=0..height).',
+        cone:      '[radius, halfHeight] (or `radius` and `height` fields in mm) — auto-generates a closed outward-wound cone mesh',
+        pyramid:   '[hx, hy, halfHeight] (or `width`, `depth`, `height` in mm) — 4-sided pyramid mesh',
+        wedge:     '[hx, hy, hz] (or `width`, `depth`, `height` in mm) — right-triangular prism / ramp mesh',
+        torus:     '[majorRadius, tubeRadius] (or `majorRadius`, `tubeRadius` in mm) — watertight torus ring in XY plane around Z axis',
+        tube:      '[outerRadius, innerRadius, halfHeight] (or `outerRadius`, `innerRadius`, `height` in mm; alias `pipe` / `hollow_cylinder`) — hollow cylinder / pipe mesh',
+        extrude:   '2D polygon prism (alias `prism`): provide `polygon: [[x,y], ...]` in mm, optional `holes: [[[x,y], ...]]`, and `height` in mm (or `size: [halfHeight]`; with neither it is 100 mm tall). Centered on Z by default (`centered: false` spans z=0..height).',
         lathe:     'revolved 2D profile around Z axis (alias `revolve`): provide `profile: [[r,z], ...]` in mm and optional `segments` (default 24).',
-        mesh:      'arbitrary triangle mesh via `verticesZUp` (preferred, Z-up metres) or `vertices` (Three.js Y-up metres) + `faces`. Defaults to `dynamic: true` so body `pos`/`euler`/`quat` and geom `pos`/`euler`/`quat` always position the mesh in Z-up space.',
+        mesh:      'arbitrary triangle mesh via `verticesZUp` (preferred, Z-up mm) or `vertices` (Three.js Y-up mm) + `faces`. Defaults to `dynamic: true` so body `pos`/`euler`/`quat` and geom `pos`/`euler`/`quat` always position the mesh in Z-up space.',
       },
       jointTypes: ['hinge', 'slide', 'ball', 'free'],
       geomFields: {
@@ -946,7 +958,7 @@ export const viewCommands: McpCommands = {
         type:        'GeomType (see geomTypes — includes parametric mesh shorthands cone, pyramid, wedge, torus, tube, extrude, lathe)',
         size:        'number[] — interpretation depends on type (see geomSizes)',
         rgba:        'number[4] — [r, g, b, a] each 0-1, default white opaque',
-        pos:         'number[3] — local offset from body origin in Z-up millimetres, NOT world-space (works on all geoms including dynamic meshes)',
+        pos:         'number[3] — local offset from body origin in Z-up mm, NOT world-space (works on all geoms including dynamic meshes)',
         quat:        'number[4] — [w, x, y, z] rotation quaternion',
         euler:       'number[3] — [roll, pitch, yaw] in degrees, alternative to quat',
         fromto:      'number[6] — [x1,y1,z1, x2,y2,z2] for capsule/cylinder endpoints (overrides size/pos/quat)',
@@ -957,12 +969,12 @@ export const viewCommands: McpCommands = {
         condim:      'number — contact dimensionality (1, 3, 4, or 6)',
         solref:      'number[2] — [timeconst_s, dampingRatio]. timeconst_s: contact spring time constant in seconds (min 0.005s = 5x timestep, 0.04 is a safe default). dampingRatio: 1.0=no bounce (critically damped), 0.0=max bounce, ~0.2=lively. Contact blends both geoms by averaging — floor has dampingRatio=0.0 so it does not kill ball bounce.',
         solimp:      'number[5] — [d0, d1, width, midpoint, power]. d0/d1: min/max impedance (0.99/0.9999 for hard contact). Typical bouncy: [0.99, 0.9999, 0.0001, 0.5, 2].',
-        verticesZUp: 'number[] — PREFERRED for custom meshes: flat [x0,y0,z0, x1,y1,z1, ...] in standard MuJoCo Z-up metres. Automatically populates Three.js Y-up `vertices` and `renderVertices`, and auto-flips closed meshes if wound inside-out.',
+        verticesZUp: 'number[] — PREFERRED for custom meshes: flat [x0,y0,z0, x1,y1,z1, ...] in Z-up millimetres. Automatically populates Three.js Y-up `vertices` and `renderVertices`, and auto-flips closed meshes if wound inside-out.',
         vertices:    'number[] — flat array of vertex positions for mesh type: [x0,y0,z0, x1,y1,z1, ...] in Three.js Y-up space (optional if `verticesZUp` or `renderVertices` is provided)',
         faces:       'number[] — flat array of triangle indices for mesh type: [i0,j0,k0, i1,j1,k1, ...]. Closed meshes with uniformly inverted winding are automatically flipped outward.',
-        polygon:     'number[][] — for `type: "extrude"`: 2D `[x, y]` vertices in millimetres',
-        holes:       'number[][][] — for `type: "extrude"`: optional array of 2D `[x, y]` hole loops in millimetres',
-        profile:     'number[][] — for `type: "lathe"`: 2D `[r, z]` profile points in millimetres revolved around Z',
+        polygon:     'number[][] — for `type: "extrude"`: 2D `[x, y]` vertices in mm',
+        holes:       'number[][][] — for `type: "extrude"`: optional array of 2D `[x, y]` hole loops in mm',
+        profile:     'number[][] — for `type: "lathe"`: 2D `[r, z]` profile points in mm revolved around Z',
         dynamic:     'boolean — defaults to `true` for all mesh geoms so body `pos`/`euler` work in Z-up space',
         csg:         `'union'|'difference'|'intersection' — boolean modifier (default 'union'). A geom marked 'difference' is CUT OUT of the union of the body's other geoms instead of being added to it: one ellipsoid plus a slimmer ellipsoid marked 'difference' is a ring. The body is compiled to a single mesh; set collision on the body to choose how it collides.`,
         thread:      `{ pitch: number, left?: boolean, fit?: number } — on any cylinder. On one marked 'difference' the hole is tapped; on any other the cylinder becomes a threaded rod (external ISO thread), which makes the body a boolean one. pitch and fit are in METRES (M6 coarse is 0.001). The cylinder's radius is the thread's MAJOR radius, so an M8 rod (radius 0.004, pitch 0.00125) screws into an M8 tapped hole as drawn. For holes, declarative cuts or physics_cut's threadPitchMm is easier.`,
@@ -981,7 +993,7 @@ export const viewCommands: McpCommands = {
         flexure:       'FlexureDesignInput — declarative monolithic compliant flexure replacing a rigid hinge or slide joint: `{ kind: "blade"|"cross_pivot"|"serpentine"|"bistable", filament?: "pla"|"petg"|"abs"|"asa"|"tpu", thicknessMm?, lengthMm?, widthMm?, folds? (2..8 for serpentine), archRiseMm? (for bistable), jointName?, targetDeflection? (deg for hinge, mm for slide) }`. Computes spring stiffness, travel limits, yield safety factor, and deformable bending leaf geoms automatically.',
         roundEdges:    'DeclarativeRound[] | DeclarativeRound — `{ edges?: "all"|"top"|"bottom"|"vertical"|"inside"|number[], sizeMm: number, mode?: "round"|"bevel" }` (or array of them; alias `roundings`) applied automatically after cuts',
         patterns:      'DeclarativePattern[] — array of surface textures `{ at: [xMm,yMm,zMm], normal?: [nx,ny,nz], pattern: "knurl"|"hex"|"ribs"|"grid"|"wave"|"dimples"|"voronoi"|"flutes"|"threads"|"text", depthMm?: number, emboss?: boolean, options?: {...} }` applied automatically to the body faces',
-        paint:         'DeclarativePaint[] — array of paint strokes `{ at: [x,y,z] | [[x,y,z],...], rgba: [r,g,b,a?], radius?: number, flow?: number, geomName?: string }` (in millimetres) applied automatically after CSG',
+        paint:         'DeclarativePaint[] — array of paint strokes `{ at: [x,y,z] | [[x,y,z],...], rgba: [r,g,b,a?], radius?: number, flow?: number, geomName?: string }` (in mm) applied automatically after CSG',
         lattice:       '`{ sizeMm?: number, empty?: boolean, subdiv?: 0|1|2, thicknessMm?: number, ops?: LatticeOp[] }` — builds a lattice body inline in a single pass. Each op in `ops` is `{ op: "extrude"|"inset"|"bevel"|"bevel_edges"|"circle"|"revolve"|"bridge"|"faces"|"delete_faces"|"sharpen"|"dimension"|"orient"|"smooth"|"wall", ... }` in mm.',
         sculpt:        '`{ base?: "sphere"|"cube"|"cylinder"|"humanoid"|"quadruped"|"bird"|"fish"|"hand"|"head", strokes?: SculptStroke[], cuts?: SculptCut[] }` — builds a sculpted clay body inline in a single pass.',
         joints:        'SceneJoint[] — joints attaching this body to its parent',
@@ -998,7 +1010,7 @@ export const viewCommands: McpCommands = {
         connectTargetId:'string — id of body to connect to via a ball-and-socket point constraint',
         connectAnchor: 'number[3] — world-space anchor point for the connect constraint',
         script:        'string — JavaScript control script running at 1000 Hz',
-        scad:          'string — raw OpenSCAD code to compile into a dynamic mesh geometry',
+        scad:          'string — raw OpenSCAD code, in millimetres, compiled into a dynamic mesh geometry (scadUnits: "mm" | "m" says what it is written in; "mm" when left out)',
         isComposite:   'boolean — emit this body as a MuJoCo <composite> (auto-jointed chain forming a smooth curve) instead of using its own geoms/joints/children directly. See compositeType/compositeCount/compositeSize/compositeCurve. Prefer this over manually chaining capsule fromto segments for rope/cable/mustache/tentacle curves.',
         compositeType: `'cable'|'rope' — default 'cable'; the two are the same. MuJoCo no longer has grid or cloth composites.`,
         compositeCount:'string (not array) — space-separated segment counts, e.g. "25 1 1". Default "15 1 1".',
@@ -1008,13 +1020,13 @@ export const viewCommands: McpCommands = {
         weldLastToId:  'string — id of another body to weld the composite\'s LAST segment to (e.g. anchoring a rope/cable end). Only used when isComposite is true.',
         isCurve:       'boolean — RIGID curved track: a Catmull-Rom spline through curvePoints is decomposed into many small convex box geoms, so collision follows the real (even concave) curve — balls roll along it. Omit geoms and joints: geoms are auto-generated and the body defaults to static (welded to world). Contrast with isComposite (a floppy rope/cable).',
         curvePoints:   'number[][] — body-local Z-up control points, e.g. [[-1.6,0,1.4],[-0.55,0,0.45],[0.45,0,0.12],[1.6,0,0.7]]. The spline IS the rolling surface (boxes sit half a thickness below it). Default is a ramp-with-valley demo curve.',
-        curveWidth:    'number — track width in meters (default 0.5)',
-        curveThickness:'number — slab thickness in meters (default 0.06)',
+        curveWidth:    'number — track width in mm (default 500)',
+        curveThickness:'number — slab thickness in mm (default 60)',
         curveSegments: 'number — how many box segments approximate the spline (default 28; more = smoother)',
         curveClosed:   'boolean — wrap the spline into a seamless closed loop (oval/circuit tracks). Default false.',
         curveBank:     'number — bank (roll) angle in degrees about the travel direction; positive raises the left-of-travel edge. For a counter-clockwise loop use a NEGATIVE bank to raise the outside edge (see the oval_track preset, which uses -18).',
         csgEnabled:    'boolean — evaluate this body\'s geoms as a boolean program (see the geom `csg` field). Inferred automatically when any geom is marked difference/intersection, so you rarely need to set it. The primitives remain the source of truth; the mesh is regenerated whenever they change.',
-        edgeRounds:    'array — rounded (fillet) and bevelled (chamfer) edges, each { mode: "fillet"|"chamfer", size (m), edges }. Use declarative `roundEdges` on the body or `physics_round_edges` rather than authoring raw edge geometry by hand.',
+        edgeRounds:    'array — rounded (fillet) and bevelled (chamfer) edges, each { mode: "fillet"|"chamfer", size (mm), edges }. Use declarative `roundEdges` on the body or `physics_round_edges` rather than authoring raw edge geometry by hand.',
         collision:     `'auto'|'hull'|'decompose'|'primitives'|'hfield' — how THIS BODY collides, mesh or boolean. MuJoCo collides a mesh as its CONVEX HULL, which fills in any cavity, so a cup, bowl, open-top box, funnel or housing would be solid to contact. 'auto' (the default) measures SOLIDITY — true volume over hull volume — uses a native MuJoCo <hfield> for static 2.5D relief/terrain meshes, and breaks other hollow shapes below ~0.92 into convex pieces. A box or sphere is 1.0 and keeps its hull, which is exact and cheap; a cup is around 0.3 and gets decomposed, so a ball dropped in lands INSIDE it. 'hfield' forces a native MuJoCo heightfield collider on a static mesh body. 'hull' forces the old filled-in behaviour. 'decompose' forces the split even for a mesh auto declined (under ~24 triangles, or over ~150k). 'primitives' is boolean-only: the authored positives collide and the mesh is visual. Runs in the background and is cached against the mesh, so it costs nothing until the shape changes. NOTE a decomposed hollow body weighs its true volume rather than its hull's — often a third as much; set mass or collisionMass if you wanted the heavier figure.`,
         collisionResolution: `number — V-HACD voxel count per chunk of this body's decomposition, 10,000 to 1,000,000. Each mesh is cut into chunks first, while a chunk is long and thin for its wall or its pieces fill a cavity, and every piece is then pulled in to the surface; a lathed part is sliced exactly about its axis instead. Default: enough for a wall two voxels thick, up to 25,000; Detail Fine is 50,000 and Finest 100,000. Raise it for a slot that still comes out solid (cavitiesFilled) or a fit that jams (openingsNarrowedMm in physics_get_scene_summary); it costs decomposition time, not simulation time. A boolean body is decomposed the same way, except one with a hole right through it along an axis, which is sliced into csgSectors around that axis instead.`,
         collisionHulls: `number — the most convex pieces this body's meshes may come out as in all, up to 512 (default 512, or 64 for a body on a free joint). Leave it unset: setting it low caps the chunks and pieces and fills cavities back in.`,
@@ -1026,7 +1038,7 @@ export const viewCommands: McpCommands = {
         csgFn:         'number — OpenSCAD $fn (facet count) for the generated primitives (default 32).',
         deformMaterial: '\'steel\' | \'softMetal\' | \'hardwood\' | \'softwood\' | \'plastic\' | \'rubber\' | \'ceramic\' | \'glass\' | \'stone\' | \'pasta\' | \'custom\' — the body\'s Physical Material preset (anything else is refused). Sets modal impact sound synthesis (Young\'s modulus E, density fallback, mechanical Q sustain, and transient brightness — e.g. steel rings high/long, hardwood gives a warm marimba knock, ceramic/glass chime crisply, plastic gives a short muted thud, rubber a dull thump) and provides default strength when `loadStrength: true` is used. \'custom\' keeps your own density and contact numbers. For pitched bodies see nodeFields.acoustics.',
         acousticString: 'object: `{ material?: \'steel\'|\'bronze\'|\'nylon\'|\'gut\' (default \'bronze\'), diameterMm?: number > 0 (default 0.65), tensionN?: number > 0 (default 50), pluckPos?: number (x/L, clamped to 0.03..0.5), resonatorNodeId?: string (soundbox body id for bridge coupling), nonlinearPitchDroop?: boolean | number }` — makes a capsule/cylinder a taut musical string: Mersenne\'s law with Fletcher stiff-string inharmonicity, a breaking-stress check, and bridge coupling into a hollow soundbox it spans. A string needs a transverse slide joint to be pluckable: `tuneTo` (below) adds one. Missing numbers are filled with the defaults; an unknown material or a non-positive number is refused with the valid values. Read the result in physics_get_object `acoustics.string` (fundamentalHz, stressRatio, lengthM, warnings, bridgeCoupling).',
-        windInstrument: 'object: `{ exciter: \'reed\'|\'brass_lip\'|\'flute_jet\'|\'flap_valve\' (required), breathKPa?: number >= 0 (default 0 = silent; playing is 1.5..7 kPa), embouchureHz?: number > 0 (reed / lip / flap-valve natural frequency; default 260, 55 for flap_valve), boreLengthM?, mouthRadiusM?, bellRadiusM?, flareExponent?: number > 0 (a coiled or folded horn\'s unwrapped bore, mouthpiece, bell, and flare; read from the 3D geometry when omitted), toneholeJoints?: [{ jointName, axialFraction, diameterMm }], valveJoints?: [{ jointName, semitones, strokeM? }] }` — a hollow body becomes a 1D waveguide wind instrument whose pitch is the bore\'s resonance the exciter locks to. \'flap_valve\' is an autonomous compliant valve (a whoopee cushion, a raspberry): its pitch is embouchureHz itself. A script blows it with `api.state.breathKPa` and `api.state.embouchureHz` (they override the spec\'s while set). A bad exciter is refused with the valid four. Read physics_get_object `acoustics.wind` (boreShape, lengthM, resonantModesHz, muteFactor, breachFactor).',
+        windInstrument: 'object: `{ exciter: \'reed\'|\'brass_lip\'|\'flute_jet\'|\'flap_valve\' (required), breathKPa?: number >= 0 (default 0 = silent; playing is 1.5..7 kPa), embouchureHz?: number > 0 (reed / lip / flap-valve natural frequency; default 260, 55 for flap_valve), boreLengthMm?, mouthRadiusMm?, bellRadiusMm?, flareExponent?: number > 0 (a coiled or folded horn\'s unwrapped bore, mouthpiece, bell, and flare; read from the 3D geometry when omitted), toneholeJoints?: [{ jointName, axialFraction, diameterMm }], valveJoints?: [{ jointName, semitones, strokeMm? }] }` — a hollow body becomes a 1D waveguide wind instrument whose pitch is the bore\'s resonance the exciter locks to. \'flap_valve\' is an autonomous compliant valve (a whoopee cushion, a raspberry): its pitch is embouchureHz itself. A script blows it with `api.state.breathKPa` and `api.state.embouchureHz` (they override the spec\'s while set). A bad exciter is refused with the valid four. Read physics_get_object `acoustics.wind` (boreShape, lengthM, resonantModesHz, muteFactor, breachFactor).',
         acousticMembrane: 'object: `{ material?: \'mylar\'|\'coated_film\'|\'calfskin\'|\'kevlar\' (default \'mylar\'), tensionNPerM?: number > 0 (default 1800), thicknessMm?: number > 0 (default 0.19), shape?: \'circular\'|\'rectangular\' (inferred from the geometry), shellNodeId?: string (the kettle or shell body; found by position when omitted), kettleCoupling?: 0..1, snareBuzz?: 0..1, pitchGlideSemitones?: number, pitchGlideDecayMs?: number > 0, nonlinearGlide?: 0..2 }` — a thin disc or sheet becomes a tensioned drumhead (Bessel modes, air-cavity coupling, a harder hit sounds a little sharp then settles). Read physics_get_object `acoustics.membrane` (fundamentalHz, overtoneRatio, warnings).',
         nonlinearPlate: 'object: `{ enabled?: boolean, crashSensitivity?: number (0 = linear, 1 = physical default, above 1 = a dramatic tam-tam), bloomDelayMs?: number (50..250), pitchGlideCents?: number, shimmerMix?: 0..1, archRatio?: number (dome rise / plate thickness; above 0.3 glides like an opera gong) }` — von Karman geometric nonlinearity for a thin metal plate, cymbal or gong: a hard hit blooms upward in energy. Thin stiff plates are detected without it; the spec tunes or disables it. All numbers must be finite. physics_get_object `acoustics.nonlinearPlate` is true when the body counts as one.',
         resonatorTube: 'object: `{ endCondition?: \'open_closed\' (quarter-wave stopped tube) | \'open_open\' (half-wave pipe) — detected when omitted, coupledBarNodeId?: string (the bar over its mouth), vaneJointName?: string (a motor-driven vibraphone fan hinge), vaneMaxOcclusion?: 0..1 (default 0.88), tuningHz?: number > 0 }` — a hollow tube\'s air column as a resonator under a bar (a marimba or vibraphone). Read physics_get_object `acoustics.resonatorTube` (fundamentalHz, endCondition). An invalid endCondition is refused.',
@@ -1040,7 +1052,7 @@ export const viewCommands: McpCommands = {
         'ONE-CALL SCENE BUILDING — You can include `cuts`, `roundEdges`, `patterns`, `paint`, `lattice`, and `sculpt` directly on any body inside `physics_build_scene` or `physics_add_object`. Everything compiles in a single pass without needing 20 follow-up tool calls.',
         'BATCH TOOL CALLS — Existing modification tools also accept batch arrays: `physics_cut(targetId, cuts=[...])`, `physics_round_edges(targetId, roundings=[...])`, `physics_sculpt(targetId, strokes=[...])`, `physics_paint(targetId, strokes=[...])`, `physics_apply_pattern(targetId, patterns=[...])`, and `physics_create_lattice(..., ops=[...])`.',
         'PARAMETRIC MESH SHORTHANDS — Use `type: "cone" | "pyramid" | "wedge" | "torus" | "tube" | "extrude" | "lathe"` on any geom or body instead of hand-building raw vertex/face arrays.',
-        'Z-UP CUSTOM MESHES — When building custom polyhedra with `type: "mesh"`, supply `verticesZUp: [x0,y0,z0, ...]` in standard MuJoCo Z-up metres. You do NOT need to convert to Three.js Y-up `vertices` or supply `renderVertices`, and closed meshes with negative signed volume are automatically flipped right-side out.',
+        'Z-UP CUSTOM MESHES — When building custom polyhedra with `type: "mesh"`, supply `verticesZUp: [x0,y0,z0, ...]` in Z-up millimetres. You do NOT need to convert to Three.js Y-up `vertices` or supply `renderVertices`, and closed meshes with negative signed volume are automatically flipped right-side out.',
         'GOTCHA — geom pos is body-local, not world-space: for a body at pos [0,0,0.4] with a box half-extent of 0.4, local z=0 is the box center (world z=0.4) and local z=+0.4 is the top face (world z=0.8). Do not pick pos values as if they were world heights.',
         'PREFER over manual capsule-chain curves: for rope/cable/mustache/tentacle/vine shapes, set isComposite:true + compositeType:\'cable\' + compositeCount/compositeSize/compositeCurve on one body instead of hand-placing many capsule fromto segments.',
         'Compound shapes: add multiple geoms to one body with different pos/quat/euler offsets (works for both primitives and parametric/custom meshes).',

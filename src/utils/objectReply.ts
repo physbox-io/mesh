@@ -26,7 +26,9 @@ import { CLOTH_MATERIALS } from './cloth/clothMesh';
 import { garmentSettings } from './cloth/garments';
 import { bodyFormLandmarksSummary, clothNodeSummary } from './cloth/clothSummary';
 import { formMeasurementsShown } from './cloth/formMeasurements';
-import { bodyFormToMcp, clothToMcp, draftToMcp, formAsBuiltToMcp, nodeClothToMcp } from './cloth/clothUnits';
+import { draftToMcp, formAsBuiltToMcp } from './cloth/clothUnits';
+import { metresToMm } from './unitTable';
+import { nodeToMcp } from './sceneUnits';
 import { solveAeroAcousticVoice, solveClothSnapPulse } from './aeroAcoustics';
 
 /** A paint layer as its colours, each with the vertices it covers, most first. */
@@ -89,7 +91,8 @@ const generatedCollider = (g: SceneGeom) => g.csgDerived === 'collider' || !!g.c
 export const stateNode = (node: SceneNode): SceneNode => {
   const geoms = node.geoms || [];
   const pieces = geoms.filter(generatedCollider).length;
-  const out = nodeClothToMcp(stripMeshArrays({ ...node, geoms: pieces ? geoms.filter((g) => !generatedCollider(g)) : geoms, children: [] } as SceneNode));
+  // Every length in millimetres, as MCP reads and writes them (utils/sceneUnits.ts).
+  const out = nodeToMcp(stripMeshArrays({ ...node, geoms: pieces ? geoms.filter((g) => !generatedCollider(g)) : geoms, children: [] } as SceneNode));
   return { ...out, ...(pieces ? { colliderGeoms: pieces } : {}), children: (node.children || []).map(stateNode) } as SceneNode;
 };
 
@@ -281,13 +284,12 @@ function replyNode(node: SceneNode, opts: ObjectReplyOptions): Record<string, un
     ? formAsBuiltToMcp(Object.fromEntries(Object.entries(formMeasurementsShown(node.bodyForm)).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(4) : v])))
     : null;
   return {
-    ...stripMeshArrays({
+    // Every length in millimetres, as MCP reads and writes them (utils/sceneUnits.ts).
+    ...nodeToMcp(stripMeshArrays({
       ...rest,
-      ...(rest.cloth ? { cloth: clothToMcp(rest.cloth) } : {}),
-      ...(rest.bodyForm ? { bodyForm: bodyFormToMcp(rest.bodyForm) } : {}),
       geoms: listed.map(withMeshChecks),
       children: [],
-    } as SceneNode),
+    } as SceneNode)),
     ...(summarizeCurve ? {
       geomCount: baseListed.length,
       curve: {
@@ -307,7 +309,7 @@ function replyNode(node: SceneNode, opts: ObjectReplyOptions): Record<string, un
       const acoustics = acousticsOf(node, opts.scene);
       return acoustics ? { acoustics } : {};
     })(),
-    ...(world ? { worldPos: world.pos.map(round), worldPosSource: world.source } : {}),
+    ...(world ? { worldPos: world.pos.map((v) => metresToMm(round(v))), worldPosSource: world.source } : {}),
     ...(node.csgEnabled ? {} : collisionVerdict(node)),
     ...(!opts.full && pieces ? { colliderGeoms: pieces } : {}),
     ...(!opts.full && exact.length ? {

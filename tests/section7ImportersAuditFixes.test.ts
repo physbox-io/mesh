@@ -429,10 +429,10 @@ describe('Section 7 Audit — STL Parser (#4, #14, #39)', () => {
     expect(r.inferredSpacing!.count).toBe(3);
 
     // module element() must sit at min-Y (0.10), NOT 0.20
-    expect(r.scadCsg).toContain('translate([0.08, 0.1, 0.06])');
+    expect(r.scadCsg).toContain('translate([80, 100, 60])');
     // For-loop must ONLY translate along Y (no second [0.08, ..., 0.06] translation!)
     expect(r.scadCsg).toContain('translate([0, i * spacing, 0]) element();');
-    expect(r.scadCsg).not.toContain('translate([0.08, i * spacing, 0.06])');
+    expect(r.scadCsg).not.toContain('translate([80, i * spacing, 60])');
   });
 
   it('#39 supports mixed hole diameters, floors flat 2D primitiveGeom.size >= 1e-4, and sanitizes partName newlines', () => {
@@ -504,8 +504,8 @@ describe('Section 7 Audit — STL Parser (#4, #14, #39)', () => {
     ];
     const rHoles = parseSTL(writeBinarySTL(twoHolePlate), { name: 'dual_holes' });
     expect(rHoles.subComponents[0].holes).toHaveLength(2);
-    expect(rHoles.scadCsg).toContain('hole_1_d = 0.008;');
-    expect(rHoles.scadCsg).toContain('hole_2_d = 0.016;');
+    expect(rHoles.scadCsg).toContain('hole_1_d = 8;');
+    expect(rHoles.scadCsg).toContain('hole_2_d = 16;');
     expect(rHoles.scadCsg).toContain('d = hole_1_d');
     expect(rHoles.scadCsg).toContain('d = hole_2_d');
   });

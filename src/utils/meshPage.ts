@@ -20,7 +20,7 @@ export interface MeshPage {
   geom: string;
   triangleCount: number;
   offset: number;
-  /** One row per triangle: its three corners in world metres, x y z each, wound outward. */
+  /** One row per triangle: its three corners in world millimetres, x y z each, wound outward. */
   triangles: number[][];
   /** Where the next page starts; null on the last one. */
   nextOffset: number | null;
@@ -37,7 +37,8 @@ function worldMatrixOf(nodes: SceneNode[], id: string, parent?: THREE.Matrix4): 
   return null;
 }
 
-const micron = (v: number) => Math.round(v * 1e6) / 1e6;
+/** Metres to millimetres, to the micron: every MCP length is millimetres. */
+const micron = (v: number) => Math.round(v * 1e6) / 1e3;
 
 export function meshPage(
   nodes: SceneNode[],

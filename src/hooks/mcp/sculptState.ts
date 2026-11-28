@@ -10,6 +10,18 @@ import { cutSculptOffThread } from '../../utils/sculptCutClient';
 import type { SceneNode, SceneGeom } from '../../types/scene';
 import type { SculptMesh, SculptUndoEntry } from '../../utils/sculptMesh';
 import { findNodeInScene } from './bridgeUtils';
+import { convertByTable, metresToMm, type UnitTable } from '../../utils/unitTable';
+const BBOX: UnitTable<{ min: number[]; max: number[] }> = { min: 'len', max: 'len' };
+/** A sculpt reply's lengths (bounds, size, misses, probes, how far a stroke moved) in millimetres, as every MCP length. */
+const POINT_REPLY: UnitTable<{ at: number[]; nearest: number[] | null; normal: number[] | null; distance: number | null }> = {
+  at: 'len', nearest: 'len', normal: 'dir', distance: 'len',
+};
+const SCULPT_REPLY: UnitTable<{ bounds: unknown; size: number[]; missed: unknown; maxDisplacement: number; points: unknown }> = {
+  bounds: { table: () => BBOX as UnitTable<object> }, size: 'len', missed: { table: () => POINT_REPLY as UnitTable<object> }, maxDisplacement: 'len',
+  points: { table: () => POINT_REPLY as UnitTable<object> },
+};
+export const sculptReplyMm = <T,>(r: T): T => convertByTable(r, SCULPT_REPLY as UnitTable<object>, metresToMm);
+
 
 /**
  * The last few strokes on each sculpt, so they can be taken back off.
@@ -122,7 +134,7 @@ export async function applySculptCutResult(
       ok: true, id: targetId,
       facesBefore: result.facesBefore, facesAfter: pieces[0].faceCount,
       pieces: pieces.length, bodies,
-      ...sculptSummary(pieces[0]),
+      ...sculptReplyMm(sculptSummary(pieces[0])),
       undoDepth: 0,
     };
   }
@@ -142,7 +154,7 @@ export async function applySculptCutResult(
   return {
     ok: true, id: targetId,
     facesBefore: result.facesBefore, facesAfter: result.facesAfter, pieces: result.pieces,
-    ...sculptSummary(result.mesh),
+    ...sculptReplyMm(sculptSummary(result.mesh)),
     undoDepth: stack.length,
   };
 }
