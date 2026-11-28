@@ -1095,8 +1095,15 @@ export class ClothSim {
       // What it moved back off other cloth, back out of the bodies: one layer
       // pushed off another went into the body under it (a shirt's sleeve under
       // a jacket's, 1.4 mm into the elbow), and a look reads the state straight
-      // after this pass, before any substep collides it again.
+      // after this pass, before any substep collides it again. That move is a
+      // move of the cloth too, and the next look starts from where this one
+      // ends: so it is looked along as well, from the uncrossed state this
+      // pass left, or a point pushed out of a body through the cloth over it
+      // stays through it.
+      from.set(x);
       this.collide(CLOTH_THICKNESS, false);
+      const again = this.ccdOf().resolve(from, x, this.w);
+      this.ccdTotals.met += again.met; this.ccdTotals.pushes += again.pushes;
     }
     from.set(x);
   }
