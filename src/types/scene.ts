@@ -1001,6 +1001,12 @@ export interface SceneNode {
   script?: string;
   scad?: string;
   /**
+   * What `scad` is written in. 'mm' (OpenSCAD's own convention, and what MCP,
+   * the copilot, the editor and every importer write): the compiled mesh is
+   * scaled to metres. Absent or 'm': metres, as scenes saved before were.
+   */
+  scadUnits?: 'mm' | 'm';
+  /**
    * A body laid in brick from a shape: the shape and how to lay it. Like
    * `scad`, the source; the bricks are its geoms, laid off the main thread by
    * the compile pass (hooks/useCsgCompile.ts) when the body has none, so a

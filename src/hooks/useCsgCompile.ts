@@ -46,13 +46,13 @@ function collectStale(nodes: SceneNode[], out: SceneNode[] = []): SceneNode[] {
 const failedScad = new Set<string>();
 const scadInFlight = new Map<string, { scad: string; done: Promise<boolean> }>();
 
-function runScadBuild(nodeId: string, scad: string): Promise<boolean> {
+function runScadBuild(nodeId: string, scad: string, units: SceneNode['scadUnits']): Promise<boolean> {
   const existing = scadInFlight.get(nodeId);
   if (existing && existing.scad === scad) return existing.done;
   const done: Promise<boolean> = (async () => {
-    const { compileSCAD } = await import('../utils/openscad');
+    const { compileBodyScad } = await import('../utils/openscad');
     try {
-      const compiled = await compileSCAD(scad);
+      const compiled = await compileBodyScad(scad, units);
       if (!compiled.faces || compiled.faces.length === 0) {
         failedScad.add(scad);
         console.error(`OpenSCAD compilation produced empty geometry for ${nodeId}.`);
@@ -381,7 +381,7 @@ export async function compileCsgNodes(
   }
 
   if (unbuilt.length > 0) {
-    const builtFlags = await Promise.all(unbuilt.map((node) => runScadBuild(node.id, node.scad!)));
+    const builtFlags = await Promise.all(unbuilt.map((node) => runScadBuild(node.id, node.scad!, node.scadUnits)));
     if (builtFlags.some(Boolean)) meshesChanged = true;
   }
 

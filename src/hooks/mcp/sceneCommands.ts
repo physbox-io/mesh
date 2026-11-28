@@ -11,7 +11,7 @@ import { digestTelemetry } from '../../utils/telemetryDigest';
 import { useStore, getPhysicsWorkerClient } from '../../store/useStore';
 import { clearBreakage } from '../../store/breakage';
 import { compileToMJCF } from '../../utils/mjcf';
-import { compileSCAD } from '../../utils/openscad';
+import { compileBodyScad } from '../../utils/openscad';
 import { makePresetNoteCard, updateOrCreateNotecard, type NoteCard } from '../../utils/noteCards';
 import { compileCsgNodes, pendingColliderBodies, resolveBodyFormsForBuild } from '../useCsgCompile';
 import { headlessImpactWarning } from '../../utils/headlessLimits';
@@ -497,6 +497,7 @@ export const sceneCommands: McpCommands = {
         name: effectiveName,
         pos: nodePos,
         scad: parsed.scadParametric,
+        scadUnits: 'mm',
         geoms: [{ type: 'mesh', size: [1], dynamic: isDynamic } as SceneGeom],
         joints,
         children: [],
@@ -507,6 +508,7 @@ export const sceneCommands: McpCommands = {
         name: effectiveName,
         pos: nodePos,
         scad: parsed.scadRaw,
+        scadUnits: 'mm',
         geoms: [{ type: 'mesh', size: [1], dynamic: isDynamic } as SceneGeom],
         joints,
         children: [],
@@ -517,6 +519,7 @@ export const sceneCommands: McpCommands = {
         name: effectiveName,
         pos: nodePos,
         scad: parsed.scadCsg,
+        scadUnits: 'mm',
         geoms: [{ type: 'mesh', size: [1], dynamic: isDynamic } as SceneGeom],
         joints,
         children: [],
@@ -617,17 +620,25 @@ export const sceneCommands: McpCommands = {
       return { ok: false, error: 'Missing or invalid scad parameter (must be a string)' };
     }
     const scadCode = msg.scad;
+    // Millimetres, as a body's scad is written over MCP; 'm' checks a body whose source predates that.
+    const units: 'mm' | 'm' = msg.scadUnits === 'm' ? 'm' : 'mm';
     try {
-      const result = await compileSCAD(scadCode);
+      const result = await compileBodyScad(scadCode, units);
       if (!result || result.faces.length === 0) {
         return { ok: false, error: 'Compilation produced an empty mesh (0 faces)' };
       }
       const bbox = bboxOf(result.renderVertices || result.vertices);
       const sizeM = bbox ? [0, 1, 2].map(a => bbox.max[a] - bbox.min[a]) : undefined;
       const diagonalM = sizeM ? Math.hypot(...sizeM) : undefined;
-      const warning = diagonalM !== undefined && diagonalM > SUSPICIOUSLY_LARGE_DIAGONAL_M
-        ? `Compiled mesh bounding box is ${sizeM!.map(v => (v * 1000).toFixed(0)).join(' x ')} mm (diagonal ${(diagonalM * 1000).toFixed(0)} mm) — did you forget to wrap your design in scale([0.001,0.001,0.001])? MuJoCo units are meters, so millimeter-scale OpenSCAD designs compile 1000x too large without it.`
-        : undefined;
+      const sizeText = sizeM ? `${sizeM.map(v => +(v * 1000).toPrecision(3)).join(' x ')} mm` : '';
+      // A design 1000x off is the one scale mistake there is: a leftover
+      // scale([0.001, ...]) from metre-era source, or millimetres checked as metres.
+      const warning = diagonalM === undefined ? undefined
+        : diagonalM > SUSPICIOUSLY_LARGE_DIAGONAL_M
+          ? `Compiled bounding box is ${sizeText}, over ${SUSPICIOUSLY_LARGE_DIAGONAL_M} m across: is it scaled up by 1000 somewhere?`
+          : diagonalM < 0.002 && units === 'mm'
+            ? `Compiled bounding box is ${sizeText}: scad is millimetres, so a scale([0.001, 0.001, 0.001]) left in it makes the part 1000x too small.`
+            : undefined;
       return {
         ok: true,
         vertCount: (result.renderVertices || result.vertices || []).length / 3,

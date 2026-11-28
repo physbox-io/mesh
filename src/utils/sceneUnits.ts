@@ -193,7 +193,7 @@ export const NODE_UNITS: UnitTable<SceneNode & NodeShorthand & NodeReplyFields> 
   basePos: 'len', isHardwareComponent: 'flag', hardwareType: 'text', hardwareSpec: 'stored', hardwarePart: sub(() => HARDWARE_PART),
   flexure: sub(() => FLEXURE), tunedPitchHz: 'named', acousticString: sub(() => STRING), windInstrument: sub(() => WIND),
   acousticMembrane: sub(() => MEMBRANE), nonlinearPlate: sub(() => PLATE), resonatorTube: sub(() => TUBE),
-  acousticBow: sub(() => BOW), resonatorNodeId: 'refs', waterFill: 'fraction', script: 'text', scad: 'text',
+  acousticBow: sub(() => BOW), resonatorNodeId: 'refs', waterFill: 'fraction', script: 'text', scad: 'text', scadUnits: 'text',
   brickwork: sub(() => BRICKWORK), laidFrom: 'refs', csgEnabled: 'flag', csgCollision: 'text', csgSectors: 'count',
   csgFn: 'count', csgHoleAxis: 'text', csgMass: 'kg', csgHash: 'stored', csgScad: 'text', csgVolume: 'volume',
   csgHullVolume: 'volume', csgCentroid: 'len', csgWarning: 'text', csgError: 'text', edgeRounds: sub(() => EDGE_ROUND),
@@ -239,12 +239,34 @@ export const GRAPH_UNITS: UnitTable<SceneGraph & { noteCards: unknown }> = {
 };
 
 type Table = UnitTable<object>;
+/**
+ * OpenSCAD source is millimetres at every interface. A body written there
+ * without `scadUnits` is marked 'mm'; a stored body whose source predates the
+ * flag (metres) is given back marked 'm', so writing it back keeps it right.
+ */
+type ScadMarked = { scad?: unknown; scadUnits?: string; children?: unknown };
+const hasScad = (n: ScadMarked) => typeof n.scad === 'string' && n.scad.trim() !== '';
+function markScadOut<N>(n: N): N {
+  if (!n || typeof n !== 'object') return n;
+  const m = n as ScadMarked;
+  const out: ScadMarked = hasScad(m) && m.scadUnits === undefined ? { ...m, scadUnits: 'm' } : { ...m };
+  if (Array.isArray(m.children)) out.children = m.children.map(markScadOut);
+  return out as N;
+}
+function markScadIn<N>(n: N, deep: boolean): N {
+  if (!n || typeof n !== 'object') return n;
+  const m = n as ScadMarked;
+  const out: ScadMarked = hasScad(m) && m.scadUnits === undefined ? { ...m, scadUnits: 'mm' } : { ...m };
+  if (deep && Array.isArray(m.children)) out.children = m.children.map((c) => markScadIn(c, true));
+  return out as N;
+}
+
 /** A body (with its geoms, joints and children) as stored, in millimetres. */
-export const nodeToMcp = <N>(n: N): N => convertByTable(n, NODE_UNITS as Table, metresToMm);
+export const nodeToMcp = <N>(n: N): N => markScadOut(convertByTable(n, NODE_UNITS as Table, metresToMm));
 /** A body given in millimetres, with its geoms, joints and children, as stored. */
-export const nodeFromMcp = <N>(n: N): N => convertByTable(n, NODE_UNITS as Table, mmToMetres);
+export const nodeFromMcp = <N>(n: N): N => markScadIn(convertByTable(n, NODE_UNITS as Table, mmToMetres), true);
 /** Only a body's own fields, from millimetres. */
-export const nodeOwnFromMcp = <N>(n: N): N => convertByTable(n, NODE_OWN_UNITS as Table, mmToMetres);
+export const nodeOwnFromMcp = <N>(n: N): N => markScadIn(convertByTable(n, NODE_OWN_UNITS as Table, mmToMetres), false);
 export const geomToMcp = <G>(g: G): G => convertByTable(g, GEOM_UNITS as Table, metresToMm);
 export const geomFromMcp = <G>(g: G): G => convertByTable(g, GEOM_UNITS as Table, mmToMetres);
 /** A joint from millimetres; `type` decides whether range and springref are lengths. */
@@ -254,6 +276,9 @@ export const jointFromMcp = <J extends { type?: string }>(j: J, type?: string): 
   if (typed !== j) delete (out as { type?: string }).type;
   return out;
 };
-export const graphToMcp = <G>(g: G): G => convertByTable(g, GRAPH_UNITS as Table, metresToMm);
+export const graphToMcp = <G>(g: G): G => {
+  const out = convertByTable(g, GRAPH_UNITS as Table, metresToMm) as G & { nodes?: unknown[] };
+  return Array.isArray(out.nodes) ? { ...out, nodes: out.nodes.map(markScadOut) } : out;
+};
 export const graphFromMcp = <G>(g: G): G => convertByTable(g, GRAPH_UNITS as Table, mmToMetres);
 export const referenceImageToMcp = <R>(r: R): R => convertByTable(r, REFERENCE_IMAGE as Table, metresToMm);

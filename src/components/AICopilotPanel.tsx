@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { X, Brain, Wand2, Loader2, AlertCircle, HelpCircle, Activity, Printer, Send, CheckCircle2, RefreshCw, Trash2 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { compileSCAD } from '../utils/openscad';
+import { compileBodyScad } from '../utils/openscad';
 import { updateOrCreateNotecard } from '../utils/noteCards';
 import { mergeAndNormalizeNodes, serializeNodesCompact, type RawNode } from '../utils/sceneNodes';
 import { nodeFromMcp, nodeToMcp } from '../utils/sceneUnits';
@@ -611,7 +611,7 @@ export default function AICopilotPanel({ onClose, messages: propsMessages, setMe
         if (attempt > 0) await new Promise(r => setTimeout(r, 120));
         try {
           // scadNodes only ever collects a node that has one.
-          const result = await compileSCAD(node.scad!);
+          const result = await compileBodyScad(node.scad!, node.scadUnits);
           if (result && result.faces && result.faces.length > 0) {
             compiled = result;
           } else {

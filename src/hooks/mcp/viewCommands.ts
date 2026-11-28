@@ -1003,7 +1003,7 @@ export const viewCommands: McpCommands = {
         connectTargetId:'string — id of body to connect to via a ball-and-socket point constraint',
         connectAnchor: 'number[3] — world-space anchor point for the connect constraint',
         script:        'string — JavaScript control script running at 1000 Hz',
-        scad:          'string — raw OpenSCAD code to compile into a dynamic mesh geometry',
+        scad:          'string — raw OpenSCAD code, in millimetres, compiled into a dynamic mesh geometry (scadUnits: "mm" | "m" says what it is written in; "mm" when left out)',
         isComposite:   'boolean — emit this body as a MuJoCo <composite> (auto-jointed chain forming a smooth curve) instead of using its own geoms/joints/children directly. See compositeType/compositeCount/compositeSize/compositeCurve. Prefer this over manually chaining capsule fromto segments for rope/cable/mustache/tentacle curves.',
         compositeType: `'cable'|'rope' — default 'cable'; the two are the same. MuJoCo no longer has grid or cloth composites.`,
         compositeCount:'string (not array) — space-separated segment counts, e.g. "25 1 1". Default "15 1 1".',

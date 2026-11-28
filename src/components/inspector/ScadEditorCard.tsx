@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Settings, Zap } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import { compileCsgNodes } from '../../hooks/useCsgCompile';
-import { compileSCAD, isCompilerReady } from '../../utils/openscad';
+import { compileBodyScad, isCompilerReady } from '../../utils/openscad';
 import { findNodeById } from '../../utils/sceneTree';
 import { generateScadForNode, parseScadVariables, replaceVarInCode } from '../../utils/scadSource';
 import type { SceneNode } from '../../types/scene';
@@ -60,6 +60,9 @@ function ScadEditor({ node }: { node: SceneNode }) {
   const mountedRef = useRef(true);
   const lastCommittedScadRef = useRef<string | undefined>(displayScad);
   const nodeId = node.id;
+  // What the source is written in: a body's own, or millimetres for source
+  // first written here (generateScadForNode writes mm).
+  const units: 'mm' | 'm' = node.scad === undefined ? 'mm' : (node.scadUnits ?? 'm');
 
   const cancelPendingSlide = useCallback(() => {
     if (updateCodeTimeoutRef.current !== null) {
@@ -129,12 +132,12 @@ function ScadEditor({ node }: { node: SceneNode }) {
 
     const myGen = ++compileGenRef.current;
     try {
-      const compiled = await compileSCAD(updated);
+      const compiled = await compileBodyScad(updated, units);
       if (myGen !== compileGenRef.current) return;
       const current = findNodeById(useStore.getState().sceneGraph.nodes, nodeId);
       if (!current) return;
       lastCommittedScadRef.current = updated;
-      useStore.getState().updateNodeScad(nodeId, updated, compiled);
+      useStore.getState().updateNodeScad(nodeId, updated, compiled, false, false, units);
       if (findNodeById(useStore.getState().sceneGraph.nodes, nodeId)?.csgEnabled) {
         await compileCsgNodes();
       }
@@ -149,7 +152,7 @@ function ScadEditor({ node }: { node: SceneNode }) {
         setIsScadCompiling(false);
       }
     }
-  }, [nodeId]);
+  }, [nodeId, units]);
 
   const debouncedUpdateCode = useCallback(() => {
     if (updateCodeTimeoutRef.current !== null) {
@@ -192,12 +195,12 @@ function ScadEditor({ node }: { node: SceneNode }) {
     setIsScadCompiling(true);
     setScadError(null);
     try {
-      const compiled = await compileSCAD(sourceToCompile);
+      const compiled = await compileBodyScad(sourceToCompile, units);
       if (myGen !== compileGenRef.current) return;
       const current = findNodeById(useStore.getState().sceneGraph.nodes, nodeId);
       if (!current) return;
       lastCommittedScadRef.current = sourceToCompile;
-      useStore.getState().updateNodeScad(nodeId, sourceToCompile, compiled);
+      useStore.getState().updateNodeScad(nodeId, sourceToCompile, compiled, false, false, units);
       // A part with a cut or a rounding is a boolean over this mesh: build it
       // now rather than leave it to the debounced auto-compiler, which does
       // not reliably pick up a source change (see compileCsgNodes).
@@ -215,7 +218,7 @@ function ScadEditor({ node }: { node: SceneNode }) {
         setIsScadCompiling(false);
       }
     }
-  }, [nodeId]);
+  }, [nodeId, units]);
 
   return (
     <>
@@ -344,8 +347,8 @@ function ScadEditor({ node }: { node: SceneNode }) {
             className="w-full h-44 font-mono text-[11px] leading-relaxed p-2.5 bg-slate-950 text-violet-300 rounded-lg border border-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-500 focus:border-transparent resize-y shadow-inner"
             spellCheck={false}
           />
-          <div className="absolute right-2.5 bottom-2.5 text-[8px] font-mono text-slate-600 bg-slate-900/50 px-1 rounded pointer-events-none select-none border border-slate-800">
-            SCAD
+          <div className="absolute right-2.5 bottom-2.5 text-[8px] font-mono text-slate-600 bg-slate-900/50 px-1 rounded pointer-events-none select-none border border-slate-800" title={units === 'mm' ? 'Written in millimetres' : 'Written in metres (a body saved before OpenSCAD source was millimetres)'}>
+            SCAD · {units}
           </div>
         </div>
 

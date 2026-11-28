@@ -139,6 +139,16 @@ describe('scene units at the MCP boundary', () => {
     expect(out.geoms[0].textures[0].options).toEqual(geom.textures[0].options);
   });
 
+  it('marks OpenSCAD source: mm when written, metre-era source read back as m', () => {
+    const legacy = { id: 'a', name: 'a', pos: [0, 0, 0], scad: 'cube(0.1);', geoms: [], joints: [], children: [] };
+    expect((nodeToMcp(legacy) as { scadUnits?: string }).scadUnits).toBe('m');
+    expect((nodeFromMcp(nodeToMcp(legacy)) as { scadUnits?: string }).scadUnits).toBe('m');
+    expect((nodeFromMcp({ ...legacy, scad: 'cube(100);' }) as { scadUnits?: string }).scadUnits).toBe('mm');
+    const b = fillBodyDefaults({ name: 'c', scad: 'cube(10);', pos: [0, 0, 0] } as never);
+    expect(b.scadUnits).toBe('mm');
+    expect((nodeFromMcp({ id: 'd', name: 'd', pos: [0, 0, 0] }) as { scadUnits?: string }).scadUnits).toBeUndefined();
+  });
+
   it('builds bodies from millimetres the way build_scene, update_scene and add_object fill them', () => {
     const b = fillBodyDefaults({
       name: 'b', pos: [0, 0, 100], width: 40,
@@ -179,7 +189,10 @@ describe('scene units at the MCP boundary', () => {
       const count = { numbers: 0, inexact: 0 };
       for (const [name, p] of named) {
         const g = p.scene!;
-        same(graphFromMcp(graphToMcp(g)), g, name, count);
+        // Stored metre-era OpenSCAD reads back marked 'm', which is what it already is.
+        const unmark = (v: unknown): unknown => Array.isArray(v) ? v.map(unmark)
+          : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !(k === 'scadUnits' && x === 'm')).map(([k, x]) => [k, unmark(x)])) : v;
+        same(unmark(graphFromMcp(graphToMcp(g))), g, name, count);
       }
       expect(count.numbers).toBeGreaterThan(10_000);
       expect(count.inexact / count.numbers).toBeLessThan(0.05);
@@ -300,7 +313,7 @@ describe('the in-app copilot', () => {
       const direct = mergeAndNormalizeNodes(nodes, [], true);
       // Ids and clashing names are made up at random; compare everything else.
       const noIds = (v: unknown): unknown => Array.isArray(v) ? v.map(noIds)
-        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'id' && k !== 'name').map(([k, x]) => [k, noIds(x)])) : v;
+        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k, x]) => k !== 'id' && k !== 'name' && !(k === 'scadUnits' && x === 'm')).map(([k, x]) => [k, noIds(x)])) : v;
       same(noIds(viaMm), noIds(direct), name, count);
     }
     expect(count.numbers).toBeGreaterThan(10_000);
@@ -317,7 +330,7 @@ describe('the in-app copilot', () => {
 describe('docs promise no metre lengths', () => {
   // OpenSCAD source compiles in metres; newton-metres, cubic metres and m/s
   // are not lengths; fabric is bought by the metre; a body "flung metres" is prose.
-  const ALLOWED = /newton-metres|cubic metres|metres and yards|flung metres|about a metre|scale\(\[0\.001|OpenSCAD|SCAD|MuJoCo units are meters|millimeters causes|m\/s/;
+  const ALLOWED = /newton-metres|cubic metres|metres and yards|flung metres|about a metre|scale\(\[0\.001|OpenSCAD|SCAD|MuJoCo units are meters|millimeters causes|m\/s|scadUnits: 'm'/;
   const offending = (text: string): string[] => text
     .split(/(?<=[.;!?])\s+|\n/)
     .filter((s) => /\bmet(re|er)s?\b|\(m\)|\bin m\b/i.test(s) && !ALLOWED.test(s));

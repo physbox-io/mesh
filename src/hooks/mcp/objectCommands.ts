@@ -8,7 +8,7 @@ import { scriptSyntaxError, scriptWarnings } from '../../utils/scriptCheck';
 import { useStore, getPhysicsWorkerClient } from '../../store/useStore';
 import { framingPatch } from '../../store/sceneFraming';
 import { freeJointPose, touchesPose } from '../../utils/livePose';
-import { compileSCAD } from '../../utils/openscad';
+import { compileBodyScad } from '../../utils/openscad';
 import { updateOrCreateNotecard } from '../../utils/noteCards';
 import { compileCsgNodes } from '../useCsgCompile';
 import { cutAlongPlaneOffThread } from '../../utils/printSplitClient';
@@ -441,12 +441,12 @@ export const objectCommands: McpCommands = {
 
     try {
       if (updates.scad !== undefined) {
-        let compiled: Awaited<ReturnType<typeof compileSCAD>> | null = null;
+        let compiled: Awaited<ReturnType<typeof compileBodyScad>> | null = null;
         let lastErr: unknown = null;
         for (let attempt = 0; attempt < 3 && !compiled; attempt++) {
           if (attempt > 0) await new Promise(r => setTimeout(r, 100));
           try {
-            const result = await compileSCAD(updates.scad);
+            const result = await compileBodyScad(updates.scad, updates.scadUnits ?? target.scadUnits);
             if (result.faces.length === 0) {
               lastErr = new Error('Compile produced an empty mesh (0 faces)');
               continue;
