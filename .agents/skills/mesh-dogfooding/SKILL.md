@@ -31,34 +31,43 @@ Include these exact setup steps in every subagent prompt:
    ```bash
    ./node_modules/.bin/vite --port 518X --strictPort
    ```
-3. **Launch headless Chromium** with SwiftShader WebGL and MCP bridge port `3142` (`IsDaemon: true`):
+3. **Launch headless Chromium** with WSL2/hardware GPU WebGL (`GALLIUM_DRIVER=d3d12`, ANGLE EGL) and MCP bridge port `3142` (`IsDaemon: true`):
    ```bash
-   /home/boab/.cache/ms-playwright/chromium-1140/chrome-linux/chrome \
-     --headless=new --no-sandbox --disable-gpu-sandbox \
-     --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+   GALLIUM_DRIVER=d3d12 /home/boab/.cache/ms-playwright/chromium-1140/chrome-linux/chrome \
+     --headless=new --no-sandbox --disable-gpu-sandbox --ignore-gpu-blocklist \
+     --use-gl=angle --use-angle=gl-egl \
      --window-size=1280,800 --remote-debugging-port=922X \
      --user-data-dir=/tmp/mesh-dogfood-518X "http://localhost:518X/?mcpPort=3142"
    ```
+   *(If running on a headless machine without `/dev/dxg` or hardware GPU passthrough, fall back to `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`.)*
 4. **Session routing (critical):**
    - Call `list_sessions` and pick the `sessionId` whose `href` contains `localhost:518X`.
    - **Never** call `use_session` (pinning is global across agents).
    - **Always** pass `session: "<sessionId>"` on every `physics_*` MCP tool call.
    - **Never** touch the user's live tab (`mesh.physbox.io` or `localhost:5175`).
 
-## 3. Subagent Dogfooding Rules
+## 3. Subagent Dogfooding Rules (Two-Stage Visual Critique)
 
 - **Mesh MCP tools only:** Build, inspect, DFM-check, simulate, and export strictly through Mesh MCP tools. Do not write local Python/Node/SCAD scripts to generate geometry or meshes.
-- **Fix bugs and workflow issues live:** When hitting a bug, crash, broken export/geometry, or confusing workflow blocker, diagnose and fix it in the worktree, add/run targeted Vitest tests (`./node_modules/.bin/vitest run tests/<file>.test.ts`), verify `./node_modules/.bin/tsc -b --noEmit`, confirm the fix in the live tab, and commit with explicit `git add <paths>`.
-- **Finish state:** Frame a clean showcase view (`physics_set_camera`, `physics_get_screenshot` with `clean: true`), add a scene note card (`physics_set_note_cards`), and **leave Vite + headless Chrome running** until the coordinator captures final screenshots.
-- **Report back:** `sessionId`, worktree path & branch, tool sequence & DFM/export summary, bugs hit & commits made, and MCP documentation gaps noticed.
+- **Report-only on Mesh bugs (default):** Do **not** edit Mesh source code inside subagent worktrees unless the coordinator explicitly requests live fixes. Work around blockers where possible and log all bugs, timeouts, friction, and MCP doc gaps in your report so the coordinator can deduplicate and fix them once on `main`.
+- **Stage 1 — Part Hero Review (pause before mold/export):**
+  1. Model and color/paint the assigned part to match its reference image with high fidelity (`watertight: true`).
+  2. Frame a **tight 3/4 hero close-up of the part itself** (filling ~65–75% of the viewport, matching the reference angle — not a distant expanse of tooling) and capture it in **ray-traced Render mode** (`physics_get_screenshot(clean=true, render=true, render_samples=64)`).
+  3. Pause and send the hero screenshot path, camera pose, and `sessionId` to the coordinator for visual approval (leave Vite + Chrome running).
+- **Stage 2 — Fabrication & Export (after coordinator approval):**
+  - Run DFM (`physics_check_dfm`), build fabrication tooling/molds/simulations, export deliverables to `<artifactDir>/scratch/<slug>/`, add a scene note card (`physics_set_note_cards`), leave Vite + Chrome running, and report back (`sessionId`, screenshot paths, tool sequence, timings, DFM/export summary, and deduplicatable bugs/doc gaps).
 
-## 4. Coordinator Audit, Screenshots & Wrap-Up
+## 4. Coordinator Visual Critique, Audit, Fixes & Release
 
-Once all subagents report back:
-
-1. **Capture final PNGs** of each agent's viewport into `<artifactDir>/<slug>.png` (via CDP `Page.captureScreenshot` on port `922X` after framing cleanly, or via `physics_get_screenshot` inspection) so they can be embedded in a visual report artifact for the user.
-2. **Audit each agent:**
-   - Did they use the right native Mesh tools (vs. workarounds)?
-   - What bugs/workflow issues did they fix? Review diffs, merge/cherry-pick verified fixes onto `main`, and run `./node_modules/.bin/tsc -b --noEmit` + targeted tests.
-   - What MCP doc gaps or prompt improvements surfaced? Update `mcp-docs.json`, `~/physbox_mcp/physbox_mcp/mcp-docs/physics.json`, and `src/components/systemInstructions.txt` as needed.
-3. **Clean up:** Terminate the temporary Vite and headless Chrome processes and present the audit + embedded screenshot gallery artifact to the user.
+1. **Strict Stage 1 Visual Critique (do not rubber-stamp):**
+   - Compare every subagent's close-up ray-traced **Render mode** hero shot side-by-side against its reference image.
+   - Explicitly audit: **surface decoration/relief**, **handle/appendage shape & cross-section orientation**, **lip/rim profile**, **attachment joins/fillets**, and **color/glaze boundaries**.
+   - If any clear discrepancy exists, send concrete revision instructions via `send_message` and re-inspect before approving Stage 2.
+2. **Audit Tool Calls, Workflows & MCP Docs:**
+   - Check whether subagents used native Mesh tools cleanly, where they retried or hit schema mismatches, and update `mcp-docs.json`, `~/physbox_mcp/physbox_mcp/mcp-docs/physics.json`, `~/physbox_mcp/physbox_mcp/server.py`, and `src/components/systemInstructions.txt` as needed.
+3. **Deduplicate Fixes, Review, Push & Watch CI/CD:**
+   - Apply all deduplicated fixes once on `main`, run `./node_modules/.bin/tsc -b --noEmit`, `eslint`, and targeted `vitest` tests (plus `~/physbox_mcp/venv/bin/pytest` if `physbox_mcp` changed).
+   - Have a read-only `research` subagent review the final commit(s) before pushing.
+   - Push `main` (and release `physbox-mcp` if changed), cancel any superseded CI runs (`env -u GITHUB_TOKEN gh run cancel <id>`), watch GitHub Actions to green, and verify Cloud Build (`gcloud builds list`).
+4. **Clean Up & Report:**
+   - Stop temporary Vite + Chrome processes, kill finished subagents to remove worktrees, and present a visual gallery artifact highlighting the **ray-traced hero renders** alongside the audit and landed fixes.

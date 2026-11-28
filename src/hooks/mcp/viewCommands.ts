@@ -204,7 +204,7 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
     scale = msg.scale;
   }
 
-  let renderSamples = 16;
+  let renderSamples = 64;
   if (msg.renderSamples !== undefined && msg.renderSamples !== null) {
     if (typeof msg.renderSamples !== 'number' || !Number.isFinite(msg.renderSamples) || msg.renderSamples < 1 || msg.renderSamples > 512) {
       return { ok: false, error: 'renderSamples must be a finite number between 1 and 512.' };
