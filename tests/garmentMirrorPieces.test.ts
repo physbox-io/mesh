@@ -4,6 +4,8 @@ import type { GarmentDraft } from '../src/types/cloth';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { garmentShell } from '../src/utils/cloth/garmentShell';
 import { clothModel } from '../src/utils/cloth/clothModel';
+import { layoutPattern, type PatternPiece } from '../src/utils/cloth/patternSvg';
+import { patternLayoutOptions } from '../src/utils/cloth/patternExport';
 
 // A garment the same either side is meshed as one half and its mirror image
 // (shellMirror), so left and right are exact mirror images; one drafted
@@ -125,4 +127,32 @@ describe('a garment the same either side is cut the same either side', () => {
     expect(a && b).toBeTruthy();
     expect(apart(a, b)).toBeGreaterThan(3e-3);
   }, 60_000);
+
+  // The pattern cuts a pair from one piece only where the model cut them as each other's mirror image.
+  const patternOf = (garment: GarmentDraft['garment'], extra: Partial<GarmentDraft> = {}, strip = false) => {
+    const pieces: PatternPiece[] = [...flatPieces(garment, extra)].map(([name, f]) => ({ ...f, name, garment: 'g', ...(strip ? { mirror: undefined } : {}) }));
+    return { pieces, layout: layoutPattern(pieces, { ...patternLayoutOptions(), fold: true }) };
+  };
+  it('mirror pairs are cut as one pattern, cut 2, by what the model cut', () => {
+    const tee = patternOf('tshirt');
+    expect(tee.pieces.find((p) => p.name === 'sleeveL')!.mirror).toBe('sleeveR');
+    expect(tee.pieces.find((p) => p.name === 'sleeveR')!.mirror).toBe('sleeveL');
+    expect(tee.pieces.find((p) => p.name === 'front')!.mirror).toBeUndefined();
+    const sleeves = tee.layout.pieces.find((p) => p.names.includes('sleeveL'))!;
+    expect(sleeves.names).toEqual(['sleeveL', 'sleeveR']);
+    expect(sleeves.cut).toMatch(/Cut 2/);
+    const trousers = patternOf('trousers').layout.pieces;
+    expect(trousers.map((p) => p.names.join('+')).sort()).toEqual(['backL+backR', 'frontL+frontR']);
+    expect(trousers.every((p) => /Cut 2/.test(p.cut))).toBe(true);
+  }, 120_000);
+
+  it('pieces only alike are each cut on their own', () => {
+    // Sleeves 5 mm apart: not a pair.
+    const near = patternOf('tshirt', { sleeveL: 0.205 });
+    expect(near.pieces.some((p) => p.mirror)).toBe(false);
+    expect(near.layout.pieces.filter((p) => p.names.some((n) => n.startsWith('sleeve'))).map((p) => p.cut)).toEqual(['Cut 1', 'Cut 1']);
+    // The same shape, but nothing says they are each other's mirror image.
+    const untold = patternOf('tshirt', {}, true);
+    expect(untold.layout.pieces.find((p) => p.names.includes('sleeveL'))!.names).toEqual(['sleeveL']);
+  }, 120_000);
 });
