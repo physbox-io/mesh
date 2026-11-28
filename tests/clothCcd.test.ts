@@ -86,6 +86,32 @@ describe('continuous collision between cloth', () => {
     expect(x1[11]).toBeCloseTo(0.3);
   });
 
+  it('two pieces each crossed with a third, not with each other, are held apart at it', () => {
+    // A and C level, 2 cm apart, both through B (upright, across them); A then
+    // driven down through C beside where both cross B.
+    const A = sheet(7, 0.1, 0.01, 0), nA = A.pts.length / 3;
+    const C = sheet(7, 0.1, -0.01, nA, 0.004, 0.005), nC = C.pts.length / 3;
+    const up = sheet(9, 0.2, 0.0031, nA + nC);
+    const B = { pts: up.pts.map((_, k) => up.pts[3 * Math.floor(k / 3) + [2, 1, 0][k % 3]]), tris: up.tris };
+    const n = nA + nC + B.pts.length / 3, tris = Int32Array.from([...A.tris, ...C.tris, ...B.tris]);
+    const x0 = Float64Array.from([...A.pts, ...C.pts, ...B.pts]), x1 = Float64Array.from(x0);
+    for (let i = 0; i < nA; i++) x1[3 * i + 2] -= 0.03;
+    const mesh = untangleMesh(n, tris, []);
+    const crossed = findCrossings(x0, mesh);
+    const pieceOf = (p: number) => (p < nA ? 'A' : p < nA + nC ? 'C' : 'B');
+    expect(new Set(crossed.map((c) => [pieceOf(c.a), pieceOf(tris[3 * c.t])].sort().join('')))).toEqual(new Set(['AB', 'BC']));
+    const ccd = new ClothCcd(n, tris, ident(n));
+    ccd.setTangled(crossed);
+    ccd.resolve(x0, x1, new Float64Array(n).fill(1));
+    // Nothing of A through C: every point of A over C still above it.
+    for (let i = 0; i < nA; i++) {
+      if (Math.abs(x0[3 * i] - 0.004) > 0.04 || Math.abs(x0[3 * i + 1] - 0.005) > 0.04) continue;
+      let best = nA, bd = Infinity;
+      for (let j = nA; j < nA + nC; j++) { const d = (x1[3 * j] - x1[3 * i]) ** 2 + (x1[3 * j + 1] - x1[3 * i + 1]) ** 2; if (d < bd) { bd = d; best = j; } }
+      expect(x1[3 * i + 2]).toBeGreaterThan(x1[3 * best + 2]);
+    }
+  });
+
   it('a point that does not move is met by a triangle swung through it beside a corner that does not', () => {
     // A long triangle, its corner 0 still, its far corners swinging down past a still point near corner 0.
     const { x0, x1, tris, n } = onCloth(Float64Array.of(0, 0, 0, 0.05, -0.01, 0.01, 0.05, 0.01, 0.01, /* the point */ 0.004, 0, 0.0001), Float64Array.of(0, 0, 0, 0.05, -0.01, -0.01, 0.05, 0.01, -0.01, 0.004, 0, 0.0001), [0, 1, 2], 3);
