@@ -89,8 +89,8 @@ const BLEND_REACH = 7 * BLEND;
 const BRIDGE = 0.04;
 const HUG_GIVE = 0.4;
 
-/** How far, metres, a garment's cuts, hang and sculpting may differ between a point and its mirror image for it to be the same either side; and its surface off the form. */
-const SAME_SIDES = 5e-4, SAME_FORM = 2.5e-3;
+/** How far, metres, a garment's cuts, hang, sculpting and surface off the form may differ between a point and its mirror image for it to be the same either side. */
+const SAME_SIDES = 5e-4;
 /** Shell area, m^2, past which low-curvature regions coarsen toward cloth spacing. */
 const COARSEN_FROM_M2 = 4;
 
@@ -486,9 +486,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   const cutsAt = (p: number[]) => plan.cuts.reduce((v, c) => Math.min(v, cutValue(c, p)), 1);
   // Drafted the same either side, or not (shellMirror): where it is cut, how
   // far it hangs, how it is sculpted and where it stands off the form, each
-  // the same at a point's mirror image. The form itself is meshed a little
-  // differently either side (a millimetre round a wrist), so its distance
-  // is allowed more; a posed form differs by far more.
+  // the same at a point's mirror image.
   let sameSides = true;
   {
     const m = (p: number[]) => [-p[0], p[1], p[2]];
@@ -502,7 +500,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
       drafted = Math.max(drafted, Math.abs(sinkAt(m(p)) - sinkAt(p)), Math.abs(sculpt.at(m(u)) - sculpt.at(u)));
       field = Math.max(field, Math.abs(fieldAt(m(u)) - fieldAt(u)));
     }
-    sameSides = field <= SAME_FORM && drafted <= SAME_SIDES;
+    sameSides = Math.max(field, drafted) <= SAME_SIDES;
   }
   const clipped = clipSurface(points, tris, cutsAt);
   tris = clipped.tris;
