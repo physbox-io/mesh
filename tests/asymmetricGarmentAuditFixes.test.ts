@@ -293,7 +293,7 @@ describe('Asymmetric Garment Audit Fixes', () => {
 
       const reply = objectReply(formNode, { scene: [formNode] });
       expect(reply.landmarksMm).toEqual(summary.landmarksMm);
-      expect(reply.landmarks).toEqual(summary.landmarks);
+      expect(reply.landmarks).toBeUndefined();
     });
 
     it('includes clothSummary on cloth bodies (both fallback and live flex mirror)', () => {

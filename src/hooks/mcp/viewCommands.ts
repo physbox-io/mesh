@@ -39,6 +39,7 @@ import { withEnvironment } from '../../store/sceneEnvironment';
 import type { HistoryQuery } from '../../workers/physicsWorkerProtocol';
 import { type PhysicsWindow, workerStatusNow, type Msg, findNodeInScene } from './bridgeUtils';
 import { stateNode } from '../../utils/objectReply';
+import { nodeClothToMcp } from '../../utils/cloth/clothUnits';
 import { sealCheckFor } from './bodyFeatures';
 import { bodyNamer, jointTypes, resolveBodyFilter } from '../../utils/headlessReport';
 import { digestTelemetry } from '../../utils/telemetryDigest';
@@ -396,7 +397,7 @@ export const viewCommands: McpCommands = {
       // Mesh arrays stripped as physics_get_objects strips them: one
       // carved tray made this reply 2.8 MB. include_meshes asks for them.
       sceneGraph: msg.includeMeshes === true
-        ? store.sceneGraph
+        ? { ...store.sceneGraph, nodes: (store.sceneGraph.nodes || []).map(nodeClothToMcp) }
         : { ...store.sceneGraph, nodes: (store.sceneGraph.nodes || []).map(stateNode) },
       isPlaying:    store.isPlaying,
       // Loaded means the worker holds a model of THIS scene. The store's
@@ -487,7 +488,8 @@ export const viewCommands: McpCommands = {
   // Everything UPDATE_SCENE needs to put the scene back as it was: the
   // environment and the note cards live outside the graph, so they are added.
   GET_SCENE: async (_msg, { store }) => ({
-    ...withEnvironment(store.sceneGraph, store),
+    // A cloth's and a dress form's lengths in millimetres, as UPDATE_SCENE takes them back.
+    ...withEnvironment({ ...store.sceneGraph, nodes: (store.sceneGraph.nodes || []).map(nodeClothToMcp) }, store),
     noteCards: getPhysicsWindow()?._physics_getNoteCards?.() ?? [],
   }),
   GET_SCENE_SUMMARY: async (_msg, { store }) => {

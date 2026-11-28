@@ -14,13 +14,16 @@ describe('physics_get_object on a garment and its form', () => {
   const form = bodyFormNode('form', 'form', { figure: 'female' });
   const tee = garmentNode('tee', 'tee', { garment: 'tshirt', lapels: { width: 0.09 } }, form);
 
-  it('returns the draft as the builder reads it', () => {
+  it('returns the draft as the builder reads it, in millimetres', () => {
     const r = objectReply(tee, { scene: [form, tee] }) as { clothSummary: { draftResolved: Record<string, unknown> } };
     const d = r.clothSummary.draftResolved;
-    expect(d.sleeve).toBe(GARMENT_DEFAULTS.tshirt.sleeve);
-    expect(d.length).toBe(GARMENT_DEFAULTS.tshirt.length);
-    expect(d.neckline).toBe(GARMENT_DEFAULTS.tshirt.neckline);
-    expect(d.lapels).toEqual({ ...LAPEL_DEFAULTS, width: 0.09 });
+    expect(d.sleeve).toBeCloseTo(GARMENT_DEFAULTS.tshirt.sleeve * 1000, 9);
+    expect(d.length).toBeCloseTo(GARMENT_DEFAULTS.tshirt.length * 1000, 9);
+    expect(d.neckline).toBeCloseTo(GARMENT_DEFAULTS.tshirt.neckline * 1000, 9);
+    expect(d.flare).toBe(GARMENT_DEFAULTS.tshirt.flare);
+    expect(d.lapels).toEqual({ break: 220, width: 90, peak: 10, notch: 35, rollAt: LAPEL_DEFAULTS.rollAt, shawl: LAPEL_DEFAULTS.shawl });
+    // The body's own cloth field, as written, in millimetres too.
+    expect((r as unknown as { cloth: { garment: { lapels: { width: number } } } }).cloth.garment.lapels.width).toBe(90);
   }, 120_000);
 
   it('returns each piece\'s fabric, colour, flat size and strain, from the built model', () => {
@@ -29,10 +32,15 @@ describe('physics_get_object on a garment and its form', () => {
     expect(r.clothSummary.pieceDetails).toEqual([{ name: 'front', material: 'jersey', rgba: [1, 0, 0, 1], flatMm: [500, 700], strain95: 0.0123 }]);
   });
 
-  it('returns every form measurement as built, unset ones filled', () => {
-    const r = objectReply(form, { scene: [form] }) as { bodyFormAsBuilt: Record<string, number> };
-    for (const k of ['inseam', 'rise', 'thigh', 'wrist', 'backLength', 'bustSpan', 'chest', 'waist', 'hip']) {
+  it('returns every form measurement as built, unset ones filled, lengths in mm and the pose in degrees', () => {
+    const r = objectReply(form, { scene: [form] }) as { bodyFormAsBuilt: Record<string, number>; bodyForm: Record<string, number> };
+    for (const k of ['inseam', 'rise', 'thigh', 'wrist', 'backLength', 'bustSpan', 'chest', 'waist', 'hip', 'outseam']) {
       expect(typeof r.bodyFormAsBuilt[k], k).toBe('number');
+      expect(r.bodyFormAsBuilt[k], k).toBeGreaterThan(50);
     }
+    expect(r.bodyFormAsBuilt.height).toBeCloseTo(form.bodyForm!.height * 1000, 1);
+    expect(r.bodyFormAsBuilt.armAngle).toBe(form.bodyForm!.armAngle);
+    expect(r.bodyForm.height).toBeCloseTo(form.bodyForm!.height * 1000, 9);
+    expect(r.bodyForm.armAngle).toBe(form.bodyForm!.armAngle);
   });
 });
