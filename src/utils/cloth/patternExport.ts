@@ -124,7 +124,7 @@ export function garmentPatternPieces(
       ? []
       : (modelFlexes ?? []).filter((f) => f.flat && f.name.lastIndexOf('__') > 0 && bodyOf(f.name) === bodyName);
     if (live.length > 0) {
-      for (const f of live) pieces.push({ ...f.flat!, name: named(pieceOf(f.name)), garment: bodyName, ...(f.material ? { fabric: f.material } : {}), ...(f.rgba ? { colour: hexOf(f.rgba) } : {}) });
+      for (const f of live) pieces.push({ ...f.flat!, name: named(pieceOf(f.name)), ...(f.flat!.mirror ? { mirror: named(f.flat!.mirror) } : {}), garment: bodyName, ...(f.material ? { fabric: f.material } : {}), ...(f.rgba ? { colour: hexOf(f.rgba) } : {}) });
       continue;
     }
     if (options?.build === false) continue;
@@ -136,7 +136,7 @@ export function garmentPatternPieces(
       for (const g of m.groups) {
         if (!g.flat) continue;
         const sep = g.name.lastIndexOf('__');
-        pieces.push({ ...g.flat, name: named(sep > 0 ? g.name.slice(sep + 2) : g.name), garment: bodyName, ...(g.material ? { fabric: g.material } : {}), ...(g.rgba ? { colour: hexOf(g.rgba) } : {}) });
+        pieces.push({ ...g.flat, name: named(sep > 0 ? g.name.slice(sep + 2) : g.name), ...(g.flat.mirror ? { mirror: named(g.flat.mirror) } : {}), garment: bodyName, ...(g.material ? { fabric: g.material } : {}), ...(g.rgba ? { colour: hexOf(g.rgba) } : {}) });
       }
     } catch (err) {
       warnings.push(`${bodyName}: ${err instanceof Error ? err.message : String(err)}`);

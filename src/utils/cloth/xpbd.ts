@@ -15,6 +15,7 @@
  * World frame, Z-up, metres, seconds.
  */
 
+import { holdMirrored, mirrorCloth, type MirrorCloth } from './clothMirrorSim';
 import * as THREE from 'three';
 import type { ClothModel, ClothTrim, FlatPattern } from './clothModel';
 import type { ClothMaterialName, ClothPatternPrint } from '../../types/cloth';
@@ -178,6 +179,8 @@ export class ClothSim {
   /** Each bend's Lagrange multiplier over a substep's passes (XPBD), so passes converge on its compliance instead of each adding its own correction. */
   private bendLambda: Float64Array;
   private limits: Int32Array; private limitRest: Float64Array;
+  /** While it settles: each particle's mirror image, where cloth starts the same either side (clothMirrorSim). */
+  private mirrored: MirrorCloth | null = null;
   private stitches: Int32Array; private stitchGap: Float64Array; private stitchSew: Float64Array;
   /** Whether each stitch holds (a zip's pair, only where it is done up), and the gap a zip's pair is closing from (m, down to 0 at ZIP_CLOSE_SPEED). */
   private stitchOn: Uint8Array; private stitchClose: Float64Array;
@@ -1153,6 +1156,8 @@ export class ClothSim {
     const carriedSew = carryStitch ? this.stitchSew.slice() : null, carriedGap = carryStitch ? this.stitchGap.slice() : null;
     const carriedV = carryHeld ? this.v.slice() : null;
     if (carryHeld) for (let i = 0; i < this.n; i++) if (carryHeld[i]) this.w[i] = 0;
+    // Cloth that starts the same either side settles the same either side (clothMirrorSim).
+    this.mirrored = carryHeld ? null : mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches);
     // Untangling (clothUntangle) is not run yet: on garments the tacks, which
     // hold layers a fabric's thickness apart, pull back what it parts, and the
     // crossings grew (gathers and pleats 129 -> 711 over 300 steps; with tacks
@@ -1192,6 +1197,8 @@ export class ClothSim {
     // Not what was carried over: dropped and pulled into place already.
     this.pieces.forEach((pc, pi) => { if (!this.carryPiece?.[pi]) for (const i of pc.model.drop ?? []) dropped.push(pc.base + i); });
     this.pieces.forEach((pc, pi) => { if (!this.carryPiece?.[pi]) for (const pl of pc.model.pulls ?? []) pulls.push({ p: pc.base + pl.particle, route: [...(pl.via ?? []), pl.to], started: false }); });
+    // A point pulled or dropped into place is moved on its own, not with its mirror image.
+    if (pulls.length || dropped.length) this.mirrored = null;
     if (sewing > 0 || dropped.length || pulls.length) {
       // Only what is being sewn on moves meanwhile: of the two pieces each
       // open stitch joins, the smaller (a piece onto a garment's panel, a
@@ -1245,6 +1252,7 @@ export class ClothSim {
         }
         const h = t >= fineFrom ? CLOTH_SUBSTEP : PRESEW_STEP;
         this.substep(h, env, true);
+        if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev);
         if (pulls.length && t >= letGo && t < letGo + h) for (const pl of pulls) this.w[pl.p] = held[pl.p];
         if (pulls.length && t >= pullFrom && t < letGo) {
           const f = Math.min(1, (t - pullFrom) / PULL_TIME), e = f * f * (3 - 2 * f);
@@ -1297,6 +1305,7 @@ export class ClothSim {
     // Then nothing through cloth before it is first drawn: whatever its
     // builders modelled crossed, untangled, and from here kept so.
     this.untangle();
+    this.mirrored = null;
     this.ccdFrom = Float64Array.from(this.x);
     this.ccdSince = 0;
     if (fullW) this.w.set(fullW);
@@ -1481,6 +1490,7 @@ export class ClothSim {
       }
       if (this.self.active) this.self.collide(this.x, this.prev, pass === 0);
       this.solveTacks();
+      if (this.mirrored) holdMirrored(this.mirrored, this.x);
     }
     this.prev.set(this.x);
     this.v.fill(0);

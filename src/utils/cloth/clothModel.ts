@@ -23,7 +23,8 @@ import { chain, CLOTH_MATERIALS, clothBendRigidity, clothMaterial, DEFAULT_CLOTH
 import { restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
-import { flattenPanel, type FlatPiece } from './garmentFlatten';
+import { flattenPanel, mirrorFlat, symmetricFlat, type FlatPiece } from './garmentFlatten';
+import { mirrorPanels } from './shellMirror';
 import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
 import { BOARD_STIFFNESS, type Board } from './clothBoards';
@@ -50,6 +51,8 @@ export interface FlatPattern {
   ids?: number[];
   /** Each outline edge (outline[k] to outline[k + 1]): the line it lies on and what it is sewn to. */
   edges?: FlatEdge[];
+  /** The piece this one is the exact mirror image of, flat (a garment the same either side: shellMirror), by its name: left and right of a pair. */
+  mirror?: string;
 }
 
 /** A stud, button, bead or zipper tooth riding on one of a group's points (its local index), `size` across. */
@@ -785,13 +788,31 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     const spreadRows = new Map<number, { ratio: number; row: [number, number][] }>();
     // Each panel's piece as cut: its group, its points' shell points, its outline; classified once all are cut.
     const cutPieces: { group: number; name: string; ids: number[]; outline: number[]; near?: number[] }[] = [];
-    const flats = shell.panels.map((panel, k) => {
-      const flat = flattenPanel(panel.name, shell.cut ?? shell.points, shell.tris, panel.tris, seamPaths, 15, panel.upAxis, panelEdgeEase(shell, sides, k));
+    // A panel the mirror image of one before it (shellMirror), eased alike, is
+    // that one's piece mirrored: left and right cut the same, exactly.
+    const mates = mirrorPanels(shell);
+    const eases = shell.panels.map((_, k) => panelEdgeEase(shell, sides, k));
+    const easedAlike = (k: number, j: number) => {
+      const ek = eases[k], ej = eases[j], m = shell.mirror!;
+      if (!ek && !ej) return true;
+      return shell.panels[j].tris.every((t) => [0, 1, 2].every((e) => {
+        const a = shell.tris[3 * t + e], b = shell.tris[3 * t + ((e + 1) % 3)];
+        return (ej?.(a, b) ?? 0) === (ek?.(m[a], m[b]) ?? 0);
+      }));
+    };
+    const flats: FlatPiece[] = [];
+    /** Each panel cut as another's piece mirrored, and that other. */
+    const mirroredOf = new Map<number, number>();
+    shell.panels.forEach((panel, k) => {
+      const j = mates?.[k];
+      if (j !== undefined && j < k && easedAlike(k, j)) { flats.push(mirrorFlat(flats[j], shell.mirror!, panel.name)); mirroredOf.set(k, j).set(j, k); return; }
+      const flat = flattenPanel(panel.name, shell.cut ?? shell.points, shell.tris, panel.tris, seamPaths, 15, panel.upAxis, eases[k]);
       if (ease < 0 || bandEase < 0) {
         const girths = panelGirths(flat.points);
         for (let i = 0; i < flat.uv.length; i++) flat.uv[i] = [flat.uv[i][0] * uScale(flat.points[i], girths[i]), flat.uv[i][1]];
       }
-      return flat;
+      // Its own mirror image, eased the same either side: exactly so flat.
+      flats.push(j === k && easedAlike(k, k) ? symmetricFlat(flat, panel.tris, shell.tris, shell.mirror!) : flat);
     });
     // Gathered or pleated: spread along its seam and meshed afresh (garmentSpread), its new points new particles.
     // Where both sides of a seam are spread, the side laid over the other
@@ -963,7 +984,11 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       groups.push({
         name: `${name}__${panel.name}`, rgba: fab.rgba ?? shade(colour, tint), ...(fab.rgba ? {} : { tint }), material: fab.material ?? materialName,
         particles: piece.points.map((_, i) => particleOf(i)), tris: piece.tris.slice(),
-        flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, marks: trims, ...(piece.darts ? { darts: piece.darts.map((l) => l.slice()) } : {}) },
+        flat: {
+          uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, marks: trims, ...(piece.darts ? { darts: piece.darts.map((l) => l.slice()) } : {}),
+          // Still each other's mirror image: neither gathered or pleated (meshed afresh, each its own way).
+          ...(mirroredOf.has(k) && !spread && !spreads[mirroredOf.get(k)!] ? { mirror: shell.panels[mirroredOf.get(k)!].name } : {}),
+        },
         trims,
       });
     });

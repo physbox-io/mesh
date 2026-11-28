@@ -23,6 +23,7 @@ export interface PhysicsGlobals {
   _physics_scene?: THREE.Scene;
   _physics_camera?: THREE.Camera;
   _physics_composer?: ComponentRef<typeof EffectComposer> | null;
+  _physics_presentPathTrace?: () => boolean;
 }
 export const physicsGlobals = (typeof window !== 'undefined' ? window : {}) as unknown as PhysicsGlobals;
 

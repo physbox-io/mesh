@@ -35,6 +35,8 @@ export interface PatternPiece {
   fabric?: string;
   /** Its colour, #rrggbb. */
   colour?: string;
+  /** The piece it is the exact mirror image of (a garment the same either side), by name: the two cut as a pair. */
+  mirror?: string;
 }
 
 export interface PatternLayoutOptions {
@@ -371,6 +373,9 @@ export function packRects(rects: { w: number; h: number }[], width: number, gap:
   return { at, length };
 }
 
+/** How far apart, mm, a piece and its mirror image may lie to be cut as a pair: they are the same to rounding. */
+const PAIR_TOL = 0.05;
+
 /** How the pieces are cut: mirror pairs drawn once, symmetric pieces halved on the fold. */
 function cutPlan(pieces: PatternPiece[], fold: boolean): { piece: PatternPiece; names: string[]; cut: string; foldAt?: number }[] {
   if (!fold) return pieces.map((p) => ({ piece: p, names: [p.name], cut: 'Cut 1' }));
@@ -378,16 +383,21 @@ function cutPlan(pieces: PatternPiece[], fold: boolean): { piece: PatternPiece; 
   const boxes = nets.map(bounds);
   const norm = (pts: Pt[], b: ReturnType<typeof bounds>, mirror: boolean) => pts.map((q) => ({ x: mirror ? b.x1 - q.x : q.x - b.x0, y: q.y - b.y0 }));
   const tolOf = (b: ReturnType<typeof bounds>) => Math.max(4, 0.015 * Math.max(b.x1 - b.x0, b.y1 - b.y0));
+  const marksOf = (i: number, b: ReturnType<typeof bounds>, mirror: boolean) => (pieces[i].marks ?? []).filter((mk) => mk.kind !== 'stitch')
+    .map((mk) => { const x = pieces[i].uv[mk.particle][0] * MM, y = -pieces[i].uv[mk.particle][1] * MM; return { kind: mk.kind, x: mirror ? b.x1 - x : x - b.x0, y: y - b.y0 }; });
   const used = new Set<number>(), out: ReturnType<typeof cutPlan> = [];
   for (let i = 0; i < pieces.length; i++) {
     if (used.has(i) || pieces[i].outline.length < 3) continue;
     const bi = boxes[i], tol = tolOf(bi);
+    // Its mirror image as the model cut it, exactly (shellMirror): a pair cut
+    // from one pattern, if its marks are mirrored too (buttons on one front,
+    // buttonholes on the other, are two patterns). Pieces only alike are not.
     let mate = -1;
-    for (let j = i + 1; j < pieces.length && mate < 0; j++) {
-      if (used.has(j) || pieces[j].garment !== pieces[i].garment || (pieces[j].fabric ?? '') !== (pieces[i].fabric ?? '')) continue;
-      const bj = boxes[j];
-      if (Math.abs((bi.x1 - bi.x0) - (bj.x1 - bj.x0)) > 2 * tol || Math.abs((bi.y1 - bi.y0) - (bj.y1 - bj.y0)) > 2 * tol) continue;
-      if (sameShape(norm(nets[i], bi, false), norm(nets[j], bj, true), tol)) mate = j;
+    const j = pieces[i].mirror === undefined ? -1 : pieces.findIndex((q, k) => k !== i && !used.has(k) && q.name === pieces[i].mirror && q.mirror === pieces[i].name);
+    if (j >= 0 && pieces[j].garment === pieces[i].garment && (pieces[j].fabric ?? '') === (pieces[i].fabric ?? '')) {
+      const bj = boxes[j], mi = marksOf(i, bi, false), mj = marksOf(j, bj, true);
+      const marksMatch = mi.length === mj.length && mi.every((mk) => mj.some((q) => q.kind === mk.kind && Math.hypot(q.x - mk.x, q.y - mk.y) <= PAIR_TOL));
+      if (marksMatch && sameShape(norm(nets[i], bi, false), norm(nets[j], bj, true), PAIR_TOL)) mate = j;
     }
     used.add(i);
     if (mate >= 0) {
