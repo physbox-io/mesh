@@ -62,7 +62,7 @@ function ScadEditor({ node }: { node: SceneNode }) {
   const nodeId = node.id;
   // What the source is written in: a body's own, or millimetres for source
   // first written here (generateScadForNode writes mm).
-  const units: 'mm' | 'm' = node.scad === undefined ? 'mm' : (node.scadUnits ?? 'm');
+  const [units, setUnits] = useState<'mm' | 'm'>(node.scad === undefined ? 'mm' : (node.scadUnits ?? 'm'));
 
   const cancelPendingSlide = useCallback(() => {
     if (updateCodeTimeoutRef.current !== null) {
@@ -262,14 +262,16 @@ function ScadEditor({ node }: { node: SceneNode }) {
               compileGenRef.current += 1;
               setIsScadCompiling(false);
               setScadError(null);
+              // Templates are millimetres, so the body's source is from now on.
+              setUnits('mm');
               if (templateVal === 'hollow_cube') {
-                setScadText(`// Hollow Cube\nsize = 0.6; // [0.2:0.05:1.2]\nhole_d = 0.75; // [0.3:0.05:1.5]\ndifference() {\n  cube([size, size, size], center=true);\n  sphere(d=hole_d, $fn=24);\n}`);
+                setScadText(`// Hollow Cube\nsize = 600; // [200:50:1200]\nhole_d = 750; // [300:50:1500]\ndifference() {\n  cube([size, size, size], center=true);\n  sphere(d=hole_d, $fn=24);\n}`);
               } else if (templateVal === 'wheel') {
-                setScadText(`// Wheel with Hole\nheight = 0.15; // [0.05:0.05:0.5]\nouter_r = 0.35; // [0.1:0.05:1.0]\ninner_r = 0.08; // [0.02:0.02:0.5]\ndifference() {\n  cylinder(h=height, r=outer_r, center=true, $fn=30);\n  cylinder(h=height*1.5, r=inner_r, center=true, $fn=16);\n}`);
+                setScadText(`// Wheel with Hole\nheight = 150; // [50:50:500]\nouter_r = 350; // [100:50:1000]\ninner_r = 80; // [20:20:500]\ndifference() {\n  cylinder(h=height, r=outer_r, center=true, $fn=30);\n  cylinder(h=height*1.5, r=inner_r, center=true, $fn=16);\n}`);
               } else if (templateVal === 'wedge') {
-                setScadText(`// Wedge with multiple holes\nwidth = 1.0; // [0.5:0.1:2.0]\nheight = 0.5; // [0.2:0.1:1.5]\nthickness = 0.4; // [0.1:0.1:1.0]\nhole_r = 0.08; // [0.02:0.01:0.2]\ndifference() {\n  // Base wedge block\n  linear_extrude(height=thickness, center=true)\n    polygon([[0,0], [width,0], [0,height]]);\n  \n  // Cylindrical holes\n  translate([width*0.2, height*0.2, 0])\n    cylinder(h=thickness*1.5, r=hole_r, center=true, $fn=16);\n  translate([width*0.5, height*0.3, 0])\n    cylinder(h=thickness*1.5, r=hole_r, center=true, $fn=16);\n}`);
+                setScadText(`// Wedge with multiple holes\nwidth = 1000; // [500:100:2000]\nheight = 500; // [200:100:1500]\nthickness = 400; // [100:100:1000]\nhole_r = 80; // [20:10:200]\ndifference() {\n  // Base wedge block\n  linear_extrude(height=thickness, center=true)\n    polygon([[0,0], [width,0], [0,height]]);\n  \n  // Cylindrical holes\n  translate([width*0.2, height*0.2, 0])\n    cylinder(h=thickness*1.5, r=hole_r, center=true, $fn=16);\n  translate([width*0.5, height*0.3, 0])\n    cylinder(h=thickness*1.5, r=hole_r, center=true, $fn=16);\n}`);
               } else if (templateVal === 'funnel') {
-                setScadText(`// Funnel / Bowl\nheight = 0.4; // [0.2:0.05:1.0]\nbase_r = 0.15; // [0.05:0.05:0.5]\ntop_r = 0.4; // [0.2:0.05:1.0]\npassage_r = 0.05; // [0.02:0.01:0.2]\ndifference() {\n  cylinder(h=height, r1=base_r, r2=top_r, center=true, $fn=24);\n  translate([0, 0, height*0.125])\n    cylinder(h=height, r1=base_r*0.66, r2=top_r*0.95, center=true, $fn=24);\n  // vertical passage hole\n  cylinder(h=height*1.5, r=passage_r, center=true, $fn=16);\n}`);
+                setScadText(`// Funnel / Bowl\nheight = 400; // [200:50:1000]\nbase_r = 150; // [50:50:500]\ntop_r = 400; // [200:50:1000]\npassage_r = 50; // [20:10:200]\ndifference() {\n  cylinder(h=height, r1=base_r, r2=top_r, center=true, $fn=24);\n  translate([0, 0, height*0.125])\n    cylinder(h=height, r1=base_r*0.66, r2=top_r*0.95, center=true, $fn=24);\n  // vertical passage hole\n  cylinder(h=height*1.5, r=passage_r, center=true, $fn=16);\n}`);
               } else if (templateVal === 'clear') {
                 setScadText('');
               }
