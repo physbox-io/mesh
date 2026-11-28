@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import type { GarmentDraft } from '../src/types/cloth';
+import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
+import { garmentShell } from '../src/utils/cloth/garmentShell';
+
+// A garment the same either side is meshed as one half and its mirror image
+// (shellMirror), so left and right are exact mirror images; one drafted
+// differently either side is kept as built.
+const form = bodyFormNode('form', 'form', { figure: 'female' });
+const draftOf = (garment: GarmentDraft['garment'], extra: Partial<GarmentDraft> = {}): GarmentDraft => ({ ...garmentNode('g', 'g', { garment }, form).cloth!.garment!, ...extra });
+const shellOf = (garment: GarmentDraft['garment'], extra: Partial<GarmentDraft> = {}) => garmentShell(draftOf(garment, extra), form.bodyForm!, 0);
+
+describe('a garment the same either side is cut the same either side', () => {
+  for (const kind of ['tshirt', 'jacket', 'dress', 'trousers'] as const) {
+    it(`${kind}: its shell is one half and that half's mirror image, exactly`, () => {
+      const s = shellOf(kind);
+      expect(s.mirror, kind).toBeDefined();
+      const m = s.mirror!;
+      expect(m.length).toBe(s.points.length);
+      for (let i = 0; i < s.points.length; i++) {
+        expect(m[m[i]]).toBe(i);
+        const p = s.points[i], q = s.points[m[i]];
+        expect(q[0]).toBe(p[0] === 0 ? 0 : -p[0]);
+        expect(q[1]).toBe(p[1]);
+        expect(q[2]).toBe(p[2]);
+        if (m[i] === i) expect(p[0]).toBe(0);
+      }
+      // Every triangle's mirror image is a triangle, wound the other way round (still facing out).
+      const key = (a: number, b: number, c: number) => { const r = [a, b, c]; const k = r.indexOf(Math.min(a, b, c)); return `${r[k]},${r[(k + 1) % 3]},${r[(k + 2) % 3]}`; };
+      const tris = new Set<string>();
+      for (let t = 0; t < s.tris.length; t += 3) tris.add(key(s.tris[t], s.tris[t + 1], s.tris[t + 2]));
+      for (let t = 0; t < s.tris.length; t += 3) expect(tris.has(key(m[s.tris[t]], m[s.tris[t + 2]], m[s.tris[t + 1]]))).toBe(true);
+      // Each panel's mirror image is a panel: itself across the middle, or its other side.
+      const triOf = new Map<string, number>();
+      s.panels.forEach((p, k) => p.tris.forEach((t) => triOf.set(key(s.tris[3 * t], s.tris[3 * t + 1], s.tris[3 * t + 2]), k)));
+      for (const p of s.panels) {
+        const mates = new Set(p.tris.map((t) => triOf.get(key(m[s.tris[3 * t]], m[s.tris[3 * t + 2]], m[s.tris[3 * t + 1]]))));
+        expect(mates.size, p.name).toBe(1);
+        const mate = s.panels[[...mates][0]!];
+        expect(mate.tris.length, p.name).toBe(p.tris.length);
+        if (/[LR]\d*$/.test(p.name.replace(/(Upper|Lower)$/, ''))) expect(mate.name, p.name).not.toBe(p.name);
+      }
+      // The lines too, by name: each seam and edge's mirror image is one, armholeL's armholeR.
+      for (const list of [s.seams, s.edges]) {
+        const at = new Map(list.map((l) => [[...l.path].sort((a, b) => a - b).join(','), l.name]));
+        for (const l of list) {
+          const other = at.get(l.path.map((i) => m[i]).sort((a, b) => a - b).join(','));
+          expect(other, l.name).toBeDefined();
+          expect(other!.replace(/L(?=\d*$|Upper|Lower)/, 'R'), l.name).toBe(l.name.replace(/L(?=\d*$|Upper|Lower)/, 'R'));
+        }
+      }
+    });
+  }
+
+  const asymmetric: [string, GarmentDraft['garment'], Partial<GarmentDraft>][] = [
+    ['one sleeve longer', 'tshirt', { sleeveL: 0.21 }],
+    ['a sleeve 5 mm longer', 'tshirt', { sleeveL: 0.205 }],
+    ['a seam on the left front only', 'dress', { seams: [{ name: 'yoke', point: [0, 0, 1.25], normal: [0, 0, 1], on: 'frontL' }] }],
+    ['a princess line one side', 'jacket', { seams: [{ name: 'princess', point: [0.08, 0, 1], normal: [1, 0, 0] }] }],
+    ['a curve drawn one side', 'dress', { curves: [{ name: 'swirl', kind: 'seam', points: [[0.05, -0.12, 1.0], [0.1, -0.1, 0.9], [0.12, -0.1, 0.8]] }] }],
+    ['a sculpted bump one side', 'dress', { sculpt: [{ at: [0.12, -0.1, 0.9], radius: 0.06, amount: 0.01, mirror: false }] }],
+  ];
+  for (const [what, kind, extra] of asymmetric) {
+    it(`${kind} with ${what}: kept as built`, () => {
+      const s = shellOf(kind, extra);
+      expect(s.mirror, what).toBeUndefined();
+      expect(s.panels.length).toBeGreaterThan(1);
+    });
+  }
+
+  it('the same either side when drawn or sculpted in pairs', () => {
+    expect(shellOf('jacket', { seams: [{ name: 'princess', point: [0.08, 0, 1], normal: [1, 0, 0], mirror: true }] }).mirror).toBeDefined();
+    expect(shellOf('dress', { curves: [{ name: 'swirl', kind: 'seam', mirror: true, points: [[0.05, -0.12, 1.0], [0.1, -0.1, 0.9], [0.12, -0.1, 0.8]] }] }).mirror).toBeDefined();
+    expect(shellOf('dress', { sculpt: [{ at: [0.12, -0.1, 0.9], radius: 0.06, amount: 0.01 }] }).mirror).toBeDefined();
+  });
+});
