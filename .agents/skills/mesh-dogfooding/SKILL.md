@@ -31,15 +31,24 @@ Include these exact setup steps in every subagent prompt:
    ```bash
    ./node_modules/.bin/vite --port 518X --strictPort
    ```
-3. **Launch headless Chromium** with WSL2/hardware GPU WebGL (`GALLIUM_DRIVER=d3d12`, ANGLE EGL) and MCP bridge port `3142` (`IsDaemon: true`):
-   ```bash
-   GALLIUM_DRIVER=d3d12 /home/boab/.cache/ms-playwright/chromium-1140/chrome-linux/chrome \
-     --headless=new --no-sandbox --disable-gpu-sandbox --ignore-gpu-blocklist \
-     --use-gl=angle --use-angle=gl-egl \
-     --window-size=1280,800 --remote-debugging-port=922X \
-     --user-data-dir=/tmp/mesh-dogfood-518X "http://localhost:518X/?mcpPort=3142"
-   ```
-   *(If running on a headless machine without `/dev/dxg` or hardware GPU passthrough, fall back to `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`.)*
+3. **Launch headless Chromium** with hardware GPU WebGL and MCP bridge port `3142` (`IsDaemon: true`):
+   - **On WSL2 (recommended — uses native Windows D3D11 GPU, avoids 2022 Linux Mesa `d3d12_dri.so` shader-link SIGSEGV):**
+     ```bash
+     "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" \
+       --headless=new --ignore-gpu-blocklist \
+       --use-gl=angle --use-angle=d3d11 \
+       --window-size=1280,800 --remote-debugging-port=922X \
+       --user-data-dir="C:\Temp\mesh-dogfood-518X" \
+       "http://localhost:518X/?mcpPort=3142" < /dev/null
+     ```
+   - **Fallback on headless Linux without Windows Chrome / GPU passthrough:**
+     ```bash
+     /home/boab/.cache/ms-playwright/chromium-1140/chrome-linux/chrome \
+       --headless=new --no-sandbox --disable-gpu-sandbox \
+       --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+       --window-size=1280,800 --remote-debugging-port=922X \
+       --user-data-dir=/tmp/mesh-dogfood-518X "http://localhost:518X/?mcpPort=3142"
+     ```
 4. **Session routing (critical):**
    - Call `list_sessions` and pick the `sessionId` whose `href` contains `localhost:518X`.
    - **Never** call `use_session` (pinning is global across agents).
@@ -70,4 +79,5 @@ Include these exact setup steps in every subagent prompt:
    - Have a read-only `research` subagent review the final commit(s) before pushing.
    - Push `main` (and release `physbox-mcp` if changed), cancel any superseded CI runs (`env -u GITHUB_TOKEN gh run cancel <id>`), watch GitHub Actions to green, and verify Cloud Build (`gcloud builds list`).
 4. **Clean Up & Report:**
-   - Stop temporary Vite + Chrome processes, kill finished subagents to remove worktrees, and present a visual gallery artifact highlighting the **ray-traced hero renders** alongside the audit and landed fixes.
+   - Stop temporary Vite + Chrome processes, kill finished subagents to remove worktrees, copy all final reference/hero/Stage-2 screenshots into `<artifactDir>`, and present a visual gallery artifact highlighting the **ray-traced hero renders** alongside the audit and landed fixes.
+   - **Image embedding rule:** Embed images as plain standard Markdown (`![caption](/absolute/path/to/image.png)` on its own line — never inside `carousel` or fenced code blocks) so they render reliably in the artifact viewer, with clickable `[basename](file:///...)` links alongside.

@@ -215,6 +215,17 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
   const win = getPhysicsWindow();
   const gl = win?._physics_gl;
   if (!gl || !gl.domElement) return { ok: false, error: 'Renderer not ready yet' };
+  const isContextLost = () => {
+    try {
+      const ctx = (gl as unknown as { getContext?: () => WebGLRenderingContext | WebGL2RenderingContext | null }).getContext?.();
+      return ctx?.isContextLost?.() === true;
+    } catch {
+      return false;
+    }
+  };
+  if (isContextLost()) {
+    return { ok: false, error: 'WebGL context was lost (GPU process crashed or reset). Reload the browser tab and retry.' };
+  }
 
   const startMs = Date.now();
   // If we waited behind an earlier screenshot, yield a fresh macrotask so any
@@ -293,6 +304,9 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
           const cur = usePathTraceStatus.getState();
           if (cur.phase === 'done' || (cur.phase === 'rendering' && cur.samples >= target)) finish();
         });
+      }
+      if (isContextLost()) {
+        return { ok: false, error: 'WebGL context was lost while switching to ray-traced Render mode (GPU driver/shader-link crash). Reload the browser tab or switch WebGL backend.' };
       }
       actualRenderSamples = usePathTraceStatus.getState().samples;
       // The WebGL context does not set preserveDrawingBuffer, so by the time
