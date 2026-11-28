@@ -32,8 +32,8 @@ describe('starting cloth work from nothing', () => {
     expect(newGarmentNode(nodes, 'trousers', second).cloth?.layer).toBe(0);
   });
 
-  it('MCP adds a dress form by its measurements alone: no default box or free joint, measurements clamped', () => {
-    const node = fillBodyDefaults({ name: 'form', bodyForm: { figure: 'male', waist: 0.8 } } as never, null);
+  it('MCP adds a dress form by its measurements alone (mm): no default box or free joint, measurements clamped', () => {
+    const node = fillBodyDefaults({ name: 'form', bodyForm: { figure: 'male', waist: 800 } } as never, null);
     expect(node.joints).toEqual([]);
     expect(node.geoms).toEqual([]);
     expect(node.bodyForm?.waist).toBe(0.8);
