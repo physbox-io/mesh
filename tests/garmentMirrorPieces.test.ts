@@ -117,9 +117,11 @@ describe('a garment the same either side is cut the same either side', () => {
     }, 60_000);
   }
 
-  it('dress: its front and back, across the middle, flatten the same either side (to a millimetre)', () => {
-    const pieces = flatPieces('dress');
-    for (const n of ['front', 'back']) expect(apart(pieces.get(n)!, pieces.get(n)!), n).toBeLessThan(1e-3);
+  it('a front and back across the middle flatten each their own mirror image, to a micron', () => {
+    for (const kind of ['dress', 'tshirt'] as const) {
+      const pieces = flatPieces(kind);
+      for (const n of ['front', 'back']) expect(apart(pieces.get(n)!, pieces.get(n)!), `${kind} ${n}`).toBeLessThan(EXACT);
+    }
   }, 60_000);
 
   it('a t-shirt with one sleeve longer still builds, its sleeves different', () => {

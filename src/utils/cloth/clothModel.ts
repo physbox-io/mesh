@@ -23,7 +23,7 @@ import { chain, CLOTH_MATERIALS, clothBendRigidity, clothMaterial, DEFAULT_CLOTH
 import { restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
-import { flattenPanel, mirrorFlat, type FlatPiece } from './garmentFlatten';
+import { flattenPanel, mirrorFlat, symmetricFlat, type FlatPiece } from './garmentFlatten';
 import { mirrorPanels } from './shellMirror';
 import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
@@ -811,7 +811,8 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         const girths = panelGirths(flat.points);
         for (let i = 0; i < flat.uv.length; i++) flat.uv[i] = [flat.uv[i][0] * uScale(flat.points[i], girths[i]), flat.uv[i][1]];
       }
-      flats.push(flat);
+      // Its own mirror image, eased the same either side: exactly so flat.
+      flats.push(j === k && easedAlike(k, k) ? symmetricFlat(flat, panel.tris, shell.tris, shell.mirror!) : flat);
     });
     // Gathered or pleated: spread along its seam and meshed afresh (garmentSpread), its new points new particles.
     // Where both sides of a seam are spread, the side laid over the other
