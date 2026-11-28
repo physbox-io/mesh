@@ -9,8 +9,7 @@
 
 import type { SceneNode } from '../../types/scene';
 import type { ModelMirror } from '../../types/sceneLayer';
-import { clothModel } from './clothModel';
-import { clothWorldMatrix } from './clothFrame';
+import { modelForReadBack } from './clothReadBack';
 import { layoutPattern, layoutRects, patternSvg, type PatternLayout, type PatternLayoutOptions, type PatternPiece } from './patternSvg';
 import { tileGeometry, tilePages, tileSvgForHomePrint, type PaperFormat } from '../tiledPaperPrint';
 
@@ -130,7 +129,8 @@ export function garmentPatternPieces(
     }
     if (options?.build === false) continue;
     try {
-      const m = clothModel(node, clothWorldMatrix(allSceneNodes, node), allSceneNodes);
+      const m = modelForReadBack(node, allSceneNodes);
+      if (!m) { warnings.push(`${bodyName}: still being modelled; export again once its build is done`); continue; }
       if (m.warnings?.length) warnings.push(...m.warnings.map((w) => `${bodyName}: ${w}`));
       built.push(bodyName);
       for (const g of m.groups) {

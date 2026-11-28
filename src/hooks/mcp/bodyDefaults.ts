@@ -36,7 +36,8 @@ import { geomSizeProblem } from '../../utils/geomSize';
 import { withoutNulls } from '../../utils/withoutNulls';
 import { applyFlexureToNode, validateFlexureInput, type FlexureDesignInput } from '../../utils/flexure';
 import { clampBodyForm } from '../../utils/cloth/bodyForm';
-import type { BodyFormMeasurements } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothSpec } from '../../types/cloth';
+import { bodyFormFromMcp, clothFromMcp } from '../../utils/cloth/clothUnits';
 
 export interface PendingDeclarativeOps {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -542,6 +543,11 @@ export const fillBodyDefaults = (
   if (isFiniteNumber(b.curveThickness)) {
     b.curveThickness = mmToM(b.curveThickness);
   }
+  // A cloth's and a dress form's lengths come in as millimetres, as every other length over MCP.
+  if (isPlainObject(b.cloth)) b.cloth = clothFromMcp(b.cloth as ClothSpec);
+  if (isPlainObject((b as { bodyForm?: unknown }).bodyForm)) {
+    (b as { bodyForm?: Partial<BodyFormMeasurements> }).bodyForm = bodyFormFromMcp((b as { bodyForm: Partial<BodyFormMeasurements> }).bodyForm);
+  }
   const name = b.name ?? b.id ?? `body_${Math.random().toString(36).slice(2, 7)}`;
   const id   = b.id   ?? name;
   const breakError = resolveBreakFields(b as Record<string, unknown>, undefined);
@@ -825,7 +831,7 @@ export const fillBodyDefaults = (
     : joinMat
       ? [{
           type: (bAny.type && bAny.type !== 'body') ? bAny.type : 'ellipsoid',
-          size: bAny.size !== undefined ? bAny.size : [0.006, 0.006, 0.006],
+          size: bAny.size !== undefined ? bAny.size : [6, 6, 6],
           rgba: bodyRgba ?? [...joinMat.rgba],
           ...(bAny.mass !== undefined ? { mass: bAny.mass } : { density: bAny.density !== undefined ? bAny.density : joinMat.density }),
           ...(bAny.friction !== undefined ? { friction: bAny.friction } : {}),
@@ -838,7 +844,7 @@ export const fillBodyDefaults = (
       : b.isComposite
         ? [{
             type: (bAny.type && bAny.type !== 'body') ? bAny.type : 'capsule',
-            size: bAny.size !== undefined ? bAny.size : [0.012],
+            size: bAny.size !== undefined ? bAny.size : [12],
             rgba: bodyRgba ?? [0.76, 0.56, 0.34, 1],
             ...(bAny.mass !== undefined ? { mass: bAny.mass } : {}),
             ...(bAny.density !== undefined ? { density: bAny.density } : {}),

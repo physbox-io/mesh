@@ -9,29 +9,14 @@ import type { SceneNode } from '../../types/scene';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { bodyLandmarks } from './bodyForm';
 import { legPose, proportions } from './formProportions';
-import { clothModel } from './clothModel';
+import { modelForReadBack } from './clothReadBack';
 import { pieceDetails, resolvedGarmentDraft, type PieceDetail } from './garmentReadBack';
-import { clothWorldMatrix } from './clothFrame';
 
 const r1 = (v: number) => +v.toFixed(1);
-const r4 = (v: number) => +v.toFixed(4);
 
 export interface BodyFormLandmarksReport {
-  /** Anatomical landmark Z-heights in millimetres (Z-up from the floor). */
+  /** Anatomical landmark Z-heights in millimetres (Z-up from the floor), the units garment `cuts`/`seams` take over MCP. */
   landmarksMm: {
-    crownZ: number;
-    hpsZ: number;
-    shoulderZ: number;
-    bustZ: number;
-    waistZ: number;
-    hipZ: number;
-    crotchZ: number;
-    kneeZ: number;
-    ankleZ: number;
-    drop?: number;
-  };
-  /** Anatomical landmark Z-heights in metres (matching garment `cuts`/`seams` coordinates). */
-  landmarks: {
     crownZ: number;
     hpsZ: number;
     shoulderZ: number;
@@ -77,18 +62,6 @@ export function bodyFormLandmarksSummary(m: BodyFormMeasurements): BodyFormLandm
       ankleZ: r1(raw.ankleZ * 1000),
       ...(L.drop > 1e-5 ? { drop: r1(L.drop * 1000) } : {}),
     },
-    landmarks: {
-      crownZ: r4(raw.crownZ),
-      hpsZ: r4(raw.hpsZ),
-      shoulderZ: r4(raw.shoulderZ),
-      bustZ: r4(raw.bustZ),
-      waistZ: r4(raw.waistZ),
-      hipZ: r4(raw.hipZ),
-      crotchZ: r4(raw.crotchZ),
-      kneeZ: r4(raw.kneeZ),
-      ankleZ: r4(raw.ankleZ),
-      ...(L.drop > 1e-5 ? { drop: r4(L.drop) } : {}),
-    },
   };
 }
 
@@ -97,7 +70,7 @@ export interface ClothSummaryReport {
   pieces: string[];
   /** Each piece as cut: fabric, colour, flat size, strain to lie flat. */
   pieceDetails?: PieceDetail[];
-  /** A garment's draft as the builder reads it, every setting its kind fills in. */
+  /** A garment's draft as the builder reads it, every setting its kind fills in (metres here; physics_get_object gives it in mm). */
   draftResolved?: GarmentDraft;
   vertCount: number;
   triCount: number;
@@ -177,7 +150,8 @@ export function clothNodeSummary(
   // Fallback when physics model flexes aren't populated yet (e.g. headless/unit calls):
   // build the cloth model directly from the scene graph.
   try {
-    const built = clothModel(node, clothWorldMatrix(opts?.scene ?? [node], node), opts?.scene ?? [node]);
+    const built = modelForReadBack(node, opts?.scene ?? [node]);
+    if (!built) throw new Error('not modelled yet');
     const pieces = built.groups.map((g) => {
       const sep = g.name.lastIndexOf('__');
       return sep > 0 ? g.name.slice(sep + 2) : g.name;
