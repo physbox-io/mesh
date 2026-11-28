@@ -22,6 +22,7 @@ import type { ClothFastening, ClothPiece, ClothSeam, GarmentCurve, GarmentSculpt
 import { garmentNode, lazyBodyFormNode as bodyFormNode } from '../utils/cloth/clothNodes';
 import { bodyFormSection, bodyLandmarks } from '../utils/cloth/bodyForm';
 import { formLimbs } from '../utils/cloth/formLimbs';
+import { garmentPlan } from '../utils/cloth/garmentPlan';
 import type { BodyFormMeasurements } from '../types/cloth';
 
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
@@ -386,28 +387,59 @@ function hoodieLook(x: number): SceneNode[] {
   }, form, 1);
   // Worn with the hood up: turned up over the head about the neckline it is sewn to, and let settle.
   hoodie.cloth!.arrange = [{ piece: 'hoodL', turn: 165 }, { piece: 'hoodR', turn: 165 }];
-  return [form, cutoffs, hoodie, handbag('handbag', m(form), x, 2)];
+  return [form, cutoffs, hoodie, handbag('handbag', m(form), x, 2, hoodie)];
 }
 
 const m = (form: SceneNode) => form.bodyForm!;
 
+/** How far a handle is modelled clear of the sleeve it goes over: over twice the 4 mm two cloths are held apart. */
+const CLEAR = 0.01;
+
 /**
  * A handbag on the left forearm: a pouch of two leather pieces seamed round
- * the sides and bottom, a handle from each over the arm. Its face square to
- * the forearm, as a bag hangs in the crook of an arm.
+ * the sides and bottom, a handle from each over the arm and the sleeve on
+ * it (`over`, the garment worn there). Its face square to the forearm.
  */
-function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: number): SceneNode {
+function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: number, over: SceneNode): SceneNode {
   const arm = formLimbs(fm).armL;
-  // In the crook of the arm, a little below the elbow.
-  const s = arm.path.jointAt + 0.18 * (arm.length - arm.path.jointAt);
-  const sec = arm.section(s), T = arm.path.tangent(s);
-  const flatT = [T[0], T[1], 0], lt = Math.hypot(flatT[0], flatT[1]) || 1;
-  const along = [flatT[0] / lt, flatT[1] / lt, 0];
-  // Across the bag: level, square to the forearm.
-  const U = [-along[1], along[0], 0], Z = [0, 0, 1];
-  const armR = Math.max(sec.w, sec.h) + 0.03; // over the sleeve
   // A gusset of `gap` * 2 between its faces, round the sides and bottom: a bag with depth.
-  const W = 0.21, H = 0.15, drop = 0.07, gap = 0.025;
+  const W = 0.21, H = 0.15, drop = 0.07, gap = 0.025, handleW = 0.025;
+  // Over the sleeve, clear of it: as far off the arm as the garment it hangs
+  // over stands off there (its plan's cover for the arm), and CLEAR more.
+  // Sized to the arm alone (3 cm over it), the handles were modelled through
+  // a loose sleeve.
+  const sleeve = garmentPlan(over.cloth!.garment!, fm, over.cloth!.layer ?? 0).covers.find((c) => c.part === 'armL');
+  const standOff = (q: number) => (!sleeve ? 0 : sleeve.off + (sleeve.taper ? (sleeve.taper.end - sleeve.off) * Math.min(1, q / sleeve.taper.len) : 0));
+  const clearOf = (q: number) => { const c = arm.section(q); return Math.max(c.w, c.h) + standOff(q) + CLEAR; };
+  // Square to the forearm at `q` along the arm, level: along it, across it, and how far over it a handle goes.
+  const across = (q: number) => {
+    const T = arm.path.tangent(q), lt = Math.hypot(T[0], T[1]) || 1, along = [T[0] / lt, T[1] / lt, 0];
+    // Over the arm wherever a strap is (`gap` either way along the forearm,
+    // and its width), and over its rise there: the strap is level, the arm not.
+    const out = gap + handleW / 2, rise = (Math.abs(T[2]) / lt) * out;
+    return { sec: arm.section(q), along, U: [-along[1], along[0], 0], armR: Math.max(...[-1, -0.5, 0, 0.5, 1].map((f) => clearOf(q + f * out))) + rise };
+  };
+  // A handle's arch over the arm, in its piece's plane (`side`), on the form.
+  const reach = 0.0575;
+  const arch = (q: number, side: number) => {
+    const { sec, along, U, armR } = across(q);
+    return Array.from({ length: 9 }, (_, k) => {
+      const a = Math.PI - (Math.PI * k) / 8, u = Math.cos(a) * Math.max(reach, armR), z = Math.sin(a) * armR * 1.05;
+      return [0, 1, 2].map((c) => sec.c[c] + along[c] * side * gap + U[c] * u + (c === 2 ? z : 0));
+    });
+  };
+  // Below the elbow, as near it as both arches clear the sleeve everywhere
+  // (the upper arm's too, in the crook): square to the forearm, an arch near
+  // the elbow reaches back over it, and one 2 cm below the elbow was modelled
+  // through the sleeve there.
+  const clear = (q: number) => { const along = across(q).along; return [-1, 1].every((side) => arch(q, side).every((p0) => [-0.5, 0.5].every((e) => {
+    // Both edges of the strap.
+    const p = [0, 1, 2].map((c) => p0[c] + along[c] * e * handleW), c = arm.path.closest(p, arm.length);
+    return Math.hypot(p[0] - c.p[0], p[1] - c.p[1], p[2] - c.p[2]) >= clearOf(c.s) - 1e-9;
+  }))); };
+  let s = arm.path.jointAt + 0.18 * (arm.length - arm.path.jointAt);
+  while (!clear(s) && s < arm.length - 0.1) s += 0.005;
+  const { sec, along, U, armR } = across(s), Z = [0, 0, 1];
   const top = sec.c[2] - armR - drop;
   const centre = [sec.c[0] + x, sec.c[1], top - H / 2];
   const at = (side: number, u: number, v: number) => [0, 1, 2].map((k) => r4(centre[k] + along[k] * side * gap + U[k] * u + Z[k] * v));
@@ -446,15 +478,14 @@ function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: number)
   // A handle: up from its piece's top, over the arm, and down again, in the
   // piece's plane (square to the forearm).
   const handle = (name: string, side: number): ClothPiece => {
-    const reach = 0.0575;
     const stations: { p: number[]; across: number[] }[] = [];
     const pt = (u: number, z: number) => [0, 1, 2].map((k) => r4(sec.c[k] + (k === 0 ? x : 0) + along[k] * side * gap + U[k] * u + Z[k] * z));
     stations.push({ p: pt(-reach, -armR - drop), across: along });
-    for (let k = 0; k <= 8; k++) { const a = Math.PI - (Math.PI * k) / 8; stations.push({ p: pt(Math.cos(a) * Math.max(reach, armR * 0.9), Math.sin(a) * armR * 1.05), across: along }); }
+    for (const p of arch(s, side)) stations.push({ p: [r4(p[0] + x), r4(p[1]), r4(p[2])], across: along });
     stations.push({ p: pt(reach, -armR - drop), across: along });
     let len = 0;
     for (let k = 1; k < stations.length; k++) len += Math.hypot(...[0, 1, 2].map((q) => stations[k].p[q] - stations[k - 1].p[q]));
-    const w = 0.025;
+    const w = handleW;
     return {
       name, rgba: leather,
       edges: [

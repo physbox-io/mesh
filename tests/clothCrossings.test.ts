@@ -36,7 +36,6 @@ const RUN = 1;
 const THROUGH = 2e-4;
 
 const STARTS_CROSSED: Record<string, number> = {
-  urban_collection: 12,
   shirt_and_jacket_on_form: 6,
 };
 
