@@ -17,11 +17,11 @@
 import { assertClothSpec } from './clothValidate';
 import { garmentNameWarnings, linePicks, pieceNamePicks } from './clothNames';
 import * as THREE from 'three';
-import type { ClothMaterial, ClothMaterialName, ClothPatternPrint, GarmentBelt, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, ClothMaterialName, ClothPatternPrint, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { chain, CLOTH_MATERIALS, clothBendRigidity, clothMaterial, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, meshCloth, resolveClothMaterial } from './clothMesh';
 import { restOff } from './garmentPlan';
-import { garmentShell } from './garmentShell';
+import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
 import { flattenPanel, mirrorFlat, type FlatPiece } from './garmentFlatten';
 import { mirrorPanels } from './shellMirror';
@@ -34,7 +34,7 @@ import { beltPaths, beltPieces, LAP_OFF, pocketPieces, standPiece, type AddOnPie
 import { attachedPieces } from './garmentAttached';
 import { collarPieces, lapelPieces } from './garmentCollars';
 import { fullSides, panelEdgeEase } from './garmentFullness';
-import { openWedges } from './openWedges';
+import { openWedges, pieceWedges } from './openWedges';
 import { cutEdges, type FlatEdge } from './patternEdges';
 
 /** A piece as it is cut: its points flat, metres, v up the body; its outline in order round it; how much it had to stretch to lie flat; its trims, by point. */
@@ -269,8 +269,6 @@ export interface ClothRenderGroup {
   trims?: ClothTrim[];
   /** Printed SVG pattern on this group. */
   pattern?: ClothPatternPrint;
-  /** Its colour is the garment's times this, and follows it as it changes (a back a shade darker); unset, its own. */
-  tint?: number;
   /** Particle drawn at each of the group's vertices. */
   particles: number[];
   /** Triangles, as indices into `particles`. */
@@ -600,6 +598,27 @@ function joinGroup(group: ClothRenderGroup, piece: AddOnPiece, particleOf: (loca
   return true;
 }
 
+/** A draft without what only paints it (colours, prints), at any depth: what its shell does not depend on. */
+const paintless = (v: unknown): unknown => (Array.isArray(v) ? v.map(paintless)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'rgba' && k !== 'pattern').map(([k, x]) => [k, paintless(x)]))
+  : v);
+const shellCache = new Map<string, GarmentShell>();
+/**
+ * garmentShell, kept by everything it depends on (most of a garment's
+ * modelling): a garment recoloured, or a trim, pocket, collar or piece of
+ * it, is modelled again from the same shell (urban_collection's recolour
+ * was 2 s of clothModel). Copied out, so nothing done to one changes another.
+ */
+function paintlessShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: number): GarmentShell {
+  const key = JSON.stringify([paintless(draft), form, layer]);
+  const hit = shellCache.get(key);
+  if (hit) { shellCache.delete(key); shellCache.set(key, hit); return structuredClone(hit); }
+  const shell = garmentShell(draft, form, layer);
+  shellCache.set(key, structuredClone(shell));
+  while (shellCache.size > 16) shellCache.delete(shellCache.keys().next().value!);
+  return shell;
+}
+
 export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): ClothModel {
   const spec = node.cloth!;
   // A kind or fabric that is not one stops here in words: read off undefined, it hung the worker.
@@ -692,7 +711,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     if (!form.bodyForm) throw new Error(`the garment '${name}' is fitted to '${spec.garment.fitTo}', which is not a body form here`);
     fitTo = spec.garment.fitTo;
     loose = !spec.garment.fitTo;
-    const shell = garmentShell(spec.garment, form.bodyForm, spec.layer ?? 0);
+    const shell = paintlessShell(spec.garment, form.bodyForm, spec.layer ?? 0);
     if (shell.warnings?.length) warnings.push(...shell.warnings);
     if (shell.part?.length) garmentParts = [...new Set(shell.part)];
     x0 = shell.points.map(toWorld);
@@ -711,7 +730,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     // share becomes a stitch between their copies, closed when the scene plays.
     const asPieces = spec.layout === 'pieces';
     if (asPieces) { x0 = []; mass = []; }
-    const copies = new Map<number, number[]>(), copyPanel = new Map<number, number[]>();
+    const copies = new Map<number, number[]>(), copyWedge = new Map<number, number[]>();
     // Points on an open seam (a jacket's front) belong to the cloth on each
     // side of the cut separately: round each, its panels fall into wedges
     // parted by the open edges there (openWedges), and each wedge past the
@@ -722,7 +741,6 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     const wedges = openWedges(shell);
     /** Each open point's particle per wedge (the first wedge to reach it keeps the point), and the first panel in each wedge. */
     const wedgeParticle = new Map<number, Map<number, number>>(), wedgePanel = new Map<number, Map<number, number>>();
-    const wedgeHere = (g: number, k: number) => wedges.wedgeOf.get(g)?.get(k) ?? 0;
     const trimList = trimPoints(shell.points, [...shell.edges, ...shell.seams, ...(shell.marks ?? [])], settings.trims ?? [], shell.tris);
     const sliderDrawn = new Set<TrimPlace>();
     const pointDrawn = new Set<TrimPlace>();
@@ -834,15 +852,10 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       let facing = [0, -1, 0];
       if (!asPieces && openPoints.size) {
         const own = new Map<number, number>();
-        // Each copy of a point in the wedge of a triangle it is on: a slit
-        // inside the panel has a copy each side, both in this panel. A piece
-        // meshed afresh (spread) has its triangles of its own: by panel.
-        const triOf = new Map<number, number>();
-        if (!spread) for (let t = 0; t < piece.tris.length / 3; t++) for (let c = 0; c < 3; c++) if (!triOf.has(piece.tris[3 * t + c])) triOf.set(piece.tris[3 * t + c], panel.tris[t]);
+        const localWedge = pieceWedges(wedges, shell.tris, piece, k);
         piece.points.forEach((g, local) => {
           if (!openPoints.has(g)) return;
-          const tri = triOf.get(local);
-          const w = (tri !== undefined ? wedges.wedgeOfTri.get(g)?.get(tri) : undefined) ?? wedgeHere(g, k);
+          const w = localWedge[local];
           const at = wedgeParticle.get(g) ?? wedgeParticle.set(g, new Map()).get(g)!;
           const by = wedgePanel.get(g) ?? wedgePanel.set(g, new Map()).get(g)!;
           if (!at.has(w)) {
@@ -863,10 +876,11 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         const along = centre[0] * n[0] + centre[1] * n[1] + PIECE_STAND_OFF;
         const zMean = piece.uv.reduce((acc, q) => acc + q[1], 0) / piece.uv.length;
         for (const [u, v] of piece.uv) x0.push(toWorld([n[0] * along + right[0] * u, n[1] * along + right[1] * u, Math.max(0.02, centre[2] + v - zMean)]));
+        const pieceWedge = pieceWedges(wedges, shell.tris, piece, k);
         for (let i = 0; i < piece.uv.length; i++) {
           const g = piece.points[i];
           mass.push(0);
-          if (g >= 0) { (copies.get(g) ?? copies.set(g, []).get(g)!).push(base + i); (copyPanel.get(g) ?? copyPanel.set(g, []).get(g)!).push(k); }
+          if (g >= 0) { (copies.get(g) ?? copies.set(g, []).get(g)!).push(base + i); (copyWedge.get(g) ?? copyWedge.set(g, []).get(g)!).push(pieceWedge[i]); }
         }
         particleOf = (local: number) => base + local;
         facing = new THREE.Vector3(n[0], n[1], n[2]).transformDirection(world).toArray();
@@ -1057,9 +1071,9 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       for (const [p, g] of spreadStitches) { const to = copies.get(g)?.[0]; if (to !== undefined) addStitch(p, to, sewTime); }
       // An open point's copies sewn only to the others on their side of the cut.
       for (const [g, list] of copies.entries()) {
-        const ks = copyPanel.get(g)!, last = new Map<number, number>();
+        const ks = copyWedge.get(g)!, last = new Map<number, number>();
         list.forEach((p, i) => {
-          const w = openPoints.has(g) ? wedgeHere(g, ks[i]) : 0, prev = last.get(w);
+          const w = openPoints.has(g) ? ks[i] : 0, prev = last.get(w);
           if (prev !== undefined) addStitch(prev, p, sewTime);
           last.set(w, p);
         });
@@ -1086,8 +1100,8 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     /** The particle each wedge round an open point has: worn, its own; as pieces, the first copy of it on a panel in that wedge. */
     const wedgeParticles = (g: number): Map<number, number> => {
       if (!asPieces) return wedgeParticle.get(g) ?? new Map();
-      const out = new Map<number, number>(), ks = copyPanel.get(g) ?? [];
-      (copies.get(g) ?? []).forEach((p, i) => { const w = wedgeHere(g, ks[i]); if (!out.has(w)) out.set(w, p); });
+      const out = new Map<number, number>(), ks = copyWedge.get(g) ?? [];
+      (copies.get(g) ?? []).forEach((p, i) => { const w = ks[i]; if (!out.has(w)) out.set(w, p); });
       return out;
     };
     /** The copies facing each other across the cut at an open point, to fasten (each pair once). */

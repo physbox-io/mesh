@@ -41,6 +41,8 @@ import { patternSvg } from '../../utils/cloth/patternSvg';
 import type { ClothMaterialName } from '../../types/cloth';
 
 const PAPER_FORMATS = Object.keys(PAPER_SPECS) as PaperFormat[];
+import { modelClothsForBuild } from '../../utils/cloth/clothModelClient';
+import { withoutMeshData } from '../../store/physicsWorkerClient';
 import type { McpCommands } from './types';
 
 const KINDS = ['panels', 'contour', 'unfold'] as const;
@@ -282,6 +284,9 @@ export const cutCommands: McpCommands = {
       if (clothNodes.length > 0 && !rigidMode) {
         const built = store.model ? modelBuiltFrom().graph : null;
         const stale = stalePatternIds(clothNodes, store.sceneGraph.nodes, staleBodies(store.sceneGraph, built));
+        // A garment the worker has not published (or published stale) is modelled on the pool, not on this thread (clothReadBack).
+        const flexNames = new Set((state.model?.flexes ?? []).map((f) => f.name.slice(0, f.name.lastIndexOf('__'))));
+        if (clothNodes.some((n) => stale.has(n.id) || !flexNames.has(n.name || n.id))) await modelClothsForBuild(withoutMeshData(store.sceneGraph));
         const clothSeamMm = seam.value ?? DEFAULT_PATTERN_OPTIONS.seamAllowanceMm;
         // A sheet preset that is paper prints the pattern tiled 1:1 on it.
         const paper = sheetPreset && (PAPER_FORMATS as readonly string[]).includes(sheetPreset) ? sheetPreset as PaperFormat : undefined;

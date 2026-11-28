@@ -9,9 +9,8 @@ import type { SceneNode } from '../../types/scene';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { bodyLandmarks } from './bodyForm';
 import { legPose, proportions } from './formProportions';
-import { clothModel } from './clothModel';
+import { modelForReadBack } from './clothReadBack';
 import { pieceDetails, resolvedGarmentDraft, type PieceDetail } from './garmentReadBack';
-import { clothWorldMatrix } from './clothFrame';
 
 const r1 = (v: number) => +v.toFixed(1);
 const r4 = (v: number) => +v.toFixed(4);
@@ -177,7 +176,8 @@ export function clothNodeSummary(
   // Fallback when physics model flexes aren't populated yet (e.g. headless/unit calls):
   // build the cloth model directly from the scene graph.
   try {
-    const built = clothModel(node, clothWorldMatrix(opts?.scene ?? [node], node), opts?.scene ?? [node]);
+    const built = modelForReadBack(node, opts?.scene ?? [node]);
+    if (!built) throw new Error('not modelled yet');
     const pieces = built.groups.map((g) => {
       const sep = g.name.lastIndexOf('__');
       return sep > 0 ? g.name.slice(sep + 2) : g.name;
