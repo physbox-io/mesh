@@ -688,3 +688,27 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
   const darts = inner.filter(sewnShut);
   return { name, points, uv, tris, outline: outer, ...(darts.length ? { darts } : {}), maxStrain, strain95, areaChange: area2 / Math.max(1e-12, area3) - 1, ...(edgeEaseOut ? { edgeEase: edgeEaseOut } : {}) };
 }
+
+/**
+ * The mirror image of a flattened piece, as the piece across the body's
+ * middle from it (shellMirror): each point its shell point's mirror image,
+ * flat across (u to -u), each triangle and loop run the other way round so
+ * it still faces up. Flattened apart, the two came out a millimetre apart
+ * where nothing asked them to.
+ */
+export function mirrorFlat(flat: FlatPiece, mirror: number[], name: string): FlatPiece {
+  const tris: number[] = [];
+  for (let t = 0; t < flat.tris.length; t += 3) tris.push(flat.tris[t], flat.tris[t + 2], flat.tris[t + 1]);
+  // Corner j's edge (j to j+1) of (a, c, b) is corner 2 - j's of (a, b, c): a-c is c-a, c-b is b-c, b-a is a-b.
+  const edgeEase = flat.edgeEase && flat.tris.map((_, c) => flat.edgeEase![c - (c % 3) + 2 - (c % 3)]);
+  return {
+    ...flat,
+    name,
+    points: flat.points.map((g) => mirror[g]),
+    uv: flat.uv.map(([u, v]) => [u === 0 ? 0 : -u, v] as V2),
+    tris,
+    outline: flat.outline.slice().reverse(),
+    ...(flat.darts ? { darts: flat.darts.map((l) => l.slice().reverse()) } : {}),
+    ...(edgeEase ? { edgeEase } : {}),
+  };
+}

@@ -322,3 +322,17 @@ export function mirrorShell(shell: GarmentShell): { shell: GarmentShell; report:
   if (!shell.cut) delete built.cut;
   return { shell: built, report };
 }
+
+/** Each panel's mirror image among the shell's panels (itself, for one across the middle), where the shell is mirrored; else undefined. */
+export function mirrorPanels(shell: Pick<GarmentShell, 'tris' | 'panels' | 'mirror'>): number[] | undefined {
+  const m = shell.mirror;
+  if (!m) return undefined;
+  const key = (a: number, b: number, c: number) => { const r = [a, b, c], k = r.indexOf(Math.min(a, b, c)); return `${r[k]},${r[(k + 1) % 3]},${r[(k + 2) % 3]}`; };
+  const panelOf = new Map<string, number>();
+  shell.panels.forEach((p, k) => p.tris.forEach((t) => panelOf.set(key(shell.tris[3 * t], shell.tris[3 * t + 1], shell.tris[3 * t + 2]), k)));
+  const mates = shell.panels.map((p) => {
+    const t = p.tris[0];
+    return t === undefined ? -1 : panelOf.get(key(m[shell.tris[3 * t]], m[shell.tris[3 * t + 2]], m[shell.tris[3 * t + 1]])) ?? -1;
+  });
+  return mates.every((j, k) => j >= 0 && mates[j] === k) ? mates : undefined;
+}

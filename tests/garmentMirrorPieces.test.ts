@@ -1,7 +1,9 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { GarmentDraft } from '../src/types/cloth';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { garmentShell } from '../src/utils/cloth/garmentShell';
+import { clothModel } from '../src/utils/cloth/clothModel';
 
 // A garment the same either side is meshed as one half and its mirror image
 // (shellMirror), so left and right are exact mirror images; one drafted
@@ -73,4 +75,54 @@ describe('a garment the same either side is cut the same either side', () => {
     expect(shellOf('dress', { curves: [{ name: 'swirl', kind: 'seam', mirror: true, points: [[0.05, -0.12, 1.0], [0.1, -0.1, 0.9], [0.12, -0.1, 0.8]] }] }).mirror).toBeDefined();
     expect(shellOf('dress', { sculpt: [{ at: [0.12, -0.1, 0.9], radius: 0.06, amount: 0.01 }] }).mirror).toBeDefined();
   });
+
+  // Each piece's flat outline, centred on its box, against another's flipped across (u to -u): furthest apart, metres.
+  const flatPieces = (garment: GarmentDraft['garment'], extra: Partial<GarmentDraft> = {}) => {
+    const node = garmentNode('g', 'g', { garment }, form);
+    node.cloth!.garment = { ...node.cloth!.garment!, ...extra };
+    const model = clothModel(node, new THREE.Matrix4(), [form, node]);
+    return new Map(model.groups.filter((g) => g.flat).map((g) => [g.name.split('__')[1], g.flat!]));
+  };
+  type Flat = { uv: [number, number][]; outline: number[] };
+  const apart = (a: Flat, b: Flat, flip = true) => {
+    const loop = (f: Flat, sx: number) => f.outline.map((k) => [sx * f.uv[k][0], f.uv[k][1]]);
+    const A = loop(a, 1), B = loop(b, flip ? -1 : 1);
+    const toLoop = (p: number[], L: number[][]) => Math.min(...L.map((q, i) => {
+      const r = L[(i + 1) % L.length], dx = r[0] - q[0], dy = r[1] - q[1], l2 = dx * dx + dy * dy;
+      const u = l2 ? Math.max(0, Math.min(1, ((p[0] - q[0]) * dx + (p[1] - q[1]) * dy) / l2)) : 0;
+      return Math.hypot(q[0] + u * dx - p[0], q[1] + u * dy - p[1]);
+    }));
+    return Math.max(...A.map((p) => toLoop(p, B)), ...B.map((p) => toLoop(p, A)));
+  };
+  // Exact but for rounding: a micron.
+  const EXACT = 1e-6;
+  const pairs: [GarmentDraft['garment'], [string, string][]][] = [
+    ['tshirt', [['sleeveL', 'sleeveR']]],
+    ['jacket', [['sleeveL', 'sleeveR'], ['frontL', 'frontR']]],
+    ['trousers', [['frontL', 'frontR'], ['backL', 'backR']]],
+  ];
+  for (const [kind, list] of pairs) {
+    it(`${kind}: left and right pieces flatten to mirror images, to a micron`, () => {
+      const pieces = flatPieces(kind);
+      for (const [l, r] of list) {
+        const a = pieces.get(l)!, b = pieces.get(r)!;
+        expect(a, l).toBeDefined();
+        expect(b.uv.length, r).toBe(a.uv.length);
+        expect(b.outline.length, r).toBe(a.outline.length);
+        expect(apart(a, b), `${l} / ${r}`).toBeLessThan(EXACT);
+      }
+    }, 60_000);
+  }
+
+  it('dress: its front and back, across the middle, flatten the same either side (to a millimetre)', () => {
+    const pieces = flatPieces('dress');
+    for (const n of ['front', 'back']) expect(apart(pieces.get(n)!, pieces.get(n)!), n).toBeLessThan(1e-3);
+  }, 60_000);
+
+  it('a t-shirt with one sleeve longer still builds, its sleeves different', () => {
+    const pieces = flatPieces('tshirt', { sleeveL: 0.21 });
+    const a = pieces.get('sleeveL')!, b = pieces.get('sleeveR')!;
+    expect(a && b).toBeTruthy();
+    expect(apart(a, b)).toBeGreaterThan(3e-3);
+  }, 60_000);
 });
