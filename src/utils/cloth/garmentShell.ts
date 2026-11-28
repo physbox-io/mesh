@@ -28,6 +28,7 @@ import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
 import { boundaryLoops, clipSurface, refineNear, collapseShortBoundaryEdges, compact, healFlatTriangles, splitAlong, splitPanels } from './garmentSurface';
 import { dartSlit } from './garmentDarts';
 import { mirrorShell } from './shellMirror';
+import { CAP_NEED, capEase } from './garmentFullness';
 import { profileAt, turnRound } from './edgeProfile';
 import { sculptDabs, sculptField } from './garmentSculpt';
 import { sculptDarts } from './sculptDarts';
@@ -118,7 +119,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // a centimetre or more, and a sleeve ended short of its length).
   const onShellLimb = (limb: LimbName, sAlong: number) => (limbs[limb] === rawLimbs[limb] ? sAlong : limbs[limb].path.closest(rawLimbs[limb].path.at(sAlong), limbs[limb].length + 0.2).s);
   for (const c of plan.cuts) if (c.kind === 'limbEnd' || c.kind === 'limbStart') c.s = onShellLimb(c.limb, c.s);
-  for (const sm of plan.seams) if (sm.kind === 'limbRing') sm.s = onShellLimb(sm.limb, sm.s);
+  for (const sm of plan.seams) if (sm.kind === 'limbRing' || sm.kind === 'limbDart') sm.s = onShellLimb(sm.limb, sm.s);
   for (const c of plan.covers) {
     if (c.taper && c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR') c.taper.len = onShellLimb(c.part, c.taper.len);
   }
@@ -604,7 +605,14 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // Negative to the front, on either arm: the plane's normal turns with the
   // arm's own side (left as the tangent gave it, the right arm's was the
   // left's reversed, and the blend closed a loop round that sleeve).
-  const limbPlane = (limb: FormLimb, p: number[]) => { const c = limb.path.closest(p, limb.length + 0.2), t = limb.path.tangent(c.s), l = Math.hypot(t[0], t[1]), side = Math.sign(limb.path.at(0)[0]) || 1; return l < 0.2 ? front(p) : (side * ((p[0] - c.p[0]) * -t[1] + (p[1] - c.p[1]) * t[0])) / l; };
+  // Which side of a limb a point is, front or back, and whether under it: by
+  // the way it lies off the line carried back to the root, where the pose has
+  // not turned it, so a sleeve's seams are cut in the same place however the
+  // arm is posed (by the posed line, an underarm seam over a bent elbow ran 2%
+  // longer at 80 degrees than at 15).
+  const offRoot = (limb: FormLimb, p: number[]) => { const c = limb.path.closest(p, limb.length + 0.2); return limb.path.carry([p[0] - c.p[0], p[1] - c.p[1], p[2] - c.p[2]], c.s, 0); };
+  const limbPlane = (limb: FormLimb, p: number[]) => { const t = limb.path.tangent(0), l = Math.hypot(t[0], t[1]), side = Math.sign(limb.path.at(0)[0]) || 1; if (l < 0.2) return front(p); const v = offRoot(limb, p); return (side * (v[0] * -t[1] + v[1] * t[0])) / l; };
+  const underLimb = (limb: FormLimb, p: number[]) => { const t = limb.path.tangent(0), v = offRoot(limb, p); return v[2] - t[2] * (v[0] * t[0] + v[1] * t[1] + v[2] * t[2]) < 0; };
   const frontOf = (c: PartCover, p: number[]) => { const limb = limbOf(c.part), leg = posedLegs.get(c.part); return limb && limb.name.startsWith('arm') ? limbPlane(limb, p) : front(leg ? straightOn(leg, p) : p); };
   const frontBlend = (p: number[]) => {
     let dmin = Infinity;
@@ -684,7 +692,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
       }
       case 'alongLimb': {
         const limb = limbs[sm.limb];
-        runSeam(sm.name, (p) => limbPlane(limb, p), (c, _, t) => triPart[t] === sm.limb && (sm.over || c[2] < limb.path.closest(c, limb.length + 0.2).p[2]));
+        runSeam(sm.name, (p) => limbPlane(limb, p), (c, _, t) => triPart[t] === sm.limb && (sm.over || underLimb(limb, c)));
         break;
       }
       case 'roundLimb': {
@@ -741,6 +749,15 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
       case 'limbRing':
         runSeam(sm.name, (p) => alongLimb(sm.limb, p) - sm.s, (_, __, t) => triPart[t] === sm.limb);
         break;
+      case 'limbDart': {
+        // Round the limb at s, over the quarter between the seam under it and
+        // its point (`toward`): told by the way each point lies off the line
+        // carried back to the root, where the pose has not turned it.
+        const limb = limbs[sm.limb];
+        const quarter = (c: number[]) => { const v = offRoot(limb, c); return v[0] * sm.toward[0] + v[1] * sm.toward[1] + v[2] * sm.toward[2] > 0 && underLimb(limb, c); };
+        runSeam(sm.name, (p) => alongLimb(sm.limb, p) - sm.s, (c, _, t) => triPart[t] === sm.limb && quarter(c));
+        break;
+      }
       case 'plane':
         runSeam(sm.name, (p) => planeDist(sm, straightened(p)), (c, _, t) => inPlaneMask(sm, straightened(c), triFront[t], c, triPart[t]), sm.open);
         break;
@@ -941,6 +958,8 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // lengthen), as a sleeve's back is cut longer than its front and eased in at
   // the elbow; the same pattern whatever the pose.
   const easeOf = new Map<number[], { reach: number[][]; dir: number[] }>();
+  // A knit gives over the elbow as it is (as at the cap: garmentFullness.capEase): no ease cut in.
+  const material = garmentSettings(draft).material ?? 'jersey', elbowEased = CLOTH_MATERIALS[material].give < CAP_NEED;
   // The lines a point over a limb is carried between, each turning on the
   // radius the tube round the limb is modelled on (as `limbs`): the posed
   // line, the drafted one, and the one bent to the joint's room. Carried by
@@ -968,9 +987,14 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     const u = Math.min(1, Math.max(0, cl.s / ((DRAFT_BLEND * form.height) / 1.75))), w = u * u * (3 - 2 * u);
     const at = drafted ? [0, 1, 2].map((k) => p[k] + (c[k] + v[k] - p[k]) * w) : p.slice();
     // Where it would be with the limb bent to its room: carried from the drafted line onto that one.
-    if (l.room && ls.reach && cl.s > l.room.at - ls.width) {
-      const v0 = line.carry(v, cl.s, 0);
-      easeOf.set(p, { reach: ls.reach.map((r) => { const rc = r.at(cl.s), rv = r.carry(v0, 0, cl.s); return [0, 1, 2].map((k) => at[k] + (rc[k] + rv[k] - c[k] - v[k]) * w); }), dir: line.tangent(cl.s) });
+    if (elbowEased && l.room && ls.reach && cl.s > l.room.at - ls.width) {
+      // From where it is cut, on the drafted line, and at the distance off it
+      // the sleeve is drafted to stand (the limb's own size and the cover's
+      // stand-off), not where it is worn: the same whatever the pose (a shell
+      // modelled over a bent elbow stands further off its outside).
+      const cd = line.closest(at, l.length + 0.2), vd = [at[0] - cd.p[0], at[1] - cd.p[1], at[2] - cd.p[2]], vl = Math.hypot(vd[0], vd[1], vd[2]);
+      const sec = l.section(cd.s), rd = Math.max(sec.w, sec.h) + (covers.get(part)?.off ?? 0), vn = vl > 1e-9 ? vd.map((x) => (x / vl) * rd) : vd, v0 = line.carry(vn, cd.s, 0);
+      easeOf.set(p, { reach: ls.reach.map((r) => { const rc = r.at(cd.s), rv = r.carry(v0, 0, cd.s); return [0, 1, 2].map((k) => at[k] + (rc[k] + rv[k] - cd.p[k] - vn[k]) * w); }), dir: line.tangent(cd.s) });
     }
     return at;
   });
@@ -1075,7 +1099,11 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   if (easeOf.size) {
     const C = shell.cut ?? shell.points;
     const nReach = Math.max(...[...easeOf.values()].map((e) => e.reach.length));
-    shell.lengthen = { reach: Array.from({ length: nReach }, (_, k) => shell.points.map((p, i) => easeOf.get(p)?.reach[k] ?? C[i])), dir: shell.points.map((p) => easeOf.get(p)?.dir ?? [0, 0, 1]) };
+    shell.lengthen = {
+      reach: Array.from({ length: nReach }, (_, k) => shell.points.map((p, i) => easeOf.get(p)?.reach[k] ?? C[i])),
+      dir: shell.points.map((p) => easeOf.get(p)?.dir ?? [0, 0, 1]),
+      seam: capEase(material),
+    };
   }
   shell.girth = asCut.map((p, i) => {
     const part = shell.part![i] as Part, limb = limbOf(part);

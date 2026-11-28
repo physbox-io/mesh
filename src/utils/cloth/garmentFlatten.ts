@@ -460,6 +460,9 @@ interface EasedTri { t: number; ease: number; dir: V2 }
  */
 const EASE_BAND = 0.03;
 
+/** The bands along a piece its lengthening is laid by, metres. */
+const LENGTHEN_BAND = 0.01;
+
 /**
  * `edgeEase` (shell points a, b of an outline edge): how much longer than it
  * is that edge may lie flat, a fraction (a sleeve cap eased into its
@@ -471,10 +474,19 @@ const EASE_BAND = 0.03;
  * Cloth cut longer than the surface it is flattened from (an elbow's ease,
  * garmentShell's lengthen): each shell point where the surface would be with
  * the limb bent each way it has room for (`reach`, one set of points per
- * bend), and the way along the limb (`dir`, unit). Each triangle lies flat as
- * long that way as the longest it is at any of them.
+ * bend), and the way along the limb (`dir`, unit). What each triangle needs
+ * is as long that way as the longest it is at any of them; a piece can carry
+ * that only changing straight across it (more along its back edge than its
+ * front, as a sleeve's back is cut longer than its front), so it is laid as
+ * the least such line that gives every point what it needs, its seams taking
+ * in no more than the fabric eases (`seam`) and a dart the rest.
  */
-export interface PanelLengthen { reach: number[][][]; dir: number[][] }
+export interface PanelLengthen {
+  reach: number[][][];
+  dir: number[][];
+  /** The most its seams may take in, a fraction, as far as the fabric eases (garmentFullness.capEase): the rest a dart takes up (garmentPlan). */
+  seam: number;
+}
 
 export function flattenPanel(name: string, shellPoints: number[][], shellTris: number[], panelTris: number[], seamPaths: number[][] = [], arapIters = 15, upAxis: number[] = [0, 0, 1], edgeEase?: (a: number, b: number) => number, lengthen?: PanelLengthen): FlatPiece {
   const n0 = shellPoints.length;
@@ -513,19 +525,50 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
       const r1 = [R[1][0] - R[0][0], R[1][1] - R[0][1], R[1][2] - R[0][2]], r2 = [R[2][0] - R[0][0], R[2][1] - R[0][1], R[2][2] - R[0][2]];
       by = Math.max(by, Math.hypot(a1 * r1[0] + a2 * r2[0], a1 * r1[1] + a2 * r2[1], a1 * r1[2] + a2 * r2[2]) - 1);
     }
-    if (by > 1e-4) longer.set(t / 3, { by, dir });
+    longer.set(t / 3, { by: Math.max(0, by), dir });
   }
-  // The seams along the limb there may lie longer too, by as much: the
-  // extra is eased into them, as a sleeve's back is eased onto its front at
-  // the elbow (a piece longer over the elbow's point than at its edges could
-  // not lie flat).
-  if (longer.size) {
-    // Each seam edge by as much as the most the cloth beside it lengthens, so
-    // a seam takes in no more than its own stretch of the piece does.
-    const most = new Map<number, number>();
-    for (const [t, L] of longer) for (let j = 0; j < 3; j++) { const g = points[tris[3 * t + j]]; most.set(g, Math.max(most.get(g) ?? 0, L.by)); }
-    const given = edgeEase;
-    edgeEase = (ga, gb) => Math.max(given?.(ga, gb) ?? 0, Math.min(most.get(ga) ?? 0, most.get(gb) ?? 0));
+  if (lengthen && longer.size) {
+    // What each point needs (the most of the triangles round it), as it lies
+    // flat without it: across the piece (u) and along it (v). Laid straight
+    // across it: nothing at the edge on the side that needs least, rising
+    // through the middle of what needs most to the far edge (a sleeve's back
+    // cut longer than its front), along it as much as is needed there (the
+    // most of each band but its few outliers, the crook of a sharp bend).
+    const need = new Float64Array(P.length);
+    for (const [t, L] of longer) for (let j = 0; j < 3; j++) { const i = tris[3 * t + j]; need[i] = Math.max(need[i], L.by); }
+    const plain = flattenPanel(name, shellPoints, shellTris, panelTris, seamPaths, arapIters, upAxis, edgeEase);
+    const u = plain.uv.map((q) => q[0]), v = plain.uv.map((q) => q[1]);
+    let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+    for (let i = 0; i < P.length; i++) { uMin = Math.min(uMin, u[i]); uMax = Math.max(uMax, u[i]); vMin = Math.min(vMin, v[i]); vMax = Math.max(vMax, v[i]); }
+    const nb = Math.max(2, Math.ceil((vMax - vMin) / LENGTHEN_BAND));
+    const bandOf = (y: number) => Math.min(nb - 1, Math.max(0, ((y - vMin) / (vMax - vMin || 1)) * nb - 0.5));
+    const inBand: number[][] = Array.from({ length: nb }, () => []);
+    for (let i = 0; i < P.length; i++) if (need[i] > 0) inBand[Math.round(bandOf(v[i]))].push(need[i]);
+    const band = inBand.map((l) => { if (!l.length) return 0; l.sort((x, y) => x - y); return l[Math.floor(0.9 * (l.length - 1))]; });
+    const most = (y: number) => { const f = bandOf(y), k = Math.floor(f), w = f - k; return band[k] * (1 - w) + band[Math.min(nb - 1, k + 1)] * w; };
+    // Where across it the most is needed: the middle of the points that need most.
+    const ranked = [...need.keys()].filter((i) => need[i] > 0).sort((x, y) => need[y] - need[x]);
+    const top = ranked.slice(0, Math.max(1, Math.ceil(ranked.length * 0.05))).map((i) => u[i]).sort((x, y) => x - y);
+    const uPeak = top.length ? top[Math.floor(top.length / 2)] : (uMin + uMax) / 2;
+    const uFrom = uPeak - uMin > uMax - uPeak ? uMin : uMax, span = uPeak - uFrom;
+    const by = Array.from({ length: P.length }, (_, i) => (Math.abs(span) > 1e-9 ? most(v[i]) * Math.max(0, (u[i] - uFrom) / span) : 0));
+    // Along its seams no more than the fabric eases in: what is more, the dart there takes up.
+    const rim = new Set<number>();
+    {
+      const has = new Set<number>();
+      for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) has.add(tris[t + e] * P.length + tris[t + ((e + 1) % 3)]);
+      for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) { const a = tris[t + e], b = tris[t + ((e + 1) % 3)]; if (!has.has(b * P.length + a)) { rim.add(a); rim.add(b); } }
+    }
+    for (const [t, L] of [...longer]) {
+      const c = [tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]];
+      let laid = (by[c[0]] + by[c[1]] + by[c[2]]) / 3;
+      if (c.some((i) => rim.has(i))) laid = Math.min(laid, lengthen.seam);
+      if (laid > 1e-4) L.by = laid; else longer.delete(t);
+    }
+    // Those seams may lie that much longer, eased in.
+    const given = edgeEase, seam = lengthen.seam, on = new Set<number>();
+    for (const t of longer.keys()) for (let j = 0; j < 3; j++) on.add(points[tris[3 * t + j]]);
+    edgeEase = (ga, gb) => Math.max(given?.(ga, gb) ?? 0, on.has(ga) && on.has(gb) ? seam : 0);
   }
   const target = longer.size ? frames.map((f, t) => {
     const L = longer.get(t);

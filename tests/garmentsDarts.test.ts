@@ -59,8 +59,8 @@ describe('darts', () => {
 
   // A one-piece fitted sleeve on an arm posed 25 degrees at the elbow, cut on
   // the arm as drafted (15, DRAFT_ELBOW): measured, its piece flattened at
-  // 6.1% with no darts, 4.6% with the plan's cap dart and 3.7-3.8% with the
-  // two; draped, p95 1.81% -> 1.70%.
+  // 6.1% with no darts, 4.4% with the plan's own cap and elbow darts and 3.9%
+  // with the draft's two.
   it('an elbow dart and a sleeve-cap dart let a fitted sleeve lie flat and drape truer', async () => {
     const form = bodyFormNode('form', 'form', { ...FEMALE, elbowBend: 25 });
     const elbow = { name: 'elbow', apex: { limb: 'armL' as const, along: 'joint' as const, face: [1, 0, 1] }, to: { limb: 'armL' as const, along: 'joint' as const, face: [0, -1, -1] }, mirror: true };
@@ -79,9 +79,12 @@ describe('darts', () => {
       expect(p1.strain95).toBeLessThan(0.05);
       // Both darts against none: measured 6.1% -> 3.7-3.8%.
       expect(p1.strain95).toBeLessThan(pb.strain95 - 0.01);
-      // The plain sleeve has the plan's cap dart, so the elbow's own share:
-      // drafted at 15 degrees (DRAFT_ELBOW) whatever the pose, measured 4.6% -> 3.7-3.8%.
-      expect(p1.strain95).toBeLessThan(p0.strain95 - 0.005);
+      // The plain sleeve has the plan's own cap dart and elbow dart (garmentPlan:
+      // a woven over the elbow), so the draft's own two stand for them and
+      // shape it no worse: measured 4.40% plain, 3.93% with the draft's.
+      expect(sp.seams.some((s) => s.name === `elbowDart${side}`)).toBe(true);
+      expect(sd.seams.some((s) => /^elbowDart/.test(s.name))).toBe(false);
+      expect(p1.strain95).toBeLessThan(p0.strain95);
       for (const n of [`elbow${side}`, `cap${side}`]) {
         const d = dartLegs(sd, p1, n);
         // Single-ended: two legs, open at a seam (both ends on the outline: a notch in the pattern), alike so they sew.
