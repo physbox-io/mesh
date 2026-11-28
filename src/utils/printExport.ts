@@ -438,9 +438,9 @@ export function exportPrintFiles(scene: SceneGraph, options: PrintExportOptions)
   const cutFor = parts.flatMap((p) => (p.cutFor ? [p.cutFor] : []));
   const margin = options.marginMm ?? (cutFor.length ? Math.min(...cutFor.map((c) => c.marginMm)) : 5);
   if (plated) {
-    const differs = (b: number[]) => Math.abs(b[0] - bed!.widthMm) > 1e-6 || Math.abs(b[1] - bed!.depthMm) > 1e-6
-      || (bed!.heightMm !== undefined && Math.abs(b[2] - bed!.heightMm) > 1e-6);
-    const other = [...new Set(cutFor.filter((c) => differs(c.bedMm)).map((c) => c.bedMm.join(' × ')))];
+    const tooBig = (b: number[]) => b[0] > bed!.widthMm + 1e-6 || b[1] > bed!.depthMm + 1e-6
+      || (bed!.heightMm !== undefined && b[2] > bed!.heightMm + 1e-6);
+    const other = [...new Set(cutFor.filter((c) => tooBig(c.bedMm)).map((c) => c.bedMm.join(' × ')))];
     if (other.length) {
       const here = [bed!.widthMm, bed!.depthMm, ...(bed!.heightMm !== undefined ? [bed!.heightMm] : [])].join(' × ');
       warnings.push(`Sections were split for a ${other.join(' mm or a ')} mm bed and are plated on a ${here} mm one: split them again for this printer if any does not fit.`);

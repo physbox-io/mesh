@@ -32,6 +32,7 @@ export interface PhysicsWindow extends Window {
     render: () => void;
     setSize?: (width: number, height: number, updateStyle?: boolean) => void;
   };
+  _physics_presentPathTrace?: () => boolean;
 }
 
 /**

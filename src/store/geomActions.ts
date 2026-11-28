@@ -207,6 +207,7 @@ export function geomActions({ set, get }: SliceDeps): GeomActions {
             delete meshGeom.baseVertices;
             delete meshGeom.baseRenderVertices;
             delete meshGeom.baseColliderVertices;
+            delete meshGeom.paint;
             dropStaleColliders(node);
             delete node.tunedPitchHz;
             return true;
