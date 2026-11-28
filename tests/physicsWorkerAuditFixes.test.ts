@@ -364,20 +364,31 @@ describe('PhysicsWorker audit invariants (#1, #2, #4, #6, #9, #10, #11)', () => 
   });
 
   it('#6: stepOnce checks auto-reset and qpos/qvel finiteness before side effects and resets audio watch state', () => {
-    const start = WORKER_SRC.indexOf('const stepOnce = (stepSize: number): boolean => {');
+    const start = WORKER_SRC.indexOf('const stepOnce = (stepSize: number');
     const end = WORKER_SRC.indexOf('const stepFor =', start);
     const slice = WORKER_SRC.slice(start, end);
     const stepIdx = slice.indexOf('mujoco.mj_step(model, data);');
     const qposCheckIdx = slice.indexOf('NaN or Inf detected in qpos');
     const qvelCheckIdx = slice.indexOf('NaN or Inf detected in qvel');
-    const clothIdx = slice.indexOf('stepCloth(stepSize);');
+    // Kinematics first, then the cloth: mj_step leaves xpos/xmat at the
+    // step's start, so cloth posed before the sync met moving bodies a step late.
     const syncIdx = slice.indexOf('syncKinematics(mujoco, model, data);');
+    const clothIdx = slice.indexOf('stepCloth(stepSize');
+    const breaksIdx = slice.indexOf('checkConstraintBreaks();');
+    expect(start).toBeGreaterThan(-1);
     expect(stepIdx).toBeGreaterThan(-1);
     expect(qposCheckIdx).toBeGreaterThan(stepIdx);
     expect(qvelCheckIdx).toBeGreaterThan(qposCheckIdx);
-    expect(clothIdx).toBeGreaterThan(qvelCheckIdx);
-    expect(syncIdx).toBeGreaterThan(clothIdx);
-    expect(slice.match(/resetAudioWatchState\(\);/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+    expect(syncIdx).toBeGreaterThan(qvelCheckIdx);
+    expect(clothIdx).toBeGreaterThan(syncIdx);
+    expect(breaksIdx).toBeGreaterThan(clothIdx);
+    expect(slice.match(/resetAudioWatchState\(\);/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    // A throw - in the step or in an owed cloth tail - goes through stepFailed,
+    // which resets the audio watch state too.
+    expect(slice).toContain('return stepFailed(e);');
+    const failStart = WORKER_SRC.indexOf('const stepFailed = (e: unknown)');
+    expect(failStart).toBeGreaterThan(-1);
+    expect(WORKER_SRC.slice(failStart, WORKER_SRC.indexOf('};', failStart))).toContain('resetAudioWatchState();');
   });
 
   it('#9: script applyForce/applyTorque and pose/velocity setters check Number.isFinite', () => {
