@@ -265,12 +265,15 @@ export function mirrorShell(shell: GarmentShell): { shell: GarmentShell; report:
     report.area = Math.max(report.area, Math.abs(a1 / Math.max(1e-12, a0) - 1));
     // Up a mirrored panel as up its mirror image; one across the middle, as built.
     const mirrorOnly = c.every((t) => t >= nHalf), halfOnly = c.every((t) => t < nHalf);
-    let upAxis = p.upAxis;
+    let upAxis = p.upAxis, tris = c;
     if (mirrorOnly) {
       const twinComp = compOf[c[0] - nHalf], twinPanel = panelComp.indexOf(twinComp), u = shell.panels[twinPanel]?.upAxis;
       upAxis = u ? [-u[0], u[1], u[2]] : p.upAxis;
+      // Its triangles in its mirror image's order, as each other's pieces are.
+      const twin = comps[twinComp];
+      if (twin.length === c.length && twin.every((t) => t < nHalf)) tris = twin.map((t) => t + nHalf);
     } else if (!halfOnly && !c.some((t) => t < nHalf && compOf[t + nHalf] === panelComp[k])) return null;
-    return { ...p, tris: c, ...(upAxis ? { upAxis } : {}) };
+    return { ...p, tris, ...(upAxis ? { upAxis } : {}) };
   });
   if (panels.some((p) => !p)) return keep('a panel across the middle is not its own mirror image');
   if (report.area > AREA_TOL) return keep('a panel is not the same size');
