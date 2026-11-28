@@ -57,25 +57,31 @@ describe('darts', () => {
     return flattenPanel(name, shell.cut ?? shell.points, shell.tris, p.tris, shell.seams.map((s) => s.path));
   };
 
-  // A one-piece fitted sleeve past an elbow bent 25 degrees (under the 30 at
-  // which a sleeve is cut round there): measured, its piece flattened at 7.2%
-  // plain and 4.2% with the two darts; draped, p95 1.9% -> 1.5%.
+  // A one-piece fitted sleeve on an arm posed 25 degrees at the elbow, cut on
+  // the arm as drafted (15, DRAFT_ELBOW): measured, its piece flattened at
+  // 6.1% with no darts, 4.6% with the plan's cap dart and 3.7-3.8% with the
+  // two; draped, p95 1.81% -> 1.70%.
   it('an elbow dart and a sleeve-cap dart let a fitted sleeve lie flat and drape truer', async () => {
     const form = bodyFormNode('form', 'form', { ...FEMALE, elbowBend: 25 });
     const elbow = { name: 'elbow', apex: { limb: 'armL' as const, along: 'joint' as const, face: [1, 0, 1] }, to: { limb: 'armL' as const, along: 'joint' as const, face: [0, -1, -1] }, mirror: true };
     const cap = { name: 'cap', apex: { limb: 'armL' as const, along: 0.12, face: [0, 0, 1] }, direction: [-1, 0, 1], mirror: true };
     const draft = { garment: 'dress' as const, sleeve: 0.45, cuff: 0.2 };
     const plain = garmentNode('g', 'plain', draft, form), darted = garmentNode('g', 'darted', { ...draft, darts: [elbow, cap] }, form);
-    const sp = garmentShell(plain.cloth!.garment!, form.bodyForm!), sd = garmentShell(darted.cloth!.garment!, form.bodyForm!);
+    // With no darts at all: the plan gives a plain sleeve's cap a dart of its own (garmentPlan).
+    const bare = garmentNode('g', 'bare', { ...draft, darts: false }, form);
+    const sp = garmentShell(plain.cloth!.garment!, form.bodyForm!), sd = garmentShell(darted.cloth!.garment!, form.bodyForm!), sb = garmentShell(bare.cloth!.garment!, form.bodyForm!);
     for (const n of ['elbowL', 'elbowR', 'capL', 'capR']) expect(sd.seams.some((s) => s.name === n), n).toBe(true);
     // The bust darts are still the plan's own: these shape elsewhere.
     expect(sd.seams.some((s) => s.name === 'dartL')).toBe(true);
     for (const side of ['L', 'R']) {
-      const p0 = flat(sp, `sleeve${side}`), p1 = flat(sd, `sleeve${side}`);
-      console.log(`sleeve${side} strain95 plain ${(p0.strain95 * 100).toFixed(2)}% darted ${(p1.strain95 * 100).toFixed(2)}%`);
+      const p0 = flat(sp, `sleeve${side}`), p1 = flat(sd, `sleeve${side}`), pb = flat(sb, `sleeve${side}`);
+      console.log(`sleeve${side} strain95 undarted ${(pb.strain95 * 100).toFixed(2)}% plain ${(p0.strain95 * 100).toFixed(2)}% darted ${(p1.strain95 * 100).toFixed(2)}%`);
       expect(p1.strain95).toBeLessThan(0.05);
-      // The plain sleeve's woven cap has the plan's own cap dart now (garmentPlan): measured plain 5.9%, darted 4.4%.
-      expect(p1.strain95).toBeLessThan(p0.strain95 - 0.01);
+      // Both darts against none: measured 6.1% -> 3.7-3.8%.
+      expect(p1.strain95).toBeLessThan(pb.strain95 - 0.01);
+      // The plain sleeve has the plan's cap dart, so the elbow's own share:
+      // drafted at 15 degrees (DRAFT_ELBOW) whatever the pose, measured 4.6% -> 3.7-3.8%.
+      expect(p1.strain95).toBeLessThan(p0.strain95 - 0.005);
       for (const n of [`elbow${side}`, `cap${side}`]) {
         const d = dartLegs(sd, p1, n);
         // Single-ended: two legs, open at a seam (both ends on the outline: a notch in the pattern), alike so they sew.
