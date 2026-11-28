@@ -98,6 +98,7 @@ import { ScriptLogRing, ScriptProblemLog, ScriptTiming, headlessCostWarning } fr
 import { bodyAngularVelocity, bodyPointVelocity, syncKinematics, worldToBodyFrame, type VelocityViews } from './bodyKinematics';
 import { actuatorsByJoint, clutchDrive, contactsOfBody, jointViews, raycast, readJoint, type JointInfo, type SensorNames } from './scriptSensors';
 import { buildClothWorld, clothBuildFailures, seedClothModels, type ClothWorld } from '../utils/cloth/clothWorld';
+import { ClothPool, clothPool, setClothPool, type HelperPort } from '../utils/cloth/clothPool';
 import { contactBody } from '../utils/contactBodies';
 
 type Mujoco = Awaited<ReturnType<typeof load_mujoco>>;
@@ -204,6 +205,34 @@ const isSharedSupported = typeof SharedArrayBuffer !== 'undefined';
 let cloth: ClothWorld | null = null;
 
 /**
+ * Cores as the browser reports them, read before the threaded MuJoCo load
+ * caps `navigator.hardwareConcurrency` for its own pool.
+ */
+const cores = navigator.hardwareConcurrency || 4;
+
+/**
+ * The cloth solver's helper threads (utils/cloth/clothPool), started the
+ * first time a scene has cloth: up to four, leaving a core for the page and
+ * one for this worker. They need shared memory (a cross-origin isolated page).
+ */
+const ensureClothPool = () => {
+  if (clothPool() || !threaded || !isSharedSupported) return;
+  const helpers = Math.min(4, cores - 2);
+  if (helpers < 1) return;
+  const ports: HelperPort[] = Array.from({ length: helpers }, () => {
+    const w = new Worker(new URL('./clothHelperWorker.ts', import.meta.url), { type: 'module' });
+    return {
+      postMessage: (m: unknown) => w.postMessage(m),
+      onMessage: (cb: (m: unknown) => void) => { w.onmessage = (e: MessageEvent) => cb(e.data); w.onerror = () => cb({ type: 'error' }); },
+      terminate: () => w.terminate(),
+    };
+  });
+  setClothPool(new ClothPool(ports));
+};
+
+const hasCloth = (nodes: SceneNode[]): boolean => nodes.some((n) => !!n.cloth || (!!n.children && hasCloth(n.children)));
+
+/**
  * Which cloth layout the last build made: a new number whenever the cloth's
  * models are not the very ones of the build before (a carried build reuses
  * them), so the client can be spared a layout it holds already.
@@ -219,6 +248,7 @@ const noteClothLayout = (): number => {
 
 /** Builds the scene's cloth (utils/cloth/clothWorld); `carry` keeps it where it is if it is the same cloth. */
 const buildCloth = (carry: boolean, seedClothState?: ClothStateSnapshot) => {
+  if (model && data && hasCloth(sceneGraph.nodes)) ensureClothPool();
   cloth = model && data ? buildClothWorld(mujoco, model, data, sceneGraph, cloth, carry, seedClothState) : null;
 };
 

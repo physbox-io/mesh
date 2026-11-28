@@ -20,13 +20,24 @@ import * as THREE from 'three';
 import type { ClothModel, ClothTrim, FlatPattern } from './clothModel';
 import type { ClothMaterialName, ClothPatternPrint } from '../../types/cloth';
 import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../../workers/physicsWorkerProtocol';
-import { LayerContacts } from './clothLayers';
-import { SelfContacts } from './clothSelf';
+import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
+import { listRange, searchRange, SelfContacts, type SelfGroup, type SelfSearch, type SelfSplit } from './clothSelf';
 import { BoardShapes, type Board } from './clothBoards';
 import { contourStep, findCrossings, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
-import { ClothCcd } from './clothCcd';
-import { colliderContactInto, colliderLipschitz, type Collider, type ContactOut } from './clothColliders';
+import { ClothCcd, edgeCount, edgeFill, triCount, triFill, type CcdFillSplit, type CcdSplit, type Hit } from './clothCcd';
+import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
+import {
+  airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans, solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan,
+  solveRodBendsRange, solveRodLinksRange, wholePlan, type AirArrays, type BoxHash, type BoxHashSplit, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
+} from './clothKernels';
+import {
+  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
+  HIT_CAP, HIT_SIZE, PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_REACH2, PAR_REACH_HAIR, PAR_THICK, PAR_TIME, type ClothPool, type HelperLists, type HelperState,
+} from './clothPool';
 import { clothBendRigidity } from './clothMesh';
+
+/** Each mesh grid's distances in shared memory, once, for the helper threads (clothPool). */
+const sharedGrids = new WeakMap<SdfGrid, Float32Array>();
 
 /** Substep, seconds. */
 /**
@@ -114,8 +125,6 @@ let UNTANGLE_BUDGET = 3000;
  * zones still; clothCcd now looks at cloth points only.)
  */
 const CCD_EVERY = 8;
-
-const SKIN_FRICTION = 0.02;
 
 /**
  * Force square to a sheet, over dynamic pressure times area, with the flow at
@@ -282,14 +291,29 @@ export class ClothSim {
   /** What continuous collision has done since the build: checks, pairs met, rounds of pushing, checks that needed impact zones, and that fell back to holding. */
   ccdTotals = { calls: 0, met: 0, pushes: 0, zoneCalls: 0, zonePoints: 0, frozen: 0 };
   time = 0;
+  /** The arrays the solver's loops run over (clothKernels), and each collider's pose and friction as they read them. */
+  private ks: ConstraintArrays & ContactArrays;
+  private air: AirArrays;
+  private poseInv: Float64Array; private poseWorld: Float64Array; private posePrev: Float64Array; private colMu: Float64Array;
+  /** A stretch pass's constraints: all of them, or one share per thread (null: one island, nothing to share). */
+  private passPlan: PassPlan;
+  private islandShares: PassPlan[] | null = null;
+  /** The helper threads, once they hold this cloth (clothPool). */
+  private pool: ClothPool | null = null;
+  /** Fewest points in contact worth splitting over the helpers (a share costs about a microsecond to hand out). */
+  static splitFrom = 512;
+  private poolTried = false;
 
   constructor(models: ClothModel[], colliders: Collider[]) {
     this.pieces = [];
     let n = 0;
     for (const m of models) { this.pieces.push({ model: m, base: n }); n += m.x0.length / 3; }
     this.n = n;
-    this.x = new Float64Array(3 * n); this.prev = new Float64Array(3 * n); this.v = new Float64Array(3 * n);
-    this.w = new Float64Array(n); this.ext = new Float64Array(3 * n); this.floatUntil = new Float64Array(n);
+    // In shared memory if helper threads may run its loops (clothPool).
+    const share = clothPoolWanted();
+    const sh = <T extends Float64Array | Int32Array | Int8Array | Uint8Array>(a: T): T => (share ? shareArray(a) : a);
+    this.x = sh(new Float64Array(3 * n)); this.prev = sh(new Float64Array(3 * n)); this.v = sh(new Float64Array(3 * n));
+    this.w = sh(new Float64Array(n)); this.ext = sh(new Float64Array(3 * n)); this.floatUntil = new Float64Array(n);
     const E: number[] = [], ER: number[] = [], EM: number[] = [], EA: number[] = [], EP: number[] = [];
     const B: number[] = [], BR: number[] = [], BA: number[] = [], BC: number[] = [], BS: (number | undefined)[] = [], BP: number[] = [], BSI: number[] = [];
     const EL: number[] = [], ELF: number[] = [], ELR: number[] = [], ELA: number[] = [];
@@ -300,12 +324,12 @@ export class ClothSim {
     const nPieces = this.pieces.length;
     this.pieceStitchFrom = new Int32Array(nPieces); this.pieceStitchTo = new Int32Array(nPieces);
     this.pieceFlatArea = new Float64Array(nPieces);
-    this.pieceChord = new Float64Array(nPieces);
-    this.pieceAccForceSum = new Float64Array(nPieces);
-    this.pieceAccRelSpeedAreaSum = new Float64Array(nPieces);
-    this.pieceAccAlphaAreaSum = new Float64Array(nPieces);
-    this.pieceAccAreaSum = new Float64Array(nPieces);
-    this.pieceAccTipMax = new Float64Array(nPieces);
+    this.pieceChord = sh(new Float64Array(nPieces));
+    this.pieceAccForceSum = sh(new Float64Array(nPieces));
+    this.pieceAccRelSpeedAreaSum = sh(new Float64Array(nPieces));
+    this.pieceAccAlphaAreaSum = sh(new Float64Array(nPieces));
+    this.pieceAccAreaSum = sh(new Float64Array(nPieces));
+    this.pieceAccTipMax = sh(new Float64Array(nPieces));
     this.pieceAccBendRateSum = new Float64Array(nPieces);
     this.pieceAccBendCount = new Int32Array(nPieces);
     this.pieceAccStrainRateSum = new Float64Array(nPieces);
@@ -490,7 +514,7 @@ export class ClothSim {
     this.stitches = Int32Array.from(S); this.stitchSew = Float64Array.from(SS); this.stitchGap = new Float64Array(S.length / 2);
     this.stitchOn = new Uint8Array(S.length / 2).fill(1); this.stitchClose = new Float64Array(S.length / 2);
     for (const z of this.zips) z.stitch.forEach((k, j) => { this.stitchOn[k] = z.at[j] <= z.fastened + 1e-9 ? 1 : 0; });
-    this.tris = Int32Array.from(T); this.triCd = Float64Array.from(TC); this.triPiece = Int32Array.from(TP);
+    this.tris = sh(Int32Array.from(T)); this.triCd = sh(Float64Array.from(TC)); this.triPiece = sh(Int32Array.from(TP));
     this.colliders = colliders;
     this.wakeCylinders = [];
     for (let ci = 0; ci < colliders.length; ci++) {
@@ -510,26 +534,41 @@ export class ClothSim {
         bx: sh.b[0], by: sh.b[1], bz: sh.b[2],
       });
     }
-    this.contactN = new Float64Array(3 * n); this.contactPush = new Float64Array(n); this.contactMu = new Float64Array(n); this.contactHeld = new Float64Array(n); this.contactDisp = new Float64Array(3 * n);
+    if (share) {
+      this.edges = sh(this.edges); this.edgeRest = sh(this.edgeRest); this.edgeMin = sh(this.edgeMin); this.edgeAlpha = sh(this.edgeAlpha); this.edgeLambda = sh(this.edgeLambda);
+      this.elastics = sh(this.elastics); this.elasticFlat = sh(this.elasticFlat); this.elasticRest = sh(this.elasticRest); this.elasticAlpha = sh(this.elasticAlpha); this.elasticLambda = sh(this.elasticLambda);
+      this.limits = sh(this.limits); this.limitRest = sh(this.limitRest);
+      this.rodLinks = sh(this.rodLinks); this.rodLinkRest = sh(this.rodLinkRest);
+      this.rodBends = sh(this.rodBends); this.rodBendRest = sh(this.rodBendRest); this.rodBendAlpha = sh(this.rodBendAlpha); this.rodBendLambda = sh(this.rodBendLambda); this.rodBendDir = sh(this.rodBendDir);
+      this.bends = sh(this.bends); this.bendWeights = sh(this.bendWeights); this.bendAlpha = sh(this.bendAlpha); this.bendRest = sh(this.bendRest); this.bendSign = sh(this.bendSign); this.bendLambda = sh(this.bendLambda); this.bendCurC = sh(this.bendCurC);
+    }
+    this.contactN = sh(new Float64Array(3 * n)); this.contactPush = sh(new Float64Array(n)); this.contactMu = sh(new Float64Array(n)); this.contactHeld = new Float64Array(n); this.contactDisp = sh(new Float64Array(3 * n));
     this.world = colliders.map(() => new THREE.Matrix4());
     this.prevWorld = colliders.map(() => new THREE.Matrix4());
-    this.worldInit = new Uint8Array(colliders.length);
+    this.worldInit = sh(new Uint8Array(colliders.length));
     this.inv = colliders.map(() => new THREE.Matrix4());
-    this.worldBox = new Float64Array(6 * colliders.length);
+    this.worldBox = sh(new Float64Array(6 * colliders.length));
     this.ccdBefore = new Float64Array(3 * n);
-    this.layers = new LayerContacts(this.pieces, this.w);
-    this.self = new SelfContacts(this.pieces, this.w, this.stitches, this.x);
+    this.layers = new LayerContacts(this.pieces, this.w, share ? shareArray : undefined);
+    this.layers.split = this.layerSplit;
+    this.self = new SelfContacts(this.pieces, this.w, this.stitches, this.x, share ? shareArray : undefined);
+    this.self.split = this.selfSplit;
+    this.self.search = this.selfSearch;
+    this.self.hashSplit = this.hashSplit;
+    this.layers.hashSplit = this.hashSplit;
     const boards: Board[] = [];
     for (const pc of this.pieces) for (const b of pc.model.boards ?? []) boards.push({ ...b, particles: b.particles.map((q) => pc.base + q) });
     this.boards = new BoardShapes(boards, this.n);
-    this.clearBudget = new Float64Array(n); this.nearest = new Float64Array(n); this.skip = new Uint8Array(n); this.activeCollideIdx = new Int32Array(n);
-    this.colGen = new Int32Array(colliders.length);
-    this.colLip = Float64Array.from(colliders, (c) => colliderLipschitz(c));
+    this.clearBudget = new Float64Array(n); this.nearest = sh(new Float64Array(n)); this.skip = new Uint8Array(n); this.activeCollideIdx = sh(new Int32Array(n));
+    this.colGen = sh(new Int32Array(colliders.length));
+    this.colLip = sh(Float64Array.from(colliders, (c) => colliderLipschitz(c)));
     if (n * colliders.length <= 4_000_000) {
-      this.colD = new Float64Array(n * colliders.length);
-      this.colP = new Float64Array(3 * n * colliders.length);
-      this.colAt = new Int32Array(n * colliders.length).fill(-1);
+      this.colD = sh(new Float64Array(n * colliders.length));
+      this.colP = sh(new Float64Array(3 * n * colliders.length));
+      this.colAt = sh(new Int32Array(n * colliders.length).fill(-1));
     }
+    this.poseInv = sh(new Float64Array(16 * colliders.length)); this.poseWorld = sh(new Float64Array(16 * colliders.length)); this.posePrev = sh(new Float64Array(16 * colliders.length));
+    this.colMu = sh(Float64Array.from(colliders, (c) => c.friction));
     this.tiePrevLambda = new Float64Array(this.ties.length);
     this.tieFastLambda = new Float64Array(this.ties.length);
     this.tieAvgLambda = new Float64Array(this.ties.length);
@@ -552,6 +591,72 @@ export class ClothSim {
     this.initAeroWitnesses();
     this.prev.set(this.x);
     this.aim();
+    this.ks = {
+      x: this.x, w: this.w,
+      edges: this.edges, edgeRest: this.edgeRest, edgeMin: this.edgeMin, edgeAlpha: this.edgeAlpha, edgeLambda: this.edgeLambda,
+      elastics: this.elastics, elasticFlat: this.elasticFlat, elasticRest: this.elasticRest, elasticAlpha: this.elasticAlpha, elasticLambda: this.elasticLambda,
+      limits: this.limits, limitRest: this.limitRest,
+      rodLinks: this.rodLinks, rodLinkRest: this.rodLinkRest,
+      rodBends: this.rodBends, rodBendRest: this.rodBendRest, rodBendAlpha: this.rodBendAlpha, rodBendLambda: this.rodBendLambda, rodBendDir: this.rodBendDir,
+      bends: this.bends, bendWeights: this.bendWeights, bendAlpha: this.bendAlpha, bendRest: this.bendRest, bendSign: this.bendSign, bendLambda: this.bendLambda, bendCurC: this.bendCurC,
+      prev: this.prev, nearest: this.nearest, activeIdx: this.activeCollideIdx,
+      contactN: this.contactN, contactDisp: this.contactDisp, contactPush: this.contactPush, contactMu: this.contactMu,
+      colD: this.colD, colP: this.colP, colAt: this.colAt, colLip: this.colLip, colGen: this.colGen, colMu: this.colMu,
+      worldBox: this.worldBox, worldInit: this.worldInit,
+      poseInv: this.poseInv, poseWorld: this.poseWorld, posePrev: this.posePrev,
+      colliders,
+    };
+    this.air = {
+      x: this.x, v: this.v, w: this.w, ext: this.ext, tris: this.tris, triCd: this.triCd, triPiece: this.triPiece, pieceChord: this.pieceChord, worldInit: this.worldInit,
+      pieceAccForceSum: this.pieceAccForceSum, pieceAccRelSpeedAreaSum: this.pieceAccRelSpeedAreaSum, pieceAccAlphaAreaSum: this.pieceAccAlphaAreaSum,
+      pieceAccAreaSum: this.pieceAccAreaSum, pieceAccTipMax: this.pieceAccTipMax,
+    };
+    this.passPlan = wholePlan(this.ks);
+    if (share) this.joinPool();
+  }
+
+  /**
+   * Hands this cloth to the helper threads (clothPool), if there are and
+   * they are ready: from then on the work that splits is split. Tried again
+   * at each advance until they are.
+   */
+  private joinPool() {
+    const pool = clothPool();
+    if (!pool || !pool.ready || !(this.x.buffer instanceof SharedArrayBuffer)) return;
+    this.poolTried = true;
+    this.islandShares = islandPlans(this.ks, this.n, this.joins(), pool.helpers + 1, this.tris);
+    const shareGrid = (g: SdfGrid) => {
+      let d = sharedGrids.get(g);
+      if (!d) { d = shareArray(g.d); sharedGrids.set(g, d); }
+      return { min: g.min, cell: g.cell, dims: g.dims, d };
+    };
+    const colliders = this.colliders.map((c) => ({
+      body: c.body, geom: c.geom, friction: c.friction, bounds: c.bounds, local: null,
+      shape: c.shape.kind === 'sdf' ? { kind: 'sdf', grid: shareGrid(c.shape.grid) } : c.shape,
+    })) as unknown as Collider[];
+    const state: HelperState = { ...this.ks, colliders, plans: this.islandShares ?? [], air: this.air };
+    if (pool.attach(this, state)) this.pool = pool;
+  }
+
+  /** What joins particles into one island besides the pass's own constraints: stitches, tacks, boards (solved between its kinds, on one thread). */
+  private joins(): ArrayLike<number>[] {
+    const joins: ArrayLike<number>[] = [this.stitches];
+    const tk: number[] = [];
+    for (let i = 0; i < this.tackP.length; i++) tk.push(this.tackP[i], this.tackA[i], this.tackP[i], this.tackB[i], this.tackP[i], this.tackC[i]);
+    joins.push(tk);
+    for (const pc of this.pieces) for (const b of pc.model.boards ?? []) { const bj: number[] = []; for (let q = 1; q < b.particles.length; q++) bj.push(pc.base + b.particles[0], pc.base + b.particles[q]); joins.push(bj); }
+    return joins;
+  }
+
+  /** The helper threads, if they hold this cloth now (null: it runs alone; once let go, for good). */
+  private helpers(): ClothPool | null {
+    if (this.pool) {
+      if (this.pool.serves(this)) return this.pool;
+      this.pool = null;
+      return null;
+    }
+    if (!this.poolTried && this.x.buffer instanceof SharedArrayBuffer) this.joinPool();
+    return this.pool;
   }
 
   /** Each stitch's gap and each tie's start, from where the cloth is now. */
@@ -724,10 +829,243 @@ export class ClothSim {
     if (!this.ccd) {
       const m = (this.tangleMesh ??= untangleMesh(this.n, this.tris, this.stitches));
       // Tacked points get no exception: one tacked flat onto a triangle (no offset) and let pass it went through it by millimetres, and its edges with it.
-      this.ccd = new ClothCcd(this.n, this.tris, m.root);
+      this.ccd = new ClothCcd(this.n, this.tris, m.root, this.x.buffer instanceof SharedArrayBuffer ? shareArray : undefined);
+      this.ccd.split = this.ccdSplit;
+      this.ccd.fillSplit = this.ccdFillSplit;
     }
     return this.ccd;
   }
+
+  /** The ccd arrays as the helpers hold them (clothCcd's version), and the step's ends and meeting buffers they read. */
+  private ccdHeld = -1;
+  private ccdX0: Float64Array | null = null;
+  private ccdX1: Float64Array | null = null;
+  private ccdHits: Float64Array[] = [];
+
+  /** The self-contact group as the helpers hold it (SelfContacts' version), and their list buffers. */
+  private selfHeld = -1;
+  private selfLists: HelperLists[] = [];
+
+  /** Self contact's lists made by point over the helper threads (SelfContacts.split). */
+  private selfSplit: SelfSplit = (g, x, L) => {
+    const count = g.particles.length;
+    const pool = count >= ClothSim.splitFrom && x === this.x ? this.helpers() : null;
+    if (!pool) return false;
+    const S = this.self;
+    if (this.selfLists.length !== pool.helpers) {
+      this.selfLists = Array.from({ length: pool.helpers }, () => ({ active: shareArray(new Int32Array(count)), ends: shareArray(new Int32Array(count + 1)), cand: shareArray(new Int32Array(1 << 16)), candD: shareArray(new Float64Array(1 << 16)) }));
+      this.selfHeld = -1;
+    }
+    if (this.selfHeld !== S.version) {
+      if (!pool.update(this, { self: { group: S.group()!, lists: this.selfLists, moved: S.movedSince } })) return false;
+      this.selfHeld = S.version;
+    }
+    const ctl = pool.ctl, parts = pool.helpers + 1;
+    ctl[CTL_I0] = count; ctl[CTL_I1] = parts;
+    pool.start(CMD_SELF_LIST);
+    const full = g as SelfGroup & { triStamp: Int32Array; stampGen: number };
+    full.stampGen = listRange(g, x, 0, Math.floor(count / parts), full.triStamp, full.stampGen, L, true);
+    pool.join();
+    // In order: each helper's lists after this thread's (one whose lists outgrew its buffers is listed again here, and given more room).
+    let grow = false;
+    for (let h = 0; h < pool.helpers; h++) {
+      const found = ctl[CTL_HITS + h];
+      if (found < 0) {
+        full.stampGen = listRange(g, x, Math.floor(((h + 1) * count) / parts), Math.floor(((h + 2) * count) / parts), full.triStamp, full.stampGen, L, true);
+        grow = true;
+        continue;
+      }
+      const hl = this.selfLists[h], base = L.candStart[L.count], n = hl.ends[found];
+      if (base + n > L.cand.length) {
+        const len = Math.max(2 * L.cand.length, base + n);
+        const c = new Int32Array(len); c.set(L.cand.subarray(0, base)); L.cand = c;
+        const d = new Float64Array(len); d.set(L.candD.subarray(0, base)); L.candD = d;
+      }
+      L.cand.set(hl.cand.subarray(0, n), base); L.candD.set(hl.candD.subarray(0, n), base);
+      for (let q = 0; q < found; q++) { L.active[L.count + q] = hl.active[q]; L.candStart[L.count + q + 1] = base + hl.ends[q + 1]; }
+      L.count += found;
+    }
+    if (grow) for (const hl of this.selfLists) {
+      if (hl.cand.length >= L.candStart[L.count]) continue;
+      hl.cand = shareArray(new Int32Array(2 * L.candStart[L.count])); hl.candD = shareArray(new Float64Array(hl.cand.length));
+      this.selfHeld = -1;
+    }
+    return true;
+  };
+
+  /** Self contact's look ahead split by active point over the helper threads (SelfContacts.search). */
+  private selfSearch: SelfSearch = (g, x, mv, reach2, reachHair, F) => {
+    const count = g.activeCount;
+    const pool = count >= ClothSim.splitFrom && x === this.x ? this.helpers() : null;
+    if (!pool) return false;
+    const S = this.self;
+    if (this.selfHeld !== S.version || this.selfLists.length !== pool.helpers) {
+      if (this.selfLists.length !== pool.helpers) {
+        const np = S.group()!.particles.length;
+        this.selfLists = Array.from({ length: pool.helpers }, () => ({ active: shareArray(new Int32Array(np)), ends: shareArray(new Int32Array(np + 1)), cand: shareArray(new Int32Array(1 << 16)), candD: shareArray(new Float64Array(1 << 16)) }));
+      }
+      if (!pool.update(this, { self: { group: S.group()!, lists: this.selfLists, moved: S.movedSince } })) return false;
+      this.selfHeld = S.version;
+    }
+    const ctl = pool.ctl, parts = pool.helpers + 1;
+    ctl[CTL_I0] = count; ctl[CTL_I1] = parts;
+    pool.params[PAR_REACH2] = reach2; pool.params[PAR_REACH_HAIR] = reachHair;
+    pool.start(CMD_SELF_SEARCH);
+    searchRange(g, x, mv, 0, Math.floor(count / parts), reach2, reachHair, F);
+    pool.join();
+    return true;
+  };
+
+  /** The triangle hashes the helpers hold (by id), the entries each was handed with, and each thread's counts and cursors. */
+  private hashIds = new Map<BoxHash, number>();
+  private hashList: (BoxHash & { entries: Int32Array })[] = [];
+  private hashSent: Int32Array[] = [];
+  private hashCounts: Int32Array[] = [];
+  private hashCursors: Int32Array[] = [];
+  private hashesHeld = false;
+
+  /** A triangle hash built over the helper threads (clothKernels.buildBoxHash). */
+  private hashSplit: BoxHashSplit = (H, x, nt, reach, invCell, start, entries) => {
+    const pool = nt >= ClothSim.splitFrom && x === this.x ? this.helpers() : null;
+    if (!pool) return false;
+    const buckets = start.length - 1, threads = pool.helpers + 1;
+    let id = this.hashIds.get(H);
+    if (id === undefined) { id = this.hashList.length; this.hashIds.set(H, id); this.hashList.push(H as BoxHash & { entries: Int32Array }); this.hashesHeld = false; }
+    if (!this.hashCounts.length || this.hashCounts[0].length < buckets + 1) {
+      this.hashCounts = Array.from({ length: threads }, () => shareArray(new Int32Array(buckets + 1)));
+      this.hashCursors = Array.from({ length: threads }, () => shareArray(new Int32Array(buckets)));
+      this.hashesHeld = false;
+    }
+    const held = () => {
+      if (this.hashesHeld) return true;
+      const list = this.hashList.map((h) => ({ tris: h.tris, box: h.box, range: h.range, mask: h.mask, entries: h.entries }));
+      this.hashSent = list.map((h) => h.entries);
+      if (!pool.update(this, { hashes: { list, counts: this.hashCounts, cursors: this.hashCursors } })) return false;
+      this.hashesHeld = true;
+      return true;
+    };
+    if (!held()) return false;
+    const ctl = pool.ctl;
+    ctl[CTL_I0] = id; ctl[CTL_I1] = nt; ctl[CTL_I2] = threads;
+    pool.params[PAR_REACH] = reach; pool.params[PAR_INV_CELL] = invCell;
+    pool.start(CMD_HASH_COUNT);
+    const c0 = this.hashCounts[0];
+    c0.fill(0, 0, buckets + 1);
+    boxHashCount(H, x, 0, Math.floor(nt / threads), reach, invCell, c0);
+    pool.join();
+    // Each bucket's entries: this thread's triangles, then each helper's, in order.
+    start[0] = 0;
+    for (let b = 0; b < buckets; b++) {
+      let at = start[b];
+      for (let j = 0; j < threads; j++) { this.hashCursors[j][b] = at; at += this.hashCounts[j][b + 1]; }
+      start[b + 1] = at;
+    }
+    const E = entries(start[buckets]);
+    // Entries made anew for this build: the helpers are handed them (if they cannot be, this thread fills alone).
+    if (E !== this.hashSent[id]) { this.hashesHeld = false; if (!held()) { boxHashFill(H, 0, nt, start.slice(0, buckets), E); return true; } }
+    pool.start(CMD_HASH_FILL);
+    boxHashFill(H, 0, Math.floor(nt / threads), this.hashCursors[0], E);
+    pool.join();
+    return true;
+  };
+
+  /** The layer groups as the helpers hold them (LayerContacts' version). */
+  private layersHeld = -1;
+
+  /** A layer group's loop split by particle over the helper threads (LayerContacts.split). */
+  private layerSplit = (gi: number, count: number, look: LayerLook): boolean => {
+    const pool = count >= ClothSim.splitFrom ? this.helpers() : null;
+    if (!pool) return false;
+    const L = this.layers;
+    if (this.layersHeld !== L.version) {
+      if (!pool.update(this, { layers: { ...L.arrays(), contactN: this.contactN, contactPush: this.contactPush, contactMu: this.contactMu, contactDisp: this.contactDisp } })) return false;
+      this.layersHeld = L.version;
+    }
+    const ctl = pool.ctl, par = pool.params, parts = pool.helpers + 1;
+    ctl[CTL_I0] = count; ctl[CTL_I1] = parts; ctl[CTL_I2] = gi; ctl[CTL_I3] = look.settled ? 1 : 0;
+    par[PAR_REACH] = look.reach; par[PAR_MAX_DEPTH] = look.maxDepth; par[PAR_THICK] = look.thick;
+    pool.start(CMD_LAYER);
+    layerRange(L.arrays().groups[gi], L.buffers(this.x, this.prev, this.contactN, this.contactPush, this.contactMu, this.contactDisp), look, 0, Math.floor(count / parts));
+    pool.join();
+    return true;
+  };
+
+  /** Hands the helpers continuous collision's arrays if they do not hold these (its version) yet. */
+  private ccdHand(pool: ClothPool, ccd: ClothCcd): boolean {
+    if (!this.ccdX0) {
+      this.ccdX0 = shareArray(new Float64Array(3 * this.n)); this.ccdX1 = shareArray(new Float64Array(3 * this.n));
+      this.ccdHits = Array.from({ length: pool.helpers }, () => shareArray(new Float64Array(HIT_CAP * HIT_SIZE)));
+      this.ccdCounts = Array.from({ length: pool.helpers + 1 }, () => shareArray(new Int32Array(ccd.arrays().start.length)));
+      this.ccdCursors = Array.from({ length: pool.helpers + 1 }, () => shareArray(new Int32Array(ccd.arrays().start.length)));
+      this.ccdHeld = -1;
+    }
+    if (this.ccdHeld === ccd.version) return true;
+    if (!pool.update(this, { ccd: { ...ccd.arrays(), x0: this.ccdX0, x1: this.ccdX1!, hits: this.ccdHits, counts: this.ccdCounts, cursors: this.ccdCursors } })) return false;
+    this.ccdHeld = ccd.version;
+    return true;
+  }
+
+  private ccdCounts: Int32Array[] = [];
+  private ccdCursors: Int32Array[] = [];
+
+  /** A continuous-collision look's hash counted and filled over the helper threads (clothCcd.CcdFillSplit). */
+  private ccdFillSplit: CcdFillSplit = (kind, count, look, start, entries) => {
+    const pool = count >= ClothSim.splitFrom * 4 ? this.helpers() : null;
+    const ccd = this.ccd;
+    if (!pool || !ccd || !this.ccdHand(pool, ccd)) return false;
+    const ctl = pool.ctl, par = pool.params, threads = pool.helpers + 1, buckets = start.length - 1;
+    ctl[CTL_I0] = kind === 't' ? 0 : 1; ctl[CTL_I1] = count; ctl[CTL_I2] = threads; ctl[CTL_I3] = look.mask; ctl[CTL_I4] = look.useNear ? 1 : 0;
+    par[PAR_R0] = look.r0; par[PAR_R0 + 1] = look.r1; par[PAR_R0 + 2] = look.r2; par[PAR_R0 + 3] = look.r3; par[PAR_R0 + 4] = look.r4; par[PAR_R0 + 5] = look.r5;
+    par[PAR_INV_CELL] = look.invCell; par[PAR_INV_COARSE] = look.invCoarse;
+    pool.start(CMD_CCD_COUNT);
+    const A = ccd.arrays(), c0 = this.ccdCounts[0], mine = Math.floor(count / threads);
+    c0.fill(0);
+    if (kind === 't') triCount(A, look, 0, mine, c0); else edgeCount(A, look, 0, mine, c0);
+    pool.join();
+    start[0] = 0;
+    for (let b = 0; b < buckets; b++) {
+      let at = start[b];
+      for (let j = 0; j < threads; j++) { this.ccdCursors[j][b] = at; at += this.ccdCounts[j][b + 1]; }
+      start[b + 1] = at;
+    }
+    const E = entries(start[buckets]);
+    // Entries made anew for this look: the helpers are handed them (if they cannot be, this thread fills alone).
+    if (!this.ccdHand(pool, ccd)) { if (kind === 't') triFill(ccd.arrays(), look, 0, count, start.slice(0, buckets), E); else edgeFill(ccd.arrays(), look, 0, count, start.slice(0, buckets), E); return true; }
+    pool.start(CMD_CCD_FILL);
+    if (kind === 't') triFill(A, look, 0, mine, this.ccdCursors[0], E); else edgeFill(A, look, 0, mine, this.ccdCursors[0], E);
+    pool.join();
+    return true;
+  };
+
+  /** A continuous-collision look's loop split over the helper threads (clothCcd.CcdSplit). */
+  private ccdSplit: CcdSplit = (kind, count, look, x0, x1, own) => {
+    const pool = count >= ClothSim.splitFrom * 4 ? this.helpers() : null;
+    const ccd = this.ccd;
+    if (!pool || !ccd) return null;
+    if (!this.ccdHand(pool, ccd)) return null;
+    this.ccdX0!.set(x0);
+    const ownX1 = x1 === this.x;
+    if (!ownX1) this.ccdX1!.set(x1);
+    const ctl = pool.ctl, par = pool.params, parts = pool.helpers + 1;
+    ctl[CTL_I0] = count; ctl[CTL_I1] = parts; ctl[CTL_I3] = look.mask; ctl[CTL_I4] = look.useNear ? 1 : 0; ctl[CTL_I5] = look.anyTangled ? 1 : 0; ctl[CTL_I6] = ownX1 ? 0 : 1;
+    par[PAR_R0] = look.r0; par[PAR_R0 + 1] = look.r1; par[PAR_R0 + 2] = look.r2; par[PAR_R0 + 3] = look.r3; par[PAR_R0 + 4] = look.r4; par[PAR_R0 + 5] = look.r5;
+    par[PAR_INV_CELL] = look.invCell; par[PAR_INV_COARSE] = look.invCoarse;
+    pool.start(kind === 'pt' ? CMD_CCD_PT : CMD_CCD_EE);
+    const out: Hit[] = [];
+    own(0, Math.floor(count / parts), out);
+    pool.join();
+    // In order: this thread's share first, then each helper's (one that found more than its buffer holds is looked at again here).
+    for (let h = 0; h < pool.helpers; h++) {
+      const found = ctl[CTL_HITS + h];
+      if (found < 0) { own(Math.floor(((h + 1) * count) / parts), Math.floor(((h + 2) * count) / parts), out); continue; }
+      const buf = this.ccdHits[h];
+      for (let q = 0; q < found; q++) {
+        const o = HIT_SIZE * q;
+        out.push({ v0: buf[o], v1: buf[o + 1], v2: buf[o + 2], v3: buf[o + 3], c0: buf[o + 4], c1: buf[o + 5], c2: buf[o + 6], c3: buf[o + 7], nx: buf[o + 8], ny: buf[o + 9], nz: buf[o + 10] });
+      }
+    }
+    return out;
+  };
 
   /**
    * Nothing through cloth over the substeps since the last look: what met is
@@ -781,114 +1119,18 @@ export class ClothSim {
     if (recordAero) {
       for (let pi = 0; pi < this.pieces.length; pi++) this.pieceSubstepsCounted[pi]++;
     }
-    const x = this.x, v = this.v, T = this.tris, W = this.w, ext = this.ext;
-    // Passive explicit-Euler cap per substep: aerodynamic force cannot reverse
-    // relative air velocity within a single substep.
-    const maxAccelPerSpeed = 0.35 / CLOTH_SUBSTEP;
-    for (let t = 0; t < T.length; t += 3) {
-      const i0 = T[t], i1 = T[t + 1], i2 = T[t + 2];
-      const a = 3 * i0, b = 3 * i1, c = 3 * i2;
-      const vtx = (v[a] + v[b] + v[c]) / 3, vty = (v[a + 1] + v[b + 1] + v[c + 1]) / 3, vtz = (v[a + 2] + v[b + 2] + v[c + 2]) / 3;
-      if (!hasMeanWind && vtx * vtx + vty * vty + vtz * vtz < 1e-8) continue;
-      const ux = x[b] - x[a], uy = x[b + 1] - x[a + 1], uz = x[b + 2] - x[a + 2];
-      const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
-      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (len < 1e-12) continue;
-      const area = len / 2; nx /= len; ny /= len; nz /= len;
-      let wx = wx0, wy = wy0, wz = wz0;
-      const needCentroid = !!gustAt || doTurbulence;
-      const cx = needCentroid ? (x[a] + x[b] + x[c]) / 3 : 0;
-      const cy = needCentroid ? (x[a + 1] + x[b + 1] + x[c + 1]) / 3 : 0;
-      const cz = needCentroid ? (x[a + 2] + x[b + 2] + x[c + 2]) / 3 : 0;
-      if (gustAt) {
-        const g = gustAt(wx0, wy0, cx, cy, cz, simTime);
-        wx = g[0] * kaimalMod; wy = g[1] * kaimalMod; wz = g[2] * kaimalMod;
-      } else if (doTurbulence) {
-        const sAdv = cx * uxWind + cy * uyWind - 0.72 * meanSpeed * simTime;
-        const sLat = -cx * uyWind + cy * uxWind;
-        const eddy1 = Math.sin(4.7 * sAdv + 6.1 * cz + 1.9 * simTime);
-        const eddy2 = Math.cos(8.3 * sAdv - 5.3 * sLat + 3.7 * simTime);
-        const longMod = kaimalMod * (1.0 + 0.075 * eddy1 + 0.03 * eddy2);
-        const latMod = meanSpeed * (0.065 * eddy2 + 0.035 * Math.sin(11.9 * cz + 7.1 * sLat - 4.3 * simTime));
-        wx = wx0 * longMod - uyWind * latMod;
-        wy = wy0 * longMod + uxWind * latMod;
-        wz = wz0 * kaimalMod + meanSpeed * 0.03 * Math.sin(6.4 * sAdv + 2.8 * simTime);
-      }
-      if (nWake > 0 && wakeCyls) {
-        const triIdx = t / 3;
-        const chordRef = this.pieceChord[this.triPiece[triIdx]] || 0.5;
-        for (let wi = 0; wi < nWake; wi++) {
-          const wc = wakeCyls[wi];
-          if (!this.worldInit[wc.ci]) continue;
-          const abx = wc.bx - wc.ax, aby = wc.by - wc.ay, abz = wc.bz - wc.az;
-          const ab2 = abx * abx + aby * aby + abz * abz;
-          if (ab2 < 1e-10) continue;
-          const tSeg = Math.max(0, Math.min(1, ((cx - wc.ax) * abx + (cy - wc.ay) * aby + (cz - wc.az) * abz) / ab2));
-          const px = wc.ax + abx * tSeg, py = wc.ay + aby * tSeg, pz = wc.az + abz * tSeg;
-          const dx = cx - px, dy = cy - py, dz = cz - pz;
-          const D = wc.diam;
-          if (Math.abs(dz) > 2.5 * D + 0.04 && Math.abs(abz) > 0.5 * Math.sqrt(ab2)) continue;
-          const sStream = dx * uxWind + dy * uyWind;
-          if (sStream <= 0 || sStream >= 16 * D) continue;
-          const sCross = -dx * uyWind + dy * uxWind;
-          if (Math.abs(sCross) >= 3.2 * D) continue;
-          const abLen = Math.sqrt(ab2);
-          const axUx = abx / abLen, axUy = aby / abLen, axUz = abz / abLen;
-          // Transverse wake velocity direction: wind × cylinder_axis (perpendicular to both flow and mast)
-          let pvx = uyWind * axUz, pvy = -uxWind * axUz, pvz = uxWind * axUy - uyWind * axUx;
-          const pvLen = Math.hypot(pvx, pvy, pvz);
-          if (pvLen > 1e-6) {
-            pvx /= pvLen; pvy /= pvLen; pvz /= pvLen;
-          } else {
-            pvx = -uyWind; pvy = uxWind; pvz = 0;
-          }
-          const dEff = Math.max(D, Math.min(0.28 * chordRef, 3.2 * D));
-          const fWake = Math.max(2.5, Math.min(14.0, (0.20 * meanSpeed) / dEff));
-          const envStream = Math.exp(-sStream / (14 * D));
-          const ratioCross = sCross / (2.2 * D);
-          const envCross = Math.exp(-ratioCross * ratioCross);
-          const phase = 2 * Math.PI * fWake * (simTime - sStream / (0.72 * meanSpeed)) + 0.8 * cz;
-          const uWake = 0.36 * meanSpeed * envStream * envCross * Math.sin(phase);
-          wx += pvx * uWake;
-          wy += pvy * uWake;
-          wz += pvz * uWake;
-        }
-      }
-      const rx = wx - vtx, ry = wy - vty, rz = wz - vtz;
-      const s2 = rx * rx + ry * ry + rz * rz;
-      if (s2 < 1e-8) continue;
-      const s = Math.sqrt(s2), vn = rx * nx + ry * ny + rz * nz;
-      const sinAlpha = Math.min(1, Math.abs(vn) / s);
-      const triIdx = t / 3;
-      const qa = (0.5 * env.airDensity * s2 * area) / 3;
-      // Direct Hoerner/Rayleigh normal coefficient without redundant sin(asin(sinAlpha)) round-trip.
-      const cn = this.triCd[triIdx] * ((2.2 * sinAlpha) / (1 + 1.2 * sinAlpha));
-      const pn = (vn >= 0 ? 1 : -1) * qa * cn;
-      const tx = rx - vn * nx, ty = ry - vn * ny, tz = rz - vn * nz, pt = (qa * SKIN_FRICTION) / s;
-      const fx = pn * nx + pt * tx, fy = pn * ny + pt * ty, fz = pn * nz + pt * tz;
-      const fMag = Math.sqrt(fx * fx + fy * fy + fz * fz);
-      if (recordAero) {
-        const pi = this.triPiece[triIdx];
-        // Total force across all 3 corners of this triangle is 3 * fMag
-        this.pieceAccForceSum[pi] += 3 * fMag;
-        this.pieceAccRelSpeedAreaSum[pi] += s * area;
-        this.pieceAccAlphaAreaSum[pi] += ((Math.asin(sinAlpha) * 180) / Math.PI) * area;
-        this.pieceAccAreaSum[pi] += area;
-        const vTriMag = Math.sqrt(vtx * vtx + vty * vty + vtz * vtz);
-        const effTip = Math.max(s, vTriMag);
-        if (effTip > this.pieceAccTipMax[pi]) this.pieceAccTipMax[pi] = effTip;
-      }
-      const maxAccel = maxAccelPerSpeed * s;
-      const applyCorner = (idx: number, k3: number) => {
-        const wi = W[idx];
-        if (!wi) return;
-        const aMag = wi * fMag;
-        const sc = aMag > maxAccel ? maxAccel / aMag : 1;
-        ext[k3] += wi * sc * fx; ext[k3 + 1] += wi * sc * fy; ext[k3 + 2] += wi * sc * fz;
-      };
-      applyCorner(i0, a); applyCorner(i1, b); applyCorner(i2, c);
-    }
+    const look: AirLook = { wx0, wy0, wz0, meanSpeed, hasMeanWind, doTurbulence, uxWind, uyWind, kaimalMod, simTime, recordAero, airDensity: env.airDensity, maxAccelPerSpeed: 0.35 / CLOTH_SUBSTEP };
+    const nt = this.tris.length / 3;
+    // Gusts and wakes are read here alone; without them, split by island over the helper threads if there are.
+    const pool = !gustAt && nWake === 0 && this.islandShares ? this.helpers() : null;
+    if (!pool) { airRange(this.air, look, 0, nt, gustAt, wakeCyls); return; }
+    const par = pool.params;
+    par[PAR_AIR] = wx0; par[PAR_AIR + 1] = wy0; par[PAR_AIR + 2] = wz0; par[PAR_AIR + 3] = meanSpeed; par[PAR_AIR + 4] = uxWind; par[PAR_AIR + 5] = uyWind;
+    par[PAR_AIR + 6] = kaimalMod; par[PAR_AIR + 7] = simTime; par[PAR_AIR + 8] = env.airDensity; par[PAR_AIR + 9] = look.maxAccelPerSpeed;
+    pool.ctl[CTL_I0] = (hasMeanWind ? 1 : 0) | (doTurbulence ? 2 : 0) | (recordAero ? 4 : 0);
+    pool.start(CMD_AIR);
+    airPlan(this.air, look, this.islandShares![0]);
+    pool.join();
   }
 
   private settled = false;
@@ -1231,7 +1473,7 @@ export class ClothSim {
       this.contactHeld.fill(0);
       for (let i = 0; i < this.n; i++) this.skip[i] = !this.w[i] ? 1 : 0;
       for (let sp = 0; sp < STRETCH_PASSES; sp++) {
-        this.solveDistances(this.edges, this.edgeRest, this.edgeMin, this.edgeAlpha, this.edgeLambda, h2);
+        this.solveDistances(h2);
         this.solveLimits(h2);
         this.solveRods(h2);
         this.solveBends(h2);
@@ -1335,13 +1577,10 @@ export class ClothSim {
     this.bendLambda.fill(0);
     for (let ti = 0; ti < this.ties.length; ti++) this.ties[ti].lambda = 0;
     for (let pass = 0; pass < STRETCH_PASSES; pass++) {
-      this.solveDistances(this.edges, this.edgeRest, this.edgeMin, this.edgeAlpha, this.edgeLambda, h2);
-      this.solveElastics(h2);
-      this.solveLimits(h2);
-      this.solveRods(h2);
-      // Every pass: once a substep, a stiff piece (a board, heavy leather)
-      // bent however stiff its material, held to what one pass could do.
-      this.solveBends(h2);
+      // Distances, elastics, limits, boning, then bends. Bends every pass:
+      // once a substep, a stiff piece (a board, heavy leather) bent however
+      // stiff its material, held to what one pass could do.
+      this.solvePass(h2);
       // Boards held to their shape in their plane, once a substep (a few
       // passes of the rest hold a cloth, not a board; every pass cost a cap
       // a sixth of a second a simulated second and held it no better).
@@ -1437,37 +1676,24 @@ export class ClothSim {
     this.maxFloatUntil = m;
   }
 
-  private solveDistances(
-    pairs: Int32Array,
-    rest: Float64Array,
-    minRest: Float64Array,
-    alpha: Float64Array,
-    lambda: Float64Array,
-    h2: number,
-  ) {
-    const { x, w } = this, invH2 = 1 / h2, nEdges = rest.length;
-    for (let k = 0; k < nEdges; k++) {
-      const a = pairs[2 * k], b = pairs[2 * k + 1];
-      const wa = w[a], wb = w[b], wSum = wa + wb;
-      if (wSum <= 0) continue;
-      const ia = 3 * a, ib = 3 * b;
-      const dx = x[ia] - x[ib], dy = x[ia + 1] - x[ib + 1], dz = x[ia + 2] - x[ib + 2];
-      const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (len < 1e-12) continue;
-      const rk = rest[k], mk = minRest[k];
-      const target = len > rk ? rk : len < mk ? mk : len;
-      const lam = lambda[k];
-      if (target === len && lam === 0) continue;
-      const at = alpha[k] * invH2;
-      let dl = (-(len - target) - at * lam) / (wSum + at);
-      // Slack dead-band between minRest and rest: unilateral in each direction,
-      // so tension multiplier >= 0 (or <= 0 in XPBD sign convention) cannot push when slack.
-      if (mk < rk && len >= mk && len <= rk && lam * (lam + dl) <= 0) dl = -lam;
-      lambda[k] = lam + dl;
-      const s = dl / len, sa = wa * s, sb = wb * s;
-      x[ia] += sa * dx; x[ia + 1] += sa * dy; x[ia + 2] += sa * dz;
-      x[ib] -= sb * dx; x[ib + 1] -= sb * dy; x[ib + 2] -= sb * dz;
-    }
+  /** Distance constraints over the edges (clothKernels). */
+  private solveDistances(h2: number) {
+    solveDistancesRange(this.ks, 0, this.edgeRest.length, h2);
+  }
+
+  /**
+   * One stretch pass's constraints, kind by kind: distances, elastics,
+   * limits, boning, bends. Split by island over the helper threads when
+   * there are (two islands share no particle, so the order within each is all
+   * there is to keep).
+   */
+  private solvePass(h2: number) {
+    const pool = this.islandShares ? this.helpers() : null;
+    if (!pool) { solvePassPlan(this.ks, this.passPlan, h2, this.time); return; }
+    pool.params[PAR_H2] = h2; pool.params[PAR_TIME] = this.time;
+    pool.start(CMD_PASS);
+    solvePassPlan(this.ks, this.islandShares![0], h2, this.time);
+    pool.join();
   }
 
   /**
@@ -1476,88 +1702,8 @@ export class ClothSim {
    * compliance h^3 / (E I) and signed curvature preservation.
    */
   private solveRods(h2: number) {
-    const { x, w } = this, L = this.rodLinks, LR = this.rodLinkRest;
-    for (let k = 0; k < LR.length; k++) this.project(L[2 * k], L[2 * k + 1], LR[k], 0);
-    const B = this.rodBends, R = this.rodBendRest, A = this.rodBendAlpha, lam = this.rodBendLambda, D = this.rodBendDir;
-    for (let k = 0; k < R.length; k++) {
-      const a = B[3 * k], b = B[3 * k + 1], c = B[3 * k + 2], ia = 3 * a, ib = 3 * b, ic = 3 * c;
-      const wSum = w[a] + w[c] + 4 * w[b];
-      if (wSum <= 0) continue;
-      const vx = x[ia] + x[ic] - 2 * x[ib], vy = x[ia + 1] + x[ic + 1] - 2 * x[ib + 1], vz = x[ia + 2] + x[ic + 2] - 2 * x[ib + 2];
-      const len = Math.sqrt(vx * vx + vy * vy + vz * vz);
-      const rest = R[k];
-      let nx: number, ny: number, nz: number, cVal: number;
-      if (rest > 1e-9) {
-        // Parallel-transport / align initial rest bend direction into current chord plane (orthogonal to c - a).
-        const chx = x[ic] - x[ia], chy = x[ic + 1] - x[ia + 1], chz = x[ic + 2] - x[ia + 2];
-        const ch2 = chx * chx + chy * chy + chz * chz;
-        let dx = D[3 * k], dy = D[3 * k + 1], dz = D[3 * k + 2];
-        if (ch2 > 1e-12) {
-          const proj = (dx * chx + dy * chy + dz * chz) / ch2;
-          dx -= proj * chx; dy -= proj * chy; dz -= proj * chz;
-        }
-        const dlDir = Math.hypot(dx, dy, dz);
-        if (dlDir > 1e-9) {
-          dx /= dlDir; dy /= dlDir; dz /= dlDir;
-          // Update tracked bend normal smoothly when clearly bent on the positive side so rotating garments carry their rod frame!
-          if (len > 0.25 * rest && vx * dx + vy * dy + vz * dz > 0) {
-            D[3 * k] = vx / len; D[3 * k + 1] = vy / len; D[3 * k + 2] = vz / len;
-          }
-          if (len > 1e-9 && vx * dx + vy * dy + vz * dz >= 0) {
-            nx = vx / len; ny = vy / len; nz = vz / len;
-            cVal = len;
-          } else {
-            // Rod bent flat or inverted past flat: push back along +d with signed curvature cVal <= 0!
-            nx = dx; ny = dy; nz = dz;
-            cVal = vx * dx + vy * dy + vz * dz;
-          }
-        } else {
-          if (len < 1e-12) continue;
-          nx = vx / len; ny = vy / len; nz = vz / len;
-          cVal = len;
-        }
-      } else {
-        if (len < 1e-12) continue;
-        nx = vx / len; ny = vy / len; nz = vz / len;
-        cVal = len;
-      }
-      const at = A[k] / h2;
-      const dl = (-(cVal - rest) - at * lam[k]) / (wSum + at);
-      lam[k] += dl;
-      x[ia] += w[a] * dl * nx; x[ia + 1] += w[a] * dl * ny; x[ia + 2] += w[a] * dl * nz;
-      x[ic] += w[c] * dl * nx; x[ic + 1] += w[c] * dl * ny; x[ic + 2] += w[c] * dl * nz;
-      x[ib] -= 2 * w[b] * dl * nx; x[ib + 1] -= 2 * w[b] * dl * ny; x[ib + 2] -= 2 * w[b] * dl * nz;
-    }
-  }
-
-  /**
-   * Embedded elastic bands: one-sided tension toward the elastic's relaxed
-   * length with the band's compliance (rest / stiffness), wound in smoothly
-   * over the first 0.35 s so gathered hems and cuffs form soft folds rather
-   * than snapping into 1-triangle sawtooth zig-zags on frame 0.
-   */
-  private solveElastics(h2: number) {
-    const { x, w } = this, P = this.elastics, F = this.elasticFlat, R = this.elasticRest, A = this.elasticAlpha, lam = this.elasticLambda;
-    const s = Math.min(1, this.time / 0.35);
-    for (let k = 0; k < R.length; k++) {
-      const a = P[2 * k], b = P[2 * k + 1], ia = 3 * a, ib = 3 * b;
-      const wa = w[a], wb = w[b];
-      if (wa + wb <= 0) continue;
-      const dx = x[ia] - x[ib], dy = x[ia + 1] - x[ib + 1], dz = x[ia + 2] - x[ib + 2];
-      const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (len < 1e-12) continue;
-      const rest = F[k] + (R[k] - F[k]) * s;
-      if (len <= rest && lam[k] === 0) continue;
-      const at = A[k] / h2;
-      let dl = (-(len - rest) - at * lam[k]) / (wa + wb + at);
-      // One-sided tension only: elastic multiplier lam <= 0 cannot push apart.
-      if (lam[k] + dl > 0) dl = -lam[k];
-      if (dl === 0) continue;
-      lam[k] += dl;
-      const invLen = 1 / len;
-      x[ia] += wa * dl * dx * invLen; x[ia + 1] += wa * dl * dy * invLen; x[ia + 2] += wa * dl * dz * invLen;
-      x[ib] -= wb * dl * dx * invLen; x[ib + 1] -= wb * dl * dy * invLen; x[ib + 2] -= wb * dl * dz * invLen;
-    }
+    solveRodLinksRange(this.ks, 0, this.rodLinkRest.length);
+    solveRodBendsRange(this.ks, 0, this.rodBendRest.length, h2);
   }
 
   /**
@@ -1615,20 +1761,8 @@ export class ClothSim {
    * still in wind, and nothing passed that failed hard: measured 2026-11-07.)
    */
   private solveLimits(h2: number) {
-    const { x, w } = this, P = this.limits, R = this.limitRest, nLim = R.length;
     void h2;
-    for (let k = 0; k < nLim; k++) {
-      const a = P[2 * k], b = P[2 * k + 1], ia = 3 * a, ib = 3 * b;
-      const dx = x[ia] - x[ib], dy = x[ia + 1] - x[ib + 1], dz = x[ia + 2] - x[ib + 2];
-      const r = R[k], len2 = dx * dx + dy * dy + dz * dz;
-      if (len2 <= r * r) continue;
-      const wa = w[a], wb = w[b], ws = wa + wb;
-      if (ws <= 0) continue;
-      const len = Math.sqrt(len2);
-      const c = (len - r) / (ws * len), sa = wa * c, sb = wb * c;
-      x[ia] -= sa * dx; x[ia + 1] -= sa * dy; x[ia + 2] -= sa * dz;
-      x[ib] += sb * dx; x[ib + 1] += sb * dy; x[ib + 2] += sb * dz;
-    }
+    solveLimitsRange(this.ks, 0, this.limitRest.length);
   }
 
   /**
@@ -1639,65 +1773,7 @@ export class ClothSim {
    * crumpled into facets a triangle across.
    */
   private solveBends(h2: number) {
-    const { x, w } = this, Q = this.bends, K = this.bendWeights, A = this.bendAlpha, S = this.bendSign;
-    const BR = this.bendRest, BL = this.bendLambda, BC = this.bendCurC;
-    const invH2 = 1 / h2, nBends = A.length;
-    for (let s = 0; s < nBends; s++) {
-      const s4 = 4 * s;
-      const q0 = Q[s4], q1 = Q[s4 + 1], q2 = Q[s4 + 2], q3 = Q[s4 + 3];
-      const k0 = K[s4], k1 = K[s4 + 1], k2 = K[s4 + 2], k3 = K[s4 + 3];
-      const w0 = w[q0], w1 = w[q1], w2 = w[q2], w3 = w[q3];
-      const den = w0 * k0 * k0 + w1 * k1 * k1 + w2 * k2 * k2 + w3 * k3 * k3;
-      if (den <= 0) continue;
-      const i0 = 3 * q0, i1 = 3 * q1, i2 = 3 * q2, i3 = 3 * q3;
-      const vx = k0 * x[i0] + k1 * x[i1] + k2 * x[i2] + k3 * x[i3];
-      const vy = k0 * x[i0 + 1] + k1 * x[i1 + 1] + k2 * x[i2 + 1] + k3 * x[i3 + 1];
-      const vz = k0 * x[i0 + 2] + k1 * x[i1 + 2] + k2 * x[i2 + 2] + k3 * x[i3 + 2];
-      const cMag = Math.sqrt(vx * vx + vy * vy + vz * vz);
-      const sgn = S[s];
-      let nx: number, ny: number, nz: number, cVal: number;
-      if (sgn !== 0) {
-        // Intrinsic hinge normal from current triangle pair (0,1,2) and (0,3,1): h = e0 x (e1 - e2).
-        const e0x = x[i1] - x[i0], e0y = x[i1 + 1] - x[i0 + 1], e0z = x[i1 + 2] - x[i0 + 2];
-        const d12x = x[i2] - x[i3], d12y = x[i2 + 1] - x[i3 + 1], d12z = x[i2 + 2] - x[i3 + 2];
-        let hx = (e0y * d12z - e0z * d12y) * sgn;
-        let hy = (e0z * d12x - e0x * d12z) * sgn;
-        let hz = (e0x * d12y - e0y * d12x) * sgn;
-        const hl = Math.sqrt(hx * hx + hy * hy + hz * hz);
-        if (hl > 1e-12) {
-          const invHl = 1 / hl;
-          hx *= invHl; hy *= invHl; hz *= invHl;
-          const dot = vx * hx + vy * hy + vz * hz;
-          if (cMag > 1e-9 && dot >= 0) {
-            const invC = 1 / cMag;
-            nx = vx * invC; ny = vy * invC; nz = vz * invC;
-            cVal = cMag;
-          } else {
-            // Hinge flattened or snapped inside-out (-theta_0): restore along +h so it unfolds back through flat!
-            nx = hx; ny = hy; nz = hz;
-            cVal = dot;
-          }
-        } else {
-          if (cMag < 1e-12) continue;
-          const invC = 1 / cMag;
-          nx = vx * invC; ny = vy * invC; nz = vz * invC;
-          cVal = cMag;
-        }
-      } else {
-        if (cMag < 1e-12) continue;
-        const invC = 1 / cMag;
-        nx = vx * invC; ny = vy * invC; nz = vz * invC;
-        cVal = cMag;
-      }
-      const at = A[s] * invH2, dl = (-(cVal - BR[s]) - at * BL[s]) / (den + at);
-      BC[s] = cVal;
-      BL[s] += dl;
-      const f0 = w0 * k0 * dl, f1 = w1 * k1 * dl, f2 = w2 * k2 * dl, f3 = w3 * k3 * dl;
-      x[i0] += f0 * nx; x[i0 + 1] += f0 * ny; x[i0 + 2] += f0 * nz;
-      x[i1] += f1 * nx; x[i1 + 1] += f1 * ny; x[i1 + 2] += f1 * nz;
-      x[i2] += f2 * nx; x[i2 + 1] += f2 * ny; x[i2 + 2] += f2 * nz;
-      x[i3] += f3 * nx; x[i3 + 1] += f3 * ny; x[i3 + 2] += f3 * nz;
-    }
+    solveBendsRange(this.ks, 0, this.bendAlpha.length, h2);
   }
 
   /** One distance constraint, |xa - xb| = rest, with compliance alphaTilde (XPBD, one pass). */
@@ -1714,13 +1790,16 @@ export class ClothSim {
     x[ib] += wb * c * nx; x[ib + 1] += wb * c * ny; x[ib + 2] += wb * c * nz;
   }
 
-  /** Every particle kept `margin` clear of every collider, recording impulse-weighted normals, friction, and surface displacement. */
+  /**
+   * Every particle kept `margin` clear of every collider, recording
+   * impulse-weighted normals, friction, and surface displacement
+   * (clothKernels.collideRange); split by point over the helper threads when
+   * there are.
+   */
   private collide(margin: number, updateBudget = true) {
-    const { x, w, n, prev, clearBudget, nearest, skip, activeCollideIdx, worldBox, hitScratch, contactN, contactDisp, contactPush, contactMu } = this;
+    const { x, w, n, prev, clearBudget, nearest, skip, activeCollideIdx } = this;
     const maxBudgetNear = 0.01 + CLOTH_THICKNESS;
     let nActive = 0;
-    let cx0 = Infinity, cy0 = Infinity, cz0 = Infinity;
-    let cx1 = -Infinity, cy1 = -Infinity, cz1 = -Infinity;
     for (let i = 0; i < n; i++) {
       if (!w[i]) continue;
       const k = 3 * i;
@@ -1732,90 +1811,22 @@ export class ClothSim {
       }
       activeCollideIdx[nActive++] = i;
       if (updateBudget) nearest[i] = maxBudgetNear;
-      const px = x[k], py = x[k + 1], pz = x[k + 2];
-      if (px < cx0) cx0 = px; if (px > cx1) cx1 = px;
-      if (py < cy0) cy0 = py; if (py > cy1) cy1 = py;
-      if (pz < cz0) cz0 = pz; if (pz > cz1) cz1 = pz;
     }
-    const nCol = this.colliders.length;
-    const pad = updateBudget ? 0.01 : 0;
-    if (nActive > 0) for (let ci = 0; ci < nCol; ci++) {
+    // The colliders' poses as the loops read them.
+    const nCol = this.colliders.length, PI = this.poseInv, PW = this.poseWorld, PP = this.posePrev;
+    for (let ci = 0; ci < nCol; ci++) {
       if (!this.worldInit[ci]) continue;
-      const bo = 6 * ci;
-      const x0 = worldBox[bo], y0 = worldBox[bo + 1], z0 = worldBox[bo + 2];
-      const x1 = worldBox[bo + 3], y1 = worldBox[bo + 4], z1 = worldBox[bo + 5];
-      if (cx1 < x0 - pad || cx0 > x1 + pad || cy1 < y0 - pad || cy0 > y1 + pad || cz1 < z0 - pad || cz0 > z1 + pad) continue;
-      const c = this.colliders[ci], inv = this.inv[ci], world = this.world[ci], prevW = this.prevWorld[ci];
-      const e = inv.elements, we = world.elements, pe = prevW.elements;
-      const ms = this.substepMoveScale;
-      const d0 = (we[0] - pe[0]) * ms, d1 = (we[1] - pe[1]) * ms, d2 = (we[2] - pe[2]) * ms;
-      const d4 = (we[4] - pe[4]) * ms, d5 = (we[5] - pe[5]) * ms, d6 = (we[6] - pe[6]) * ms;
-      const d8 = (we[8] - pe[8]) * ms, d9 = (we[9] - pe[9]) * ms, d10 = (we[10] - pe[10]) * ms;
-      const d12 = (we[12] - pe[12]) * ms, d13 = (we[13] - pe[13]) * ms, d14 = (we[14] - pe[14]) * ms;
-      const moved = Math.abs(d12) + Math.abs(d13) + Math.abs(d14) + Math.abs(d0) + Math.abs(d5) + Math.abs(d10) > 1e-12;
-      const mu = c.friction;
-      const lip = this.colLip[ci], gen = this.colGen[ci], colD = this.colD, colP = this.colP, colAt = this.colAt;
-      const cache = colD !== null && lip < Infinity;
-      for (let ai = 0; ai < nActive; ai++) {
-        const i = activeCollideIdx[ai];
-        const k = 3 * i;
-        const px = x[k], py = x[k + 1], pz = x[k + 2];
-        if (px < x0 || px > x1 || py < y0 || py > y1 || pz < z0 || pz > z1) {
-          if (updateBudget) {
-            const lim = nearest[i] - CLOTH_THICKNESS;
-            if (lim > 0) {
-              // Outside its box (grown by the thickness): at least that far from it, and the thickness more.
-              const gx = px < x0 ? x0 - px : px > x1 ? px - x1 : 0;
-              const gy = py < y0 ? y0 - py : py > y1 ? py - y1 : 0;
-              const gz = pz < z0 ? z0 - pz : pz > z1 ? pz - z1 : 0;
-              const g2 = gx * gx + gy * gy + gz * gz;
-              if (g2 < lim * lim) nearest[i] = Math.sqrt(g2) + CLOTH_THICKNESS;
-            }
-          }
-          continue;
-        }
-        const slot = i * nCol + ci;
-        // Not near enough to it at the last read to have reached the margin
-        // since: it would read no contact. A pass that measures each point's
-        // clearance (updateBudget) still reads every one.
-        if (cache && !updateBudget && colAt![slot] === gen) {
-          const s3 = 3 * slot, mx = px - colP![s3], my = py - colP![s3 + 1], mz = pz - colP![s3 + 2];
-          if (colD![slot] - lip * Math.sqrt(mx * mx + my * my + mz * mz) - 1e-9 >= margin) continue;
-        }
-        // Into the collider's frame (no allocation).
-        const lx = e[0] * px + e[4] * py + e[8] * pz + e[12];
-        const ly = e[1] * px + e[5] * py + e[9] * pz + e[13];
-        const lz = e[2] * px + e[6] * py + e[10] * pz + e[14];
-        const ok = colliderContactInto(c, lx, ly, lz, hitScratch);
-        if (cache) {
-          if (ok) { colD![slot] = hitScratch.d; const s3 = 3 * slot; colP![s3] = px; colP![s3 + 1] = py; colP![s3 + 2] = pz; colAt![slot] = gen; }
-          else colAt![slot] = -1;
-        }
-        if (updateBudget) {
-          // No answer near a body (just outside its exact bounds, say): look again next substep.
-          const d = ok ? hitScratch.d : CLOTH_THICKNESS;
-          if (d < nearest[i]) nearest[i] = d;
-        }
-        if (!ok || hitScratch.d >= margin) continue;
-        let wx = we[0] * hitScratch.nx + we[4] * hitScratch.ny + we[8] * hitScratch.nz;
-        let wy = we[1] * hitScratch.nx + we[5] * hitScratch.ny + we[9] * hitScratch.nz;
-        let wz = we[2] * hitScratch.nx + we[6] * hitScratch.ny + we[10] * hitScratch.nz;
-        const wl = Math.sqrt(wx * wx + wy * wy + wz * wz);
-        if (wl < 1e-12) continue;
-        const invWl = 1 / wl;
-        wx *= invWl; wy *= invWl; wz *= invWl;
-        const depth = margin - hitScratch.d;
-        x[k] += wx * depth; x[k + 1] += wy * depth; x[k + 2] += wz * depth;
-        contactN[k] += wx * depth; contactN[k + 1] += wy * depth; contactN[k + 2] += wz * depth;
-        if (moved) {
-          const bdx = d0 * lx + d4 * ly + d8 * lz + d12;
-          const bdy = d1 * lx + d5 * ly + d9 * lz + d13;
-          const bdz = d2 * lx + d6 * ly + d10 * lz + d14;
-          contactDisp[k] += bdx * depth; contactDisp[k + 1] += bdy * depth; contactDisp[k + 2] += bdz * depth;
-        }
-        contactPush[i] += depth;
-        contactMu[i] += mu * depth;
-      }
+      PI.set(this.inv[ci].elements, 16 * ci); PW.set(this.world[ci].elements, 16 * ci); PP.set(this.prevWorld[ci].elements, 16 * ci);
+    }
+    const pool = nActive >= ClothSim.splitFrom ? this.helpers() : null;
+    if (!pool) collideRange(this.ks, 0, nActive, margin, updateBudget, this.substepMoveScale, CLOTH_THICKNESS, this.hitScratch);
+    else {
+      const parts = pool.helpers + 1, ctl = pool.ctl, par = pool.params;
+      ctl[CTL_I0] = nActive; ctl[CTL_I1] = parts; ctl[CTL_I2] = updateBudget ? 1 : 0;
+      par[PAR_MARGIN] = margin; par[PAR_MOVE_SCALE] = this.substepMoveScale; par[PAR_THICK] = CLOTH_THICKNESS;
+      pool.start(CMD_COLLIDE);
+      collideRange(this.ks, 0, Math.floor(nActive / parts), margin, updateBudget, this.substepMoveScale, CLOTH_THICKNESS, this.hitScratch);
+      pool.join();
     }
     // At most a centimetre: a mesh's distance grid is exact only within a
     // band of its surface (beyond, it may read up to a cell long).

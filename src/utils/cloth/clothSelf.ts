@@ -33,10 +33,19 @@
  * reach since. Most of a garment lists none. Once the scene runs, a rebuild
  * waits until some point has strayed half the margin from the cloth's mean
  * motion: cloth at rest, or carried together, keeps its lists.
+ *
+ * With helper threads (clothPool) the lists are made by point on all of
+ * them, and each point's nearest triangle is looked for ahead, on all of
+ * them, from where everything is at the start of the call. The points are
+ * then taken in order as before: a point whose look read nothing an earlier
+ * point's push has moved (its own position and its listed triangles'
+ * corners, by the `rev` index) takes what was found, any other looks again
+ * here. So the cloth is as on one thread; pushes are few, so few look again.
  */
 
 import type { ClothModel } from './clothModel';
 import { isLayeredPair } from './clothLayers';
+import { buildBoxHash, type BoxHashSplit } from './clothKernels';
 
 const CELL = 0.03;
 const INV_CELL = 1 / CELL;
@@ -57,6 +66,15 @@ const MAX_DEPTH = 0.006;
 const MAX_HALF = 0.004 / 2; // CLOTH_THICKNESS / 2 (xpbd imports this module, so not imported back)
 
 const hash = (ix: number, iy: number, iz: number, mask: number) => ((Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) >>> 0) & mask;
+
+/** What a helper thread reads of the group to list its share (listRange). */
+export type SelfGroup = Pick<Group, 'tris' | 'box' | 'nearStart' | 'near' | 'mask' | 'pPiece' | 'tPiece' | 'layered' | 'nPieces' | 'particles' | 'start' | 'entries'>;
+
+/** Lists a group's points split over helper threads (this thread's share into `L` first); false if it cannot now. */
+export type SelfSplit = (g: SelfGroup, x: Float64Array, L: SelfLists) => boolean;
+
+/** searchRange over every active point, split over helper threads, into `F`; false if it cannot now. */
+export type SelfSearch = (g: SelfSearchGroup & { activeCount: number }, x: Float64Array, mv: Float64Array, reach2: number, reachHair: number, F: Float64Array) => boolean;
 
 interface Group {
   /** Triangles, by global particle. */
@@ -110,6 +128,14 @@ interface Group {
   built: boolean;
   /** Substeps since the last hash rebuild. */
   sinceHash: number;
+  /** Each active point's triangle as looked for ahead (searchOne, 7 numbers each). */
+  found: Float64Array;
+  /** Per active point, the generation of the call in which something it read was pushed. */
+  inval: Int32Array;
+  invalGen: number;
+  /** Per global particle, the active points that read it (their own, and their listed triangles' corners), CSR: made with the lists while looking ahead. */
+  revStart: Int32Array;
+  rev: Int32Array;
 }
 
 export interface SelfPiece { model: ClothModel; base: number }
@@ -132,14 +158,34 @@ export class SelfContacts {
   /** Per global particle: how far it has moved since its group's last rebuild. */
   private moved: Float64Array;
 
-  constructor(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<number> = [], x?: Float64Array) {
+  /** Arrays a helper thread reads in shared memory (clothPool), or as they are. */
+  private sh: <T extends Float64Array | Int32Array | Uint8Array>(a: T) => T;
+  /** Bumped whenever an array a helper reads is made anew. */
+  version = 0;
+  private sharing: boolean;
+  /** Lists points over helper threads, if set (xpbd). */
+  split: SelfSplit | null = null;
+  /** Builds the triangle hash over helper threads, if set (xpbd). */
+  hashSplit: BoxHashSplit | null = null;
+  /** Looks for every active point's nearest triangle ahead, over helper threads, into the group's `found`; false if it cannot now (xpbd). */
+  search: SelfSearch | null = null;
+
+  constructor(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<number> = [], x?: Float64Array, share: <T extends Float64Array | Int32Array | Uint8Array>(a: T) => T = (a) => a) {
     this.w = w;
+    this.sh = share;
+    this.sharing = share(new Int32Array(1)).buffer instanceof SharedArrayBuffer;
     this.extra = new Float64Array(w.length);
     this.normal = new Float64Array(3 * w.length);
-    this.moved = new Float64Array(w.length);
+    this.moved = share(new Float64Array(w.length));
     const mine = pieces.filter((p) => p.model.selfCollide !== false);
     const g = buildGroup(mine, w, links);
-    if (g) this.groups.push(g);
+    if (g) {
+      g.tris = share(g.tris); g.box = share(g.box); g.nearStart = share(g.nearStart); g.near = share(g.near);
+      g.pPiece = share(g.pPiece); g.tPiece = share(g.tPiece); g.layered = share(g.layered); g.particles = share(g.particles);
+      g.start = share(g.start); g.entries = share(g.entries); g.range = share(g.range);
+      g.active = share(g.active); g.candStart = share(g.candStart); g.cand = share(g.cand); g.candD = share(g.candD); g.found = share(g.found);
+      this.groups.push(g);
+    }
     if (x) for (const gr of this.groups) this.sagitta(gr, x);
   }
 
@@ -183,6 +229,10 @@ export class SelfContacts {
 
   get active() { return this.groups.length > 0; }
 
+  /** The group a helper thread lists from and looks ahead in (one, or none), and how far each point has moved. */
+  group(): (SelfGroup & SelfSearchGroup & { found: Float64Array }) | null { return this.groups[0] ?? null; }
+  get movedSince(): Float64Array { return this.moved; }
+
   /**
    * Keeps each particle clear of the non-neighbouring triangles of its layer,
    * both ways; `prev` is where everything was at the start of the substep.
@@ -197,76 +247,132 @@ export class SelfContacts {
       // Every REBUILD substeps; once it runs (live), only if the cloth has
       // strayed since (at rest it keeps its lists, which then hold every
       // triangle that can come near: no point has moved the margin).
-      if (step && (!g.built || (++g.sinceHash >= REBUILD && (!live || strayed(g, x))))) { build(g, x, g.reach + MAX_DEPTH + MOVE_MARGIN); candidates(g, x); g.sinceHash = 0; }
+      if (step && (!g.built || (++g.sinceHash >= REBUILD && (!live || strayed(g, x))))) {
+        if (build(g, x, g.reach + MAX_DEPTH + MOVE_MARGIN, this.sh, this.hashSplit)) this.version++;
+        candidates(g, x, this.split);
+        // Lists grown on this thread, into shared memory for the helpers' looks ahead.
+        if (this.sharing && !(g.cand.buffer instanceof SharedArrayBuffer)) { g.cand = this.sh(g.cand); g.candD = this.sh(g.candD); this.version++; }
+        if (this.search) readers(g);
+        g.sinceHash = 0;
+      }
       movedSince(g, x, this.moved);
-      const X = this.extra, CD = g.candD, mv = this.moved;
-      const T = g.tris, C = g.cand, CS = g.candStart;
+      const mv = this.moved;
       // Nothing further than this can be put back (see acceptReach), so
       // nothing further can be the triangle that decides; a hair over it,
       // for the rounding of the distance against the bound.
       const reach2 = reach * reach * (1 + 1e-9), reachHair = reach * (1 + 1e-9) + 1e-12;
+      // Each point's nearest triangle looked for ahead, on helper threads,
+      // from where everything is now; then, in order, taken where nothing it
+      // read has been pushed since (else looked for again, here) and acted on.
+      const ahead = this.search && g.activeCount > 0 && this.search(g, x, mv, reach2, reachHair, g.found);
+      const SC = this.scratch, F = g.found, inval = g.inval, R = g.rev, RS = g.revStart;
+      const gen = ahead ? ++g.invalGen : 0;
       for (let ai = 0; ai < g.activeCount; ai++) {
-        const pi = g.active[ai], i = g.particles[pi], k = 3 * i;
-        const px = x[k], py = x[k + 1], pz = x[k + 2];
-        let best2 = reach2, bt = -1, bq0 = 0, bq1 = 0, bq2 = 0, bb1 = 0, bb2 = 0;
-        const mp = mv[i];
-        for (let e = CS[ai]; e < CS[ai + 1]; e++) {
-          const t = C[e];
-          // Its distance at the rebuild, less how far it and its corners have
-          // moved since, is the least it can be now: past the reach, skip it.
-          const t3 = 3 * t, ma = mv[T[t3]], mb = mv[T[t3 + 1]], mc = mv[T[t3 + 2]];
-          if (CD[e] - mp - (ma > mb ? (ma > mc ? ma : mc) : (mb > mc ? mb : mc)) > reachHair) continue;
-          closest(px, py, pz, x, 3 * T[3 * t], 3 * T[3 * t + 1], 3 * T[3 * t + 2], out);
-          const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 >= best2) continue;
-          best2 = d2; bt = t; bq0 = out[0]; bq1 = out[1]; bq2 = out[2]; bb1 = out[3]; bb2 = out[4];
+        let src: Float64Array = SC, o = 0;
+        if (ahead && inval[ai] !== gen) { src = F; o = 7 * ai; } else searchOne(g, x, mv, ai, reach2, reachHair, SC, 0);
+        const pushed = this.push(g, x, prev, w, mv, ai, src, o);
+        if (ahead && pushed >= 0) {
+          // What it pushed, every later point that read it looks again.
+          const i = g.particles[g.active[ai]], t3 = 3 * pushed;
+          for (const v of [i, g.tris[t3], g.tris[t3 + 1], g.tris[t3 + 2]]) for (let r = RS[v]; r < RS[v + 1]; r++) inval[R[r]] = gen;
         }
-        if (bt < 0) continue;
-        const ia = T[3 * bt], ib = T[3 * bt + 1], ic = T[3 * bt + 2];
-        const a = 3 * ia, bq = 3 * ib, c = 3 * ic;
-        const ux = x[bq] - x[a], uy = x[bq + 1] - x[a + 1], uz = x[bq + 2] - x[a + 2];
-        const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
-        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
-        if (nl < 1e-14) continue;
-        nx /= nl; ny /= nl; nz /= nl;
-        const b0 = 1 - bb1 - bb2;
-        // The side it was on: the point's start against where the triangle's point started.
-        const qpx = b0 * prev[a] + bb1 * prev[bq] + bb2 * prev[c];
-        const qpy = b0 * prev[a + 1] + bb1 * prev[bq + 1] + bb2 * prev[c + 1];
-        const qpz = b0 * prev[a + 2] + bb1 * prev[bq + 2] + bb2 * prev[c + 2];
-        const was = (prev[k] - qpx) * nx + (prev[k + 1] - qpy) * ny + (prev[k + 2] - qpz) * nz;
-        if (was < 0) { nx = -nx; ny = -ny; nz = -nz; }
-        const sep = g.half[pi] + X[i] + g.triHalf[bt] + b0 * X[ia] + bb1 * X[ib] + bb2 * X[ic];
-        const sd = (px - bq0) * nx + (py - bq1) * ny + (pz - bq2) * nz;
-        if (sd >= sep || sd < -MAX_DEPTH) continue;
-        // Only a triangle the point is over (to within the separation): one
-        // beside it on its own flat sheet is no fold, however near.
-        if (best2 - sd * sd > sep * sep) continue;
-        const wp = w[i], wa = w[ia], wb = w[ib], wc = w[ic];
-        const den = wp + b0 * b0 * wa + bb1 * bb1 * wb + bb2 * bb2 * wc;
-        if (den <= 0) continue;
-        const lam = (sep - sd) / den;
-        // Relative tangential motion over the substep, held by friction up to mu times the push.
-        const rx = (x[k] - prev[k]) - (b0 * (x[a] - prev[a]) + bb1 * (x[bq] - prev[bq]) + bb2 * (x[c] - prev[c]));
-        const ry = (x[k + 1] - prev[k + 1]) - (b0 * (x[a + 1] - prev[a + 1]) + bb1 * (x[bq + 1] - prev[bq + 1]) + bb2 * (x[c + 1] - prev[c + 1]));
-        const rz = (x[k + 2] - prev[k + 2]) - (b0 * (x[a + 2] - prev[a + 2]) + bb1 * (x[bq + 2] - prev[bq + 2]) + bb2 * (x[c + 2] - prev[c + 2]));
-        const rn = rx * nx + ry * ny + rz * nz;
-        let tx = rx - rn * nx, ty = ry - rn * ny, tz = rz - rn * nz;
-        const tl = Math.sqrt(tx * tx + ty * ty + tz * tz), hold = Math.min(g.mu[pi], g.triMu[bt]) * (sep - sd);
-        if (tl > hold && tl > 0) { const s = hold / tl; tx *= s; ty *= s; tz *= s; }
-        const fx = lam * nx - tx / den, fy = lam * ny - ty / den, fz = lam * nz - tz / den;
-        x[k] += wp * fx; x[k + 1] += wp * fy; x[k + 2] += wp * fz;
-        const sa = b0 * wa, sb = bb1 * wb, sc = bb2 * wc;
-        x[a] -= sa * fx; x[a + 1] -= sa * fy; x[a + 2] -= sa * fz;
-        x[bq] -= sb * fx; x[bq + 1] -= sb * fy; x[bq + 2] -= sb * fz;
-        x[c] -= sc * fx; x[c + 1] -= sc * fy; x[c + 2] -= sc * fz;
-        // Moved by this push as well, for the bound the later points read.
-        const fl = Math.sqrt(fx * fx + fy * fy + fz * fz);
-        mv[i] += wp * fl; mv[ia] += sa * fl; mv[ib] += sb * fl; mv[ic] += sc * fl;
       }
     }
   }
+
+  private scratch = new Float64Array(7);
+
+  /**
+   * Active point `ai` put back from the triangle found for it (`F` at `o`:
+   * triangle, closest point, its barycentric b1 and b2, distance squared),
+   * both ways by inverse mass, with friction. Returns the triangle if it
+   * pushed, else -1.
+   */
+  private push(g: Group, x: Float64Array, prev: Float64Array, w: Float64Array, mv: Float64Array, ai: number, F: Float64Array, o: number): number {
+    const bt = F[o];
+    if (bt < 0) return -1;
+    const X = this.extra, T = g.tris;
+    const bq0 = F[o + 1], bq1 = F[o + 2], bq2 = F[o + 3], bb1 = F[o + 4], bb2 = F[o + 5], best2 = F[o + 6];
+    const pi = g.active[ai], i = g.particles[pi], k = 3 * i;
+    const px = x[k], py = x[k + 1], pz = x[k + 2];
+    const ia = T[3 * bt], ib = T[3 * bt + 1], ic = T[3 * bt + 2];
+    const a = 3 * ia, bq = 3 * ib, c = 3 * ic;
+    const ux = x[bq] - x[a], uy = x[bq + 1] - x[a + 1], uz = x[bq + 2] - x[a + 2];
+    const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl < 1e-14) return -1;
+    nx /= nl; ny /= nl; nz /= nl;
+    const b0 = 1 - bb1 - bb2;
+    // The side it was on: the point's start against where the triangle's point started.
+    const qpx = b0 * prev[a] + bb1 * prev[bq] + bb2 * prev[c];
+    const qpy = b0 * prev[a + 1] + bb1 * prev[bq + 1] + bb2 * prev[c + 1];
+    const qpz = b0 * prev[a + 2] + bb1 * prev[bq + 2] + bb2 * prev[c + 2];
+    const was = (prev[k] - qpx) * nx + (prev[k + 1] - qpy) * ny + (prev[k + 2] - qpz) * nz;
+    if (was < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    const sep = g.half[pi] + X[i] + g.triHalf[bt] + b0 * X[ia] + bb1 * X[ib] + bb2 * X[ic];
+    const sd = (px - bq0) * nx + (py - bq1) * ny + (pz - bq2) * nz;
+    if (sd >= sep || sd < -MAX_DEPTH) return -1;
+    // Only a triangle the point is over (to within the separation): one
+    // beside it on its own flat sheet is no fold, however near.
+    if (best2 - sd * sd > sep * sep) return -1;
+    const wp = w[i], wa = w[ia], wb = w[ib], wc = w[ic];
+    const den = wp + b0 * b0 * wa + bb1 * bb1 * wb + bb2 * bb2 * wc;
+    if (den <= 0) return -1;
+    const lam = (sep - sd) / den;
+    // Relative tangential motion over the substep, held by friction up to mu times the push.
+    const rx = (x[k] - prev[k]) - (b0 * (x[a] - prev[a]) + bb1 * (x[bq] - prev[bq]) + bb2 * (x[c] - prev[c]));
+    const ry = (x[k + 1] - prev[k + 1]) - (b0 * (x[a + 1] - prev[a + 1]) + bb1 * (x[bq + 1] - prev[bq + 1]) + bb2 * (x[c + 1] - prev[c + 1]));
+    const rz = (x[k + 2] - prev[k + 2]) - (b0 * (x[a + 2] - prev[a + 2]) + bb1 * (x[bq + 2] - prev[bq + 2]) + bb2 * (x[c + 2] - prev[c + 2]));
+    const rn = rx * nx + ry * ny + rz * nz;
+    let tx = rx - rn * nx, ty = ry - rn * ny, tz = rz - rn * nz;
+    const tl = Math.sqrt(tx * tx + ty * ty + tz * tz), hold = Math.min(g.mu[pi], g.triMu[bt]) * (sep - sd);
+    if (tl > hold && tl > 0) { const s = hold / tl; tx *= s; ty *= s; tz *= s; }
+    const fx = lam * nx - tx / den, fy = lam * ny - ty / den, fz = lam * nz - tz / den;
+    x[k] += wp * fx; x[k + 1] += wp * fy; x[k + 2] += wp * fz;
+    const sa = b0 * wa, sb = bb1 * wb, sc = bb2 * wc;
+    x[a] -= sa * fx; x[a + 1] -= sa * fy; x[a + 2] -= sa * fz;
+    x[bq] -= sb * fx; x[bq + 1] -= sb * fy; x[bq + 2] -= sb * fz;
+    x[c] -= sc * fx; x[c + 1] -= sc * fy; x[c + 2] -= sc * fz;
+    // Moved by this push as well, for the bound the later points read.
+    const fl = Math.sqrt(fx * fx + fy * fy + fz * fz);
+    mv[i] += wp * fl; mv[ia] += sa * fl; mv[ib] += sb * fl; mv[ic] += sc * fl;
+    return bt;
+  }
+}
+
+/** What a look for active points' nearest triangles reads (searchOne). */
+export type SelfSearchGroup = Pick<Group, 'tris' | 'particles' | 'active' | 'candStart' | 'cand' | 'candD'>;
+
+/**
+ * Active point `ai`'s nearest listed triangle within reach, into `F` at `o`:
+ * the triangle (-1 for none), the closest point on it, its barycentric b1
+ * and b2, and the distance squared. Reads the point and its listed
+ * triangles' corners, and how far each has moved since the rebuild.
+ */
+export function searchOne(g: SelfSearchGroup, x: Float64Array, mv: Float64Array, ai: number, reach2: number, reachHair: number, F: Float64Array, o: number) {
+  const T = g.tris, C = g.cand, CS = g.candStart, CD = g.candD;
+  const i = g.particles[g.active[ai]], k = 3 * i;
+  const px = x[k], py = x[k + 1], pz = x[k + 2];
+  let best2 = reach2, bt = -1, bq0 = 0, bq1 = 0, bq2 = 0, bb1 = 0, bb2 = 0;
+  const mp = mv[i];
+  for (let e = CS[ai]; e < CS[ai + 1]; e++) {
+    const t = C[e];
+    // Its distance at the rebuild, less how far it and its corners have
+    // moved since, is the least it can be now: past the reach, skip it.
+    const t3 = 3 * t, ma = mv[T[t3]], mb = mv[T[t3 + 1]], mc = mv[T[t3 + 2]];
+    if (CD[e] - mp - (ma > mb ? (ma > mc ? ma : mc) : (mb > mc ? mb : mc)) > reachHair) continue;
+    closest(px, py, pz, x, 3 * T[3 * t], 3 * T[3 * t + 1], 3 * T[3 * t + 2], out);
+    const dx = px - out[0], dy = py - out[1], dz = pz - out[2], d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 >= best2) continue;
+    best2 = d2; bt = t; bq0 = out[0]; bq1 = out[1]; bq2 = out[2]; bb1 = out[3]; bb2 = out[4];
+  }
+  F[o] = bt; F[o + 1] = bq0; F[o + 2] = bq1; F[o + 3] = bq2; F[o + 4] = bb1; F[o + 5] = bb2; F[o + 6] = best2;
+}
+
+/** searchOne for active points a0..a1, each into `F` at 7 per point. */
+export function searchRange(g: SelfSearchGroup, x: Float64Array, mv: Float64Array, a0: number, a1: number, reach2: number, reachHair: number, F: Float64Array) {
+  for (let ai = a0; ai < a1; ai++) searchOne(g, x, mv, ai, reach2, reachHair, F, 7 * ai);
 }
 
 /**
@@ -310,17 +416,33 @@ function strayed(g: Group, x: Float64Array): boolean {
  * neighbours' on the cloth, with how far each is from it now (candD); and
  * where every point is now (xb), and that none has moved since.
  */
-function candidates(g: Group, x: Float64Array) {
+function candidates(g: Group, x: Float64Array, split: SelfSplit | null) {
   const all = g.all, xb = g.xb;
   for (let q = 0; q < all.length; q++) { const k = 3 * all[q], o = 3 * q; xb[o] = x[k]; xb[o + 1] = x[k + 1]; xb[o + 2] = x[k + 2]; }
   g.built = true;
+  g.candStart[0] = 0;
+  const L: SelfLists = { active: g.active, candStart: g.candStart, cand: g.cand, candD: g.candD, count: 0 };
+  // Each point's list depends on it alone: on helper threads too, if there are.
+  if (!split || !split(g, x, L)) g.stampGen = listRange(g, x, 0, g.particles.length, g.triStamp, g.stampGen, L, true);
+  g.cand = L.cand; g.candD = L.candD;
+  g.activeCount = L.count;
+}
+
+/** Lists being filled: the particles with any (`active`, into `particles`), and their triangles and distances, CSR. */
+export interface SelfLists { active: Int32Array; candStart: Int32Array; cand: Int32Array; candD: Float64Array; count: number }
+
+/**
+ * Lists of particles p0..p1 from the hash just built (see candidates),
+ * appended to `L`. `stamp` (one per thread) and its generation, returned,
+ * keep a triangle from being listed twice for a point. Lists that would
+ * outgrow `L` grow if `grow`; else -1 is returned with `L` as it was.
+ */
+export function listRange(g: SelfGroup, x: Float64Array, p0: number, p1: number, triStamp: Int32Array, gen: number, L: SelfLists, grow: boolean): number {
   const T = g.tris, B = g.box, NS = g.nearStart, NR = g.near, mask = g.mask;
   const PP = g.pPiece, TP = g.tPiece, LP = g.layered, np = g.nPieces;
-  const triStamp = g.triStamp;
-  let stamp = g.stampGen;
-  let count = 0, total = 0;
-  g.candStart[0] = 0;
-  for (let pi = 0; pi < g.particles.length; pi++) {
+  let stamp = gen;
+  let count = L.count, total = L.candStart[count];
+  for (let pi = p0; pi < p1; pi++) {
     const i = g.particles[pi], k = 3 * i, pRow = PP[pi] * np;
     const px = x[k], py = x[k + 1], pz = x[k + 2];
     const b = hash(Math.floor(px * INV_CELL), Math.floor(py * INV_CELL), Math.floor(pz * INV_CELL), mask);
@@ -339,17 +461,36 @@ function candidates(g: Group, x: Float64Array) {
       if (has(NR, n0, n1, ia) || has(NR, n0, n1, ib) || has(NR, n0, n1, ic)) continue;
       closest(px, py, pz, x, 3 * ia, 3 * ib, 3 * ic, out);
       const dx = px - out[0], dy = py - out[1], dz = pz - out[2];
-      if (total >= g.cand.length) {
-        const grown = new Int32Array(Math.max(1024, g.cand.length * 2)); grown.set(g.cand); g.cand = grown;
-        const grownD = new Float64Array(grown.length); grownD.set(g.candD); g.candD = grownD;
+      if (total >= L.cand.length) {
+        if (!grow) return -1;
+        const grown = new Int32Array(Math.max(1024, L.cand.length * 2)); grown.set(L.cand); L.cand = grown;
+        const grownD = new Float64Array(grown.length); grownD.set(L.candD); L.candD = grownD;
       }
-      g.candD[total] = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      g.cand[total++] = t;
+      L.candD[total] = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      L.cand[total++] = t;
     }
-    if (total > from) { g.active[count++] = pi; g.candStart[count] = total; }
+    if (total > from) { L.active[count++] = pi; L.candStart[count] = total; }
   }
-  g.stampGen = stamp;
-  g.activeCount = count;
+  L.count = count;
+  return stamp;
+}
+
+/** Who reads each particle in a look (see Group.rev): each active point itself and its listed triangles' corners. */
+function readers(g: Group) {
+  const RS = g.revStart, T = g.tris, C = g.cand, CS = g.candStart;
+  RS.fill(0);
+  for (let ai = 0; ai < g.activeCount; ai++) {
+    RS[g.particles[g.active[ai]] + 1]++;
+    for (let e = CS[ai]; e < CS[ai + 1]; e++) { const t3 = 3 * C[e]; RS[T[t3] + 1]++; RS[T[t3 + 1] + 1]++; RS[T[t3 + 2] + 1]++; }
+  }
+  for (let v = 0; v + 1 < RS.length; v++) RS[v + 1] += RS[v];
+  const total = RS[RS.length - 1];
+  if (g.rev.length < total) g.rev = new Int32Array(Math.ceil(total * 1.25));
+  const R = g.rev, fill = RS.slice(0, RS.length - 1);
+  for (let ai = 0; ai < g.activeCount; ai++) {
+    R[fill[g.particles[g.active[ai]]]++] = ai;
+    for (let e = CS[ai]; e < CS[ai + 1]; e++) { const t3 = 3 * C[e]; R[fill[T[t3]]++] = ai; R[fill[T[t3 + 1]]++] = ai; R[fill[T[t3 + 2]]++] = ai; }
+  }
 }
 
 /** Binary search for v in sorted a[lo..hi). */
@@ -472,44 +613,19 @@ function buildGroup(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<numbe
     sagittaEdges: Int32Array.from(sagEdges), triStamp: new Int32Array(nt), stampGen: 0,
     active: new Int32Array(particles.length), activeCount: 0, candStart: new Int32Array(particles.length + 1), cand: new Int32Array(1024), candD: new Float64Array(1024),
     xb: new Float64Array(3 * glob.length), built: false, sinceHash: 0,
+    found: new Float64Array(7 * particles.length), inval: new Int32Array(particles.length), invalGen: 0,
+    revStart: new Int32Array(w.length + 1), rev: new Int32Array(0),
   };
 }
 
 /** The hash of the group's triangles, by counting sort into buckets. */
-function build(g: Group, x: Float64Array, reach: number) {
-  const T = g.tris, nt = T.length / 3, start = g.start, fill = g.fill, range = g.range, B = g.box, buckets = g.buckets, mask = g.mask;
-  start.fill(0);
-  let total = 0;
-  for (let t = 0; t < nt; t++) {
-    const a = 3 * T[3 * t], b = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2], o = 6 * t;
-    const ax = x[a], bx = x[b], cx = x[c];
-    const loX = (ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx)) - reach;
-    const hiX = (ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx)) + reach;
-    const ay = x[a + 1], by = x[b + 1], cy = x[c + 1];
-    const loY = (ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy)) - reach;
-    const hiY = (ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy)) + reach;
-    const az = x[a + 2], bz = x[b + 2], cz = x[c + 2];
-    const loZ = (az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz)) - reach;
-    const hiZ = (az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz)) + reach;
-    B[o] = loX; B[o + 1] = loY; B[o + 2] = loZ; B[o + 3] = hiX; B[o + 4] = hiY; B[o + 5] = hiZ;
-    const ix0 = Math.floor(loX * INV_CELL), ix1 = Math.floor(hiX * INV_CELL);
-    const iy0 = Math.floor(loY * INV_CELL), iy1 = Math.floor(hiY * INV_CELL);
-    const iz0 = Math.floor(loZ * INV_CELL), iz1 = Math.floor(hiZ * INV_CELL);
-    range[o] = ix0; range[o + 1] = iy0; range[o + 2] = iz0; range[o + 3] = ix1; range[o + 4] = iy1; range[o + 5] = iz1;
-    for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) {
-      start[hash(ix, iy, iz, mask) + 1]++; total++;
-    }
-  }
-  for (let b = 0; b < buckets; b++) start[b + 1] += start[b];
-  if (g.entries.length < total) g.entries = new Int32Array(Math.ceil(total * 1.25));
-  fill.set(start.subarray(0, buckets));
-  for (let t = 0; t < nt; t++) {
-    const o = 6 * t;
-    const ix0 = range[o], iy0 = range[o + 1], iz0 = range[o + 2], ix1 = range[o + 3], iy1 = range[o + 4], iz1 = range[o + 5];
-    for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) {
-      g.entries[fill[hash(ix, iy, iz, mask)]++] = t;
-    }
-  }
+function build(g: Group, x: Float64Array, reach: number, sh: <T extends Int32Array>(a: T) => T, split: BoxHashSplit | null): boolean {
+  let grew = false;
+  buildBoxHash(g, x, reach, INV_CELL, g.start, g.fill, (total) => {
+    if (g.entries.length < total) { g.entries = sh(new Int32Array(Math.ceil(total * 1.25))); grew = true; }
+    return g.entries;
+  }, split);
+  return grew;
 }
 
 /** Closest point and its barycentric (b1, b2) on triangle (a, b, c), offsets into x, to p: o = [x, y, z, b1, b2]. */
