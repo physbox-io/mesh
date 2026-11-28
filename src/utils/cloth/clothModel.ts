@@ -834,9 +834,15 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       let facing = [0, -1, 0];
       if (!asPieces && openPoints.size) {
         const own = new Map<number, number>();
+        // Each copy of a point in the wedge of a triangle it is on: a slit
+        // inside the panel has a copy each side, both in this panel. A piece
+        // meshed afresh (spread) has its triangles of its own: by panel.
+        const triOf = new Map<number, number>();
+        if (!spread) for (let t = 0; t < piece.tris.length / 3; t++) for (let c = 0; c < 3; c++) if (!triOf.has(piece.tris[3 * t + c])) triOf.set(piece.tris[3 * t + c], panel.tris[t]);
         piece.points.forEach((g, local) => {
           if (!openPoints.has(g)) return;
-          const w = wedgeHere(g, k);
+          const tri = triOf.get(local);
+          const w = (tri !== undefined ? wedges.wedgeOfTri.get(g)?.get(tri) : undefined) ?? wedgeHere(g, k);
           const at = wedgeParticle.get(g) ?? wedgeParticle.set(g, new Map()).get(g)!;
           const by = wedgePanel.get(g) ?? wedgePanel.set(g, new Map()).get(g)!;
           if (!at.has(w)) {

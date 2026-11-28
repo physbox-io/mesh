@@ -13,6 +13,8 @@ export interface OpenWedges {
   wedgeOf: Map<number, Map<number, number>>;
   /** For each open point, the wedges facing each other across one of its open edges (each pair once). */
   across: Map<number, [number, number][]>;
+  /** For each open point, the wedge each triangle round it is in (shell triangle -> wedge): a slit inside one panel has both its wedges in that panel. */
+  wedgeOfTri: Map<number, Map<number, number>>;
 }
 
 export function openWedges(shell: { tris: number[]; seams: { path: number[]; open?: boolean }[]; panels: { tris: number[] }[] }): OpenWedges {
@@ -24,8 +26,8 @@ export function openWedges(shell: { tris: number[]; seams: { path: number[]; ope
     for (let i = 0; i + 1 < sm.path.length; i++) openEdge.add(key(sm.path[i], sm.path[i + 1]));
     for (const p of sm.path) openPoints.add(p);
   }
-  const wedgeOf = new Map<number, Map<number, number>>(), across = new Map<number, [number, number][]>();
-  if (!openPoints.size) return { wedgeOf, across };
+  const wedgeOf = new Map<number, Map<number, number>>(), across = new Map<number, [number, number][]>(), wedgeOfTri = new Map<number, Map<number, number>>();
+  if (!openPoints.size) return { wedgeOf, across, wedgeOfTri };
   const panelOfTri = new Int32Array(shell.tris.length / 3).fill(-1);
   shell.panels.forEach((pn, k) => { for (const t of pn.tris) panelOfTri[t] = k; });
   const around = new Map<number, number[]>();
@@ -47,20 +49,21 @@ export function openWedges(shell: { tris: number[]; seams: { path: number[]; ope
     }
     // Wedges numbered in the order their triangles come; each panel in the wedge most of its triangles here are in.
     const wedgeIdx = new Map<number, number>();
-    const wedgeOfTri = ts.map((_, i) => { const r = find(i); if (!wedgeIdx.has(r)) wedgeIdx.set(r, wedgeIdx.size); return wedgeIdx.get(r)!; });
+    const wedgeAt = ts.map((_, i) => { const r = find(i); if (!wedgeIdx.has(r)) wedgeIdx.set(r, wedgeIdx.size); return wedgeIdx.get(r)!; });
     const votes = new Map<number, Map<number, number>>();
-    ts.forEach((t, i) => { const k = panelOfTri[t]; if (k < 0) return; const m = votes.get(k) ?? votes.set(k, new Map()).get(k)!; m.set(wedgeOfTri[i], (m.get(wedgeOfTri[i]) ?? 0) + 1); });
+    ts.forEach((t, i) => { const k = panelOfTri[t]; if (k < 0) return; const m = votes.get(k) ?? votes.set(k, new Map()).get(k)!; m.set(wedgeAt[i], (m.get(wedgeAt[i]) ?? 0) + 1); });
     const panels = new Map<number, number>();
     for (const [k, m] of votes) panels.set(k, [...m].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0]);
     wedgeOf.set(g, panels);
+    wedgeOfTri.set(g, new Map(ts.map((t, i) => [t, wedgeAt[i]])));
     const pairs: [number, number][] = [], seen = new Set<string>();
     for (const list of cuts) for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-      const a = wedgeOfTri[list[i]], b = wedgeOfTri[list[j]];
+      const a = wedgeAt[list[i]], b = wedgeAt[list[j]];
       if (a === b || seen.has(key(a, b))) continue;
       seen.add(key(a, b));
       pairs.push(a < b ? [a, b] : [b, a]);
     }
     across.set(g, pairs);
   }
-  return { wedgeOf, across };
+  return { wedgeOf, across, wedgeOfTri };
 }
