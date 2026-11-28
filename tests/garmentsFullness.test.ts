@@ -47,14 +47,28 @@ describe('fullness', () => {
 
   it('eases a woven sleeve cap into its armhole, as far as the fabric eases', () => {
     const form = bodyFormNode('form', 'form', FEMALE);
-    const ease = (material: 'woven' | 'jersey') => {
-      const g = garmentNode('g', 'g', { garment: 'tshirt', material }, form);
+    const ease = (material: 'woven' | 'jersey', darts?: false) => {
+      const g = garmentNode('g', 'g', { garment: 'tshirt', material, ...(darts === false ? { darts } : {}) }, form);
       const shell = garmentShell(g.cloth!.garment!, form.bodyForm!);
       return { shell, sides: fullSides(shell, undefined, material) };
     };
     // A knit gives over the shoulder as it is; a woven's sleeves carry the ease, the body none.
     expect(ease('jersey').sides.length).toBe(0);
-    const { shell, sides } = ease('woven');
+    // A woven sleeve's cap also gets the plan's cap dart (garmentPlan: a long
+    // one needs more than the ease), which then takes up the dome so the cap
+    // eases little (measured 0.2%, strain95 3.2% -> 2.7% with it). With the
+    // darts off the ease carries it all, as it did before the dart.
+    const darted = ease('woven');
+    expect(darted.shell.seams.some((sm) => /^cap[LR]$/.test(sm.name))).toBe(true);
+    expect(darted.sides.map((sd) => darted.shell.panels[sd.panel].name).sort()).toEqual(['sleeveL', 'sleeveR']);
+    for (const sd of darted.sides) {
+      const p = darted.shell.panels[sd.panel], seams = darted.shell.seams.map((sm) => sm.path), P = darted.shell.cut ?? darted.shell.points;
+      const plain = flattenPanel(p.name, P, darted.shell.tris, p.tris, seams, 15, undefined);
+      const eased = flattenPanel(p.name, P, darted.shell.tris, p.tris, seams, 15, undefined, panelEdgeEase(darted.shell, darted.sides, sd.panel));
+      expect(eased.strain95).toBeLessThan(plain.strain95);
+    }
+    const { shell, sides } = ease('woven', false);
+    expect(shell.seams.some((sm) => /^cap[LR]$/.test(sm.name))).toBe(false);
     expect(sides.map((sd) => shell.panels[sd.panel].name).sort()).toEqual(['sleeveL', 'sleeveR']);
     for (const sd of sides) {
       expect(sd.kind).toBe('ease');
