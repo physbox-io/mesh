@@ -15,7 +15,7 @@
  * `setClothPool`; the cloth it serves is the last that attached.
  */
 
-import type { AirArrays, ConstraintArrays, ContactArrays, PassPlan } from './clothKernels';
+import type { AirArrays, BoxHash, ConstraintArrays, ContactArrays, PassPlan } from './clothKernels';
 import type { Collider } from './clothColliders';
 import type { CcdArrays } from './clothCcd';
 import type { LayerBuffers, LayerGroup } from './clothLayers';
@@ -42,7 +42,7 @@ export const PAR_REACH = 13, PAR_MAX_DEPTH = 14;
 export const PAR_AIR = 16;
 export const PARAMS = 32;
 
-export const CMD_DETACH = 1, CMD_PASS = 2, CMD_COLLIDE = 3, CMD_RELOAD = 4, CMD_CCD_PT = 5, CMD_CCD_EE = 6, CMD_LAYER = 7, CMD_AIR = 8, CMD_SELF_LIST = 9, CMD_SELF_SEARCH = 10;
+export const CMD_DETACH = 1, CMD_PASS = 2, CMD_COLLIDE = 3, CMD_RELOAD = 4, CMD_CCD_PT = 5, CMD_CCD_EE = 6, CMD_LAYER = 7, CMD_AIR = 8, CMD_SELF_LIST = 9, CMD_SELF_SEARCH = 10, CMD_HASH_COUNT = 11, CMD_HASH_FILL = 12, CMD_CCD_COUNT = 13, CMD_CCD_FILL = 14;
 /** A look ahead's reach squared and reach (clothSelf.searchRange). */
 export const PAR_REACH2 = 26, PAR_REACH_HAIR = 27;
 
@@ -55,6 +55,9 @@ export interface HelperCcd extends CcdArrays {
   x0: Float64Array;
   x1: Float64Array;
   hits: Float64Array[];
+  /** Each thread's counts and cursors for a look's hash (thread 0 the solver's). */
+  counts: Int32Array[];
+  cursors: Int32Array[];
 }
 
 /** What a helper is handed: the solver's arrays (shared), its plans, the colliders (their grids shared). */
@@ -64,6 +67,8 @@ export interface HelperState extends ConstraintArrays, Omit<ContactArrays, 'coll
   plans: (PassPlan | null)[];
   air: AirArrays;
   ccd?: HelperCcd;
+  /** The triangle hashes built on the helpers (by id, with their entries), and each thread's counts and cursors (thread 0 the solver's). */
+  hashes?: { list: (BoxHash & { entries: Int32Array })[]; counts: Int32Array[]; cursors: Int32Array[] };
   /** The self-contact group, each helper's lists, and how far each point has moved (a look ahead reads it). */
   self?: { group: SelfGroup & SelfSearchGroup & { found: Float64Array }; lists: HelperLists[]; moved: Float64Array };
   /** The layer groups, and the contact arrays their loops write. */

@@ -18,6 +18,7 @@
  */
 
 import type { ClothModel } from './clothModel';
+import { buildBoxHash, type BoxHashSplit } from './clothKernels';
 
 const CELL = 0.04;
 const INV_CELL = 1 / CELL;
@@ -134,6 +135,8 @@ export class LayerContacts {
    * (this thread's share too), if it can now; set by the solver.
    */
   split: ((gi: number, count: number, look: LayerLook) => boolean) | null = null;
+  /** Builds a group's triangle hash over helper threads, if set (the solver). */
+  hashSplit: BoxHashSplit | null = null;
 
   constructor(pieces: { model: ClothModel; base: number }[], w: Float64Array, share: <T extends Float64Array | Int32Array | Uint8Array>(a: T) => T = (a) => a) {
     this.w = w;
@@ -195,7 +198,7 @@ export class LayerContacts {
   /** A group with the arrays its loop reads in shared memory. */
   private shared(g: LayerGroup): LayerGroup {
     const sh = this.sh;
-    return { ...g, tris: sh(g.tris), outward: sh(g.outward), particles: sh(g.particles), mu: sh(g.mu), start: sh(g.start), entries: sh(g.entries), box: sh(g.box), candStart: sh(g.candStart), cand: sh(g.cand), candD: sh(g.candD), slot: sh(g.slot), xp: sh(g.xp) };
+    return { ...g, tris: sh(g.tris), outward: sh(g.outward), particles: sh(g.particles), mu: sh(g.mu), start: sh(g.start), entries: sh(g.entries), box: sh(g.box), range: sh(g.range), candStart: sh(g.candStart), cand: sh(g.cand), candD: sh(g.candD), slot: sh(g.slot), xp: sh(g.xp) };
   }
 
   /** The groups and the arrays their loops read and write, as a helper thread is handed them. */
@@ -254,39 +257,10 @@ export class LayerContacts {
 
   /** The hash of the group's triangles, by counting sort into buckets. */
   private build(g: LayerGroup, x: Float64Array, reach: number) {
-    const T = g.tris, nt = T.length / 3, start = g.start, fill = g.fill, range = g.range, B = g.box, buckets = g.buckets, mask = g.mask;
-    start.fill(0);
-    let total = 0;
-    for (let t = 0; t < nt; t++) {
-      const a = 3 * T[3 * t], b = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2], o = 6 * t;
-      const ax = x[a], bx = x[b], cx = x[c];
-      const loX = (ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx)) - reach;
-      const hiX = (ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx)) + reach;
-      const ay = x[a + 1], by = x[b + 1], cy = x[c + 1];
-      const loY = (ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy)) - reach;
-      const hiY = (ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy)) + reach;
-      const az = x[a + 2], bz = x[b + 2], cz = x[c + 2];
-      const loZ = (az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz)) - reach;
-      const hiZ = (az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz)) + reach;
-      B[o] = loX; B[o + 1] = loY; B[o + 2] = loZ; B[o + 3] = hiX; B[o + 4] = hiY; B[o + 5] = hiZ;
-      const ix0 = Math.floor(loX * INV_CELL), ix1 = Math.floor(hiX * INV_CELL);
-      const iy0 = Math.floor(loY * INV_CELL), iy1 = Math.floor(hiY * INV_CELL);
-      const iz0 = Math.floor(loZ * INV_CELL), iz1 = Math.floor(hiZ * INV_CELL);
-      range[o] = ix0; range[o + 1] = iy0; range[o + 2] = iz0; range[o + 3] = ix1; range[o + 4] = iy1; range[o + 5] = iz1;
-      for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) {
-        start[hash(ix, iy, iz, mask) + 1]++; total++;
-      }
-    }
-    for (let b = 0; b < buckets; b++) start[b + 1] += start[b];
-    if (g.entries.length < total) { g.entries = this.sh(new Int32Array(Math.ceil(total * 1.25))); this.version++; }
-    fill.set(start.subarray(0, buckets));
-    for (let t = 0; t < nt; t++) {
-      const o = 6 * t;
-      const ix0 = range[o], iy0 = range[o + 1], iz0 = range[o + 2], ix1 = range[o + 3], iy1 = range[o + 4], iz1 = range[o + 5];
-      for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) {
-        g.entries[fill[hash(ix, iy, iz, mask)]++] = t;
-      }
-    }
+    buildBoxHash(g, x, reach, INV_CELL, g.start, g.fill, (total) => {
+      if (g.entries.length < total) { g.entries = this.sh(new Int32Array(Math.ceil(total * 1.25))); this.version++; }
+      return g.entries;
+    }, this.hashSplit);
   }
 }
 

@@ -23,14 +23,14 @@ import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
 import { listRange, searchRange, SelfContacts, type SelfGroup, type SelfSearch, type SelfSplit } from './clothSelf';
 import { BoardShapes, type Board } from './clothBoards';
 import { contourStep, findCrossings, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
-import { ClothCcd, type CcdSplit, type Hit } from './clothCcd';
+import { ClothCcd, edgeCount, edgeFill, triCount, triFill, type CcdFillSplit, type CcdSplit, type Hit } from './clothCcd';
 import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
 import {
-  airPlan, airRange, collideRange, islandPlans, solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan,
-  solveRodBendsRange, solveRodLinksRange, wholePlan, type AirArrays, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
+  airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans, solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan,
+  solveRodBendsRange, solveRodLinksRange, wholePlan, type AirArrays, type BoxHash, type BoxHashSplit, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
 } from './clothKernels';
 import {
-  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_EE, CMD_CCD_PT, CMD_COLLIDE, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
+  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
   HIT_CAP, HIT_SIZE, PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_REACH2, PAR_REACH_HAIR, PAR_THICK, PAR_TIME, type ClothPool, type HelperLists, type HelperState,
 } from './clothPool';
 import { clothBendRigidity } from './clothMesh';
@@ -551,6 +551,8 @@ export class ClothSim {
     this.self = new SelfContacts(this.pieces, this.w, this.stitches, this.x, share ? shareArray : undefined);
     this.self.split = this.selfSplit;
     this.self.search = this.selfSearch;
+    this.self.hashSplit = this.hashSplit;
+    this.layers.hashSplit = this.hashSplit;
     const boards: Board[] = [];
     for (const pc of this.pieces) for (const b of pc.model.boards ?? []) boards.push({ ...b, particles: b.particles.map((q) => pc.base + q) });
     this.boards = new BoardShapes(boards, this.n);
@@ -619,13 +621,7 @@ export class ClothSim {
     const pool = clothPool();
     if (!pool || !pool.ready || !(this.x.buffer instanceof SharedArrayBuffer)) return;
     this.poolTried = true;
-    // Islands: what the stretch pass's kinds touch, joined by what is solved between them.
-    const joins: ArrayLike<number>[] = [this.stitches];
-    const tk: number[] = [];
-    for (let i = 0; i < this.tackP.length; i++) tk.push(this.tackP[i], this.tackA[i], this.tackP[i], this.tackB[i], this.tackP[i], this.tackC[i]);
-    joins.push(tk);
-    for (const pc of this.pieces) for (const b of pc.model.boards ?? []) { const bj: number[] = []; for (let q = 1; q < b.particles.length; q++) bj.push(pc.base + b.particles[0], pc.base + b.particles[q]); joins.push(bj); }
-    this.islandShares = islandPlans(this.ks, this.n, joins, pool.helpers + 1, this.tris);
+    this.islandShares = islandPlans(this.ks, this.n, this.joins(), pool.helpers + 1, this.tris);
     const shareGrid = (g: SdfGrid) => {
       let d = sharedGrids.get(g);
       if (!d) { d = shareArray(g.d); sharedGrids.set(g, d); }
@@ -637,6 +633,16 @@ export class ClothSim {
     })) as unknown as Collider[];
     const state: HelperState = { ...this.ks, colliders, plans: this.islandShares ?? [], air: this.air };
     if (pool.attach(this, state)) this.pool = pool;
+  }
+
+  /** What joins particles into one island besides the pass's own constraints: stitches, tacks, boards (solved between its kinds, on one thread). */
+  private joins(): ArrayLike<number>[] {
+    const joins: ArrayLike<number>[] = [this.stitches];
+    const tk: number[] = [];
+    for (let i = 0; i < this.tackP.length; i++) tk.push(this.tackP[i], this.tackA[i], this.tackP[i], this.tackB[i], this.tackP[i], this.tackC[i]);
+    joins.push(tk);
+    for (const pc of this.pieces) for (const b of pc.model.boards ?? []) { const bj: number[] = []; for (let q = 1; q < b.particles.length; q++) bj.push(pc.base + b.particles[0], pc.base + b.particles[q]); joins.push(bj); }
+    return joins;
   }
 
   /** The helper threads, if they hold this cloth now (null: it runs alone; once let go, for good). */
@@ -822,6 +828,7 @@ export class ClothSim {
       // Tacked points get no exception: one tacked flat onto a triangle (no offset) and let pass it went through it by millimetres, and its edges with it.
       this.ccd = new ClothCcd(this.n, this.tris, m.root, this.x.buffer instanceof SharedArrayBuffer ? shareArray : undefined);
       this.ccd.split = this.ccdSplit;
+      this.ccd.fillSplit = this.ccdFillSplit;
     }
     return this.ccd;
   }
@@ -906,6 +913,59 @@ export class ClothSim {
     return true;
   };
 
+  /** The triangle hashes the helpers hold (by id), the entries each was handed with, and each thread's counts and cursors. */
+  private hashIds = new Map<BoxHash, number>();
+  private hashList: (BoxHash & { entries: Int32Array })[] = [];
+  private hashSent: Int32Array[] = [];
+  private hashCounts: Int32Array[] = [];
+  private hashCursors: Int32Array[] = [];
+  private hashesHeld = false;
+
+  /** A triangle hash built over the helper threads (clothKernels.buildBoxHash). */
+  private hashSplit: BoxHashSplit = (H, x, nt, reach, invCell, start, entries) => {
+    const pool = nt >= ClothSim.splitFrom && x === this.x ? this.helpers() : null;
+    if (!pool) return false;
+    const buckets = start.length - 1, threads = pool.helpers + 1;
+    let id = this.hashIds.get(H);
+    if (id === undefined) { id = this.hashList.length; this.hashIds.set(H, id); this.hashList.push(H as BoxHash & { entries: Int32Array }); this.hashesHeld = false; }
+    if (!this.hashCounts.length || this.hashCounts[0].length < buckets + 1) {
+      this.hashCounts = Array.from({ length: threads }, () => shareArray(new Int32Array(buckets + 1)));
+      this.hashCursors = Array.from({ length: threads }, () => shareArray(new Int32Array(buckets)));
+      this.hashesHeld = false;
+    }
+    const held = () => {
+      if (this.hashesHeld) return true;
+      const list = this.hashList.map((h) => ({ tris: h.tris, box: h.box, range: h.range, mask: h.mask, entries: h.entries }));
+      this.hashSent = list.map((h) => h.entries);
+      if (!pool.update(this, { hashes: { list, counts: this.hashCounts, cursors: this.hashCursors } })) return false;
+      this.hashesHeld = true;
+      return true;
+    };
+    if (!held()) return false;
+    const ctl = pool.ctl;
+    ctl[CTL_I0] = id; ctl[CTL_I1] = nt; ctl[CTL_I2] = threads;
+    pool.params[PAR_REACH] = reach; pool.params[PAR_INV_CELL] = invCell;
+    pool.start(CMD_HASH_COUNT);
+    const c0 = this.hashCounts[0];
+    c0.fill(0, 0, buckets + 1);
+    boxHashCount(H, x, 0, Math.floor(nt / threads), reach, invCell, c0);
+    pool.join();
+    // Each bucket's entries: this thread's triangles, then each helper's, in order.
+    start[0] = 0;
+    for (let b = 0; b < buckets; b++) {
+      let at = start[b];
+      for (let j = 0; j < threads; j++) { this.hashCursors[j][b] = at; at += this.hashCounts[j][b + 1]; }
+      start[b + 1] = at;
+    }
+    const E = entries(start[buckets]);
+    // Entries made anew for this build: the helpers are handed them (if they cannot be, this thread fills alone).
+    if (E !== this.hashSent[id]) { this.hashesHeld = false; if (!held()) { boxHashFill(H, 0, nt, start.slice(0, buckets), E); return true; } }
+    pool.start(CMD_HASH_FILL);
+    boxHashFill(H, 0, Math.floor(nt / threads), this.hashCursors[0], E);
+    pool.join();
+    return true;
+  };
+
   /** The layer groups as the helpers hold them (LayerContacts' version). */
   private layersHeld = -1;
 
@@ -927,21 +987,60 @@ export class ClothSim {
     return true;
   };
 
+  /** Hands the helpers continuous collision's arrays if they do not hold these (its version) yet. */
+  private ccdHand(pool: ClothPool, ccd: ClothCcd): boolean {
+    if (!this.ccdX0) {
+      this.ccdX0 = shareArray(new Float64Array(3 * this.n)); this.ccdX1 = shareArray(new Float64Array(3 * this.n));
+      this.ccdHits = Array.from({ length: pool.helpers }, () => shareArray(new Float64Array(HIT_CAP * HIT_SIZE)));
+      this.ccdCounts = Array.from({ length: pool.helpers + 1 }, () => shareArray(new Int32Array(ccd.arrays().start.length)));
+      this.ccdCursors = Array.from({ length: pool.helpers + 1 }, () => shareArray(new Int32Array(ccd.arrays().start.length)));
+      this.ccdHeld = -1;
+    }
+    if (this.ccdHeld === ccd.version) return true;
+    if (!pool.update(this, { ccd: { ...ccd.arrays(), x0: this.ccdX0, x1: this.ccdX1!, hits: this.ccdHits, counts: this.ccdCounts, cursors: this.ccdCursors } })) return false;
+    this.ccdHeld = ccd.version;
+    return true;
+  }
+
+  private ccdCounts: Int32Array[] = [];
+  private ccdCursors: Int32Array[] = [];
+
+  /** A continuous-collision look's hash counted and filled over the helper threads (clothCcd.CcdFillSplit). */
+  private ccdFillSplit: CcdFillSplit = (kind, count, look, start, entries) => {
+    const pool = count >= ClothSim.splitFrom * 4 ? this.helpers() : null;
+    const ccd = this.ccd;
+    if (!pool || !ccd || !this.ccdHand(pool, ccd)) return false;
+    const ctl = pool.ctl, par = pool.params, threads = pool.helpers + 1, buckets = start.length - 1;
+    ctl[CTL_I0] = kind === 't' ? 0 : 1; ctl[CTL_I1] = count; ctl[CTL_I2] = threads; ctl[CTL_I3] = look.mask; ctl[CTL_I4] = look.useNear ? 1 : 0;
+    par[PAR_R0] = look.r0; par[PAR_R0 + 1] = look.r1; par[PAR_R0 + 2] = look.r2; par[PAR_R0 + 3] = look.r3; par[PAR_R0 + 4] = look.r4; par[PAR_R0 + 5] = look.r5;
+    par[PAR_INV_CELL] = look.invCell; par[PAR_INV_COARSE] = look.invCoarse;
+    pool.start(CMD_CCD_COUNT);
+    const A = ccd.arrays(), c0 = this.ccdCounts[0], mine = Math.floor(count / threads);
+    c0.fill(0);
+    if (kind === 't') triCount(A, look, 0, mine, c0); else edgeCount(A, look, 0, mine, c0);
+    pool.join();
+    start[0] = 0;
+    for (let b = 0; b < buckets; b++) {
+      let at = start[b];
+      for (let j = 0; j < threads; j++) { this.ccdCursors[j][b] = at; at += this.ccdCounts[j][b + 1]; }
+      start[b + 1] = at;
+    }
+    const E = entries(start[buckets]);
+    // Entries made anew for this look: the helpers are handed them (if they cannot be, this thread fills alone).
+    if (!this.ccdHand(pool, ccd)) { if (kind === 't') triFill(ccd.arrays(), look, 0, count, start.slice(0, buckets), E); else edgeFill(ccd.arrays(), look, 0, count, start.slice(0, buckets), E); return true; }
+    pool.start(CMD_CCD_FILL);
+    if (kind === 't') triFill(A, look, 0, mine, this.ccdCursors[0], E); else edgeFill(A, look, 0, mine, this.ccdCursors[0], E);
+    pool.join();
+    return true;
+  };
+
   /** A continuous-collision look's loop split over the helper threads (clothCcd.CcdSplit). */
   private ccdSplit: CcdSplit = (kind, count, look, x0, x1, own) => {
     const pool = count >= ClothSim.splitFrom * 4 ? this.helpers() : null;
     const ccd = this.ccd;
     if (!pool || !ccd) return null;
-    if (!this.ccdX0) {
-      this.ccdX0 = shareArray(new Float64Array(3 * this.n)); this.ccdX1 = shareArray(new Float64Array(3 * this.n));
-      this.ccdHits = Array.from({ length: pool.helpers }, () => shareArray(new Float64Array(HIT_CAP * HIT_SIZE)));
-      this.ccdHeld = -1;
-    }
-    if (this.ccdHeld !== ccd.version) {
-      if (!pool.update(this, { ccd: { ...ccd.arrays(), x0: this.ccdX0, x1: this.ccdX1!, hits: this.ccdHits } })) return null;
-      this.ccdHeld = ccd.version;
-    }
-    this.ccdX0.set(x0);
+    if (!this.ccdHand(pool, ccd)) return null;
+    this.ccdX0!.set(x0);
     const ownX1 = x1 === this.x;
     if (!ownX1) this.ccdX1!.set(x1);
     const ctl = pool.ctl, par = pool.params, parts = pool.helpers + 1;

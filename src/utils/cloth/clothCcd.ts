@@ -76,7 +76,7 @@ type Share = <T extends Float64Array | Int32Array | Uint8Array>(a: T) => T;
 /** What a look's two loops read, besides the positions (see `pointTriRange`, `edgeEdgeRange`). */
 export interface CcdArrays {
   tris: Int32Array; edges: Int32Array; root: Int32Array; onCloth: Uint8Array;
-  pB: Float64Array; moved: Uint8Array; tB: Float64Array; eB: Float64Array; eRange: Int32Array;
+  pB: Float64Array; moved: Uint8Array; tB: Float64Array; tRange: Int32Array; eB: Float64Array; eRange: Int32Array;
   start: Int32Array; entries: Int32Array; eStart: Int32Array; eEntries: Int32Array;
   nearFlags: Uint8Array; tangledPoint: Uint8Array; tangledTri: Uint8Array;
 }
@@ -93,6 +93,9 @@ export interface CcdLook {
  * `own(a0, a1, out)` running a share on this thread. The meetings, in the
  * order one thread finds them; null if it cannot be split now.
  */
+/** A look's hash counted and filled over helper threads (see ClothCcd.fill); false if it cannot now. */
+export type CcdFillSplit = (kind: 't' | 'e', count: number, look: CcdLook, start: Int32Array, entries: (total: number) => Int32Array) => boolean;
+
 export type CcdSplit = (kind: 'pt' | 'ee', count: number, look: CcdLook, x0: Float64Array, x1: Float64Array, own: (a0: number, a1: number, out: Hit[]) => void) => Hit[] | null;
 
 export class ClothCcd {
@@ -220,9 +223,35 @@ export class ClothCcd {
 
   private freeOf(a: number, b: number) { return !!this.freePairs && this.freePairs.has(this.freePiece![a] * this.freeCount + this.freePiece![b]); }
 
+  /** Builds a look's hash split over helper threads, if set (xpbd). */
+  fillSplit: CcdFillSplit | null = null;
+
+  /**
+   * The look's triangle (`t`) or edge (`e`) hash: each one's box over the
+   * step and its cells, or none if nothing that moved is near it, counted
+   * then filled by counting sort (in index order within each bucket).
+   */
+  private fill(kind: 't' | 'e', count: number, look: CcdLook) {
+    const start = kind === 't' ? this.start : this.eStart, buckets = this.buckets;
+    const entries = (total: number) => {
+      if (kind === 't') { if (this.entries.length < total) { this.entries = this.sh(new Int32Array(Math.ceil(total * 1.3))); this.version++; } return this.entries; }
+      if (this.eEntries.length < total) { this.eEntries = this.sh(new Int32Array(Math.ceil(total * 1.3))); this.version++; }
+      return this.eEntries;
+    };
+    if (this.fillSplit && this.fillSplit(kind, count, look, start, entries)) return;
+    const A = this.arrays();
+    start.fill(0);
+    if (kind === 't') triCount(A, look, 0, count, start); else edgeCount(A, look, 0, count, start);
+    for (let b = 0; b < buckets; b++) start[b + 1] += start[b];
+    const E = entries(start[buckets]);
+    const cur = this.cur;
+    cur.set(start.subarray(0, buckets));
+    if (kind === 't') triFill(A, look, 0, count, cur, E); else edgeFill(A, look, 0, count, cur, E);
+  }
+
   /** Each triangle's and edge's box and cell range, made once they are needed. */
   private boxes(nt: number, ne: number) {
-    if (this.tB.length < 6 * nt) { this.tB = this.sh(new Float64Array(6 * nt)); this.tRange = new Int32Array(6 * nt); this.tStamp = new Int32Array(nt); this.tStampGen = 0; this.version++; }
+    if (this.tB.length < 6 * nt) { this.tB = this.sh(new Float64Array(6 * nt)); this.tRange = this.sh(new Int32Array(6 * nt)); this.tStamp = new Int32Array(nt); this.tStampGen = 0; this.version++; }
     if (this.eB.length < 6 * ne) { this.eB = this.sh(new Float64Array(6 * ne)); this.eRange = this.sh(new Int32Array(6 * ne)); this.eStamp = new Int32Array(ne); this.eStampGen = 0; this.version++; }
   }
 
@@ -230,7 +259,7 @@ export class ClothCcd {
   arrays(): CcdArrays {
     return {
       tris: this.tris, edges: this.edges, root: this.root, onCloth: this.onCloth,
-      pB: this.pB, moved: this.moved, tB: this.tB, eB: this.eB, eRange: this.eRange,
+      pB: this.pB, moved: this.moved, tB: this.tB, tRange: this.tRange, eB: this.eB, eRange: this.eRange,
       start: this.start, entries: this.entries, eStart: this.eStart, eEntries: this.eEntries,
       nearFlags: this.nearFlags, tangledPoint: this.tangledPoint, tangledTri: this.tangledTri,
     };
@@ -520,7 +549,7 @@ export class ClothCcd {
   /** Every pair that meets along the step. */
   private detect(x0: Float64Array, x1: Float64Array, only: Uint8Array | null): Hit[] {
     const T = this.tris, nt = T.length / 3, E = this.edges, ne = E.length / 2, n = this.n;
-    const buckets = this.buckets, mask = this.mask;
+    const mask = this.mask;
     const hits: Hit[] = [];
     // Each point's swept box, once; what moved; and the box round all that
     // moved (only what is near it can meet: an untangling step moves a patch
@@ -578,84 +607,20 @@ export class ClothCcd {
       }
     }
     this.boxes(nt, ne);
-    const tB = this.tB, tRange = this.tRange, eB = this.eB, eRange = this.eRange;
-    const start = this.start, cur = this.cur;
+    const look: CcdLook = { r0, r1, r2, r3, r4, r5, invCell, invCoarse, mask, useNear, anyTangled: this.anyTangled };
 
-    // Fill triangle spatial hash (compute cell ranges once).
-    start.fill(0);
-    let totalTri = 0;
-    for (let t = 0; t < nt; t++) {
-      const o = 6 * t, t3 = 3 * t;
-      const p0 = 6 * T[t3], p1 = 6 * T[t3 + 1], p2 = 6 * T[t3 + 2];
-      let l0 = pB[p0], l1 = pB[p0 + 1], l2 = pB[p0 + 2], h0 = pB[p0 + 3], h1 = pB[p0 + 4], h2 = pB[p0 + 5];
-      if (pB[p1] < l0) l0 = pB[p1]; if (pB[p1 + 1] < l1) l1 = pB[p1 + 1]; if (pB[p1 + 2] < l2) l2 = pB[p1 + 2];
-      if (pB[p1 + 3] > h0) h0 = pB[p1 + 3]; if (pB[p1 + 4] > h1) h1 = pB[p1 + 4]; if (pB[p1 + 5] > h2) h2 = pB[p1 + 5];
-      if (pB[p2] < l0) l0 = pB[p2]; if (pB[p2 + 1] < l1) l1 = pB[p2 + 1]; if (pB[p2 + 2] < l2) l2 = pB[p2 + 2];
-      if (pB[p2 + 3] > h0) h0 = pB[p2 + 3]; if (pB[p2 + 4] > h1) h1 = pB[p2 + 4]; if (pB[p2 + 5] > h2) h2 = pB[p2 + 5];
-      if (h0 < r0 || h1 < r1 || h2 < r2 || l0 > r3 || l1 > r4 || l2 > r5) { tB[o] = Infinity; continue; }
-      if (useNear
-        && nearFlags[hash(Math.floor(pB[p0] * invCoarse), Math.floor(pB[p0 + 1] * invCoarse), Math.floor(pB[p0 + 2] * invCoarse), mask)] !== 1
-        && nearFlags[hash(Math.floor(pB[p1] * invCoarse), Math.floor(pB[p1 + 1] * invCoarse), Math.floor(pB[p1 + 2] * invCoarse), mask)] !== 1
-        && nearFlags[hash(Math.floor(pB[p2] * invCoarse), Math.floor(pB[p2 + 1] * invCoarse), Math.floor(pB[p2 + 2] * invCoarse), mask)] !== 1) {
-        tB[o] = Infinity; continue;
-      }
-      tB[o] = l0; tB[o + 1] = l1; tB[o + 2] = l2; tB[o + 3] = h0; tB[o + 4] = h1; tB[o + 5] = h2;
-      const ax = Math.floor(l0 * invCell), bx = Math.floor(h0 * invCell);
-      const ay = Math.floor(l1 * invCell), by = Math.floor(h1 * invCell);
-      const az = Math.floor(l2 * invCell), bz = Math.floor(h2 * invCell);
-      tRange[o] = ax; tRange[o + 1] = ay; tRange[o + 2] = az; tRange[o + 3] = bx; tRange[o + 4] = by; tRange[o + 5] = bz;
-      for (let a = ax; a <= bx; a++) for (let b = ay; b <= by; b++) for (let c = az; c <= bz; c++) { start[hash(a, b, c, mask) + 1]++; totalTri++; }
-    }
-    for (let b = 0; b < buckets; b++) start[b + 1] += start[b];
-    if (this.entries.length < totalTri) { this.entries = this.sh(new Int32Array(Math.ceil(totalTri * 1.3))); this.version++; }
-    const triEntries = this.entries;
-    cur.set(start.subarray(0, buckets));
-    for (let t = 0; t < nt; t++) {
-      const o = 6 * t;
-      if (tB[o] === Infinity) continue;
-      const ax = tRange[o], ay = tRange[o + 1], az = tRange[o + 2], bx = tRange[o + 3], by = tRange[o + 4], bz = tRange[o + 5];
-      for (let a = ax; a <= bx; a++) for (let b = ay; b <= by; b++) for (let c = az; c <= bz; c++) triEntries[cur[hash(a, b, c, mask)]++] = t;
-    }
+    // The triangle hash (each one's swept box and cells; on helper threads too, if there are).
+    this.fill('t', nt, look);
 
     // Point against triangle, and edge against edge: on helper threads too, if there are.
     const A = this.arrays();
-    const look: CcdLook = { r0, r1, r2, r3, r4, r5, invCell, invCoarse, mask, useNear, anyTangled: this.anyTangled };
     const free = this.freePairs ? (a: number, b: number) => this.freeOf(a, b) : null;
     const splitPt = !free && this.split ? this.split('pt', n, look, x0, x1, (a0, a1, out) => { this.tStampGen = pointTriRange(A, look, x0, x1, a0, a1, this.tStamp, this.tStampGen, null, out); }) : null;
     if (splitPt) for (let q = 0; q < splitPt.length; q++) hits.push(splitPt[q]);
     else this.tStampGen = pointTriRange(A, look, x0, x1, 0, n, this.tStamp, this.tStampGen, free, hits);
 
-    // Fill edge spatial hash (compute cell ranges once).
-    const eStart = this.eStart;
-    eStart.fill(0);
-    let totalEdge = 0;
-    for (let e = 0; e < ne; e++) {
-      const o = 6 * e, p0 = 6 * E[2 * e], p1 = 6 * E[2 * e + 1];
-      const l0 = pB[p0] < pB[p1] ? pB[p0] : pB[p1], l1 = pB[p0 + 1] < pB[p1 + 1] ? pB[p0 + 1] : pB[p1 + 1], l2 = pB[p0 + 2] < pB[p1 + 2] ? pB[p0 + 2] : pB[p1 + 2];
-      const h0 = pB[p0 + 3] > pB[p1 + 3] ? pB[p0 + 3] : pB[p1 + 3], h1 = pB[p0 + 4] > pB[p1 + 4] ? pB[p0 + 4] : pB[p1 + 4], h2 = pB[p0 + 5] > pB[p1 + 5] ? pB[p0 + 5] : pB[p1 + 5];
-      if (h0 < r0 || h1 < r1 || h2 < r2 || l0 > r3 || l1 > r4 || l2 > r5) { eB[o] = Infinity; continue; }
-      if (useNear
-        && nearFlags[hash(Math.floor(pB[p0] * invCoarse), Math.floor(pB[p0 + 1] * invCoarse), Math.floor(pB[p0 + 2] * invCoarse), mask)] !== 1
-        && nearFlags[hash(Math.floor(pB[p1] * invCoarse), Math.floor(pB[p1 + 1] * invCoarse), Math.floor(pB[p1 + 2] * invCoarse), mask)] !== 1) {
-        eB[o] = Infinity; continue;
-      }
-      eB[o] = l0; eB[o + 1] = l1; eB[o + 2] = l2; eB[o + 3] = h0; eB[o + 4] = h1; eB[o + 5] = h2;
-      const ax = Math.floor(l0 * invCell), bx = Math.floor(h0 * invCell);
-      const ay = Math.floor(l1 * invCell), by = Math.floor(h1 * invCell);
-      const az = Math.floor(l2 * invCell), bz = Math.floor(h2 * invCell);
-      eRange[o] = ax; eRange[o + 1] = ay; eRange[o + 2] = az; eRange[o + 3] = bx; eRange[o + 4] = by; eRange[o + 5] = bz;
-      for (let a = ax; a <= bx; a++) for (let b = ay; b <= by; b++) for (let c = az; c <= bz; c++) { eStart[hash(a, b, c, mask) + 1]++; totalEdge++; }
-    }
-    for (let b = 0; b < buckets; b++) eStart[b + 1] += eStart[b];
-    if (this.eEntries.length < totalEdge) { this.eEntries = this.sh(new Int32Array(Math.ceil(totalEdge * 1.3))); this.version++; }
-    const edgeEntries = this.eEntries;
-    cur.set(eStart.subarray(0, buckets));
-    for (let e = 0; e < ne; e++) {
-      const o = 6 * e;
-      if (eB[o] === Infinity) continue;
-      const ax = eRange[o], ay = eRange[o + 1], az = eRange[o + 2], bx = eRange[o + 3], by = eRange[o + 4], bz = eRange[o + 5];
-      for (let a = ax; a <= bx; a++) for (let b = ay; b <= by; b++) for (let c = az; c <= bz; c++) edgeEntries[cur[hash(a, b, c, mask)]++] = e;
-    }
+    // The edge hash.
+    this.fill('e', ne, look);
 
     // Its edge hash may have been made anew.
     const AE = this.arrays();
@@ -685,6 +650,81 @@ export class ClothCcd {
     x1[i2] += s2 * nx; x1[i2 + 1] += s2 * ny; x1[i2 + 2] += s2 * nz;
     x1[i3] += s3 * nx; x1[i3 + 1] += s3 * ny; x1[i3 + 2] += s3 * nz;
   }
+}
+
+/** Triangles t0..t1 of a look: each one's swept box (Infinity: none, nothing that moved is near) and cells, counted into `count` (at bucket + 1). */
+export function triCount(A: CcdArrays, L: CcdLook, t0: number, t1: number, count: Int32Array) {
+  const { tris: T, pB, tB, tRange, nearFlags } = A;
+  const { r0, r1, r2, r3, r4, r5, invCell, invCoarse, mask, useNear } = L;
+  for (let t = t0; t < t1; t++) {
+    const o = 6 * t, t3 = 3 * t;
+    const p0 = 6 * T[t3], p1 = 6 * T[t3 + 1], p2 = 6 * T[t3 + 2];
+    let l0 = pB[p0], l1 = pB[p0 + 1], l2 = pB[p0 + 2], h0 = pB[p0 + 3], h1 = pB[p0 + 4], h2 = pB[p0 + 5];
+    if (pB[p1] < l0) l0 = pB[p1]; if (pB[p1 + 1] < l1) l1 = pB[p1 + 1]; if (pB[p1 + 2] < l2) l2 = pB[p1 + 2];
+    if (pB[p1 + 3] > h0) h0 = pB[p1 + 3]; if (pB[p1 + 4] > h1) h1 = pB[p1 + 4]; if (pB[p1 + 5] > h2) h2 = pB[p1 + 5];
+    if (pB[p2] < l0) l0 = pB[p2]; if (pB[p2 + 1] < l1) l1 = pB[p2 + 1]; if (pB[p2 + 2] < l2) l2 = pB[p2 + 2];
+    if (pB[p2 + 3] > h0) h0 = pB[p2 + 3]; if (pB[p2 + 4] > h1) h1 = pB[p2 + 4]; if (pB[p2 + 5] > h2) h2 = pB[p2 + 5];
+    if (h0 < r0 || h1 < r1 || h2 < r2 || l0 > r3 || l1 > r4 || l2 > r5) { tB[o] = Infinity; continue; }
+    if (useNear
+      && nearFlags[hash(Math.floor(pB[p0] * invCoarse), Math.floor(pB[p0 + 1] * invCoarse), Math.floor(pB[p0 + 2] * invCoarse), mask)] !== 1
+      && nearFlags[hash(Math.floor(pB[p1] * invCoarse), Math.floor(pB[p1 + 1] * invCoarse), Math.floor(pB[p1 + 2] * invCoarse), mask)] !== 1
+      && nearFlags[hash(Math.floor(pB[p2] * invCoarse), Math.floor(pB[p2 + 1] * invCoarse), Math.floor(pB[p2 + 2] * invCoarse), mask)] !== 1) {
+      tB[o] = Infinity; continue;
+    }
+    tB[o] = l0; tB[o + 1] = l1; tB[o + 2] = l2; tB[o + 3] = h0; tB[o + 4] = h1; tB[o + 5] = h2;
+    const ax = Math.floor(l0 * invCell), bx = Math.floor(h0 * invCell);
+    const ay = Math.floor(l1 * invCell), by = Math.floor(h1 * invCell);
+    const az = Math.floor(l2 * invCell), bz = Math.floor(h2 * invCell);
+    tRange[o] = ax; tRange[o + 1] = ay; tRange[o + 2] = az; tRange[o + 3] = bx; tRange[o + 4] = by; tRange[o + 5] = bz;
+    for (let a = ax; a <= bx; a++) for (let b = ay; b <= by; b++) for (let c = az; c <= bz; c++) count[hash(a, b, c, mask) + 1]++;
+  }
+}
+
+/** Triangles t0..t1 into `entries`, each bucket's from `cur` on. */
+export function triFill(A: CcdArrays, L: CcdLook, t0: number, t1: number, cur: Int32Array, entries: Int32Array) {
+  const { tB, tRange } = A, mask = L.mask;
+  for (let t = t0; t < t1; t++) {
+    const o = 6 * t;
+    if (tB[o] === Infinity) continue;
+    const ax = tRange[o], ay = tRange[o + 1], az = tRange[o + 2], bx = tRange[o + 3], by = tRange[o + 4], bz = tRange[o + 5];
+    for (let a = ax; a <= bx; a++) for (let b = ay; b <= by; b++) for (let c = az; c <= bz; c++) entries[cur[hash(a, b, c, mask)]++] = t;
+  }
+
+}
+
+/** Edges e0..e1 of a look, as triCount. */
+export function edgeCount(A: CcdArrays, L: CcdLook, e0: number, e1: number, count: Int32Array) {
+  const { edges: E, pB, eB, eRange, nearFlags } = A;
+  const { r0, r1, r2, r3, r4, r5, invCell, invCoarse, mask, useNear } = L;
+  for (let e = e0; e < e1; e++) {
+    const o = 6 * e, p0 = 6 * E[2 * e], p1 = 6 * E[2 * e + 1];
+    const l0 = pB[p0] < pB[p1] ? pB[p0] : pB[p1], l1 = pB[p0 + 1] < pB[p1 + 1] ? pB[p0 + 1] : pB[p1 + 1], l2 = pB[p0 + 2] < pB[p1 + 2] ? pB[p0 + 2] : pB[p1 + 2];
+    const h0 = pB[p0 + 3] > pB[p1 + 3] ? pB[p0 + 3] : pB[p1 + 3], h1 = pB[p0 + 4] > pB[p1 + 4] ? pB[p0 + 4] : pB[p1 + 4], h2 = pB[p0 + 5] > pB[p1 + 5] ? pB[p0 + 5] : pB[p1 + 5];
+    if (h0 < r0 || h1 < r1 || h2 < r2 || l0 > r3 || l1 > r4 || l2 > r5) { eB[o] = Infinity; continue; }
+    if (useNear
+      && nearFlags[hash(Math.floor(pB[p0] * invCoarse), Math.floor(pB[p0 + 1] * invCoarse), Math.floor(pB[p0 + 2] * invCoarse), mask)] !== 1
+      && nearFlags[hash(Math.floor(pB[p1] * invCoarse), Math.floor(pB[p1 + 1] * invCoarse), Math.floor(pB[p1 + 2] * invCoarse), mask)] !== 1) {
+      eB[o] = Infinity; continue;
+    }
+    eB[o] = l0; eB[o + 1] = l1; eB[o + 2] = l2; eB[o + 3] = h0; eB[o + 4] = h1; eB[o + 5] = h2;
+    const ax = Math.floor(l0 * invCell), bx = Math.floor(h0 * invCell);
+    const ay = Math.floor(l1 * invCell), by = Math.floor(h1 * invCell);
+    const az = Math.floor(l2 * invCell), bz = Math.floor(h2 * invCell);
+    eRange[o] = ax; eRange[o + 1] = ay; eRange[o + 2] = az; eRange[o + 3] = bx; eRange[o + 4] = by; eRange[o + 5] = bz;
+    for (let a = ax; a <= bx; a++) for (let b = ay; b <= by; b++) for (let c = az; c <= bz; c++) count[hash(a, b, c, mask) + 1]++;
+  }
+}
+
+/** Edges e0..e1 into `entries`, as triFill. */
+export function edgeFill(A: CcdArrays, L: CcdLook, e0: number, e1: number, cur: Int32Array, entries: Int32Array) {
+  const { eB, eRange } = A, mask = L.mask;
+  for (let e = e0; e < e1; e++) {
+    const o = 6 * e;
+    if (eB[o] === Infinity) continue;
+    const ax = eRange[o], ay = eRange[o + 1], az = eRange[o + 2], bx = eRange[o + 3], by = eRange[o + 4], bz = eRange[o + 5];
+    for (let a = ax; a <= bx; a++) for (let b = ay; b <= by; b++) for (let c = az; c <= bz; c++) entries[cur[hash(a, b, c, mask)]++] = e;
+  }
+
 }
 
 /**

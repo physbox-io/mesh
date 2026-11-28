@@ -45,6 +45,7 @@
 
 import type { ClothModel } from './clothModel';
 import { isLayeredPair } from './clothLayers';
+import { buildBoxHash, type BoxHashSplit } from './clothKernels';
 
 const CELL = 0.03;
 const INV_CELL = 1 / CELL;
@@ -164,6 +165,8 @@ export class SelfContacts {
   private sharing: boolean;
   /** Lists points over helper threads, if set (xpbd). */
   split: SelfSplit | null = null;
+  /** Builds the triangle hash over helper threads, if set (xpbd). */
+  hashSplit: BoxHashSplit | null = null;
   /** Looks for every active point's nearest triangle ahead, over helper threads, into the group's `found`; false if it cannot now (xpbd). */
   search: SelfSearch | null = null;
 
@@ -179,7 +182,7 @@ export class SelfContacts {
     if (g) {
       g.tris = share(g.tris); g.box = share(g.box); g.nearStart = share(g.nearStart); g.near = share(g.near);
       g.pPiece = share(g.pPiece); g.tPiece = share(g.tPiece); g.layered = share(g.layered); g.particles = share(g.particles);
-      g.start = share(g.start); g.entries = share(g.entries);
+      g.start = share(g.start); g.entries = share(g.entries); g.range = share(g.range);
       g.active = share(g.active); g.candStart = share(g.candStart); g.cand = share(g.cand); g.candD = share(g.candD); g.found = share(g.found);
       this.groups.push(g);
     }
@@ -245,7 +248,7 @@ export class SelfContacts {
       // strayed since (at rest it keeps its lists, which then hold every
       // triangle that can come near: no point has moved the margin).
       if (step && (!g.built || (++g.sinceHash >= REBUILD && (!live || strayed(g, x))))) {
-        if (build(g, x, g.reach + MAX_DEPTH + MOVE_MARGIN, this.sh)) this.version++;
+        if (build(g, x, g.reach + MAX_DEPTH + MOVE_MARGIN, this.sh, this.hashSplit)) this.version++;
         candidates(g, x, this.split);
         // Lists grown on this thread, into shared memory for the helpers' looks ahead.
         if (this.sharing && !(g.cand.buffer instanceof SharedArrayBuffer)) { g.cand = this.sh(g.cand); g.candD = this.sh(g.candD); this.version++; }
@@ -616,41 +619,12 @@ function buildGroup(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<numbe
 }
 
 /** The hash of the group's triangles, by counting sort into buckets. */
-function build(g: Group, x: Float64Array, reach: number, sh: <T extends Int32Array>(a: T) => T): boolean {
+function build(g: Group, x: Float64Array, reach: number, sh: <T extends Int32Array>(a: T) => T, split: BoxHashSplit | null): boolean {
   let grew = false;
-  const T = g.tris, nt = T.length / 3, start = g.start, fill = g.fill, range = g.range, B = g.box, buckets = g.buckets, mask = g.mask;
-  start.fill(0);
-  let total = 0;
-  for (let t = 0; t < nt; t++) {
-    const a = 3 * T[3 * t], b = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2], o = 6 * t;
-    const ax = x[a], bx = x[b], cx = x[c];
-    const loX = (ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx)) - reach;
-    const hiX = (ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx)) + reach;
-    const ay = x[a + 1], by = x[b + 1], cy = x[c + 1];
-    const loY = (ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy)) - reach;
-    const hiY = (ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy)) + reach;
-    const az = x[a + 2], bz = x[b + 2], cz = x[c + 2];
-    const loZ = (az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz)) - reach;
-    const hiZ = (az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz)) + reach;
-    B[o] = loX; B[o + 1] = loY; B[o + 2] = loZ; B[o + 3] = hiX; B[o + 4] = hiY; B[o + 5] = hiZ;
-    const ix0 = Math.floor(loX * INV_CELL), ix1 = Math.floor(hiX * INV_CELL);
-    const iy0 = Math.floor(loY * INV_CELL), iy1 = Math.floor(hiY * INV_CELL);
-    const iz0 = Math.floor(loZ * INV_CELL), iz1 = Math.floor(hiZ * INV_CELL);
-    range[o] = ix0; range[o + 1] = iy0; range[o + 2] = iz0; range[o + 3] = ix1; range[o + 4] = iy1; range[o + 5] = iz1;
-    for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) {
-      start[hash(ix, iy, iz, mask) + 1]++; total++;
-    }
-  }
-  for (let b = 0; b < buckets; b++) start[b + 1] += start[b];
-  if (g.entries.length < total) { g.entries = sh(new Int32Array(Math.ceil(total * 1.25))); grew = true; }
-  fill.set(start.subarray(0, buckets));
-  for (let t = 0; t < nt; t++) {
-    const o = 6 * t;
-    const ix0 = range[o], iy0 = range[o + 1], iz0 = range[o + 2], ix1 = range[o + 3], iy1 = range[o + 4], iz1 = range[o + 5];
-    for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) {
-      g.entries[fill[hash(ix, iy, iz, mask)]++] = t;
-    }
-  }
+  buildBoxHash(g, x, reach, INV_CELL, g.start, g.fill, (total) => {
+    if (g.entries.length < total) { g.entries = sh(new Int32Array(Math.ceil(total * 1.25))); grew = true; }
+    return g.entries;
+  }, split);
   return grew;
 }
 

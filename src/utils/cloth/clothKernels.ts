@@ -641,3 +641,68 @@ export function airPlan(A: AirArrays, L: AirLook, plan: PassPlan) {
   const count = plan[o++];
   for (let r = 0; r < count; r++, o += 2) airRange(A, L, plan[o], plan[o + 1], undefined, null);
 }
+
+// ---------------------------------------------------------------------------
+// Triangle hashes (self and layer contacts).
+
+const cellHash = (ix: number, iy: number, iz: number, mask: number) => ((Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) >>> 0) & mask;
+
+/** A hash of triangles by the cells their boxes (grown by a reach) touch: what a build of it reads and writes. */
+export interface BoxHash { tris: Int32Array; box: Float64Array; range: Int32Array; mask: number }
+
+/**
+ * Triangles t0..t1: each one's box grown by `reach`, its cell range, and a
+ * count of its cells into `count` (at bucket + 1, as a counting sort's).
+ */
+export function boxHashCount(H: BoxHash, x: Float64Array, t0: number, t1: number, reach: number, invCell: number, count: Int32Array) {
+  const T = H.tris, B = H.box, range = H.range, mask = H.mask;
+  for (let t = t0; t < t1; t++) {
+    const a = 3 * T[3 * t], b = 3 * T[3 * t + 1], c = 3 * T[3 * t + 2], o = 6 * t;
+    const ax = x[a], bx = x[b], cx = x[c];
+    const loX = (ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx)) - reach;
+    const hiX = (ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx)) + reach;
+    const ay = x[a + 1], by = x[b + 1], cy = x[c + 1];
+    const loY = (ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy)) - reach;
+    const hiY = (ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy)) + reach;
+    const az = x[a + 2], bz = x[b + 2], cz = x[c + 2];
+    const loZ = (az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz)) - reach;
+    const hiZ = (az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz)) + reach;
+    B[o] = loX; B[o + 1] = loY; B[o + 2] = loZ; B[o + 3] = hiX; B[o + 4] = hiY; B[o + 5] = hiZ;
+    const ix0 = Math.floor(loX * invCell), ix1 = Math.floor(hiX * invCell);
+    const iy0 = Math.floor(loY * invCell), iy1 = Math.floor(hiY * invCell);
+    const iz0 = Math.floor(loZ * invCell), iz1 = Math.floor(hiZ * invCell);
+    range[o] = ix0; range[o + 1] = iy0; range[o + 2] = iz0; range[o + 3] = ix1; range[o + 4] = iy1; range[o + 5] = iz1;
+    for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) count[cellHash(ix, iy, iz, mask) + 1]++;
+  }
+}
+
+/** Triangles t0..t1 into `entries`, each bucket's from `cursor` on (in triangle order). */
+export function boxHashFill(H: BoxHash, t0: number, t1: number, cursor: Int32Array, entries: Int32Array) {
+  const range = H.range, mask = H.mask;
+  for (let t = t0; t < t1; t++) {
+    const o = 6 * t;
+    const ix0 = range[o], iy0 = range[o + 1], iz0 = range[o + 2], ix1 = range[o + 3], iy1 = range[o + 4], iz1 = range[o + 5];
+    for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) for (let iz = iz0; iz <= iz1; iz++) entries[cursor[cellHash(ix, iy, iz, mask)]++] = t;
+  }
+}
+
+/**
+ * Builds hash `H` from positions `x` (boxes grown by `reach`): `start`
+ * (buckets + 1) and the entries, which `entries(total)` gives room for.
+ * Split over helper threads by `split` if it can (each thread counts and
+ * fills its share of the triangles; shares' entries follow in triangle order
+ * within each bucket, as one thread fills them), else here.
+ */
+export function buildBoxHash(H: BoxHash, x: Float64Array, reach: number, invCell: number, start: Int32Array, cursor: Int32Array, entries: (total: number) => Int32Array, split: BoxHashSplit | null) {
+  const nt = H.tris.length / 3, buckets = start.length - 1;
+  if (split && split(H, x, nt, reach, invCell, start, entries)) return;
+  start.fill(0);
+  boxHashCount(H, x, 0, nt, reach, invCell, start);
+  for (let b = 0; b < buckets; b++) start[b + 1] += start[b];
+  const E = entries(start[buckets]);
+  cursor.set(start.subarray(0, buckets));
+  boxHashFill(H, 0, nt, cursor, E);
+}
+
+/** A hash build split over helper threads (see buildBoxHash); false if it cannot now. */
+export type BoxHashSplit = (H: BoxHash, x: Float64Array, nt: number, reach: number, invCell: number, start: Int32Array, entries: (total: number) => Int32Array) => boolean;

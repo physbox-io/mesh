@@ -5,7 +5,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { sheetNode } from '../src/utils/cloth/clothSheet';
 import type { SceneNode } from '../src/types/scene';
-import { CMD_AIR, CMD_CCD_EE, CMD_CCD_PT, CMD_COLLIDE, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, setClothPool, type ClothPool } from '../src/utils/cloth/clothPool';
+import { CMD_AIR, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CMD_HASH_FILL, setClothPool, type ClothPool } from '../src/utils/cloth/clothPool';
 import { ClothSim } from '../src/utils/cloth/xpbd';
 import { clothRun } from './clothSimHarness';
 import { nodeClothPool } from './clothPoolNode';
@@ -57,6 +57,8 @@ describe('cloth helper threads', () => {
     // Self contact's lists, at each rebuild.
     expect(handed(CMD_SELF_LIST)).toBeGreaterThan(10);
     expect(handed(CMD_SELF_SEARCH)).toBeGreaterThan(100);
+    expect(handed(CMD_HASH_FILL)).toBeGreaterThan(10);
+    expect(handed(CMD_CCD_FILL)).toBeGreaterThan(60);
     expect(split.sim.ccdTotals).toEqual(alone.sim.ccdTotals);
     // And the air, still and in a turbulent wind.
     const air = handed(CMD_AIR);

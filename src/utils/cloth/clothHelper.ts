@@ -7,12 +7,12 @@
 
 import type { Collider } from './clothColliders';
 import { SdfGrid, type ColliderShape, type ContactOut } from './clothShapes';
-import { airPlan, collideRange, solvePassPlan } from './clothKernels';
-import { edgeEdgeRange, pointTriRange, type CcdLook, type Hit } from './clothCcd';
+import { airPlan, boxHashCount, boxHashFill, collideRange, solvePassPlan } from './clothKernels';
+import { edgeCount, edgeEdgeRange, edgeFill, pointTriRange, triCount, triFill, type CcdLook, type Hit } from './clothCcd';
 import { layerRange, type LayerBuffers } from './clothLayers';
 import { listRange, searchRange, type SelfLists } from './clothSelf';
 import {
-  CMD_AIR, CMD_CCD_EE, CMD_CCD_PT, CMD_COLLIDE, CMD_DETACH, CMD_LAYER, CMD_PASS, CMD_RELOAD, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_ACK, CTL_CMD, CTL_DEAD, CTL_GEN, CTL_HITS,
+  CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_DETACH, CMD_LAYER, CMD_PASS, CMD_RELOAD, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_ACK, CTL_CMD, CTL_DEAD, CTL_GEN, CTL_HITS,
   CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6, CTL_MAIN_SLEEP, CTL_PENDING, CTL_SLEEP, HIT_CAP, HIT_SIZE,
   PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_REACH2, PAR_REACH_HAIR, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_THICK, PAR_TIME, type HelperState,
 } from './clothPool';
@@ -113,6 +113,23 @@ function serve(held: Held): boolean {
     } else if (cmd === CMD_SELF_SEARCH && S.self) {
       const g = S.self.group, count = ctl[CTL_I0], parts = ctl[CTL_I1], part = index + 1;
       searchRange(g, S.x, S.self.moved, Math.floor((part * count) / parts), Math.floor(((part + 1) * count) / parts), params[PAR_REACH2], params[PAR_REACH_HAIR], g.found);
+    } else if ((cmd === CMD_CCD_COUNT || cmd === CMD_CCD_FILL) && S.ccd) {
+      const C = S.ccd, count = ctl[CTL_I1], parts = ctl[CTL_I2], part = index + 1, tri = ctl[CTL_I0] === 0;
+      const a0 = Math.floor((part * count) / parts), a1 = Math.floor(((part + 1) * count) / parts);
+      const look: CcdLook = {
+        r0: params[PAR_R0], r1: params[PAR_R0 + 1], r2: params[PAR_R0 + 2], r3: params[PAR_R0 + 3], r4: params[PAR_R0 + 4], r5: params[PAR_R0 + 5],
+        invCell: params[PAR_INV_CELL], invCoarse: params[PAR_INV_COARSE], mask: ctl[CTL_I3], useNear: ctl[CTL_I4] === 1, anyTangled: false,
+      };
+      if (cmd === CMD_CCD_COUNT) { const c = C.counts[part]; c.fill(0); if (tri) triCount(C, look, a0, a1, c); else edgeCount(C, look, a0, a1, c); }
+      else if (tri) triFill(C, look, a0, a1, C.cursors[part], C.entries); else edgeFill(C, look, a0, a1, C.cursors[part], C.eEntries);
+    } else if ((cmd === CMD_HASH_COUNT || cmd === CMD_HASH_FILL) && S.hashes) {
+      const Hs = S.hashes, H = Hs.list[ctl[CTL_I0]], nt = ctl[CTL_I1], parts = ctl[CTL_I2], part = index + 1;
+      const t0 = Math.floor((part * nt) / parts), t1 = Math.floor(((part + 1) * nt) / parts);
+      if (cmd === CMD_HASH_COUNT) {
+        const c = Hs.counts[part];
+        c.fill(0, 0, H.mask + 2);
+        boxHashCount(H, S.x, t0, t1, params[PAR_REACH], params[PAR_INV_CELL], c);
+      } else boxHashFill(H, t0, t1, Hs.cursors[part], H.entries);
     } else if (cmd === CMD_LAYER && S.layers) {
       const count = ctl[CTL_I0], parts = ctl[CTL_I1], part = index + 1;
       const a0 = Math.floor((part * count) / parts), a1 = Math.floor(((part + 1) * count) / parts);
