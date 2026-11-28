@@ -20,7 +20,7 @@ import type { ClothModel, ClothTrim, FlatPattern } from './clothModel';
 import type { ClothMaterialName, ClothPatternPrint } from '../../types/cloth';
 import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../../workers/physicsWorkerProtocol';
 import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
-import { SelfContacts } from './clothSelf';
+import { listRange, searchRange, SelfContacts, type SelfGroup, type SelfSearch, type SelfSplit } from './clothSelf';
 import { BoardShapes, type Board } from './clothBoards';
 import { contourStep, findCrossings, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
 import { ClothCcd, type CcdSplit, type Hit } from './clothCcd';
@@ -30,8 +30,8 @@ import {
   solveRodBendsRange, solveRodLinksRange, wholePlan, type AirArrays, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
 } from './clothKernels';
 import {
-  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_EE, CMD_CCD_PT, CMD_COLLIDE, CMD_LAYER, CMD_PASS, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
-  HIT_CAP, HIT_SIZE, PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_THICK, PAR_TIME, type ClothPool, type HelperState,
+  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_EE, CMD_CCD_PT, CMD_COLLIDE, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
+  HIT_CAP, HIT_SIZE, PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_REACH2, PAR_REACH_HAIR, PAR_THICK, PAR_TIME, type ClothPool, type HelperLists, type HelperState,
 } from './clothPool';
 import { clothBendRigidity } from './clothMesh';
 
@@ -526,7 +526,9 @@ export class ClothSim {
     this.ccdBefore = new Float64Array(3 * n);
     this.layers = new LayerContacts(this.pieces, this.w, share ? shareArray : undefined);
     this.layers.split = this.layerSplit;
-    this.self = new SelfContacts(this.pieces, this.w, this.stitches, this.x);
+    this.self = new SelfContacts(this.pieces, this.w, this.stitches, this.x, share ? shareArray : undefined);
+    this.self.split = this.selfSplit;
+    this.self.search = this.selfSearch;
     const boards: Board[] = [];
     for (const pc of this.pieces) for (const b of pc.model.boards ?? []) boards.push({ ...b, particles: b.particles.map((q) => pc.base + q) });
     this.boards = new BoardShapes(boards, this.n);
@@ -806,6 +808,80 @@ export class ClothSim {
   private ccdX0: Float64Array | null = null;
   private ccdX1: Float64Array | null = null;
   private ccdHits: Float64Array[] = [];
+
+  /** The self-contact group as the helpers hold it (SelfContacts' version), and their list buffers. */
+  private selfHeld = -1;
+  private selfLists: HelperLists[] = [];
+
+  /** Self contact's lists made by point over the helper threads (SelfContacts.split). */
+  private selfSplit: SelfSplit = (g, x, L) => {
+    const count = g.particles.length;
+    const pool = count >= ClothSim.splitFrom && x === this.x ? this.helpers() : null;
+    if (!pool) return false;
+    const S = this.self;
+    if (this.selfLists.length !== pool.helpers) {
+      this.selfLists = Array.from({ length: pool.helpers }, () => ({ active: shareArray(new Int32Array(count)), ends: shareArray(new Int32Array(count + 1)), cand: shareArray(new Int32Array(1 << 16)), candD: shareArray(new Float64Array(1 << 16)) }));
+      this.selfHeld = -1;
+    }
+    if (this.selfHeld !== S.version) {
+      if (!pool.update(this, { self: { group: S.group()!, lists: this.selfLists, moved: S.movedSince } })) return false;
+      this.selfHeld = S.version;
+    }
+    const ctl = pool.ctl, parts = pool.helpers + 1;
+    ctl[CTL_I0] = count; ctl[CTL_I1] = parts;
+    pool.start(CMD_SELF_LIST);
+    const full = g as SelfGroup & { triStamp: Int32Array; stampGen: number };
+    full.stampGen = listRange(g, x, 0, Math.floor(count / parts), full.triStamp, full.stampGen, L, true);
+    pool.join();
+    // In order: each helper's lists after this thread's (one whose lists outgrew its buffers is listed again here, and given more room).
+    let grow = false;
+    for (let h = 0; h < pool.helpers; h++) {
+      const found = ctl[CTL_HITS + h];
+      if (found < 0) {
+        full.stampGen = listRange(g, x, Math.floor(((h + 1) * count) / parts), Math.floor(((h + 2) * count) / parts), full.triStamp, full.stampGen, L, true);
+        grow = true;
+        continue;
+      }
+      const hl = this.selfLists[h], base = L.candStart[L.count], n = hl.ends[found];
+      if (base + n > L.cand.length) {
+        const len = Math.max(2 * L.cand.length, base + n);
+        const c = new Int32Array(len); c.set(L.cand.subarray(0, base)); L.cand = c;
+        const d = new Float64Array(len); d.set(L.candD.subarray(0, base)); L.candD = d;
+      }
+      L.cand.set(hl.cand.subarray(0, n), base); L.candD.set(hl.candD.subarray(0, n), base);
+      for (let q = 0; q < found; q++) { L.active[L.count + q] = hl.active[q]; L.candStart[L.count + q + 1] = base + hl.ends[q + 1]; }
+      L.count += found;
+    }
+    if (grow) for (const hl of this.selfLists) {
+      if (hl.cand.length >= L.candStart[L.count]) continue;
+      hl.cand = shareArray(new Int32Array(2 * L.candStart[L.count])); hl.candD = shareArray(new Float64Array(hl.cand.length));
+      this.selfHeld = -1;
+    }
+    return true;
+  };
+
+  /** Self contact's look ahead split by active point over the helper threads (SelfContacts.search). */
+  private selfSearch: SelfSearch = (g, x, mv, reach2, reachHair, F) => {
+    const count = g.activeCount;
+    const pool = count >= ClothSim.splitFrom && x === this.x ? this.helpers() : null;
+    if (!pool) return false;
+    const S = this.self;
+    if (this.selfHeld !== S.version || this.selfLists.length !== pool.helpers) {
+      if (this.selfLists.length !== pool.helpers) {
+        const np = S.group()!.particles.length;
+        this.selfLists = Array.from({ length: pool.helpers }, () => ({ active: shareArray(new Int32Array(np)), ends: shareArray(new Int32Array(np + 1)), cand: shareArray(new Int32Array(1 << 16)), candD: shareArray(new Float64Array(1 << 16)) }));
+      }
+      if (!pool.update(this, { self: { group: S.group()!, lists: this.selfLists, moved: S.movedSince } })) return false;
+      this.selfHeld = S.version;
+    }
+    const ctl = pool.ctl, parts = pool.helpers + 1;
+    ctl[CTL_I0] = count; ctl[CTL_I1] = parts;
+    pool.params[PAR_REACH2] = reach2; pool.params[PAR_REACH_HAIR] = reachHair;
+    pool.start(CMD_SELF_SEARCH);
+    searchRange(g, x, mv, 0, Math.floor(count / parts), reach2, reachHair, F);
+    pool.join();
+    return true;
+  };
 
   /** The layer groups as the helpers hold them (LayerContacts' version). */
   private layersHeld = -1;

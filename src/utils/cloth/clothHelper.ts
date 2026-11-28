@@ -10,12 +10,14 @@ import { SdfGrid, type ColliderShape, type ContactOut } from './clothShapes';
 import { airPlan, collideRange, solvePassPlan } from './clothKernels';
 import { edgeEdgeRange, pointTriRange, type CcdLook, type Hit } from './clothCcd';
 import { layerRange, type LayerBuffers } from './clothLayers';
+import { listRange, searchRange, type SelfLists } from './clothSelf';
 import {
-  CMD_AIR, CMD_CCD_EE, CMD_CCD_PT, CMD_COLLIDE, CMD_DETACH, CMD_LAYER, CMD_PASS, CMD_RELOAD, CTL_ACK, CTL_CMD, CTL_DEAD, CTL_GEN, CTL_HITS,
-  CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6, CTL_PENDING, HIT_CAP, HIT_SIZE,
-  PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_THICK, PAR_TIME, type HelperState,
+  CMD_AIR, CMD_CCD_EE, CMD_CCD_PT, CMD_COLLIDE, CMD_DETACH, CMD_LAYER, CMD_PASS, CMD_RELOAD, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_ACK, CTL_CMD, CTL_DEAD, CTL_GEN, CTL_HITS,
+  CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6, CTL_MAIN_SLEEP, CTL_PENDING, CTL_SLEEP, HIT_CAP, HIT_SIZE,
+  PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_REACH2, PAR_REACH_HAIR, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_THICK, PAR_TIME, type HelperState,
 } from './clothPool';
 
+/** Spins before a wait (some tens of microseconds): the solver's shares come microseconds apart, and a wake costs tens. */
 const SPIN = 20000;
 
 /** The colliders as sent: plain data, each grid's distances shared. */
@@ -40,12 +42,20 @@ function serve(held: Held): boolean {
   let tStamp = new Int32Array(0), eStamp = new Int32Array(0), tGen = 0, eGen = 0;
   const found: Hit[] = [];
   let layers: LayerBuffers | null = null;
+  let selfStamp = new Int32Array(0), selfGen = 0;
   let seen = Atomics.load(ctl, CTL_GEN);
   Atomics.add(ctl, CTL_ACK, 1);
   Atomics.notify(ctl, CTL_ACK);
   for (;;) {
     let spins = 0, g: number;
-    while ((g = Atomics.load(ctl, CTL_GEN)) === seen) { if (++spins > SPIN) Atomics.wait(ctl, CTL_GEN, seen, 100); }
+    while ((g = Atomics.load(ctl, CTL_GEN)) === seen) {
+      if (++spins > SPIN) {
+        // Counted asleep before the last look, so a share handed out meanwhile either is seen or wakes it.
+        Atomics.add(ctl, CTL_SLEEP, 1);
+        Atomics.wait(ctl, CTL_GEN, seen, 100);
+        Atomics.sub(ctl, CTL_SLEEP, 1);
+      }
+    }
     seen = g;
     const cmd = Atomics.load(ctl, CTL_CMD);
     if (cmd === CMD_PASS) {
@@ -90,6 +100,19 @@ function serve(held: Held): boolean {
         kaimalMod: params[PAR_AIR + 6], simTime: params[PAR_AIR + 7], airDensity: params[PAR_AIR + 8], maxAccelPerSpeed: params[PAR_AIR + 9],
         hasMeanWind: (f & 1) !== 0, doTurbulence: (f & 2) !== 0, recordAero: (f & 4) !== 0,
       }, plan);
+    } else if (cmd === CMD_SELF_LIST && S.self) {
+      const g = S.self.group, mine = S.self.lists[index], count = ctl[CTL_I0], parts = ctl[CTL_I1], part = index + 1;
+      const a0 = Math.floor((part * count) / parts), a1 = Math.floor(((part + 1) * count) / parts);
+      const nt = g.tris.length / 3;
+      if (selfStamp.length < nt) { selfStamp = new Int32Array(nt); selfGen = 0; }
+      mine.ends[0] = 0;
+      const L: SelfLists = { active: mine.active, candStart: mine.ends, cand: mine.cand, candD: mine.candD, count: 0 };
+      const gen = listRange(g, S.x, a0, a1, selfStamp, selfGen, L, false);
+      if (gen < 0) ctl[CTL_HITS + index] = -1;
+      else { selfGen = gen; ctl[CTL_HITS + index] = L.count; }
+    } else if (cmd === CMD_SELF_SEARCH && S.self) {
+      const g = S.self.group, count = ctl[CTL_I0], parts = ctl[CTL_I1], part = index + 1;
+      searchRange(g, S.x, S.self.moved, Math.floor((part * count) / parts), Math.floor(((part + 1) * count) / parts), params[PAR_REACH2], params[PAR_REACH_HAIR], g.found);
     } else if (cmd === CMD_LAYER && S.layers) {
       const count = ctl[CTL_I0], parts = ctl[CTL_I1], part = index + 1;
       const a0 = Math.floor((part * count) / parts), a1 = Math.floor(((part + 1) * count) / parts);
@@ -97,7 +120,7 @@ function serve(held: Held): boolean {
       layers ??= { x: S.x, prev: S.prev, w: S.w, moved: Ly.moved, contactN: Ly.contactN, contactPush: Ly.contactPush, contactMu: Ly.contactMu, contactDisp: Ly.contactDisp };
       layerRange(Ly.groups[ctl[CTL_I2]], layers, { reach: params[PAR_REACH], maxDepth: params[PAR_MAX_DEPTH], thick: params[PAR_THICK], settled: ctl[CTL_I3] === 1 }, a0, a1);
     }
-    if (Atomics.sub(ctl, CTL_PENDING, 1) === 1) Atomics.notify(ctl, CTL_PENDING);
+    if (Atomics.sub(ctl, CTL_PENDING, 1) === 1 && Atomics.load(ctl, CTL_MAIN_SLEEP)) Atomics.notify(ctl, CTL_PENDING);
     if (cmd === CMD_DETACH) return true;
     if (cmd === CMD_RELOAD) return false;
   }

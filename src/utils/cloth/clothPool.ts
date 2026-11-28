@@ -19,10 +19,16 @@ import type { AirArrays, ConstraintArrays, ContactArrays, PassPlan } from './clo
 import type { Collider } from './clothColliders';
 import type { CcdArrays } from './clothCcd';
 import type { LayerBuffers, LayerGroup } from './clothLayers';
+import type { SelfGroup, SelfSearchGroup } from './clothSelf';
+
+/** One helper's self-contact lists (clothSelf.listRange), CSR from 0. */
+export interface HelperLists { active: Int32Array; ends: Int32Array; cand: Int32Array; candD: Float64Array }
 
 /** The control word layout (Int32 slots of `ctl`). */
 export const CTL_CMD = 0, CTL_GEN = 1, CTL_PENDING = 2, CTL_ACK = 3, CTL_I0 = 4, CTL_I1 = 5, CTL_I2 = 6, CTL_DEAD = 7;
 export const CTL_I3 = 8, CTL_I4 = 9, CTL_I5 = 10, CTL_I6 = 11;
+/** Helpers asleep on the generation word, and whether the solver is asleep on the pending one: only a sleeper is woken (a wake is a system call). */
+export const CTL_SLEEP = 12, CTL_MAIN_SLEEP = 13;
 /** Per helper, from here: how many meetings it found (continuous collision), or -1 if more than its buffer holds. */
 export const CTL_HITS = 16;
 export const CTL_INTS = 32;
@@ -36,7 +42,9 @@ export const PAR_REACH = 13, PAR_MAX_DEPTH = 14;
 export const PAR_AIR = 16;
 export const PARAMS = 32;
 
-export const CMD_DETACH = 1, CMD_PASS = 2, CMD_COLLIDE = 3, CMD_RELOAD = 4, CMD_CCD_PT = 5, CMD_CCD_EE = 6, CMD_LAYER = 7, CMD_AIR = 8;
+export const CMD_DETACH = 1, CMD_PASS = 2, CMD_COLLIDE = 3, CMD_RELOAD = 4, CMD_CCD_PT = 5, CMD_CCD_EE = 6, CMD_LAYER = 7, CMD_AIR = 8, CMD_SELF_LIST = 9, CMD_SELF_SEARCH = 10;
+/** A look ahead's reach squared and reach (clothSelf.searchRange). */
+export const PAR_REACH2 = 26, PAR_REACH_HAIR = 27;
 
 /** Meetings a helper's buffer holds, each as 11 numbers (clothCcd's Hit). */
 export const HIT_CAP = 4096;
@@ -56,6 +64,8 @@ export interface HelperState extends ConstraintArrays, Omit<ContactArrays, 'coll
   plans: (PassPlan | null)[];
   air: AirArrays;
   ccd?: HelperCcd;
+  /** The self-contact group, each helper's lists, and how far each point has moved (a look ahead reads it). */
+  self?: { group: SelfGroup & SelfSearchGroup & { found: Float64Array }; lists: HelperLists[]; moved: Float64Array };
   /** The layer groups, and the contact arrays their loops write. */
   layers?: { groups: LayerGroup[] } & Omit<LayerBuffers, 'x' | 'prev' | 'w'>;
 }
@@ -175,7 +185,7 @@ export class ClothPool {
     Atomics.store(ctl, CTL_CMD, cmd);
     Atomics.store(ctl, CTL_PENDING, this.helpers);
     Atomics.add(ctl, CTL_GEN, 1);
-    Atomics.notify(ctl, CTL_GEN);
+    if (Atomics.load(ctl, CTL_SLEEP) > 0) Atomics.notify(ctl, CTL_GEN);
   }
 
   /**
@@ -188,7 +198,11 @@ export class ClothPool {
     for (;;) {
       const p = Atomics.load(ctl, CTL_PENDING);
       if (p <= 0) return;
-      if (++spins > SPIN) Atomics.wait(ctl, CTL_PENDING, p, 20);
+      if (++spins > SPIN) {
+        Atomics.store(ctl, CTL_MAIN_SLEEP, 1);
+        Atomics.wait(ctl, CTL_PENDING, p, 20);
+        Atomics.store(ctl, CTL_MAIN_SLEEP, 0);
+      }
     }
   }
 
