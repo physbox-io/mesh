@@ -97,6 +97,19 @@ describe('a panel redrawn', () => {
     expect(piece.edges?.length).toBe(piece.outline.length);
   }, 240_000);
 
+  it('lines a redrawn panel as drawn: its lining cut from the piece so drawn', () => {
+    const plain: GarmentDraft = { garment: 'jacket', material: 'woven', trims: [], lining: true };
+    const before = build(plain).model;
+    const f = flatOf(before, 'frontL');
+    const hs = panelHandles(f.uv, f.outline);
+    let h = 0;
+    hs.forEach((q, i) => { if (q[1] < hs[h][1]) h = i; });
+    const after = build({ ...plain, outlines: [moveHandle(undefined, 'frontL', hs, h, [hs[h][0], hs[h][1] - 0.03])] }).model;
+    expect(after.warnings ?? []).toEqual([]);
+    for (const p of ['lining_frontL', 'lining_frontR']) expect(box(flatOf(after, p).uv).v0, p).toBeLessThan(box(flatOf(before, p).uv).v0 - 0.02);
+    expect(box(flatOf(after, 'lining_back').uv).v0).toBeCloseTo(box(flatOf(before, 'lining_back').uv).v0, 6);
+  }, 240_000);
+
   it('one side alone when it is not mirrored, and says so of a name that is no panel', () => {
     const plain: GarmentDraft = { garment: 'jacket', material: 'woven', trims: [] };
     const f = flatOf(build(plain).model, 'frontL');

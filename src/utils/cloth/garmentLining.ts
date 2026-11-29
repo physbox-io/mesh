@@ -42,6 +42,8 @@ export interface LiningShell {
   edges: { name: string; path: number[] }[];
   panels: { name: string }[];
   girth?: number[];
+  /** How much longer than modelled the cloth along a shell edge is cut, by its two points (a pattern piece redrawn): distances from the lines are measured on the cloth as cut. */
+  stretchOf?: (a: number, b: number) => number;
 }
 
 export interface LiningOptions {
@@ -88,7 +90,7 @@ export interface LiningResult { pieces: LiningPiece[]; joins: ShellJoin[] }
 const ekey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
 
 /** Shortest distance along the shell's edges from `sources` to each point, and the name of the source line it came from. */
-function distances(points: number[][], tris: number[], sources: Map<number, string>): { d: Float64Array; from: string[] } {
+function distances(points: number[][], tris: number[], sources: Map<number, string>, stretchOf?: (a: number, b: number) => number): { d: Float64Array; from: string[] } {
   const n = points.length, d = new Float64Array(n).fill(Infinity), from: string[] = new Array(n).fill('');
   if (!sources.size) return { d, from };
   const nbr: number[][] = Array.from({ length: n }, () => []);
@@ -122,7 +124,7 @@ function distances(points: number[][], tris: number[], sources: Map<number, stri
     if (dist > d[u]) continue;
     const pu = points[u];
     for (const v of nbr[u]) {
-      const pv = points[v], nd = dist + Math.hypot(pu[0] - pv[0], pu[1] - pv[1], pu[2] - pv[2]);
+      const pv = points[v], nd = dist + Math.hypot(pu[0] - pv[0], pu[1] - pv[1], pu[2] - pv[2]) * (stretchOf ? stretchOf(u, v) : 1);
       if (nd < d[v]) { d[v] = nd; from[v] = from[u]; push(nd, v); }
     }
   }
@@ -169,7 +171,7 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
   // A point on a faced line and a turned one (the corner of a front and its hem) is faced.
   for (const p of facedSrc.keys()) turnSrc.delete(p);
   const F = Math.max(0, o.facing), H = Math.max(0, o.turnUp);
-  const DF = distances(points, tris, facedSrc), DH = distances(points, tris, turnSrc);
+  const DF = distances(points, tris, facedSrc, shell.stretchOf), DH = distances(points, tris, turnSrc, shell.stretchOf);
   // Each point's mean edge length, to snap a level line onto a point it passes near (no slivers).
   const near = new Float64Array(points.length), cnt = new Float64Array(points.length);
   for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
