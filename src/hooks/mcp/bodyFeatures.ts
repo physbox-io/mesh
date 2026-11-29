@@ -833,7 +833,7 @@ export function applyPaintStrokeToBody(targetId: string, m: Record<string, any>)
   if (!landed) {
     return {
       ok: false, geomName: geom.name, dabsLanded: 0, dabsRequested: dabs.length, verticesPainted: 0,
-      error: `No vertices within ${brush} m of any of those points — 'at' must be on the surface in the geom's own frame in METRES (or pass 'atMm' in millimetres)`,
+      error: `No vertices within ${(brush * 1000).toFixed(2)} mm of any of those points — 'at' must be on the surface in the geom's own frame in MILLIMETRES (use physics_probe_sculpt to read exact surface coordinates)`,
     };
   }
   let verticesPainted = 0;

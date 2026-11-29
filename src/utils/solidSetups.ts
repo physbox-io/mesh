@@ -512,7 +512,7 @@ function planFailure(plan: SetupPlan, partMm3: number): string | null {
     );
   }
   return (
-    `Internal or undercut features cannot be reached from any of the six block faces.`
+    `Internal or undercut features cannot be reached from any of the six block faces. For sculptural parts with minor undercuts, use sides: 2 to machine top and bottom with an undercut warning instead.`
   );
 }
 

@@ -64,7 +64,7 @@ export const geomBboxOf = (g: SceneGeom) => {
  * MuJoCo can integrate its true volume for its mass — and the two must not
  * drift apart on what "closed" means.
  */
-export function meshIntegrity(g: SceneGeom): Record<string, unknown> {
+export function meshIntegrity(g: SceneGeom, opts?: { isSimulation?: boolean }): Record<string, unknown> {
   const faces = g.faces || [];
   const pos = g.renderVertices || g.vertices || [];
   const triangles = faces.length / 3;
@@ -81,8 +81,14 @@ export function meshIntegrity(g: SceneGeom): Record<string, unknown> {
     watertight: m.closed,
     // More than one piece is what a casting or a print needs to hear about:
     // a closed mesh can still be a part with its bolt heads floating loose.
+    // Static simulation bodies are never cast or printed, so omit piecesNote for them.
     ...(shells && shells.pieces > 1
-      ? { pieces: shells.pieces, piecesNote: `${shells.pieces} separate pieces in this mesh: anything not joined to the main body falls out of a casting or prints loose.` }
+      ? {
+          pieces: shells.pieces,
+          ...(!opts?.isSimulation
+            ? { piecesNote: `${shells.pieces} separate pieces in this mesh: anything not joined to the main body falls out of a casting or prints loose.` }
+            : {}),
+        }
       : {}),
     ...(shells && shells.voids ? { hollows: shells.voids } : {}),
     ...(m.boundaryEdges ? { boundaryEdges: m.boundaryEdges } : {}),
@@ -422,7 +428,7 @@ export function collectFilledCavities(nodes: SceneNode[]): Array<{ body: string;
  * is then only the radius, and `{type: 'capsule', size: [0.0012]}` alone reads
  * as the stub pill the docs warn about.
  */
-export const summarizeGeom = (g: SceneGeom) => ({
+export const summarizeGeom = (g: SceneGeom, opts?: { isSimulation?: boolean }) => ({
   name: g.name,
   type: g.type,
   ...(g.csg && g.csg !== 'union' ? { csg: g.csg } : {}),
@@ -435,7 +441,7 @@ export const summarizeGeom = (g: SceneGeom) => ({
         vertCount: (g.renderVertices || g.vertices || []).length / 3,
         faceCount: (g.faces || []).length / 3,
         bbox: bboxMm(geomBboxOf(g)),
-        ...meshIntegrity(g),
+        ...meshIntegrity(g, opts),
       }
     : { size: mm(g.size), ...(g.fromto ? { fromto: mm(g.fromto) } : {}) }),
 });
@@ -555,8 +561,9 @@ function geomListing(node: SceneNode, full: boolean): Record<string, unknown> {
       ...(socketGeoms.length !== sockets ? { socketGeoms: socketGeoms.length } : {}),
     };
   }
+  const simOpts = node.simulation ? { isSimulation: true } : undefined;
   if (full) {
-    out.geoms = listed.map(summarizeGeom);
+    out.geoms = listed.map((g) => summarizeGeom(g, simOpts));
     return out;
   }
   if (node.isCurve) {
@@ -584,7 +591,7 @@ function geomListing(node: SceneNode, full: boolean): Record<string, unknown> {
     return out;
   }
   const colliders = listed.filter((g) => g.csgDerived === 'collider');
-  out.geoms = listed.filter((g) => g.csgDerived !== 'collider').map(summarizeGeom);
+  out.geoms = listed.filter((g) => g.csgDerived !== 'collider').map((g) => summarizeGeom(g, simOpts));
   if (colliders.length) out.colliderGeoms = colliders.length;
   return out;
 }

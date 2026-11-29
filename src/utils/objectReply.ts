@@ -114,8 +114,8 @@ export interface ObjectReplyOptions {
 const round = (v: number) => +v.toFixed(6);
 
 /** A mesh geom with its size and integrity checks in place of its arrays. */
-const withMeshChecks = (g: SceneGeom): SceneGeom => (g.type === 'mesh'
-  ? { ...g, vertCount: (g.renderVertices || g.vertices || []).length / 3, faceCount: (g.faces || []).length / 3, bbox: geomBboxOf(g), ...meshIntegrity(g) } as SceneGeom
+const withMeshChecks = (g: SceneGeom, isSimulation?: boolean): SceneGeom => (g.type === 'mesh'
+  ? { ...g, vertCount: (g.renderVertices || g.vertices || []).length / 3, faceCount: (g.faces || []).length / 3, bbox: geomBboxOf(g), ...meshIntegrity(g, isSimulation ? { isSimulation: true } : undefined) } as SceneGeom
   : g);
 
 /** Generated geoms an author never wrote: convex pieces, and a split part's exact pin and socket colliders. */
@@ -286,7 +286,7 @@ function replyNode(node: SceneNode, opts: ObjectReplyOptions): Record<string, un
     // Every length in millimetres, as MCP reads and writes them (utils/sceneUnits.ts).
     ...nodeToMcp(stripMeshArrays({
       ...rest,
-      geoms: listed.map(withMeshChecks),
+      geoms: listed.map((g) => withMeshChecks(g, !!node.simulation)),
       children: [],
     } as SceneNode)),
     ...(summarizeCurve ? {

@@ -477,8 +477,13 @@ export function planSetups(input: PlannerInput): SetupPlan {
       leftIdx.push(a);
     }
     // Each piece left to the side it is shallowest under, as the plan would give it.
+    // Only voxels that NO allowed face can reach at the current bit reach are
+    // genuinely reach-limited; including voxels already reachable by an unchosen
+    // face can report a stickout smaller than the bit already fitted.
+    const allowedDepths = allowed.map((f) => depthMm.get(f)!);
     const best: { a: number; f: BlockFace; mm: number }[] = [];
     for (const a of leftIdx) {
+      if (allowedDepths.some((arr) => arr[a] < Infinity)) continue;
       let mm = Infinity, face: BlockFace | null = null;
       for (const f of allowed) {
         const v = unlimitedMm.get(f)![a];
