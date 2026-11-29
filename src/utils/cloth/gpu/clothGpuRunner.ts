@@ -13,7 +13,7 @@ import { type GpuColliders } from './clothGpuColliders';
 import { type GpuLayerGroupData } from './clothGpuLayers';
 import { type GpuPack } from './clothGpuPack';
 import { type GpuSelfData } from './clothGpuSelf';
-import { GpuSubstep, type GpuTie, type SubstepState } from './clothGpuSubstep';
+import { GpuSubstep, TIE_WORDS, type GpuTie, type SubstepState } from './clothGpuSubstep';
 
 const USAGE = { MAP_READ: 0x1, COPY_DST: 0x8 } as const;
 const MAP_READ = 0x1;
@@ -30,6 +30,7 @@ export interface GpuBatchInput {
   stateIfUnsynced: () => SubstepState;
   xOut: Float64Array;
   vOut: Float64Array;
+  onTieLambdas?: (lambdas: Float32Array) => void;
   onCcdHit?: (x0: Float64Array) => void;
   onComplete?: () => void;
 }
@@ -38,13 +39,17 @@ export class ClothGpuRunner {
   readonly substep: GpuSubstep;
   private device: GPUDevice;
   private n: number;
+  private tieCount: number;
   private posRead: GPUBuffer;
   private velRead: GPUBuffer;
   private hitRead: GPUBuffer;
+  private tieRead: GPUBuffer | null;
   private pos0Read: GPUBuffer | null;
   private synced = false;
   private needCcdSnapshot = true;
   private status: 'idle' | 'pending' | 'ready' | 'failed' = 'idle';
+  /** True while any staging buffer has an in-flight mapAsync; prevents double-mapping after invalidate(). */
+  private mapping = false;
   private gen = 0;
   private lastError: unknown = null;
   private ccdX0Scratch: Float64Array | null = null;
@@ -68,12 +73,14 @@ export class ClothGpuRunner {
   }) {
     this.device = device;
     this.n = o.n;
+    this.tieCount = o.ties.length;
     this.substep = new GpuSubstep(device, { ...o, windSpeed: 0 });
     const vb = Math.max(16, 16 * o.n);
     const rb = (size: number) => device.createBuffer({ size, usage: USAGE.COPY_DST | USAGE.MAP_READ });
     this.posRead = rb(vb);
     this.velRead = rb(vb);
     this.hitRead = rb(16);
+    this.tieRead = this.tieCount > 0 ? rb(4 * TIE_WORDS * this.tieCount) : null;
     this.pos0Read = o.ccd ? rb(vb) : null;
   }
 
@@ -98,7 +105,8 @@ export class ClothGpuRunner {
     prevOut: Float64Array,
     vOut: Float64Array,
   ): Promise<boolean> {
-    if (this.destroyed || this.status === 'failed') return false;
+    if (this.destroyed || this.status === 'failed' || this.mapping) return false;
+    this.mapping = true;
     try {
       const g = this.substep;
       g.writeState(state);
@@ -125,12 +133,14 @@ export class ClothGpuRunner {
       this.status = 'failed';
       this.synced = false;
       return false;
+    } finally {
+      this.mapping = false;
     }
   }
 
   /** Submits a batch of substeps (and optional CCD check) asynchronously. */
   startBatch(input: GpuBatchInput): boolean {
-    if (this.destroyed || this.status === 'failed' || this.status === 'pending') return false;
+    if (this.destroyed || this.status === 'failed' || this.status === 'pending' || this.mapping) return false;
     const g = this.substep;
     if (!this.synced) {
       g.writeState(input.stateIfUnsynced());
@@ -143,6 +153,7 @@ export class ClothGpuRunner {
 
     const enc = this.device.createCommandEncoder();
     const doCcd = input.doCcd && g.ccd !== null;
+    const doTies = this.tieRead !== null && this.tieCount > 0 && !!input.onTieLambdas;
     if (g.ccd && this.needCcdSnapshot) {
       g.ccd.encodeSnapshot(enc);
       this.needCcdSnapshot = false;
@@ -152,19 +163,26 @@ export class ClothGpuRunner {
       g.ccd.encodeDetect(enc);
       enc.copyBufferToBuffer(g.ccd.hitCount, 0, this.hitRead, 0, 16);
     }
+    if (doTies && this.tieRead) {
+      enc.copyBufferToBuffer(g.ties, 0, this.tieRead, 0, 4 * TIE_WORDS * this.tieCount);
+    }
     const vb = 16 * this.n;
     enc.copyBufferToBuffer(g.pos, 0, this.posRead, 0, vb);
     enc.copyBufferToBuffer(g.vel, 0, this.velRead, 0, vb);
     this.device.queue.submit([enc.finish()]);
 
     this.status = 'pending';
+    this.mapping = true;
     const myGen = this.gen;
     const maps: Promise<void>[] = [this.posRead.mapAsync(MAP_READ), this.velRead.mapAsync(MAP_READ)];
     if (doCcd) maps.push(this.hitRead.mapAsync(MAP_READ));
+    if (doTies && this.tieRead) maps.push(this.tieRead.mapAsync(MAP_READ));
 
     Promise.all(maps).then(async () => {
       if (this.destroyed || this.gen !== myGen) {
-        this.posRead.unmap(); this.velRead.unmap(); if (doCcd) this.hitRead.unmap();
+        this.posRead.unmap(); this.velRead.unmap();
+        if (doCcd) this.hitRead.unmap();
+        if (doTies && this.tieRead) this.tieRead.unmap();
         return;
       }
       const p4 = new Float32Array(this.posRead.getMappedRange());
@@ -177,6 +195,14 @@ export class ClothGpuRunner {
       }
       this.posRead.unmap();
       this.velRead.unmap();
+
+      if (doTies && this.tieRead && input.onTieLambdas) {
+        const tf = new Float32Array(this.tieRead.getMappedRange());
+        const lams = new Float32Array(this.tieCount);
+        for (let k = 0; k < this.tieCount; k++) lams[k] = tf[TIE_WORDS * k + 3];
+        this.tieRead.unmap();
+        input.onTieLambdas(lams);
+      }
 
       let hits = 0;
       if (doCcd) {
@@ -212,6 +238,8 @@ export class ClothGpuRunner {
       this.status = 'failed';
       this.synced = false;
       input.onComplete?.();
+    }).finally(() => {
+      this.mapping = false;
     });
     return true;
   }
@@ -226,6 +254,6 @@ export class ClothGpuRunner {
   destroy() {
     this.destroyed = true;
     this.substep.destroy();
-    for (const b of [this.posRead, this.velRead, this.hitRead, this.pos0Read]) b?.destroy();
+    for (const b of [this.posRead, this.velRead, this.hitRead, this.tieRead, this.pos0Read]) b?.destroy();
   }
 }

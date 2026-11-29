@@ -156,6 +156,8 @@ export interface ClothEnv {
   airDensity: number;
   /** Optional spatially varying gust wind sampler `(wx, wy, x, y, z, t) => [gx, gy, gz]`. */
   gustAt?: (wx: number, wy: number, x: number, y: number, z: number, timeSec: number) => [number, number, number];
+  /** True when cloth aero audio is listening (keeps aero telemetry & snap/tie-impact events live on CPU). */
+  needAeroTelemetry?: boolean;
 }
 
 interface Piece {
@@ -859,7 +861,9 @@ export class ClothSim {
     this.owedEnv = env;
 
     // Interactive playback with WebGPU available: run the frame's substeps as one async GPU batch.
-    if (deadline !== Infinity && this.settled && this.grabbed < 0 && !env.gustAt && getClothGpuDevice() !== null) {
+    // Falls back to CPU when grabbed, gusting, or when aero acoustics telemetry is actively listening.
+    const aeroAudioActive = Boolean(env.needAeroTelemetry && env.airDensity > 0);
+    if (deadline !== Infinity && this.settled && this.grabbed < 0 && !env.gustAt && !aeroAudioActive && getClothGpuDevice() !== null) {
       const runner = this.getGpuRunner(env.gravity);
       if (runner && !runner.isFailed) {
         const nc = this.colliders.length;
@@ -883,6 +887,7 @@ export class ClothSim {
             floatUntil: this.floatUntil, extra: this.self.extra, time: this.time,
           }),
           xOut: this.x, vOut: this.v,
+          onTieLambdas: this.ties.length ? (lams) => { for (let k = 0; k < this.ties.length; k++) this.ties[k].lambda = lams[k]; } : undefined,
           onCcdHit: (x0) => {
             const stats = this.ccdOf().resolve(x0, this.x, this.w);
             this.ccdTotals.calls++;

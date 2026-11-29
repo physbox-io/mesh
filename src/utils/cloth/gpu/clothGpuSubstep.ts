@@ -34,6 +34,7 @@ export interface SubstepState {
 export class GpuSubstep {
   readonly n: number;
   readonly pos: GPUBuffer; readonly prev: GPUBuffer; readonly vel: GPUBuffer; readonly ext: GPUBuffer;
+  readonly ties: GPUBuffer;
   readonly pass: GpuPass; readonly contact: GpuContact;
   readonly self: GpuSelf | null; readonly layers: GpuLayers | null; readonly ccd: GpuCcd | null;
   readonly air: GpuAir | null;
@@ -42,7 +43,7 @@ export class GpuSubstep {
   /** Coloured constraint iterations per stretch pass (2 beats CPU 1-pass on strain/convergence). */
   readonly iterations: number;
   private device: GPUDevice;
-  private floatUntil: GPUBuffer; private clock: GPUBuffer; private ties: GPUBuffer; private mirrorPairs: GPUBuffer; private params: GPUBuffer;
+  private floatUntil: GPUBuffer; private clock: GPUBuffer; private mirrorPairs: GPUBuffer; private params: GPUBuffer;
   private tieCount: number;
   private mirrorCount: number;
   private layerTick = 0;

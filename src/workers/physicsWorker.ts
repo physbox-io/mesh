@@ -3677,6 +3677,7 @@ const stepCloth = (dt: number, deadline = Infinity): boolean => {
     wind: [wx, wy, 0],
     airDensity: envDensity < 0 ? 0 : envDensity > 0 ? envDensity : 1.225,
     gustAt: envWindGusting && (wx !== 0 || wy !== 0) ? evaluateGustWind : undefined,
+    needAeroTelemetry: soundEnabled,
   }, deadline);
 };
 
