@@ -247,15 +247,24 @@ export function detachPieces(draft: GarmentDraft, model: Pick<ClothModel, 'group
     const g = u.group, inGroup = new Map(u.inGroup.map((l, i) => [l, i]));
     const trims = (g.trims ?? []).filter((t) => inGroup.has(t.particle)).map((t) => ({ kind: t.kind, at: u.uv[inGroup.get(t.particle)!].map((v) => Math.round(v * 1e4) / 1e4) as [number, number], size: t.size, rgba: t.rgba }));
     const entry = entryOf(draft, u.source);
+    // Its own triangles, by its own points (a lapel's inside its front's group).
+    const localTris: number[] = [];
+    for (let t = 0; t < g.tris.length; t += 3) {
+      const tri = [g.tris[t], g.tris[t + 1], g.tris[t + 2]].map((l) => inGroup.get(l));
+      if (tri.every((v) => v !== undefined)) localTris.push(...(tri as number[]));
+    }
+    const kept = wornSamples(u.uv, part.map(x), u.outline, toForm, 400, localTris);
     const ownColour = g.tint === undefined || g.tint !== 1;
     made.push({
       name: nameOf.get(u)!,
-      outline: u.outline.map((l) => [Math.round(u.uv[l][0] * 1e5) / 1e5, Math.round(u.uv[l][1] * 1e5) / 1e5]),
+      // Its outline the samples' first points, exactly: built on its own mesh while it is unchanged.
+      outline: kept.samples.slice(0, n).map((q) => [q[0], q[1]] as [number, number]),
       sewn: sewn ?? [0, 0],
       ...(along ? { along } : {}),
       ...(tacked.length ? { tacked } : {}),
       // Kept as it would be unsculpted: the garment's sculpting pushes it out again as it is built.
-      worn: sculpt.most ? sculptWorn(wornSamples(u.uv, part.map(x), u.outline, toForm), sculpt.at, -1) : wornSamples(u.uv, part.map(x), u.outline, toForm),
+      worn: sculpt.most ? sculptWorn(kept.samples, sculpt.at, -1) : kept.samples,
+      ...(kept.tris ? { wornTris: kept.tris } : {}),
       ...(lies ? { lies: true } : {}),
       ...(pressed ? { pressed: true } : {}),
       ...(joins.length ? { joins } : {}),

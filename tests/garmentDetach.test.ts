@@ -24,6 +24,7 @@ import type { GarmentDraft } from '../src/types/cloth';
 import { garmentCommands } from '../src/hooks/mcp/garmentCommands';
 import { useStore } from '../src/store/useStore';
 import { offSurface } from './clothSurfaceDistance';
+import { moveOutlinePoint } from '../src/utils/cloth/pieceOutline';
 
 const form = bodyFormNode('form', 'form', { figure: 'female' });
 const build = (draft: Omit<GarmentDraft, 'fitTo'>) => {
@@ -58,6 +59,15 @@ describe('detaching what a garment makes', () => {
     expect(after.warnings ?? []).toEqual([]);
     const was = group(model, 'collar')!, now = group(after, 'collar')!;
     expect(now.flat!.source).toBe('attached.0');
+    // Its own mesh, point for point, while its outline is as it was.
+    expect(a.wornTris!.length).toBe(was.tris.length);
+    expect(now.particles.length).toBe(was.particles.length);
+    expect(now.tris.length).toBe(was.tris.length);
+    // Redrawn, it is meshed afresh to the outline as drawn.
+    const moved = moveOutlinePoint(r.draft.attached!, 0, 3, [a.outline[3][0], a.outline[3][1] - 0.01]);
+    const redrawn = build({ ...r.draft, attached: moved }).model;
+    expect(redrawn.warnings ?? []).toEqual([]);
+    expect(group(redrawn, 'collar')!.particles.length).not.toBe(was.particles.length);
     const [w0, h0] = flatSize(was.flat!.uv), [w1, h1] = flatSize(now.flat!.uv);
     expect(Math.abs(w1 - w0)).toBeLessThan(0.002);
     expect(Math.abs(h1 - h0)).toBeLessThan(0.002);

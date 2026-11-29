@@ -724,6 +724,13 @@ export interface GarmentAttachment {
    * sewn side still goes onto `along` when that is set.
    */
   worn?: number[][];
+  /**
+   * Its mesh as it was made, when `worn` holds every point of it: triangles
+   * by sample index, its outline the first samples in order. While its
+   * outline is still those points it is built on this mesh as it was (a
+   * detached piece keeps its points); redrawn, it is meshed afresh.
+   */
+  wornTris?: number[];
   /** Held on the garment where it starts lying over it: free to lift off, not to slide (a patch pocket's body, a belt through its loops). */
   lies?: boolean;
   /** Rests in the shape it starts in (`worn`), not flat: pressed, or interfaced (a collar's roll). */

@@ -244,7 +244,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     for (let k = 0; k < n; k++) area2 += a.outline[k][0] * a.outline[(k + 1) % n][1] - a.outline[(k + 1) % n][0] * a.outline[k][1];
     const wasStep = worn ? Math.sqrt(Math.abs(area2) / (Math.sqrt(3) * Math.max(3, a.worn!.length))) : spacing;
     const step = worn ? Math.max(MIN_STEP / 2, Math.min(spacing, wasStep)) : Math.max(MIN_STEP, Math.min(spacing, sewnLen / 4, shortest / 2));
-    const mesh = meshOutline(a.outline.map((q, k) => ({ id: `s${k}`, pts: [q, a.outline[(k + 1) % n]] })), step);
+    const mesh = keptMesh(a) ?? meshOutline(a.outline.map((q, k) => ({ id: `s${k}`, pts: [q, a.outline[(k + 1) % n]] })), step);
     if (mesh.tris.length === 0) {
       warnings?.push(`attached[${idx}] '${a.name}': outline produced zero triangles and was not placed.`);
       continue;
@@ -658,4 +658,18 @@ function wornPiece(
     outline: Array.from({ length: n }, (_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)).flat(),
     start, tacks, facing: facing.map((f) => unit(f.map((c) => c * sign)) ?? [0, 0, 1]),
   };
+}
+
+/**
+ * A piece's own mesh as it was made (GarmentAttachment.wornTris), while its
+ * outline is still the first of its samples: its points kept, not meshed
+ * afresh. Null once its outline is drawn otherwise.
+ */
+function keptMesh(a: GarmentAttachment): { uv: number[][]; tris: number[]; edgeVerts: Record<string, number[]> } | null {
+  const w = a.worn, t = a.wornTris, n = a.outline.length;
+  if (!w || !t?.length || n > w.length) return null;
+  for (let k = 0; k < n; k++) if (Math.abs(w[k][0] - a.outline[k][0]) > 1e-7 || Math.abs(w[k][1] - a.outline[k][1]) > 1e-7) return null;
+  const edgeVerts: Record<string, number[]> = {};
+  for (let k = 0; k < n; k++) edgeVerts[`s${k}`] = [k, (k + 1) % n];
+  return { uv: w.map((q) => [q[0], q[1]]), tris: t.slice(), edgeVerts };
 }

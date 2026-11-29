@@ -83,6 +83,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     material(out, w, a.material);
     if (a.along == null && a.worn == null) out.push(`${w} needs \`along\` (the line it is sewn along) or \`worn\` (where it lies, sewn on there).`);
     if (a.worn != null && (!Array.isArray(a.worn) || a.worn.some((q) => !Array.isArray(q) || q.length !== 5 || q.some((v) => typeof v !== 'number' || !Number.isFinite(v))))) out.push(`${w}.worn must be points [u, v, x, y, z].`);
+    if (a.wornTris != null && (!Array.isArray(a.worn) || !Array.isArray(a.wornTris) || a.wornTris.length % 3 !== 0 || a.wornTris.some((i) => !Number.isInteger(i) || i < 0 || i >= (a.worn as unknown[]).length))) out.push(`${w}.wornTris must be triangles of its worn points, three indices each.`);
     list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); });
   });
   list(out, `${at}.outlines`, g.outlines, (o, w) => {
