@@ -26,7 +26,7 @@ import { FEMALE } from './garmentsShared';
 // and sewn shut when it is worn. Single-ended from a seam (an elbow, a sleeve
 // cap, a skirt's waist) or double-ended inside a panel (a back waist).
 describe('darts', () => {
-  /** A dart's legs in a flat piece (its slit's two sides, split at its points), its length on the garment, and how wide it opens. */
+  /** A dart's legs in a flat piece (its slit's two sides, split at its points), its length on the garment, how wide it opens, and its take-up: the length it removes from the seam it opens at (its two legs' ends there, sewn to one point). */
   const dartLegs = (shell: ReturnType<typeof garmentShell>, piece: ReturnType<typeof flattenPanel>, name: string) => {
     const key = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
     const E = new Set(shell.seams.filter((s) => s.name === name).map((s) => key(s.path[0], s.path[1])));
@@ -50,7 +50,8 @@ describe('darts', () => {
     for (let k = 1; k < order.length; k++) { legs[legs.length - 1] += L(order[k - 1], order[k]); if (tips.includes(order[k]) && k < order.length - 1) legs.push(0); }
     let width = 0;
     for (const c of copies.values()) for (let x = 0; x < c.length; x++) for (let y = x + 1; y < c.length; y++) width = Math.max(width, L(c[x], c[y]));
-    return { legs, len3, width, ends: ends.map((i) => piece.outline.includes(i)) };
+    const takeUp = ends.length === 2 ? L(ends[0], ends[1]) : 0;
+    return { legs, len3, width, takeUp, ends: ends.map((i) => piece.outline.includes(i)) };
   };
   const flat = (shell: ReturnType<typeof garmentShell>, name: string) => {
     const p = shell.panels.find((q) => q.name === name)!;
@@ -90,7 +91,13 @@ describe('darts', () => {
         // Single-ended: two legs, open at a seam (both ends on the outline: a notch in the pattern), alike so they sew.
         expect(d.legs.length, n).toBe(2);
         expect(d.ends.every(Boolean), n).toBe(true);
-        expect(d.width, n).toBeGreaterThan(0.01);
+        // What it does: takes length out of the seam it opens at. Measured
+        // (its widest opening, at that seam), the elbow's 10.0 mm and the cap's
+        // 52 mm. The old bound held the elbow's opening over 10 mm, which it
+        // only was (12.1 mm) while its slit stopped 7 mm short of its point:
+        // the same take-up spread over a shorter dart opens wider.
+        expect(d.width, n).toBeGreaterThan(0);
+        expect(d.takeUp, n).toBeGreaterThan(0.008);
         expect(Math.abs(d.legs[0] - d.legs[1]) / d.len3, n).toBeLessThan(0.04);
       }
     }
