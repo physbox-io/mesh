@@ -693,19 +693,29 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
       const l = loc(i, j);
       if (isShared.has(l)) continue;
       const w = start[l];
+      // Over a lapel, a layer further off.
+      const overLapel = lapelPts.some((q) => len(sub(q, w)) < 1.5 * ctx.spacing);
+      const off = overLapel ? 2 * LAYER_OFF : LAYER_OFF;
       if (!onGarment[id(i, j)]) {
-        // Transition row between stand and garment on a notched collar's fall: if it dipped inside the shell mesh, lift it clear.
-        if (j > nS && !shawl && gorgeArcs.length > 0) {
-          const { tack, at } = nearestTack(w, ctx.tris, ctx.x, ctx.worldNormal, LAYER_OFF, true, l);
-          const bp = [0, 1, 2].map((k) => tack.bary[0] * ctx.x[tack.tri[0]][k] + tack.bary[1] * ctx.x[tack.tri[1]][k] + tack.bary[2] * ctx.x[tack.tri[2]][k]);
-          const nrm = unit(sub(at, bp));
-          if (dot(sub(w, bp), nrm) < LAYER_OFF * 0.5) start[l] = at;
+        // The fall's rows between the stand and the garment lie on the
+        // chord from the stand's last point to the garment's first, which
+        // cuts the corner between them: each end a layer off, the middle
+        // can come nearer. Where one lies over the garment (its nearest
+        // point there square under it), it is kept as far off as the rows
+        // on the garment beside it, lifted and not tacked: a notched
+        // jacket's came 0.2 mm off its front, through the collar's own rows,
+        // once its front darts ended at points of the mesh. One hanging on
+        // past the garment's edge (an opening's end) stays: pulled onto the
+        // edge, the end's rows met there.
+        if (j > nS) {
+          const { tack, at } = nearestTack(w, ctx.tris, ctx.x, ctx.worldNormal, off, true, l);
+          const foot = [0, 1, 2].map((k) => tack.bary[0] * ctx.x[tack.tri[0]][k] + tack.bary[1] * ctx.x[tack.tri[1]][k] + tack.bary[2] * ctx.x[tack.tri[2]][k]);
+          const nrm = unit(sub(at, foot)), d = sub(w, foot), h = dot(d, nrm);
+          if (h < off && len(sub(d, nrm.map((v) => v * h))) < 0.1 * off) start[l] = at;
         }
         continue;
       }
-      // Over a lapel, a layer further off.
-      const overLapel = lapelPts.some((q) => len(sub(q, w)) < 1.5 * ctx.spacing);
-      const { tack, at } = nearestTack(w, ctx.tris, ctx.x, ctx.worldNormal, overLapel ? 2 * LAYER_OFF : LAYER_OFF, true, l);
+      const { tack, at } = nearestTack(w, ctx.tris, ctx.x, ctx.worldNormal, off, true, l);
       if (overLapel || !shawl) start[l] = at;
       tacks.push(tack);
     }
