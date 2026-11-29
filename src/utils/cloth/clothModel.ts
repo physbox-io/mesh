@@ -39,7 +39,7 @@ import { cutEdges, type FlatEdge } from './patternEdges';
 import { outlineEditsFor, warpPiece } from './pieceOutline';
 import { sculptField } from './garmentSculpt';
 import { sculptWorn } from './wornShape';
-import { cutAttached } from './attachedCurves';
+import { linesOnAttached } from './attachedCurves';
 import { draftLines } from './garmentCurves';
 import { liningPieces, liningRoom, liningStart } from './garmentLining';
 
@@ -1467,17 +1467,9 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       // Sculpting reaches a piece placed as worn too: its free cloth stood off the body as the garment's is.
       const field = sculptField(settings.sculpt);
       let attachedList = field.most ? settings.attached.map((a) => (a.worn ? { ...a, worn: sculptWorn(a.worn, field.at) } : a)) : settings.attached;
-      // And lines cut across one cut it, as they cut the garment.
-      const cutLines = draftLines(settings.curves).filter((c) => c.kind === 'cut');
-      if (cutLines.length) for (let i = 0; i < attachedList.length; i++) {
-        if (!attachedList[i].worn) continue;
-        const others = attachedList.filter((_, j) => j !== i);
-        const r = cutAttached(attachedList[i], cutLines, others);
-        if (!r.cutBy.length) continue;
-        const next = r.others.slice();
-        next.splice(i, 0, r.piece);
-        attachedList = next;
-      }
+      // And lines drawn on one (GarmentCurve.on) cut, seam or open it, as they do the garment's cloth.
+      const onPieces = draftLines(settings.curves).filter((c) => c.on);
+      if (onPieces.length) attachedList = linesOnAttached(attachedList, onPieces).list;
       addOns.push(...attachedPieces(attachedList, (along) => chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along), x0, shell.tris, (i) => shellNormals[i], spacing, colour, addOns,
         [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld));
       if (attachWarnings.length) warnings.push(...attachWarnings);
