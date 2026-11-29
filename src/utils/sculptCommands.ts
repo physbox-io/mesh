@@ -72,6 +72,12 @@ export interface SculptStrokeRequest {
    * nothing at all, which is why this is the one brush that needs it.
    */
   delta?: number[];
+  /**
+   * When true, interpolate continuous dabs along the entire polyline in `at`
+   * regardless of point spacing (matching `physics_paint`'s `line: true`),
+   * instead of stopping interpolation beyond `GAP_RADII` brush radii.
+   */
+  line?: boolean;
 }
 
 /**
@@ -341,7 +347,11 @@ export function applySculptStroke(
     }
     if (fill && previous) {
       const d = Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
-      const steps = d <= settings.radius * GAP_RADII ? Math.min(64, Math.floor(d / spacing)) : 0;
+      const steps = request.line === true
+        ? Math.min(400, Math.floor(d / spacing))
+        : d <= settings.radius * GAP_RADII
+          ? Math.min(64, Math.floor(d / spacing))
+          : 0;
       for (let k = 1; k < steps; k++) {
         const t = k / steps;
         const between = nearestSurfacePoint(mesh, [

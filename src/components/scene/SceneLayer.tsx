@@ -2000,8 +2000,13 @@ export const SceneVisuals = React.memo(function SceneVisuals({ model, data, mujo
     // and they draw the cage over it, which the ordinary renderer knows nothing
     // about.
     const latticeGeom = latticeNodeId ? geoms.find(g => g.type === 'mesh' && g.nodeId === latticeNodeId) : undefined;
-    const staticMeshGeoms = geoms.filter(g => g.type === 'mesh' && !g.dynamic && g !== sculptGeom && g !== latticeGeom);
-    const dynamicMeshGeoms = geoms.filter(g => g.type === 'mesh' && g.dynamic && g !== sculptGeom && g !== latticeGeom);
+    // Body-local Z-up meshes carry `renderVertices` (including static imported
+    // STLs with `dynamic: false` and a non-zero `pos`), so they must live in the
+    // Z-up→Y-up rotated group and read the body's world transform; only baked
+    // world-space Y-up static meshes (no `renderVertices`) go into staticMeshGeoms.
+    const hasBodyLocalMesh = (g: typeof geoms[number]) => Boolean(g.dynamic || g.renderVertices?.length);
+    const staticMeshGeoms = geoms.filter(g => g.type === 'mesh' && !hasBodyLocalMesh(g) && g !== sculptGeom && g !== latticeGeom);
+    const dynamicMeshGeoms = geoms.filter(g => g.type === 'mesh' && hasBodyLocalMesh(g) && g !== sculptGeom && g !== latticeGeom);
     return { primitiveGeoms, instancedBoxGeoms, sculptGeom, latticeGeom, staticMeshGeoms, dynamicMeshGeoms };
   }, [geoms, paintMode, selectedNodeId, sculptNodeId, latticeNodeId]);
   // Picking a different base replaces the mesh wholesale, so the sculpting

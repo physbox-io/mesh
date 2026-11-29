@@ -274,9 +274,16 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
       // without overwriting it with the raster composer.
       await flushReactCommit();
       const software = isSoftwareWebGL(gl as unknown as { getContext?: () => WebGLRenderingContext | WebGL2RenderingContext | null });
+      if (isContextLost()) {
+        return { ok: false, error: 'WebGL context was lost while switching to ray-traced Render mode (GPU driver/shader-link crash). Reload the browser tab or switch WebGL backend.' };
+      }
       if (prepareOnly) {
         const curNow = usePathTraceStatus.getState();
-        const readyNow = before.render && (curNow.phase === 'rendering' || curNow.phase === 'done');
+        // Wait for at least 1 completed sample so shader compilation has
+        // finished before returning (skipping phase='rendering' at samples=0).
+        const isWarmed = (st: { phase: string; samples: number }) =>
+          st.phase === 'done' || (st.phase === 'rendering' && st.samples >= 1);
+        const readyNow = before.render && isWarmed(curNow);
         if (!readyNow) {
           await new Promise<void>((resolve) => {
             let settled = false;
@@ -288,12 +295,12 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
               resolve();
             };
             const unsub = usePathTraceStatus.subscribe((st) => {
-              if (st.phase === 'rendering' || st.phase === 'done') finish();
+              if (isWarmed(st)) finish();
             });
             const compileTimeoutMs = software ? 45_000 : 120_000;
             const timer = setTimeout(finish, compileTimeoutMs);
             const cur = usePathTraceStatus.getState();
-            if (cur.phase === 'rendering' || cur.phase === 'done') finish();
+            if (isWarmed(cur)) finish();
           });
         }
         if (isContextLost()) {
@@ -329,8 +336,12 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
         await new Promise<void>((resolve) => {
           let settled = false;
           let sampleTimer: ReturnType<typeof setTimeout> | null = null;
-          const sampleTimeoutMs = software ? 25_000 : 45_000;
-          const hardTimeoutMs = software ? 35_000 : 120_000;
+          let lastSampleCount = -1;
+          // Refresh the stall timer whenever sample count advances (bounded by
+          // hardTimeoutMs) so a slow cold first/second sample never cuts off
+          // samples 3..64 right after compilation finishes.
+          const stallTimeoutMs = software ? 25_000 : 30_000;
+          const hardTimeoutMs = software ? 45_000 : 120_000;
           const finish = () => {
             if (settled) return;
             settled = true;
@@ -339,18 +350,21 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
             if (sampleTimer) clearTimeout(sampleTimer);
             resolve();
           };
-          const armSampleTimer = (phase: string) => {
-            if (sampleTimer === null && phase === 'rendering') {
-              sampleTimer = setTimeout(finish, sampleTimeoutMs);
+          const bumpStallTimer = (phase: string, samples: number) => {
+            if (phase !== 'rendering' || samples < 1) return;
+            if (samples !== lastSampleCount || sampleTimer === null) {
+              lastSampleCount = samples;
+              if (sampleTimer) clearTimeout(sampleTimer);
+              sampleTimer = setTimeout(finish, stallTimeoutMs);
             }
           };
           const unsub = usePathTraceStatus.subscribe((st) => {
-            armSampleTimer(st.phase);
+            bumpStallTimer(st.phase, st.samples);
             if (st.phase === 'done' || (st.phase === 'rendering' && st.samples >= target)) finish();
           });
           const hardTimer = setTimeout(finish, hardTimeoutMs);
           const cur = usePathTraceStatus.getState();
-          armSampleTimer(cur.phase);
+          bumpStallTimer(cur.phase, cur.samples);
           if (cur.phase === 'done' || (cur.phase === 'rendering' && cur.samples >= target)) finish();
         });
       }

@@ -175,10 +175,10 @@ export const sculptCommands: McpCommands = {
     // supplies its own default for each one it does not get.
     // Also accepts `strokes: [...]` to run a whole batch of brushes/strokes
     // in a single mesh update & recompile.
-    const { targetId, brush, at, atMm, radius, radiusMm, strength, invert, symmetryX, symmetry, detail, dynamicTopology, delta, depthMm, hardness, strokes } =
+    const { targetId, brush, at, atMm, radius, radiusMm, strength, invert, symmetryX, symmetry, detail, dynamicTopology, delta, depthMm, hardness, line, strokes } =
       msg as Msg<{
         targetId: string; brush?: BrushType; atMm?: unknown; radius?: number; radiusMm?: number; strength?: number;
-        depthMm?: number; hardness?: number;
+        depthMm?: number; hardness?: number; line?: boolean;
         invert?: boolean; symmetryX?: boolean; symmetry?: 'x' | 'y' | 'z';
         detail?: number; dynamicTopology?: boolean; delta?: number[];
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -192,7 +192,7 @@ export const sculptCommands: McpCommands = {
       }
     }
     const topDefaults: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries({ brush, radius, radiusMm, strength, invert, symmetryX, symmetry, detail, dynamicTopology, delta, depthMm, hardness })) {
+    for (const [k, v] of Object.entries({ brush, radius, radiusMm, strength, invert, symmetryX, symmetry, detail, dynamicTopology, delta, depthMm, hardness, line })) {
       if (v !== undefined) topDefaults[k] = v;
     }
     const strokeList = strokes !== undefined
@@ -205,7 +205,7 @@ export const sculptCommands: McpCommands = {
           if (s.at !== undefined && s.atMm === undefined) delete merged.atMm;
           return merged;
         })
-      : [{ brush, at, atMm, radius, radiusMm, strength, invert, symmetryX, symmetry, detail, dynamicTopology, delta, depthMm, hardness }];
+      : [{ brush, at, atMm, radius, radiusMm, strength, invert, symmetryX, symmetry, detail, dynamicTopology, delta, depthMm, hardness, line }];
 
     const isFiniteVec3 = (p: unknown): p is number[] =>
       Array.isArray(p) && p.length >= 3 &&
@@ -313,6 +313,7 @@ export const sculptCommands: McpCommands = {
           delta: resolvedDelta,
           depthMm: s.depthMm as number | undefined,
           hardness: s.hardness as number | undefined,
+          line: s.line === true ? true : undefined,
         }, sink);
         perStroke.push({
           brush: (s.brush as string | undefined) ?? 'draw',
