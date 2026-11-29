@@ -818,8 +818,28 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
           if (seams.some((x) => x.path.some((i) => { const q = points[i]; return (q[0] - a[0]) ** 2 + (q[1] - a[1]) ** 2 + (q[2] - a[2]) ** 2 < r2; }))) break;
         }
         // Slit from its apex along its line, through the panel it lies in.
-        const slit = dartSlit(sm, points, tris, curPanels, [...seams, ...edges].map((x) => x.path));
-        if (slit) runSeam(sm.name, slit.f, (_, __, t) => slit.tris.has(t));
+        const lines = () => [...seams, ...edges].map((x) => x.path);
+        let slit = dartSlit(sm, points, tris, curPanels, lines());
+        if (!slit) break;
+        // Its ends exactly where they are, not where a triangle the line
+        // crosses happens to end: the run cut square across its line at its
+        // apex (or a double-ended dart's back end) and at its length, then
+        // slit between. Ended on a triangle, a sleeve cap's dart came out 6 mm
+        // shorter or longer with the pose.
+        for (const end of [slit.from, slit.to]) {
+          if (!Number.isFinite(end) || !slit) continue;
+          // Round its end point on the line, whichever triangles the line crosses there.
+          const run = slit, at = end, o = run.at(end), near = (c: number[]) => Math.hypot(c[0] - o[0], c[1] - o[1], c[2] - o[2]) < 0.03;
+          const r = splitAlong(points, tris, (p) => run.progress(p) - at, (c, corners) => near(c) && Math.min(...corners.map(run.f)) <= 0 && Math.max(...corners.map(run.f)) >= 0, locked);
+            if (!r.edges.length) continue;
+          tris = r.tris;
+          seams = carryThrough(seams, r.split);
+          edges = carryThrough(edges, r.split);
+          slit = dartSlit(sm, points, tris, splitPanels(points.length, tris, lines()), lines());
+        }
+        if (!slit) break;
+        const cut = slit;
+        runSeam(sm.name, cut.f, (c, _, t) => cut.tris.has(t) && cut.progress(c) > cut.from && cut.progress(c) < cut.to);
         break;
       }
     }

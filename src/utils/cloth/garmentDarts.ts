@@ -183,9 +183,10 @@ function closestOnTriangle(p: number[], a: number[], b: number[], c: number[]): 
  * splitAlong) and the triangles of the run to cut, those the plane crosses
  * in the apex's panel, joined to the apex along the line without crossing
  * a seam (`seamPaths`: the seams and open edges cut so far), as far as it
- * runs each way. Null where the dart misses the garment.
+ * runs each way (`progress` along it from the apex, `from` back to `to` on).
+ * Null where the dart misses the garment.
  */
-export function dartSlit(line: DartLine, points: number[][], tris: number[], panels: number[][], seamPaths: number[][]): { f: (p: number[]) => number; tris: Set<number> } | null {
+export function dartSlit(line: DartLine, points: number[][], tris: number[], panels: number[][], seamPaths: number[][]): { f: (p: number[]) => number; tris: Set<number>; progress: (p: number[]) => number; from: number; to: number; at: (s: number) => number[] } | null {
   const hit = onSurface(line.apex, points, tris);
   if (!hit) return null;
   const q = hit.p;
@@ -258,5 +259,5 @@ export function dartSlit(line: DartLine, points: number[][], tris: number[], pan
       queue.push(u);
     }
   }
-  return out.size ? { f, tris: out } : null;
+  return out.size ? { f, tris: out, progress, from: -line.back, to: line.length, at: (s: number) => q.map((v, k) => v + along[k] * s) } : null;
 }
