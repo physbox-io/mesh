@@ -111,7 +111,7 @@ describe('darts', () => {
   // Double-ended back waist darts on a fitted dress, in place of the plan's
   // own (their apexes near): drawn in the pattern as fish-eyes, sewn shut when
   // cut as pieces. Skirt waist darts from the waistband: measured, the back
-  // flattened at 1.68% plain, 1.49% darted (each dart ending at its point exactly).
+  // flattened at 1.68% plain, 1.28% darted (each dart ending at its point exactly).
   it('back waist darts and skirt waist darts: in the pattern as darts, legs alike, sewn shut', async () => {
     const form = bodyFormNode('form', 'form', FEMALE);
     const back = { name: 'backWaist', apex: { z: 'waist' as const, x: 0.075, back: true }, direction: [0, 0, 1], length: 0.15, back: 0.12, mirror: true };
@@ -164,9 +164,7 @@ describe('darts', () => {
     const s0 = garmentShell(garmentNode('s', 's', { garment: 'skirt' }, form).cloth!.garment!, form.bodyForm!);
     const s1 = garmentShell(garmentNode('s', 's', { garment: 'skirt', darts: skirtDarts }, form).cloth!.garment!, form.bodyForm!);
     const b0 = flat(s0, 'back'), b1 = flat(s1, 'back');
-    // Measured 1.68% plain, 1.49% darted with each dart ending exactly at its
-    // point (1.30% while the slit stopped on a triangle 6 mm short of it).
-    expect(b1.strain95).toBeLessThan(b0.strain95 - 0.0015);
+    expect(b1.strain95).toBeLessThan(b0.strain95 - 0.002);
     for (const nm of ['skirtDartBackL', 'skirtDartBackR']) {
       const d = dartLegs(s1, b1, nm);
       expect(d.legs.length, nm).toBe(2);

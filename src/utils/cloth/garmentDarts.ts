@@ -186,7 +186,7 @@ function closestOnTriangle(p: number[], a: number[], b: number[], c: number[]): 
  * runs each way (`progress` along it from the apex, `from` back to `to` on).
  * Null where the dart misses the garment.
  */
-export function dartSlit(line: DartLine, points: number[][], tris: number[], panels: number[][], seamPaths: number[][]): { f: (p: number[]) => number; tris: Set<number>; progress: (p: number[]) => number; from: number; to: number; at: (s: number) => number[] } | null {
+export function dartSlit(line: DartLine, points: number[][], tris: number[], panels: number[][], seamPaths: number[][]): { f: (p: number[]) => number; tris: Set<number>; progress: (p: number[]) => number; from: number; to: number; at: (s: number) => number[]; on: (s: number) => { p: number[]; tri: number } | null } | null {
   const hit = onSurface(line.apex, points, tris);
   if (!hit) return null;
   const q = hit.p;
@@ -259,5 +259,29 @@ export function dartSlit(line: DartLine, points: number[][], tris: number[], pan
       queue.push(u);
     }
   }
-  return out.size ? { f, tris: out, progress, from: -line.back, to: line.length, at: (s: number) => q.map((v, k) => v + along[k] * s) } : null;
+  // Where the line is on the surface at s along it: in the triangle of the
+  // apex's panel whose stretch of the line spans s, nearest that far along it.
+  const segOf = new Map<number, number[][]>();
+  for (const t of mids.keys()) {
+    const v = [0, 1, 2].map((k) => f(corner(t, k))), on: number[][] = [];
+    for (let k = 0; k < 3; k++) {
+      const a = corner(t, k), b = corner(t, (k + 1) % 3), va = v[k], vb = v[(k + 1) % 3];
+      if (va === 0) on.push(a);
+      else if ((va < 0 && vb > 0) || (va > 0 && vb < 0)) { const u = va / (va - vb); on.push(a.map((x, j) => x + (b[j] - x) * u)); }
+    }
+    if (on.length >= 2) segOf.set(t, on.slice(0, 2));
+  }
+  const on = (s: number): { p: number[]; tri: number } | null => {
+    if (s === 0) return { p: q.slice(), tri: hit.tri };
+    const want = q.map((v, k) => v + along[k] * s);
+    let best: { p: number[]; tri: number } | null = null, bd = Infinity;
+    for (const [t, [a, b]] of segOf) {
+      const pa = progress(a), pb = progress(b);
+      if ((s - pa) * (s - pb) > 0 || pa === pb) continue;
+      const u = (s - pa) / (pb - pa), p = a.map((x, j) => x + (b[j] - x) * u), dd = Math.hypot(...sub(p, want));
+      if (dd < bd) { bd = dd; best = { p, tri: t }; }
+    }
+    return best;
+  };
+  return out.size ? { f, tris: out, progress, from: -line.back, to: line.length, at: (s: number) => q.map((v, k) => v + along[k] * s), on } : null;
 }

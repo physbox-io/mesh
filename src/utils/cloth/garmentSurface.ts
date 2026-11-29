@@ -479,3 +479,50 @@ export function refineNear(points: number[][], tris: number[], value: (p: number
   }
   return T;
 }
+
+/**
+ * A point of the mesh exactly at `o` (on the surface, in triangle `tri`): a
+ * corner already within a quarter of an edge of it moved there (unless
+ * locked), else the edge it lies near split there (both triangles on it),
+ * else the triangle split in three round it. Moved or split as little as
+ * that, no needle triangle is made. `split`: an edge split in two, by its key,
+ * the new point (as splitAlong's).
+ */
+export function insertPoint(points: number[][], tris: number[], o: number[], tri: number, locked?: Set<number>): { tris: number[]; point: number; split: Map<string, number> } {
+  const c = [tris[3 * tri], tris[3 * tri + 1], tris[3 * tri + 2]], P = c.map((i) => points[i]);
+  const d = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const short = Math.min(d(P[0], P[1]), d(P[1], P[2]), d(P[2], P[0]));
+  const split = new Map<string, number>();
+  // Its nearest corner.
+  let k = 0;
+  for (let j = 1; j < 3; j++) if (d(P[j], o) < d(P[k], o)) k = j;
+  if (d(P[k], o) < 0.25 * short && !locked?.has(c[k])) { points[c[k]] = o.slice(); return { tris, point: c[k], split }; }
+  // Its nearest edge, and how far along it.
+  let best = -1, bd = Infinity, bt = 0;
+  for (let j = 0; j < 3; j++) {
+    const a = P[j], b = P[(j + 1) % 3], ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], l2 = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2 || 1e-18;
+    const t = Math.max(0, Math.min(1, ((o[0] - a[0]) * ab[0] + (o[1] - a[1]) * ab[1] + (o[2] - a[2]) * ab[2]) / l2));
+    const dd = d(o, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]);
+    if (dd < bd) { bd = dd; best = j; bt = t; }
+  }
+  const id = points.length;
+  points.push(o.slice());
+  const out: number[] = [];
+  if (bd < 0.25 * short && bt > 0.1 && bt < 0.9) {
+    const a = c[best], b = c[(best + 1) % 3];
+    split.set(a < b ? `${a},${b}` : `${b},${a}`, id);
+    for (let t = 0; t < tris.length; t += 3) {
+      const q = [tris[t], tris[t + 1], tris[t + 2]];
+      const e = [0, 1, 2].find((j) => (q[j] === a && q[(j + 1) % 3] === b) || (q[j] === b && q[(j + 1) % 3] === a));
+      if (e === undefined) { out.push(q[0], q[1], q[2]); continue; }
+      const u = q[e], v = q[(e + 1) % 3], w = q[(e + 2) % 3];
+      out.push(u, id, w, id, v, w);
+    }
+    return { tris: out, point: id, split };
+  }
+  for (let t = 0; t < tris.length; t += 3) {
+    if (t / 3 !== tri) { out.push(tris[t], tris[t + 1], tris[t + 2]); continue; }
+    out.push(c[0], c[1], id, c[1], c[2], id, c[2], c[0], id);
+  }
+  return { tris: out, point: id, split };
+}

@@ -25,7 +25,7 @@ import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
 import { ontoField, surfaceNet } from './surfaceNets';
 import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
-import { boundaryLoops, clipSurface, refineNear, collapseShortBoundaryEdges, compact, healFlatTriangles, splitAlong, splitPanels } from './garmentSurface';
+import { boundaryLoops, clipSurface, refineNear, collapseShortBoundaryEdges, compact, healFlatTriangles, insertPoint, splitAlong, splitPanels } from './garmentSurface';
 import { dartSlit } from './garmentDarts';
 import { mirrorShell } from './shellMirror';
 import { CAP_NEED, capEase } from './garmentFullness';
@@ -822,16 +822,18 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
         let slit = dartSlit(sm, points, tris, curPanels, lines());
         if (!slit) break;
         // Its ends exactly where they are, not where a triangle the line
-        // crosses happens to end: the run cut square across its line at its
-        // apex (or a double-ended dart's back end) and at its length, then
-        // slit between. Ended on a triangle, a sleeve cap's dart came out 6 mm
-        // shorter or longer with the pose.
+        // crosses happens to end: a point of the mesh put at each end it has
+        // (its point, a double-ended dart's back end, a given length; a
+        // corner within a quarter of an edge moved there, else the edge or the
+        // triangle split round it, so no needle is made), and the slit cut
+        // between. Ended on a triangle, a sleeve cap's dart came out 6 mm
+        // shorter or longer with the pose; cut square across its line at the
+        // end instead, needles at the point flattened a skirt's back at 1.49%
+        // against 1.30%.
         for (const end of [slit.from, slit.to]) {
-          if (!Number.isFinite(end) || !slit) continue;
-          // Round its end point on the line, whichever triangles the line crosses there.
-          const run = slit, at = end, o = run.at(end), near = (c: number[]) => Math.hypot(c[0] - o[0], c[1] - o[1], c[2] - o[2]) < 0.03;
-          const r = splitAlong(points, tris, (p) => run.progress(p) - at, (c, corners) => near(c) && Math.min(...corners.map(run.f)) <= 0 && Math.max(...corners.map(run.f)) >= 0, locked);
-            if (!r.edges.length) continue;
+          const at = slit && Number.isFinite(end) ? slit.on(end) : null;
+          if (!at) continue;
+          const r = insertPoint(points, tris, at.p, at.tri, locked);
           tris = r.tris;
           seams = carryThrough(seams, r.split);
           edges = carryThrough(edges, r.split);
@@ -839,7 +841,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
         }
         if (!slit) break;
         const cut = slit;
-        runSeam(sm.name, cut.f, (c, _, t) => cut.tris.has(t) && cut.progress(c) > cut.from && cut.progress(c) < cut.to);
+        runSeam(sm.name, cut.f, (_, __, t) => cut.tris.has(t));
         break;
       }
     }
