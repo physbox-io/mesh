@@ -31,3 +31,4 @@ enclosures/**
 scripts/.cache/
 .mcp.json
 .agents/skills/physbox-mcp-wsl
+scripts/clothGpuBench/results.jsonl

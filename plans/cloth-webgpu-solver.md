@@ -119,3 +119,55 @@ Generic only (no per-preset tuning); never loosen a bound without a measurement;
 step; nothing long on the UI thread; other agents commit to main — stage explicit paths, push
 only your own commits (cherry-pick onto origin in a worktree if interleaved), lint before push,
 watch CI and Cloud Build after a push to main.
+
+## Progress
+
+### Step 1: done (branch `cloth/webgpu`, 9d393101)
+`clothBackend.ts`: `ClothSolveBackend` with `resetLambdas`, `pass(h2, time)` and `settlePass(h2)`;
+the CPU backend is the old code, pool included. Bit-identical (position hashes, tshirt/menswear/flag).
+`clothCrossings` fails five presets (urban_collection, menswear, tailored_outfit, ballgown,
+boned_gown) identically on main: pre-existing, being fixed separately.
+
+### Step 2: started
+- `clothColour.ts`: greedy constraint colouring. Real garments: distances ~10 colours, limits
+  18-20, bends 21-22 (about 50 per pass).
+- `clothColoured.ts`: the GPU schedule on the CPU (`setClothBackend('coloured' | 'coloured-f32', iterations)`),
+  the reference for the WGSL. Multipliers and bend curvatures are scattered back for telemetry.
+- Accuracy, 1.5 s, reference = CPU at 20 iterations per pass (10 is still 1-9 mm from it):
+
+  | preset | variant | strain p95 / p99 % | mean dist to ref | crossings |
+  | --- | --- | --- | --- | --- |
+  | skirt | cpu ×1 | 0.580 / 1.325 | 6.1 mm | 0 |
+  | skirt | coloured-f32 ×2 | 0.419 / 1.019 | 3.8 mm | 0 |
+  | tshirt | cpu ×1 | 0.819 / 2.052 | 5.4 mm | 0 |
+  | tshirt | coloured-f32 ×2 | 0.553 / 1.521 | 4.1 mm | 0 |
+  | menswear | cpu ×1 | 1.063 / 3.357 | 21.3 mm | 4 |
+  | menswear | coloured-f32 ×2 | 1.051 / 3.295 | 20.4 mm | 8 |
+  | menswear | cpu ×10 / ×20 | 0.598 / 2.763, 0.474 / 2.216 | 8.8 / 0 mm | 14 / 14 |
+
+  f32 alone changes nothing measurable. Coloured ×1 is slightly worse than CPU ×1; ×2 beats it
+  on strain and distance everywhere. **Crossings on menswear rise with iterations on the CPU too**
+  (4 → 14): stiffer constraints against today's contacts, not the schedule. Compare GPU crossings
+  against CPU at the same iteration count, and look at the contact side for the rest.
+- Microbench (`scripts/clothGpuBench/`, synthetic sheets, constraints only, 2080 Ti, Chrome 158),
+  ms per simulated second, 3 passes, 14 colours a pass:
+
+  | particles (sheets) | CPU JS f32 | per-colour dispatch | 1 workgroup/sheet ×256 | ×1024 |
+  | --- | --- | --- | --- | --- |
+  | 1.6k (1) | 2,225 | 94 | 100 | 48 |
+  | 10k (1) | 7,443 | 89 | 327 | 234 |
+  | 19.6k (4) | 14,961 | 85 | 170 | 139 |
+  | 80k (8) | 56,386 | 170 | 430 | 259 |
+
+  GPU matches the CPU f32 reference to ≤0.02 mm. Per-colour dispatch has a ~3.3 µs/dispatch
+  floor and scales best: chosen. At ~50 colours a pass that floor is ~300 ms/sim s (×2 iterations
+  ~600): fewer colours is the first optimisation (balanced colouring, merging kinds). Readback
+  every 10 substeps costs ~100 ms/sim s.
+
+### Architecture note: readback is async
+`mapAsync` cannot be waited on inside the synchronous substep, so a GPU stretch pass with CPU
+contacts (the round trip step 2 described) can only run on a bench, never in the worker. In the
+app the GPU backend arrives with step 3 (the whole substep on the GPU) and uses the existing
+resumable advance: `advance()` returns false while the GPU works, `finish(deadline)` resolves
+it on a later tick (physicsWorker `stepTail`). The interface also needs: upload `w` when it
+changes (grabs, settle holds), and `edgeLambda`/`bendCurC` on demand for aero telemetry.

@@ -15,9 +15,14 @@ import {
   type ConstraintArrays, type PassPlan,
 } from './clothKernels';
 import { PAR_H2, PAR_TIME, CMD_PASS, type ClothPool } from './clothPool';
+import { ColouredBackend } from './clothColoured';
 
-/** `cpu`: the solver's own order, the reference. */
-export type ClothBackendKind = 'cpu';
+/**
+ * `cpu`: the solver's own order, the reference. `coloured`: the GPU's
+ * schedule on the CPU (clothColoured), `coloured-f32` the same in single
+ * precision, as GPU storage holds it.
+ */
+export type ClothBackendKind = 'cpu' | 'coloured' | 'coloured-f32';
 
 export interface ClothSolveBackend {
   readonly kind: ClothBackendKind;
@@ -33,22 +38,27 @@ export interface ClothSolveBackend {
 export type PassShare = () => { pool: ClothPool; mine: PassPlan } | null;
 
 let wanted: ClothBackendKind = 'cpu';
+let wantedIterations = 1;
 
-/** The backend cloth built from now on runs on. */
-export function setClothBackend(kind: ClothBackendKind): void { wanted = kind; }
+/**
+ * The backend cloth built from now on runs on, and how many times each of its
+ * passes runs the constraints (1: as the solver always has; more converges
+ * further, as a GPU can afford).
+ */
+export function setClothBackend(kind: ClothBackendKind, iterations = 1): void { wanted = kind; wantedIterations = Math.max(1, Math.floor(iterations)); }
 export function clothBackendWanted(): ClothBackendKind { return wanted; }
 
-/** The backend for a cloth of `n` particles with these arrays. */
+/** The backend for a cloth with these arrays. */
 export function clothBackend(S: ConstraintArrays, n: number, whole: PassPlan, share: PassShare): ClothSolveBackend {
-  void n; void wanted;
-  return new CpuBackend(S, whole, share);
+  if (wanted !== 'cpu') return new ColouredBackend(S, n, wanted === 'coloured-f32', wantedIterations);
+  return new CpuBackend(S, whole, share, wantedIterations);
 }
 
 /** The solver's own loops (clothKernels), over the helper threads when they hold the cloth. */
 class CpuBackend implements ClothSolveBackend {
   readonly kind = 'cpu' as const;
-  private S: ConstraintArrays; private whole: PassPlan; private share: PassShare;
-  constructor(S: ConstraintArrays, whole: PassPlan, share: PassShare) { this.S = S; this.whole = whole; this.share = share; }
+  private S: ConstraintArrays; private whole: PassPlan; private share: PassShare; private iterations: number;
+  constructor(S: ConstraintArrays, whole: PassPlan, share: PassShare, iterations: number) { this.S = S; this.whole = whole; this.share = share; this.iterations = iterations; }
 
   resetLambdas() {
     const S = this.S;
@@ -60,20 +70,24 @@ class CpuBackend implements ClothSolveBackend {
 
   /** Split by island over the helper threads when there are (two islands share no particle, so the order within each is all there is to keep). */
   pass(h2: number, time: number) {
-    const sh = this.share();
-    if (!sh) { solvePassPlan(this.S, this.whole, h2, time); return; }
-    sh.pool.params[PAR_H2] = h2; sh.pool.params[PAR_TIME] = time;
-    sh.pool.start(CMD_PASS);
-    solvePassPlan(this.S, sh.mine, h2, time);
-    sh.pool.join();
+    for (let it = 0; it < this.iterations; it++) {
+      const sh = this.share();
+      if (!sh) { solvePassPlan(this.S, this.whole, h2, time); continue; }
+      sh.pool.params[PAR_H2] = h2; sh.pool.params[PAR_TIME] = time;
+      sh.pool.start(CMD_PASS);
+      solvePassPlan(this.S, sh.mine, h2, time);
+      sh.pool.join();
+    }
   }
 
   settlePass(h2: number) {
     const S = this.S;
-    solveDistancesRange(S, 0, S.edgeRest.length, h2);
-    solveLimitsRange(S, 0, S.limitRest.length);
-    solveRodLinksRange(S, 0, S.rodLinkRest.length);
-    solveRodBendsRange(S, 0, S.rodBendRest.length, h2);
-    solveBendsRange(S, 0, S.bendAlpha.length, h2);
+    for (let it = 0; it < this.iterations; it++) {
+      solveDistancesRange(S, 0, S.edgeRest.length, h2);
+      solveLimitsRange(S, 0, S.limitRest.length);
+      solveRodLinksRange(S, 0, S.rodLinkRest.length);
+      solveRodBendsRange(S, 0, S.rodBendRest.length, h2);
+      solveBendsRange(S, 0, S.bendAlpha.length, h2);
+    }
   }
 }
