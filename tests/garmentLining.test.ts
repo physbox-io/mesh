@@ -19,6 +19,7 @@ import { liningStart } from '../src/utils/cloth/garmentLining';
 import type { FlexInfo } from '../src/workers/physicsWorkerProtocol';
 import type { PatternPiece } from '../src/utils/cloth/patternSvg';
 import { clothRun } from './clothSimHarness';
+import { clothCrossings } from './clothIntersections';
 import { InspectorCards } from '../src/components/inspector/InspectorCards';
 import { usePanels } from '../src/store/panelsStore';
 
@@ -165,6 +166,18 @@ describe('a lined garment', () => {
     const two = asPattern(m2);
     expect(fabricLayouts(two, patternLayoutOptions(), 1500).map((l) => `${l.fabric}${l.use ?? ''}`).sort()).toEqual(['woven', 'wovenlining']);
   });
+
+  it('starts clear of itself at a done-up opening, its facings sewn shut edge to edge as the fronts are', () => {
+    for (const figure of ['female', 'male'] as const) {
+      const f = bodyFormNode('form', 'form', { figure });
+      for (const d of [{ garment: 'jacket', lining: true, trims: [{ kind: 'button', along: 'opening', fastened: true }] }, { garment: 'jacket', lining: true }] as const) {
+        const g = garmentNode('g', 'g', d as never, f), m = clothModel(g, new THREE.Matrix4(), [f, g]);
+        const piece: string[] = [];
+        for (const gr of m.groups) for (const p of gr.particles) piece[p] = gr.name;
+        expect(clothCrossings(m.x0, m.tris, m.stitches, (i) => piece[i] ?? '').length, `${figure} ${JSON.stringify(d)}`).toBe(0);
+      }
+    }
+  }, 120_000);
 
   it('has its controls on the Texture tab, lining off by default', () => {
     Object.assign(usePanels.getInitialState(), { inspectorTab: 'texture' });

@@ -72,7 +72,10 @@ describe('collars and lapels', () => {
       // Started folded: the roll line above the neck edge (unless it lies flat), the fall's edge below the roll line and further from the neck axis than the neck edge.
       const L = bodyLandmarks(form.bodyForm!);
       const radial = (q: number[]) => Math.hypot(q[0], q[1] - bodyFormSection(form.bodyForm!, Math.min(q[2], L.hpsZ)).centreY);
-      const folded = cols.filter((c) => at(m.x0, c.edge)[2] < at(m.x0, c.roll)[2] - 0.003 && radial(at(m.x0, c.edge)) > radial(at(m.x0, c.neck))).length / cols.length;
+      // Along a lapel's gorge the collar's end is turned back with the lapel, its roll line run on into the lapel's: not stood up, so not counted.
+      const onLapel = new Set((m.tacks ?? []).map((t) => t.particle).filter((p) => m.groups.some((gr) => /front/.test(gr.name) && gr.particles.includes(p))));
+      const stood = cols.filter((c) => !onLapel.has(c.neck));
+      const folded = stood.filter((c) => at(m.x0, c.edge)[2] < at(m.x0, c.roll)[2] - 0.003 && radial(at(m.x0, c.edge)) > radial(at(m.x0, c.neck))).length / stood.length;
       if (label.startsWith('band')) expect(cols.every((c) => at(m.x0, c.roll)[2] > at(m.x0, c.neck)[2] + 0.025)).toBe(true);
       else expect(folded, label).toBeGreaterThan(0.9);
     }
