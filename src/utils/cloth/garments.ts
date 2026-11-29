@@ -9,7 +9,7 @@ import type { BodyFormMeasurements, GarmentDraft, GarmentKind } from '../../type
 import type { SceneNode } from '../../types/scene';
 import { pieceNamePicks } from './clothNames';
 
-type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'pieceFabrics';
+type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'sleevePieces' | 'pieceFabrics';
 
 /** Settings every garment has; what it covers (`top`, `legs`, or a tube's `over`, `from`, `to`, `cap`) says which kind it is. */
 export type GarmentSettings = Required<Omit<GarmentDraft, 'garment' | 'fitTo' | 'form' | OptionalGarmentFields>> & Pick<GarmentDraft, OptionalGarmentFields>;
@@ -65,4 +65,18 @@ export function garmentForm(draft: GarmentDraft, nodes: SceneNode[]): BodyFormMe
 export function garmentPieceRgba(draft: GarmentDraft, piece: string): number[] | undefined {
   const fab = [...(draft.pieceFabrics ?? [])].reverse().find((f) => f.rgba && pieceNamePicks(piece, f.piece));
   return fab?.rgba ?? draft.attached?.find((a) => a.name === piece)?.rgba;
+}
+
+/**
+ * How many pieces a draft's set-in sleeves are cut in: as asked, else one.
+ * Two lie flatter than one with its elbow dart, but worn are no surer: on an
+ * 80 degree elbow, the sleeves' strain p99 8.7% against 8.9% on a shawl-
+ * collared jacket, 10.5% against 9.0% on the shirt and jacket preset's jacket
+ * (the under sleeve held up under the arm, and the hind-arm seam just above
+ * the elbow). Flat (strain95, 80 / 15 degrees), a woven jacket's sleeve in
+ * one piece 3.5 / 4.3%, in two 2.8-3.2 / 3.2-4.0% (plain, no ease or darts,
+ * 3.2 / 4.4%); leather 3.8 / 4.6% against 2.8-3.4 / 3.6-4.0% (3.3 / 4.5%).
+ */
+export function sleevePieces(draft: GarmentDraft): 1 | 2 {
+  return draft.sleevePieces === 2 ? 2 : 1;
 }

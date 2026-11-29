@@ -7,16 +7,18 @@
  */
 
 import type { GarmentDraft } from '../../types/cloth';
-import { garmentSettings } from './garments';
+import { garmentSettings, sleevePieces } from './garments';
 import { COLLAR_DEFAULTS, LAPEL_DEFAULTS } from './garmentCollars';
 
 const given = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null)) as Partial<T>;
 
-/** The draft with every setting the builder reads filled in from its kind (and a collar's and lapels' from theirs). */
+/** The draft with every setting the builder reads filled in from its kind (and a collar's and lapels' from theirs, and how many pieces its sleeves are cut in). */
 export function resolvedGarmentDraft(draft: GarmentDraft): GarmentDraft {
   const s = garmentSettings(draft);
   return {
     ...s,
+    // How many pieces its set-in sleeves are cut in (one, unset).
+    ...(!s.over && s.top === 'neck' && Math.max(s.sleeveL ?? s.sleeve, s.sleeveR ?? s.sleeve) > 0.03 && s.armhole <= 0.05 ? { sleevePieces: sleevePieces(draft) } : {}),
     ...(s.collar ? { collar: { ...COLLAR_DEFAULTS, ...given(s.collar) } } : {}),
     ...(s.lapels ? { lapels: { ...LAPEL_DEFAULTS, ...given(s.lapels) } } : {}),
   };

@@ -612,6 +612,14 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // longer at 80 degrees than at 15).
   const offRoot = (limb: FormLimb, p: number[]) => { const c = limb.path.closest(p, limb.length + 0.2); return limb.path.carry([p[0] - c.p[0], p[1] - c.p[1], p[2] - c.p[2]], c.s, 0); };
   const limbPlane = (limb: FormLimb, p: number[]) => { const t = limb.path.tangent(0), l = Math.hypot(t[0], t[1]), side = Math.sign(limb.path.at(0)[0]) || 1; if (l < 0.2) return front(p); const v = offRoot(limb, p); return (side * (v[0] * -t[1] + v[1] * t[0])) / l; };
+  // Under the limb and its front, square to its line at the root: what a seam's angle round it is told by.
+  const rootRound = (limb: FormLimb) => {
+    const t0 = limb.path.tangent(0), tl = Math.hypot(t0[0], t0[1], t0[2]) || 1, t = t0.map((x) => x / tl);
+    const unit = (v: number[]) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return v.map((x) => x / l); };
+    const dn = unit([t[2] * t[0], t[2] * t[1], t[2] * t[2] - 1]);
+    const f0 = [t[1] * t[0], t[1] * t[1] - 1, t[1] * t[2]], fd = f0[0] * dn[0] + f0[1] * dn[1] + f0[2] * dn[2];
+    return [dn, unit([f0[0] - fd * dn[0], f0[1] - fd * dn[1], f0[2] - fd * dn[2]])];
+  };
   const underLimb = (limb: FormLimb, p: number[]) => { const t = limb.path.tangent(0), v = offRoot(limb, p); return v[2] - t[2] * (v[0] * t[0] + v[1] * t[1] + v[2] * t[2]) < 0; };
   const frontOf = (c: PartCover, p: number[]) => { const limb = limbOf(c.part), leg = posedLegs.get(c.part); return limb && limb.name.startsWith('arm') ? limbPlane(limb, p) : front(leg ? straightOn(leg, p) : p); };
   const frontBlend = (p: number[]) => {
@@ -692,7 +700,15 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
       }
       case 'alongLimb': {
         const limb = limbs[sm.limb];
-        runSeam(sm.name, (p) => limbPlane(limb, p), (c, _, t) => triPart[t] === sm.limb && (sm.over || underLimb(limb, c)));
+        if (sm.angle === undefined) {
+          runSeam(sm.name, (p) => limbPlane(limb, p), (c, _, t) => triPart[t] === sm.limb && (sm.over || underLimb(limb, c)));
+          break;
+        }
+        // The half plane `angle` round from under the limb toward its front, at the root.
+        const [dn, fr] = rootRound(limb), a = (sm.angle * Math.PI) / 180;
+        const out = [0, 1, 2].map((k) => Math.cos(a) * dn[k] + Math.sin(a) * fr[k]), across = [0, 1, 2].map((k) => -Math.sin(a) * dn[k] + Math.cos(a) * fr[k]);
+        const dot = (u: number[], w: number[]) => u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+        runSeam(sm.name, (p) => dot(offRoot(limb, p), across), (c, _, t) => triPart[t] === sm.limb && dot(offRoot(limb, c), out) > 0);
         break;
       }
       case 'roundLimb': {
@@ -821,8 +837,8 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
 
   // ---- Panels, named for where they are, as the part they cover says:
   // front and back (and which side), a sleeve (upper and lower past a ring), gores.
-  const rings = new Map<Part, number>();
-  for (const sm of plan.seams) if (sm.kind === 'limbRing') rings.set(sm.limb, sm.s);
+  const rings = new Map<Part, number>(), pieced = new Set<Part>();
+  for (const sm of plan.seams) if (sm.kind === 'limbRing') rings.set(sm.limb, sm.s); else if (sm.kind === 'alongLimb' && sm.angle !== undefined) pieced.add(sm.limb);
   let panelTris = splitPanels(points.length, tris, seams.map((sm) => sm.path));
   // Absorb corner slivers across non-open seam edges: where seams cross near
   // a point (a crotch, four panels meeting) they can box in a scrap. A
@@ -909,8 +925,10 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     const cover = covers.get(part)!, tag = part.slice(-1);
     const leg = posedLegs.get(part), sc = leg ? straightOn(leg, c) : c, fb = sc[1] < centreY(sc[2]) ? 'front' : 'back';
     const ring = rings.get(part);
+    // A sleeve in two pieces: the top sleeve over the arm, the under sleeve beneath it.
+    const twoPiece = pieced.has(part) ? (() => { const l = limbOf(part)!, v = offRoot(l, c), dn = rootRound(l)[0]; return v[0] * dn[0] + v[1] * dn[1] + v[2] * dn[2] > 0 ? 'Under' : 'Top'; })() : '';
     const base = cover.names === 'gore' ? 'gore'
-      : cover.names === 'sleeve' ? `sleeve${tag}${ring !== undefined ? (alongLimb(part, c) < ring ? 'Upper' : 'Lower') : ''}`
+      : cover.names === 'sleeve' ? `sleeve${tag}${ring !== undefined ? (alongLimb(part, c) < ring ? 'Upper' : 'Lower') : ''}${twoPiece}`
         : cover.names === 'frontBackSide' ? `${fb}${c[0] > 0 ? 'L' : 'R'}` : fb;
     const limb = limbOf(part);
     // Up the piece as it is cut: along the limb's drafted line.
@@ -1104,6 +1122,37 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
       dir: shell.points.map((p) => easeOf.get(p)?.dir ?? [0, 0, 1]),
       seam: capEase(material),
     };
+    // Along the seams the pieces either side are cut alike on (a two-piece
+    // sleeve's): how much longer the seam's own line is bent to the room, the
+    // most of any bend, smoothed along it as a piece's lengthening is; both
+    // pieces are laid to it there (laid each its own way, the two edges came
+    // out up to 30% apart over the elbow, and worn the shorter was stretched).
+    const alike = new Set(plan.seams.flatMap((sm) => (sm.kind === 'alongLimb' && sm.matched ? [sm.name] : [])));
+    if (alike.size) {
+      const L = shell.lengthen, sum = new Float64Array(shell.points.length), wt = new Float64Array(shell.points.length);
+      const len = (q: number[], r: number[]) => Math.hypot(q[0] - r[0], q[1] - r[1], q[2] - r[2]);
+      const runs = shell.seams.filter((sm) => alike.has(sm.name));
+      for (const sm of runs) for (let k = 1; k < sm.path.length; k++) {
+        const a = sm.path[k - 1], b = sm.path[k], l = len(C[a], C[b]);
+        if (!(l > 1e-9)) continue;
+        const by = Math.max(0, ...L.reach.map((set) => len(set[a], set[b]) / l - 1));
+        for (const i of [a, b]) { sum[i] += by * l; wt[i] += l; }
+      }
+      const raw = shell.points.map((_, i) => (wt[i] > 0 ? sum[i] / wt[i] : NaN));
+      // Smoothed over the points of the same seam within SMOOTH of each.
+      const SMOOTH = 0.02, byName = new Map<string, Set<number>>();
+      for (const sm of runs) { const set = byName.get(sm.name) ?? byName.set(sm.name, new Set()).get(sm.name)!; for (const i of sm.path) set.add(i); }
+      const matched = raw.slice();
+      for (const set of byName.values()) {
+        const pts = [...set];
+        for (const i of pts) {
+          let acc = 0, w = 0;
+          for (const j of pts) { const d = len(C[i], C[j]); if (d < SMOOTH) { const ww = 1 - d / SMOOTH; acc += raw[j] * ww; w += ww; } }
+          if (w > 0) matched[i] = acc / w;
+        }
+      }
+      L.matched = matched;
+    }
   }
   shell.girth = asCut.map((p, i) => {
     const part = shell.part![i] as Part, limb = limbOf(part);

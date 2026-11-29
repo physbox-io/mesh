@@ -507,6 +507,14 @@ export interface PanelLengthen {
   dir: number[][];
   /** The most its seams may take in, a fraction, as far as the fabric eases (garmentFullness.capEase): the rest a dart takes up (garmentPlan). */
   seam: number;
+  /**
+   * By point, on a seam whose pieces either side are cut alike along it (a
+   * two-piece sleeve's): how much longer the seam's own line is there bent to
+   * the room it is cut for (NaN off such a seam). Each piece is laid to that
+   * along it, so the two edges are as long as each other and the line, not
+   * tapered to `seam`.
+   */
+  matched?: number[];
 }
 
 /** `layOn` (internal): the piece's flat points to lay `lengthen` on; null, as it lies without it, and not again. */
@@ -591,7 +599,19 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
     }
     // Tapered to it over LENGTHEN_TAPER in from the seams: a hard step at the
     // seam's own triangles could not lie flat either.
-    const rimPts = [...rim].map((i) => [u[i], v[i]]);
+    const alike = (i: number) => { const m = lengthen.matched?.[points[i]]; return m !== undefined && !Number.isNaN(m); };
+    const rimPts = [...rim].filter((i) => !alike(i)).map((i) => [u[i], v[i]]);
+    // Along a seam cut alike, laid to the seam's own lengthening there, worked
+    // in over LENGTHEN_TAPER. (Laid straight across between two such seams, the
+    // seams matched closer still, 1-3% in length, but the pieces lay flat
+    // worse, 3.1-3.4% against 2.7-3.2%, and fitted the bent elbow no better.)
+    const alikePts = [...rim].filter(alike);
+    if (alikePts.length) for (let i = 0; i < P.length; i++) {
+      let d = Infinity, at = 0;
+      for (const q of alikePts) { const dd = (u[q] - u[i]) ** 2 + (v[q] - v[i]) ** 2; if (dd < d) { d = dd; at = lengthen.matched![points[q]]; } }
+      const x = Math.min(1, Math.sqrt(d) / LENGTHEN_TAPER), w = x * x * (3 - 2 * x);
+      by[i] = at + (by[i] - at) * w;
+    }
     const toRim = Array.from({ length: P.length }, (_, i) => {
       let d = Infinity;
       for (const q of rimPts) d = Math.min(d, (q[0] - u[i]) ** 2 + (q[1] - v[i]) ** 2);
@@ -617,10 +637,11 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
         }
       }
     }
-    // Those seams may lie that much longer, eased in.
-    const given = edgeEase, seam = lengthen.seam, on = new Set<number>();
+    // Those seams may lie that much longer, eased in; not a seam cut alike,
+    // whose two edges are laid as long as each other.
+    const given = edgeEase, seam = lengthen.seam, on = new Set<number>(), cutAlike = (g: number) => { const m = lengthen.matched?.[g]; return m !== undefined && !Number.isNaN(m); };
     for (const t of longer.keys()) for (let j = 0; j < 3; j++) on.add(points[tris[3 * t + j]]);
-    edgeEase = (ga, gb) => Math.max(given?.(ga, gb) ?? 0, on.has(ga) && on.has(gb) ? seam : 0);
+    edgeEase = (ga, gb) => Math.max(given?.(ga, gb) ?? 0, on.has(ga) && on.has(gb) && !(cutAlike(ga) && cutAlike(gb)) ? seam : 0);
   }
   const target = longer.size ? frames.map((f, t) => {
     const L = longer.get(t);
@@ -732,7 +753,12 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
     : undefined;
   // Lengthened, relaxed further: its shape is far from the surface's, and from
   // where LSCM starts it ARAP takes longer to settle (pass 1 only lays it).
-  uv = arap(P.length, tris, frames3, uv, longer.size && layOn ? arapIters * LENGTHEN_ARAP : arapIters, eased, isSlitEdge);
+  // A seam cut alike (lengthen.matched) held as firmly as a slit to its length, so the piece across it is as long there.
+  const alikeEdge = lengthen?.matched && longer.size
+    ? (va: number, vb: number) => { const a = lengthen.matched![points[va]], b = lengthen.matched![points[vb]]; return a !== undefined && b !== undefined && !Number.isNaN(a) && !Number.isNaN(b) && seams.has(points[va] < points[vb] ? points[va] * n0 + points[vb] : points[vb] * n0 + points[va]); }
+    : undefined;
+  const heldEdge = alikeEdge ? (va: number, vb: number) => alikeEdge(va, vb) || (isSlitEdge?.(va, vb) ?? false) : isSlitEdge;
+  uv = arap(P.length, tris, frames3, uv, longer.size && layOn ? arapIters * LENGTHEN_ARAP : arapIters, eased, heldEdge);
   const outline = outlineOf(P.length, tris);
   // Fair smooth runs of the 2D outline between corners (Taubin lambda/mu
   // filter, which removes alternating triangle-split sawtooth noise without

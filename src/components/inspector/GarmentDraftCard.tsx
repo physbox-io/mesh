@@ -8,7 +8,8 @@ import type { GarmentDraft, GarmentKind } from '../../types/cloth';
 import { garmentSettings } from '../../utils/cloth/garments';
 import { changeGarmentKind } from '../../utils/cloth/garmentKindChange';
 import { ClothWarnings } from './ClothWarnings';
-import { DRAFT_SLIDERS, DRAFT_SWITCHES, FABRICS, GARMENT_KINDS, LIMBS, sleevesApart, type DraftUnit } from './garmentFields';
+import { DRAFT_SLIDERS, DRAFT_SWITCHES, FABRICS, GARMENT_KINDS, LIMBS, hasSleeves, sleevesApart, type DraftUnit } from './garmentFields';
+import { GarmentSleevePieces } from './garment/GarmentSleevePieces';
 
 const SCALE: Record<DraftUnit, number> = { mm: 1000, '%': 100, '×': 1, '': 1 };
 const DECIMALS: Record<DraftUnit, number> = { mm: 0, '%': 0, '×': 2, '': 0 };
@@ -97,6 +98,7 @@ export function GarmentDraftCard({ node }: { node: SceneNode }) {
         <DraftSlider key={f.key} label={f.label} tip={f.tip} value={(s[f.key] as number | undefined) ?? f.unset?.(s) ?? 0} min={f.min} max={f.max} step={f.step} unit={f.unit}
           onChange={(v) => set(f.key, (f.unit === '' ? Math.round(v) : v) as never, true)} />
       ))}
+      {!s.over && s.top === 'neck' && hasSleeves(s) && s.armhole <= 0.05 && <GarmentSleevePieces draft={draft} onChange={(v) => set('sleevePieces', v)} />}
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         {DRAFT_SWITCHES.filter((f) => f.shows(s)).map((f) => (
           <label key={f.key} className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer" title={f.tip}>
