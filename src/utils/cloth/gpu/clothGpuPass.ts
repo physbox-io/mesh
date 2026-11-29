@@ -1,0 +1,128 @@
+/**
+ * The stretch pass on WebGPU: a cloth's packed constraints (clothGpuPack)
+ * in storage buffers, and the pass encoded as its dispatches (wide, or
+ * batched behind barriers: clothPassWgsl). Positions live on the GPU as
+ * vec4 (xyz, inverse mass); read back only when asked.
+ *
+ * Browser and worker only (navigator.gpu); nothing here runs in Node.
+ */
+
+import { ELASTIC } from '../clothKernels';
+import { BATCH_SEGMENTS, RECORD_WORDS, passGroups, type DispatchGroup, type GpuPack } from './clothGpuPack';
+import { WIDE_WORKGROUP, passWgsl } from './clothPassWgsl';
+
+export interface GpuPassOptions {
+  /** Colours of at most this many constraints are batched (0: every colour its own dispatch). */
+  batchMax: number;
+  /** Threads in a batch's one workgroup. */
+  batchWorkgroup: number;
+}
+
+/** WebGPU's flag values (the spec's; TypeScript's DOM types lack the namespaces). */
+const USAGE = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
+const COMPUTE = 0x4, MAP_READ = 0x1;
+
+const SLOT = 256;
+const BATCH_BYTES = 16 + 16 * BATCH_SEGMENTS;
+const BATCH_SLOT = Math.ceil(BATCH_BYTES / SLOT) * SLOT;
+
+export class GpuPass {
+  readonly n: number;
+  readonly pos: GPUBuffer;
+  readonly lam: GPUBuffer;
+  readonly curC: GPUBuffer;
+  private device: GPUDevice;
+  private recs: GPUBuffer; private clock: GPUBuffer;
+  private wide: GPUComputePipeline; private batched: GPUComputePipeline;
+  private g0: GPUBindGroup; private gWide: GPUBindGroup; private gBatch: GPUBindGroup;
+  /** Each dispatch of a pass (and of a settle pass): its pipeline, uniform slot and workgroups. */
+  private passList: { batch: boolean; offset: number; groups: number }[];
+  private settleList: { batch: boolean; offset: number; groups: number }[];
+  private scratch: Float32Array;
+
+  constructor(device: GPUDevice, pack: GpuPack, n: number, opts: GpuPassOptions) {
+    this.device = device; this.n = n;
+    const S = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
+    const buf = (size: number, usage = S) => device.createBuffer({ size: Math.max(16, size), usage });
+    this.pos = buf(16 * n);
+    this.recs = buf(4 * RECORD_WORDS * pack.count);
+    device.queue.writeBuffer(this.recs, 0, pack.words);
+    this.lam = buf(4 * pack.count);
+    this.curC = buf(4 * pack.count);
+    this.clock = buf(16);
+    this.scratch = new Float32Array(4 * n);
+
+    const module = device.createShaderModule({ code: passWgsl(opts.batchWorkgroup) });
+    const storage = (type: GPUBufferBindingType) => ({ visibility: COMPUTE, buffer: { type } });
+    const l0 = device.createBindGroupLayout({ entries: [0, 1, 2, 3].map((binding) => ({ binding, ...storage('storage') })).concat([{ binding: 4, ...storage('read-only-storage') }]) });
+    const uni = (binding: number) => device.createBindGroupLayout({ entries: [{ binding, visibility: COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } }] });
+    const lWide = uni(0), lBatch = uni(1);
+    this.wide = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [l0, lWide] }), compute: { module, entryPoint: 'wide' } });
+    this.batched = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [l0, lBatch] }), compute: { module, entryPoint: 'batched' } });
+    this.g0 = device.createBindGroup({ layout: l0, entries: [this.pos, this.recs, this.lam, this.curC, this.clock].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+
+    // Every dispatch's uniform, a slot each.
+    const pass = passGroups(pack.segments, opts.batchMax), settle = passGroups(pack.segments, opts.batchMax, new Set([ELASTIC]));
+    const wides: Uint32Array[] = [], batches: Uint32Array[] = [];
+    const list = (groups: DispatchGroup[]) => groups.map((g) => {
+      if ('wide' in g) {
+        const s = g.wide, count = s.end - s.start;
+        wides.push(Uint32Array.of(s.kind, s.start, count, 0));
+        return { batch: false, offset: SLOT * (wides.length - 1), groups: Math.ceil(count / WIDE_WORKGROUP) };
+      }
+      const u = new Uint32Array(BATCH_BYTES / 4);
+      u[0] = g.batch.length;
+      g.batch.forEach((s, i) => { u[4 + 4 * i] = s.kind; u[5 + 4 * i] = s.start; u[6 + 4 * i] = s.end; });
+      batches.push(u);
+      return { batch: true, offset: BATCH_SLOT * (batches.length - 1), groups: 1 };
+    });
+    this.passList = list(pass); this.settleList = list(settle);
+    const uniforms = (parts: Uint32Array[], slot: number, size: number) => {
+      const b = device.createBuffer({ size: Math.max(slot, slot * parts.length), usage: USAGE.UNIFORM | USAGE.COPY_DST });
+      parts.forEach((p, i) => device.queue.writeBuffer(b, slot * i, p));
+      return { buffer: b, size };
+    };
+    this.gWide = device.createBindGroup({ layout: lWide, entries: [{ binding: 0, resource: uniforms(wides, SLOT, 16) }] });
+    this.gBatch = device.createBindGroup({ layout: lBatch, entries: [{ binding: 1, resource: uniforms(batches, BATCH_SLOT, BATCH_BYTES) }] });
+  }
+
+  /** Dispatches a pass takes. */
+  get dispatches() { return this.passList.length; }
+
+  /** The sim's time and the substep squared, as the next passes read them. */
+  setClock(time: number, h2: number) { this.device.queue.writeBuffer(this.clock, 0, Float32Array.of(time, h2, 0, 0)); }
+
+  /** Positions and inverse masses up to the GPU. */
+  writePositions(x: ArrayLike<number>, w: ArrayLike<number>) {
+    const s = this.scratch;
+    for (let i = 0; i < this.n; i++) { s[4 * i] = x[3 * i]; s[4 * i + 1] = x[3 * i + 1]; s[4 * i + 2] = x[3 * i + 2]; s[4 * i + 3] = w[i]; }
+    this.device.queue.writeBuffer(this.pos, 0, s);
+  }
+
+  /** Every multiplier back to zero (outside a compute pass). */
+  encodeResetLambdas(enc: GPUCommandEncoder) { enc.clearBuffer(this.lam); }
+
+  /** One stretch pass (or a settle pass's constraints) into an open compute pass. */
+  encodePass(cp: GPUComputePassEncoder, settle = false) {
+    cp.setBindGroup(0, this.g0);
+    for (const d of settle ? this.settleList : this.passList) {
+      if (d.batch) { cp.setPipeline(this.batched); cp.setBindGroup(1, this.gBatch, [d.offset]); }
+      else { cp.setPipeline(this.wide); cp.setBindGroup(1, this.gWide, [d.offset]); }
+      cp.dispatchWorkgroups(d.groups);
+    }
+  }
+
+  /** Positions back from the GPU, vec4 a particle. */
+  async readPositions(): Promise<Float32Array> {
+    const rb = this.device.createBuffer({ size: 16 * this.n, usage: USAGE.COPY_DST | USAGE.MAP_READ });
+    const enc = this.device.createCommandEncoder();
+    enc.copyBufferToBuffer(this.pos, 0, rb, 0, 16 * this.n);
+    this.device.queue.submit([enc.finish()]);
+    await rb.mapAsync(MAP_READ);
+    const out = new Float32Array(rb.getMappedRange()).slice();
+    rb.unmap(); rb.destroy();
+    return out;
+  }
+
+  destroy() { for (const b of [this.pos, this.recs, this.lam, this.curC, this.clock]) b.destroy(); }
+}

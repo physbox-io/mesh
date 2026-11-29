@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloth Garment Bench</title>
+<style>
+  :root { --bg: #fff; --fg: #1a1a1a; --mute: #666; --line: #ddd; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #16181c; --fg: #e8e8e8; --mute: #999; --line: #333; } }
+  body { background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; margin: 24px 16px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { color: var(--mute); margin: 0 0 16px; max-width: 70ch; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { border-bottom: 1px solid var(--line); padding: 4px 10px; text-align: right; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  #status { margin: 12px 0; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Cloth garment bench</h1>
+<p>Real garments' stretch passes (constraints only) through the solver's WebGPU kernels. Results post
+back automatically; leave the tab open until it says done.</p>
+<div id="status">starting…</div>
+<table><thead><tr><th>preset</th><th>dispatch</th><th>dispatches / pass</th><th>vs CPU, 3 passes (mm)</th><th>ms / sim s (×1)</th><th>ms / sim s (×2)</th><th>vs CPU, 30 passes (mm)</th></tr></thead><tbody id="rows"></tbody></table>
+<script type="module" src="garments.js"></script>
+</body>
+</html>
