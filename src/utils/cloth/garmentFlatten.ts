@@ -460,8 +460,20 @@ interface EasedTri { t: number; ease: number; dir: V2 }
  */
 const EASE_BAND = 0.03;
 
-/** The bands along a piece its lengthening is laid by, metres. */
+/**
+ * A piece's lengthening (an elbow's ease) is laid by bands along it this
+ * long, metres, each the most it needs bar outliers, smoothed over
+ * LENGTHEN_SMOOTH either way; and tapered to what its seams ease in over
+ * LENGTHEN_TAPER in from them. Measured on a woven jacket's sleeve at 80
+ * degrees, flat strain95: 4.5% laid band by band, along the limb and capped
+ * at the seam's own triangles; 3.8% along the piece as it lies flat, laid
+ * again on it lengthened, smoothed 2 cm and tapered over 3. Smoothed 10 cm and
+ * tapered over 9 it lay flatter still (3.4%), but worn it fitted the bent
+ * elbow worse: the shirt and jacket's p99 8.1-8.4% against 7.3%.
+ */
 const LENGTHEN_BAND = 0.01;
+const LENGTHEN_SMOOTH = 0.02;
+const LENGTHEN_TAPER = 0.03;
 
 /**
  * `edgeEase` (shell points a, b of an outline edge): how much longer than it
@@ -488,7 +500,14 @@ export interface PanelLengthen {
   seam: number;
 }
 
-export function flattenPanel(name: string, shellPoints: number[][], shellTris: number[], panelTris: number[], seamPaths: number[][] = [], arapIters = 15, upAxis: number[] = [0, 0, 1], edgeEase?: (a: number, b: number) => number, lengthen?: PanelLengthen): FlatPiece {
+/** `layOn` (internal): the piece's flat points to lay `lengthen` on; null, as it lies without it, and not again. */
+export function flattenPanel(name: string, shellPoints: number[][], shellTris: number[], panelTris: number[], seamPaths: number[][] = [], arapIters = 15, upAxis: number[] = [0, 0, 1], edgeEase?: (a: number, b: number) => number, lengthen?: PanelLengthen, layOn?: V2[] | null): FlatPiece {
+  // Lengthened, laid again on the piece as it then lies: laid on it as it lay
+  // without, its lines across were not quite straight across it lengthened.
+  if (lengthen && layOn === undefined) {
+    const first = flattenPanel(name, shellPoints, shellTris, panelTris, seamPaths, arapIters, upAxis, edgeEase, lengthen, null);
+    return flattenPanel(name, shellPoints, shellTris, panelTris, seamPaths, arapIters, upAxis, edgeEase, lengthen, first.uv);
+  }
   const n0 = shellPoints.length;
   const seams = new Set<number>();
   for (const path of seamPaths) for (let k = 1; k < path.length; k++) { const a = path[k - 1], b = path[k]; seams.add(a < b ? a * n0 + b : b * n0 + a); }
@@ -536,15 +555,17 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
     // most of each band but its few outliers, the crook of a sharp bend).
     const need = new Float64Array(P.length);
     for (const [t, L] of longer) for (let j = 0; j < 3; j++) { const i = tris[3 * t + j]; need[i] = Math.max(need[i], L.by); }
-    const plain = flattenPanel(name, shellPoints, shellTris, panelTris, seamPaths, arapIters, upAxis, edgeEase);
-    const u = plain.uv.map((q) => q[0]), v = plain.uv.map((q) => q[1]);
+    const plainUv = layOn ?? flattenPanel(name, shellPoints, shellTris, panelTris, seamPaths, arapIters, upAxis, edgeEase).uv;
+    const u = plainUv.map((q) => q[0]), v = plainUv.map((q) => q[1]);
     let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
     for (let i = 0; i < P.length; i++) { uMin = Math.min(uMin, u[i]); uMax = Math.max(uMax, u[i]); vMin = Math.min(vMin, v[i]); vMax = Math.max(vMax, v[i]); }
     const nb = Math.max(2, Math.ceil((vMax - vMin) / LENGTHEN_BAND));
     const bandOf = (y: number) => Math.min(nb - 1, Math.max(0, ((y - vMin) / (vMax - vMin || 1)) * nb - 0.5));
     const inBand: number[][] = Array.from({ length: nb }, () => []);
     for (let i = 0; i < P.length; i++) if (need[i] > 0) inBand[Math.round(bandOf(v[i]))].push(need[i]);
-    const band = inBand.map((l) => { if (!l.length) return 0; l.sort((x, y) => x - y); return l[Math.floor(0.9 * (l.length - 1))]; });
+    const raw = inBand.map((l) => { if (!l.length) return 0; l.sort((x, y) => x - y); return l[Math.floor(0.9 * (l.length - 1))]; });
+    const SM = Math.round(LENGTHEN_SMOOTH / LENGTHEN_BAND);
+    const band = raw.map((_, k) => { let a = 0, w = 0; for (let q = -SM; q <= SM; q++) { const r = raw[k + q]; if (r === undefined) continue; const ww = SM + 1 - Math.abs(q); a += r * ww; w += ww; } return a / w; });
     const most = (y: number) => { const f = bandOf(y), k = Math.floor(f), w = f - k; return band[k] * (1 - w) + band[Math.min(nb - 1, k + 1)] * w; };
     // Where across it the most is needed: the middle of the points that need most.
     const ranked = [...need.keys()].filter((i) => need[i] > 0).sort((x, y) => need[y] - need[x]);
@@ -559,11 +580,33 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
       for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) has.add(tris[t + e] * P.length + tris[t + ((e + 1) % 3)]);
       for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) { const a = tris[t + e], b = tris[t + ((e + 1) % 3)]; if (!has.has(b * P.length + a)) { rim.add(a); rim.add(b); } }
     }
+    // Tapered to it over LENGTHEN_TAPER in from the seams: a hard step at the
+    // seam's own triangles could not lie flat either.
+    const rimPts = [...rim].map((i) => [u[i], v[i]]);
+    const toRim = Array.from({ length: P.length }, (_, i) => {
+      let d = Infinity;
+      for (const q of rimPts) d = Math.min(d, (q[0] - u[i]) ** 2 + (q[1] - v[i]) ** 2);
+      return Math.sqrt(d);
+    });
+    const taper = (i: number) => { const x = Math.min(1, toRim[i] / LENGTHEN_TAPER); const w = x * x * (3 - 2 * x); return by[i] > lengthen.seam ? lengthen.seam + (by[i] - lengthen.seam) * w : by[i]; };
     for (const [t, L] of [...longer]) {
       const c = [tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]];
-      let laid = (by[c[0]] + by[c[1]] + by[c[2]]) / 3;
-      if (c.some((i) => rim.has(i))) laid = Math.min(laid, lengthen.seam);
-      if (laid > 1e-4) L.by = laid; else longer.delete(t);
+      const laid = (taper(c[0]) + taper(c[1]) + taper(c[2])) / 3;
+      if (!(laid > 1e-4)) { longer.delete(t); continue; }
+      L.by = laid;
+      // Along the piece as it lies flat (its v), not the limb's line: a
+      // lengthening along v that changes straight across u lies flat exactly.
+      {
+        const fp = frames[t].p, c1 = [fp[1][0] - fp[0][0], fp[1][1] - fp[0][1]], c2 = [fp[2][0] - fp[0][0], fp[2][1] - fp[0][1]];
+        const a1 = [u[c[1]] - u[c[0]], v[c[1]] - v[c[0]]], a2 = [u[c[2]] - u[c[0]], v[c[2]] - v[c[0]]];
+        // F (frame -> flat) = [a1 a2][c1 c2]^-1; the frame direction F takes to (0, 1): [c1 c2][a1 a2]^-1 (0, 1).
+        const da = a1[0] * a2[1] - a1[1] * a2[0];
+        if (Math.abs(da) > 1e-14) {
+          const x = -a2[0] / da, y = a1[0] / da;
+          const d = [c1[0] * x + c2[0] * y, c1[1] * x + c2[1] * y], dl = Math.hypot(d[0], d[1]);
+          if (dl > 1e-12) L.dir = [d[0] / dl, d[1] / dl];
+        }
+      }
     }
     // Those seams may lie that much longer, eased in.
     const given = edgeEase, seam = lengthen.seam, on = new Set<number>();
