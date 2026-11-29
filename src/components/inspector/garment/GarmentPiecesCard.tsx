@@ -46,7 +46,7 @@ export function GarmentPiecesCard({ node }: { node: SceneNode }) {
             </select>
             <SettledColorInput value={hex(own?.rgba ?? p.rgba)} onChange={(c) => write(p.piece, { rgba: rgbaOf(c, (own?.rgba ?? p.rgba)[3] ?? 1) })} className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900" />
             {/* Its face toward the body (two-sided fabric): the garment's inside unless set. */}
-            <SettledColorInput value={hex(own?.inside?.rgba ?? draft.inside?.rgba ?? own?.rgba ?? p.rgba)} title="Inside colour: its face toward the body" onChange={(c) => write(p.piece, { inside: { ...own?.inside, rgba: rgbaOf(c, (own?.rgba ?? p.rgba)[3] ?? 1) } })} className="w-5 h-5 border border-slate-200 dark:border-slate-700 rounded-full cursor-pointer bg-white dark:bg-slate-900" />
+            <SettledColorInput value={hex(own?.inside?.rgba ?? (p.role ? undefined : draft.inside?.rgba) ?? own?.rgba ?? p.rgba)} title="Inside colour: its face toward the body" onChange={(c) => write(p.piece, { inside: { ...own?.inside, rgba: rgbaOf(c, (own?.rgba ?? p.rgba)[3] ?? 1) } })} className="w-5 h-5 border border-slate-200 dark:border-slate-700 rounded-full cursor-pointer bg-white dark:bg-slate-900" />
             <button type="button" className={removeCls} title="Back to the garment's fabric and colour" disabled={!own} style={{ visibility: own ? 'visible' : 'hidden' }} onClick={() => write(p.piece, null)}>×</button>
           </div>
         );

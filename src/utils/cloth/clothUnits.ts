@@ -10,7 +10,7 @@
 import type {
   BodyFormMeasurements, ClothElastic, ClothFastening, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
   ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, GarmentAttachment, GarmentBelt, GarmentCollar,
-  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentLapels, GarmentPieceFabric,
+  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentLapels, GarmentLining, GarmentPieceFabric,
   GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim,
 } from '../../types/cloth';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitTable } from '../unitTable';
@@ -99,6 +99,9 @@ const ATTACHED: UnitTable<GarmentAttachment> = {
 };
 const FACE: UnitTable<GarmentFace> = { rgba: 'rgba', pattern: sub(() => PATTERN), material: 'text' };
 const PIECE_FABRIC: UnitTable<GarmentPieceFabric> = { piece: 'text', material: 'text', materialOverrides: sub(() => MATERIAL), rgba: 'rgba', inside: sub(() => FACE) };
+const LINING: UnitTable<GarmentLining> = {
+  material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), ease: 'len', facing: 'len', faced: 'text', turnUp: 'len', jump: 'len',
+};
 
 export const BODY_FORM_UNITS: UnitTable<BodyFormMeasurements> = {
   figure: 'text', height: 'len', chest: 'len', underbust: 'len', waist: 'len', hip: 'len', neck: 'len',
@@ -120,7 +123,7 @@ export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
   beltLoops: 'count', belt: sub(() => BELT), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),
   over: 'text', from: 'fraction', to: 'fraction', cap: 'flag', gores: 'count', fitted: 'flag', pressed: 'flag',
   darts: sub(() => DART), edges: sub(() => GARMENT_EDGE), sculpt: sub(() => SCULPT), curves: sub(() => CURVE),
-  attached: sub(() => ATTACHED), pieceFabrics: sub(() => PIECE_FABRIC), inside: sub(() => FACE),
+  attached: sub(() => ATTACHED), pieceFabrics: sub(() => PIECE_FABRIC), inside: sub(() => FACE), lining: sub(() => LINING),
   material: 'text', rgba: 'rgba',
 };
 

@@ -44,6 +44,7 @@ import { TextureTabIntro } from './TextureTabIntro';
 import { GarmentShapeCard } from './garment/GarmentShapeCard';
 import { GarmentPiecesCard } from './garment/GarmentPiecesCard';
 import { GarmentInsideCard } from './garment/GarmentInsideCard';
+import { GarmentLiningCard } from './garment/GarmentLiningCard';
 import { ClothPhysicsCard } from './garment/ClothPhysicsCard';
 
 const TABS: { id: InspectorTab; label: string }[] = [
@@ -91,6 +92,7 @@ export function InspectorCards({ node, threeSceneRef }: { node: SceneNode; three
         {clothTab === 'texture' && (
           <>
             <GarmentInsideCard node={node} />
+            <GarmentLiningCard node={node} />
             <GarmentPiecesCard node={node} />
           </>
         )}

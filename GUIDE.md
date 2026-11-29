@@ -1036,6 +1036,15 @@ What to know before changing it:
 - **Colour.** A piece whose colour follows the garment's carries a `tint` (a back 0.85, a pocket 0.86);
   `pieceFabrics` gives any piece (a panel or a piece sewn on) its own fabric and colour. A colour-only
   edit does not rebuild the cloth.
+- **Two-sided fabric and linings.** `inside` (on the draft, or a `pieceFabrics` entry) draws the
+  slab's inner face in its own colour, print and look (`ClothLayer.tsx` draws the slab in three
+  groups: outside, inside, walls). `lining` drafts a lining from the shell (`garmentLining.ts`): each
+  panel's flat piece cut along level lines of the distance over the shell from the faced lines (by
+  the facing width) and the other open edges (by the turn-up), into `lining_<panel>` and
+  `facing_<panel>` pieces with `role` set. Facings are tacked inside the shell all over (a negative
+  tack offset is inside), the lining along its cut edges; a point two pieces share is one particle,
+  so they are sewn and their notches match. A lined shell stands off the body by the lining's room
+  (`liningRoom`). Worn layout only.
 - **Reading it back.** `physics_get_object` gives `clothSummary.draftResolved` (every setting the kind
   fills in) and `pieceDetails` (each piece's fabric, colour, flat size and `strain95`); a form gives
   `bodyFormAsBuilt`.

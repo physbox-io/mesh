@@ -745,6 +745,30 @@ export interface GarmentFace {
   material?: ClothMaterialName;
 }
 
+/**
+ * A lining drafted from the garment: its body pieces again, less the facings
+ * and a little less ease, sewn inside it to the facings at its openings and
+ * neckline and to the turn-up of its hem and cuffs, so it shows at none of
+ * them. Its pieces are named `lining_<panel>`, the facings `facing_<panel>`.
+ */
+export interface GarmentLining {
+  /** Its fabric (default taffeta). */
+  material?: ClothMaterialName;
+  /** Its colour (default the garment's, darker). */
+  rgba?: number[];
+  pattern?: ClothPatternPrint;
+  /** Round the body less than the shell, metres of circumference (default what lying inside it takes: it rests just inside). */
+  ease?: number;
+  /** Facing width along the faced lines, metres (default 0.06; 0: no facings, the lining sewn right at the edge). */
+  facing?: number;
+  /** The lines faced (default every opening and the top: the neckline or a band); the other open edges are turned up. */
+  faced?: GarmentLine[];
+  /** How far up the hem, cuffs and other open edges are turned, the lining sewn to the turn-up's edge, metres (default 0.04). */
+  turnUp?: number;
+  /** The jump pleat at a turn-up: lining cut this much longer than where it is sewn, a fold that lets the shell move, metres (default 0.015; pattern only). */
+  jump?: number;
+}
+
 export interface GarmentDraft {
   garment: GarmentKind;
   /** Name of the body form it is fitted to, refitted whenever that form changes. */
@@ -867,6 +891,8 @@ export interface GarmentDraft {
   pieceFabrics?: GarmentPieceFabric[];
   /** Its fabric's face toward the body, where that is not as its outside (two-sided fabric). Unset: the same both sides. */
   inside?: GarmentFace;
+  /** Lined: true for the default lining, or one of these. Unset or false: unlined. */
+  lining?: boolean | GarmentLining;
   material?: ClothMaterialName;
   rgba?: number[];
 }

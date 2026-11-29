@@ -16,7 +16,7 @@ import type { SceneGraph, SceneNode } from '../../types/scene';
 import type { DataMirror, FrameFlagWindow, ModelMirror } from '../../types/sceneLayer';
 import type { FlexInfo } from '../../workers/physicsWorkerProtocol';
 import { CLOTH_MATERIALS } from '../../utils/cloth/clothMesh';
-import { garmentPieceInside, garmentPieceRgba, garmentSettings } from '../../utils/cloth/garments';
+import { garmentPieceInside, garmentPieceRgba, garmentSettings, liningSettings } from '../../utils/cloth/garments';
 import { useClothSculpt } from './useClothSculpt';
 import { useClothGrab } from './useClothGrab';
 import { useClothTrims } from './clothTrims';
@@ -52,6 +52,8 @@ function livePieceRgba(node: SceneNode | undefined, flex: FlexInfo, pieceName: s
     // A piece's own colour (pieceFabrics, an attachment's, a pocket's), or the garment's shaded as it was built (a back, a pocket).
     const own = garmentPieceRgba(node.cloth.garment, pieceName);
     if (own) return own;
+    // Its lining's pieces take the lining's colour, live.
+    if (flex.role === 'lining') return liningSettings(node.cloth.garment)?.rgba ?? flex.rgba;
     if (flex.tint === undefined) return flex.rgba;
     const c = garmentSettings(node.cloth.garment).rgba, k = flex.tint;
     return [c[0] * k, c[1] * k, c[2] * k, c[3] ?? 1];
@@ -69,9 +71,9 @@ export function clothPieceLook(node: SceneNode | undefined, flex: FlexInfo, piec
   const pieceSpec = node?.cloth?.pieces?.find((p) => p.name === pieceName);
   const draft = node?.cloth?.garment;
   const pattern = node?.cloth
-    ? (pieceSpec?.pattern ?? (draft ? draft.pattern : node.cloth.pattern))
+    ? (pieceSpec?.pattern ?? (draft ? (flex.role === 'lining' ? liningSettings(draft)?.pattern : draft.pattern) : node.cloth.pattern))
     : flex.pattern;
-  const inside = draft ? garmentPieceInside(draft, pieceName) : undefined;
+  const inside = draft ? garmentPieceInside(draft, pieceName, flex.role) : undefined;
   const insideRgba = inside?.rgba ? [inside.rgba[0], inside.rgba[1], inside.rgba[2], rgba[3] ?? 1] : rgba;
   const insidePattern = inside ? inside.pattern : pattern;
   return { rgba, pattern, inside, insideRgba, insidePattern };

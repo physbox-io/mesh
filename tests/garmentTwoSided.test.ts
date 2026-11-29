@@ -28,9 +28,10 @@ const flexes: FlexInfo[] = model.groups.map((g) => {
 const flexOf = (piece: string) => flexes.find((f) => f.name === `jacket__${piece}`)!;
 
 describe('two-sided fabric', () => {
-  it('resolves each piece\'s inside: the garment\'s, a piece\'s own over it', () => {
+  it('resolves each piece\'s inside: the garment\'s, a piece\'s own over it, none for a lining or facing', () => {
     expect(garmentPieceInside(draft, 'frontL')).toEqual({ rgba: RED, material: 'velvet' });
     expect(garmentPieceInside(draft, 'sleeveL')).toEqual({ rgba: GOLD, material: 'velvet' });
+    expect(garmentPieceInside(draft, 'lining_frontL', 'lining')).toBeUndefined();
     expect(garmentPieceInside({ garment: 'jacket' }, 'frontL')).toBeUndefined();
   });
 

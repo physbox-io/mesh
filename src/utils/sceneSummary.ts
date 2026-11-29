@@ -242,6 +242,7 @@ function clothPhysicsSpec(cloth: SceneNode['cloth']): unknown {
             attached: garment.attached?.map((a) => ({ ...a, rgba: undefined, pattern: undefined })),
             inside: undefined,
             pieceFabrics: garment.pieceFabrics?.map((f) => ({ ...f, rgba: undefined, inside: undefined })),
+            ...(typeof garment.lining === 'object' && garment.lining ? { lining: { ...garment.lining, rgba: undefined, pattern: undefined } } : {}),
           },
         }
       : {}),
