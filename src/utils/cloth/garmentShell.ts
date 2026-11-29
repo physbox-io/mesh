@@ -14,14 +14,14 @@
  * Z-up, metres, in the form's frame; +x the wearer's left, -y the front.
  */
 
-import type { BodyFormMeasurements, GarmentDraft, GarmentPlane } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, GarmentDraft, GarmentPlane } from '../../types/cloth';
 import { clothSpecProblems } from './clothValidate';
 import { bodyFormGeoms, bodyFormSection, bodyLandmarks, formSkin } from './bodyForm';
 import { ELBOW_ROOM, formLimbs, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
 import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
 import { gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ } from './formSdf';
-import { CLOTH_MATERIALS } from './clothMesh';
+import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
 import { ontoField, surfaceNet } from './surfaceNets';
 import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
@@ -98,11 +98,17 @@ const SAME_SIDES = 5e-4;
 /** Shell area, m^2, past which low-curvature regions coarsen toward cloth spacing. */
 const COARSEN_FROM_M2 = 4;
 
-export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0): GarmentShell {
+/**
+ * `fabric` is the garment's fabric as it is cut, its overrides applied (what
+ * gives and eases decides its darts, cap and elbow ease); unset, its draft's.
+ * `sceneFabrics` names the scene's own fabrics the draft may use.
+ */
+export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>, sceneFabrics: readonly string[] = []): GarmentShell {
   // An unknown kind modelled to nothing, and an unknown fabric read its numbers off undefined.
-  const problems = clothSpecProblems({ garment: draft });
+  const problems = clothSpecProblems({ garment: draft }, 'cloth', sceneFabrics);
   if (problems.length) throw new Error(problems.join(' '));
-  const plan = garmentPlan(draft, form, layer);
+  const fab = fabric ?? fabricMaterial(garmentSettings(draft).material);
+  const plan = garmentPlan(draft, form, layer, fab);
   const L = bodyLandmarks(form);
   const rawLimbs = formLimbs(form);
   const covers = new Map<Part, PartCover>(plan.covers.map((c) => [c.part, c]));
@@ -227,7 +233,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // Each part as the cloth meets it: its hollows spanned as far as the fabric
   // cannot stretch into them. Part by part, so the gap between an arm and the
   // side it hangs by stays open.
-  const bridge = BRIDGE * Math.max(0, 1 - CLOTH_MATERIALS[garmentSettings(draft).material ?? 'jersey'].give / HUG_GIVE);
+  const bridge = BRIDGE * Math.max(0, 1 - fab.give / HUG_GIVE);
   for (const part of parts) sdf.set(part, meshSdfWithin(grid, meshes[part].points, meshes[part].tris, boxes.get(part)!.lo, boxes.get(part)!.hi, bridge));
 
   // ---- Which part a point is nearest.
@@ -977,7 +983,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // the elbow; the same pattern whatever the pose.
   const easeOf = new Map<number[], { reach: number[][]; dir: number[] }>();
   // A knit gives over the elbow as it is (as at the cap: garmentFullness.capEase): no ease cut in.
-  const material = garmentSettings(draft).material ?? 'jersey', elbowEased = CLOTH_MATERIALS[material].give < CAP_NEED;
+  const elbowEased = fab.give < CAP_NEED;
   // The lines a point over a limb is carried between, each turning on the
   // radius the tube round the limb is modelled on (as `limbs`): the posed
   // line, the drafted one, and the one bent to the joint's room. Carried by
@@ -1120,7 +1126,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     shell.lengthen = {
       reach: Array.from({ length: nReach }, (_, k) => shell.points.map((p, i) => easeOf.get(p)?.reach[k] ?? C[i])),
       dir: shell.points.map((p) => easeOf.get(p)?.dir ?? [0, 0, 1]),
-      seam: capEase(material),
+      seam: capEase(fab),
     };
     // Along the seams the pieces either side are cut alike on (a two-piece
     // sleeve's): how much longer the seam's own line is bent to the room, the

@@ -36,7 +36,8 @@ import { tuneResonatorTubeToPitch } from '../../utils/resonatorAcoustics';
 import { geomSizeProblem } from '../../utils/geomSize';
 import { withoutNulls } from '../../utils/withoutNulls';
 import { applyFlexureToNode, validateFlexureInput, type FlexureDesignInput } from '../../utils/flexure';
-import { clampBodyForm } from '../../utils/cloth/bodyForm';
+import { mergeBodyForm } from '../../utils/cloth/bodyFormEdit';
+import { bodyFormSizeError } from '../../utils/cloth/bodyFormSize';
 import type { BodyFormMeasurements } from '../../types/cloth';
 
 export interface PendingDeclarativeOps {
@@ -470,6 +471,8 @@ export const fillBodyDefaults = (
   rawB: RawNode,
   parentMoves: boolean | null = null,
   opsMap: Map<string, PendingDeclarativeOps> = pendingDeclarativeOps,
+  /** The names of the scene's own fabrics (SceneGraph.fabrics), good as a cloth's `material`. */
+  fabrics: readonly string[] = [],
 ): SceneNode => {
   if (!isPlainObject(rawB)) {
     throw new Error('Each body descriptor must be a plain object.');
@@ -559,6 +562,7 @@ export const fillBodyDefaults = (
   // (compileCsgNodes, in a worker) and it stands still, so it gets neither a
   // default box nor a free joint.
   const generated = (b as { bodyForm?: unknown }).bodyForm != null && typeof (b as { bodyForm?: unknown }).bodyForm === 'object';
+  if (generated) { const sizeError = bodyFormSizeError((b as { bodyForm?: unknown }).bodyForm); if (sizeError) throw new Error(`${name}: ${sizeError}`); }
   const logical = b.isPulleyRope === true || (b.cloth != null && typeof b.cloth === 'object') || generated;
   // A nested body with no joints given is fixed rigidly to its parent.
   const defaultJoints: RawJoint[] = (b.isCurve === true || isFixed || nested || logical) ? [] : [{ type: 'free' }];
@@ -884,7 +888,7 @@ export const fillBodyDefaults = (
   const builtChildren: SceneNode[] = [];
   try {
     for (const c of b.children ?? []) {
-      builtChildren.push(fillBodyDefaults(c, moves, opsMap));
+      builtChildren.push(fillBodyDefaults(c, moves, opsMap, fabrics));
     }
   } catch (err) {
     clearPendingDeclarativeOps(builtChildren, opsMap);
@@ -893,7 +897,7 @@ export const fillBodyDefaults = (
 
   const node: SceneNode = {
     ...(rest as SceneNode),
-    ...(generated ? { bodyForm: clampBodyForm((b as { bodyForm: Partial<BodyFormMeasurements> }).bodyForm) } : {}),
+    ...(generated ? { bodyForm: mergeBodyForm(undefined, (b as { bodyForm: Partial<BodyFormMeasurements> }).bodyForm) } : {}),
     ...(latticeFields ?? {}),
     ...(sculptFields ?? {}),
     id,
@@ -995,7 +999,7 @@ export const fillBodyDefaults = (
       const alreadyApplied = JSON.stringify(applied.node.flexure) === JSON.stringify(bAny.flexure);
       out = alreadyApplied ? { ...applied.node, joints: out.joints } : applied.node;
     }
-    checkIncomingBody(out, resolvedJoints.length > 0);
+    checkIncomingBody(out, resolvedJoints.length > 0, fabrics);
     if (declarativeOps) opsMap.set(id, declarativeOps);
     return out;
   } catch (err) {

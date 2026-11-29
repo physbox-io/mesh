@@ -8,8 +8,9 @@
  */
 
 import { BOARD_STIFFNESS } from './clothBoards';
-import type { ClothMaterialName, GarmentAttachment } from '../../types/cloth';
-import { CLOTH_MATERIALS, clothBendRigidity, meshOutline, resolveClothMaterial } from './clothMesh';
+import type { ClothMaterial, FabricName, GarmentAttachment, GarmentTrim } from '../../types/cloth';
+import { wornInterpolator } from './wornShape';
+import { clothBendRigidity, fabricMaterial, meshOutline, resolveClothMaterial } from './clothMesh';
 import { heightsOver, nearestTack, SEWN_OFF, type AddOnPiece, type AddOnTack } from './garmentAddOns';
 
 type V3 = number[];
@@ -35,6 +36,8 @@ const LIFT_MAX = 0.06;
  * sewn on; 50 and 150 laid on).
  */
 const LAY_ON = false;
+/** How far off the garment a point of a piece that lies on it (`lies`) may be and still be held there, metres. */
+const LIES_WITHIN = 0.012;
 /** The share of its points that may start not quite clear, for it to start laid on all the same. */
 const STRAY = 0.03;
 
@@ -191,7 +194,7 @@ function hostSurface(x: number[][], tris: number[], normalOf: (p: number) => num
  * clear of (the body the garment is on), `turns` how far a piece (by name)
  * is turned about its line as it is arranged (ClothTurn), degrees.
  */
-export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string) => { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], below: AddOnPiece[] = [], clearOf: { x: number[][]; tris: number[]; normalOf: (p: number) => number[] }[] = [], turns: Map<string, number> = new Map(), hostMaterial: ClothMaterialName = 'jersey', warnings?: string[]): AddOnPiece[] {
+export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string) => { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], below: AddOnPiece[] = [], clearOf: { x: number[][]; tris: number[]; normalOf: (p: number) => number[] }[] = [], turns: Map<string, number> = new Map(), hostMaterial: FabricName = 'jersey', warnings?: string[], toWorld: (p: number[]) => number[] = (p) => p, fabrics?: Record<string, ClothMaterial>): AddOnPiece[] {
   const out: AddOnPiece[] = [];
   // Each piece's stretches by point, for joins between pieces, made once both are.
   const built = new Map<string, { stretch: (i: number, j: number) => number[]; n: number }>();
@@ -205,19 +208,21 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     }
     const n = a.outline.length;
     const [i0, i1] = (a.sewn ?? [0, 1]).map((i) => ((Math.round(i) % n) + n) % n);
-    if (i0 === i1) {
+    // Placed as worn, it may be sewn by its `tacked` stretches alone, or only lie on the garment (`sewn` from a point to itself).
+    const worn = !!a.worn?.length;
+    if (i0 === i1 && !worn) {
       warnings?.push(`attached[${idx}] '${a.name}': sewn edge indices [${i0}, ${i1}] are equal and was not placed.`);
       continue;
     }
     const sewnEdge = chain(a.outline, i0, i1);
     let sewnLen = 0;
     for (let k = 1; k < sewnEdge.length; k++) sewnLen += Math.hypot(sewnEdge[k][0] - sewnEdge[k - 1][0], sewnEdge[k][1] - sewnEdge[k - 1][1]);
-    if (sewnLen < 1e-6) {
+    if (sewnLen < 1e-6 && !worn) {
       warnings?.push(`attached[${idx}] '${a.name}': sewn edge has zero length and was not placed.`);
       continue;
     }
-    const runs = runsOf(a.along).filter((r) => r.run.length >= 2);
-    if (runs.length === 0) {
+    const runs = a.along === undefined ? [] : runsOf(a.along).filter((r) => r.run.length >= 2);
+    if (runs.length === 0 && !a.worn?.length) {
       warnings?.push(`attached[${idx}] '${a.name}': matched zero seam/edge runs along '${a.along}' and was not placed.`);
       continue;
     }
@@ -230,7 +235,15 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     // coarser than the cloth.
     let shortest = Infinity;
     for (let k = 0; k < n; k++) { const l = Math.hypot(a.outline[(k + 1) % n][0] - a.outline[k][0], a.outline[(k + 1) % n][1] - a.outline[k][1]); if (l > 1e-6) shortest = Math.min(shortest, l); }
-    const step = Math.max(MIN_STEP, Math.min(spacing, sewnLen / 4, shortest / 2));
+    // Placed as worn, at about its outline's own spacing: a piece detached
+    // keeps the density it was made at (its shortest side halved, a belt's
+    // outline drawn at its mesh's step came out meshed three times as fine).
+    // Its samples are its points as it was (up to their cap): the step a
+    // triangular mesh of that many over its area has.
+    let area2 = 0;
+    for (let k = 0; k < n; k++) area2 += a.outline[k][0] * a.outline[(k + 1) % n][1] - a.outline[(k + 1) % n][0] * a.outline[k][1];
+    const wasStep = worn ? Math.sqrt(Math.abs(area2) / (Math.sqrt(3) * Math.max(3, a.worn!.length))) : spacing;
+    const step = worn ? Math.max(MIN_STEP / 2, Math.min(spacing, wasStep)) : Math.max(MIN_STEP, Math.min(spacing, sewnLen / 4, shortest / 2));
     const mesh = meshOutline(a.outline.map((q, k) => ({ id: `s${k}`, pts: [q, a.outline[(k + 1) % n]] })), step);
     if (mesh.tris.length === 0) {
       warnings?.push(`attached[${idx}] '${a.name}': outline produced zero triangles and was not placed.`);
@@ -238,7 +251,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     }
     const stretch = (i: number, j: number) => { const out: number[] = []; for (let k = i; k !== j; k = (k + 1) % n) out.push(...(out.length ? mesh.edgeVerts[`s${k}`].slice(1) : mesh.edgeVerts[`s${k}`])); return out; };
     const onSewn = new Set(stretch(i0, i1));
-    const pm = resolveClothMaterial(CLOTH_MATERIALS[a.material ?? hostMaterial] ?? CLOTH_MATERIALS.jersey, a.materialOverrides);
+    const pm = resolveClothMaterial(fabricMaterial(a.material ?? hostMaterial, fabrics), a.materialOverrides);
     const board = clothBendRigidity(pm) >= BOARD_STIFFNESS;
     // Its own stretches sewn together (a hood's crown, anything folded and sewn): paired by fraction along each.
     const selfStitches: [number, number][] = [];
@@ -277,6 +290,25 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
       });
     }
     const surface = hostSurface(x, hostTris, normalOf);
+    const trimsOf = (uv: number[][]) => (a.trims ?? []).map((t) => {
+      let local = 0, bd = Infinity;
+      uv.forEach((q, i) => { const d = (q[0] - t.at[0]) ** 2 + (q[1] - t.at[1]) ** 2; if (d < bd) { bd = d; local = i; } });
+      return { trim: { kind: t.kind, ...(t.size !== undefined ? { size: t.size } : {}), ...(t.rgba ? { rgba: t.rgba } : {}) } as GarmentTrim, local };
+    });
+    // Where it lies as worn (a piece detached from what made it): started so, sewn on there.
+    if (worn) {
+      const piece = wornPiece(a, idx, mesh, n, onSewn, stretch, runs, x, hostTris, normalOf, surface, toWorld, warnings);
+      if (piece) {
+        const trims = trimsOf(mesh.uv);
+        out.push({
+          ...piece, rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}),
+          ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 && !a.pressed ? { rest3 } : {}), ...(a.pressed ? { pressed: true } : {}),
+          ...(selfStitches.length ? { selfStitches } : {}), ...(trims.length ? { trims } : {}),
+          source: `attached.${idx}`, ...(a.along !== undefined ? { sewnLine: a.along } : {}),
+        });
+      }
+      continue;
+    }
     // The garment's free edges (an edge of one triangle only).
     if (!freeEdges) { freeEdges = new Map(); for (let t = 0; t < hostTris.length; t += 3) for (let e = 0; e < 3; e++) { const i = hostTris[t + e], j = hostTris[t + ((e + 1) % 3)], key = i < j ? `${i},${j}` : `${j},${i}`; freeEdges.set(key, (freeEdges.get(key) ?? 0) + 1); } }
     const free = freeEdges;
@@ -440,7 +472,8 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
           });
           if (bodyAlign < 0) facing = facing.map((f) => [-f[0], -f[1], -f[2]]);
         }
-        out.push({ name, rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(stitches.length ? { stitches } : {}), ...(swing > 1e-6 ? { drop: true } : {}), ...(selfStitches.length ? { selfStitches } : {}) });
+        const trims = trimsOf(mesh.uv);
+        out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(stitches.length ? { stitches } : {}), ...(swing > 1e-6 ? { drop: true } : {}), ...(selfStitches.length ? { selfStitches } : {}) });
       }
     });
   }
@@ -544,4 +577,85 @@ function insideOutline(q: number[], poly: [number, number][]): boolean {
     if ((yi > q[1]) !== (yj > q[1]) && q[0] < ((xj - xi) * (q[1] - yi)) / (yj - yi) + xi) inside = !inside;
   }
   return inside;
+}
+
+/** Nearest point to `q` on a polyline of particles. */
+function nearestOnRun(q: number[], run: number[], closed: boolean, x: number[][]): { p: number[]; d: number } {
+  let best = { p: x[run[0]], d: Infinity };
+  const m = closed ? run.length : run.length - 1;
+  for (let k = 0; k < m; k++) {
+    const a = x[run[k]], b = x[run[(k + 1) % run.length]], ab = sub(b, a), l2 = dot(ab, ab);
+    const t = l2 > 1e-14 ? Math.max(0, Math.min(1, dot(sub(q, a), ab) / l2)) : 0;
+    const p = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t], d = Math.hypot(...sub(p, q));
+    if (d < best.d) best = { p, d };
+  }
+  return best;
+}
+
+/**
+ * A piece placed as worn (GarmentAttachment.worn): each point where the
+ * samples put it; its sewn side onto its line where nearest it (`along`),
+ * or onto the garment under it; its `tacked` stretches onto the garment
+ * under them; and, if it `lies`, the rest held on the garment it lies over.
+ * Not hung, swung or relaxed: it starts in the shape it was.
+ */
+function wornPiece(
+  a: GarmentAttachment, idx: number, mesh: { uv: number[][]; tris: number[]; edgeVerts: Record<string, number[]> }, n: number, onSewn: Set<number>,
+  stretch: (i: number, j: number) => number[], runs: { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[],
+  surface: ReturnType<typeof hostSurface>, toWorld: (p: number[]) => number[], warnings?: string[],
+): AddOnPiece | null {
+  const at = wornInterpolator(a.worn!.map((q) => [q[0], q[1], ...toWorld([q[2], q[3], q[4]])]));
+  if (!at) { warnings?.push(`attached[${idx}] '${a.name}': worn needs three points or more, not all in a line; it was not placed.`); return null; }
+  const start = mesh.uv.map((q) => at(q));
+  const ix = (v: number) => ((Math.round(v) % n) + n) % n;
+  const tackedPts = new Set<number>();
+  for (const [i, j] of a.tacked ?? []) for (const l of stretch(ix(i), ix(j))) tackedPts.add(l);
+  // On its line where nearest: the run of it nearest the sewn side.
+  let run: { run: number[]; closed: boolean } | null = null;
+  if (runs.length && onSewn.size) {
+    let bd = Infinity;
+    for (const r of runs) { let d = 0; for (const i of onSewn) d += nearestOnRun(start[i], r.run, r.closed, x).d; if (d < bd) { bd = d; run = r; } }
+  }
+  const freeEdge = new Map<string, number>();
+  for (let t = 0; t < hostTris.length; t += 3) for (let e = 0; e < 3; e++) { const i = hostTris[t + e], j = hostTris[t + ((e + 1) % 3)], k = i < j ? `${i},${j}` : `${j},${i}`; freeEdge.set(k, (freeEdge.get(k) ?? 0) + 1); }
+  let onEdge = !!run;
+  if (run) for (let k = 1; k < run.run.length && onEdge; k++) { const i = run.run[k - 1], j = run.run[k]; onEdge = freeEdge.get(i < j ? `${i},${j}` : `${j},${i}`) === 1; }
+  const tacks: AddOnTack[] = [];
+  for (const i of onSewn) {
+    const q = run ? nearestOnRun(start[i], run.run, run.closed, x).p : start[i];
+    const tk = nearestTack(q, hostTris, x, normalOf, run && onEdge ? EDGE_OFF : SEWN_OFF, false, i);
+    tacks.push(tk.tack); start[i] = tk.at;
+  }
+  for (const i of tackedPts) {
+    if (onSewn.has(i)) continue;
+    const tk = nearestTack(start[i], hostTris, x, normalOf, SEWN_OFF, false, i);
+    tacks.push(tk.tack); start[i] = tk.at;
+  }
+  // Held where it lies on the garment, as far off it as it is: not moved, only kept from sliding or sinking.
+  if (a.lies) {
+    start.forEach((q, i) => {
+      if (onSewn.has(i) || tackedPts.has(i)) return;
+      const hit = surface(q, 0.03);
+      if (!hit || hit.h < 0 || hit.h > LIES_WITHIN) return;
+      const tk = nearestTack(q, hostTris, x, normalOf, Math.max(SEWN_OFF, hit.h), true, i);
+      tacks.push(tk.tack);
+      if (hit.h < SEWN_OFF) start[i] = tk.at;
+    });
+  }
+  // Which way it faces: its own triangles' way round, turned to face out where it is sewn on.
+  const facing = start.map(() => [0, 0, 0]);
+  for (let t = 0; t < mesh.tris.length; t += 3) {
+    const [i, j, k] = [mesh.tris[t], mesh.tris[t + 1], mesh.tris[t + 2]], u = sub(start[j], start[i]), v = sub(start[k], start[i]);
+    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const p of [i, j, k]) for (let c = 0; c < 3; c++) facing[p][c] += f[c];
+  }
+  let agree = 0;
+  for (const tk of tacks) { const nv = [0, 1, 2].map((c) => tk.bary.reduce((acc, b, m) => acc + b * normalOf(tk.tri[m])[c], 0)); agree += dot(facing[tk.local], nv); }
+  if (!tacks.length) start.forEach((q, i) => { const hit = surface(q, 0.2); if (hit) agree += dot(facing[i], hit.n) * Math.sign(hit.h || 1); });
+  const sign = agree < 0 ? -1 : 1;
+  return {
+    name: a.name, rgba: [0, 0, 0, 1], uv: mesh.uv, tris: mesh.tris,
+    outline: Array.from({ length: n }, (_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)).flat(),
+    start, tacks, facing: facing.map((f) => unit(f.map((c) => c * sign)) ?? [0, 0, 1]),
+  };
 }

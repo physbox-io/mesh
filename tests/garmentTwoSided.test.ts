@@ -1,0 +1,70 @@
+// Two-sided fabric: a garment's face toward the body drawn as its own
+// (GarmentDraft.inside, a piece's pieceFabrics[].inside), on the slab's
+// inner face, and read back. Each piece used to be one material both sides.
+
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
+import { clothModel } from '../src/utils/cloth/clothModel';
+import { garmentPieceInside } from '../src/utils/cloth/garments';
+import { clothSpecProblems } from '../src/utils/cloth/clothValidate';
+import { clothFromMcp, clothToMcp } from '../src/utils/cloth/clothUnits';
+import { pieceDetails } from '../src/utils/cloth/garmentReadBack';
+import { clothPieceLook, clothSlabGeometry } from '../src/components/scene/ClothLayer';
+import type { FlexInfo } from '../src/workers/physicsWorkerProtocol';
+import type { GarmentDraft } from '../src/types/cloth';
+
+const form = bodyFormNode('form', 'form');
+const RED = [0.8, 0.1, 0.1, 1], GOLD = [0.9, 0.7, 0.2, 1];
+const draft: GarmentDraft = { garment: 'jacket', inside: { rgba: RED, material: 'velvet' }, pieceFabrics: [{ piece: 'sleeve', inside: { rgba: GOLD } }] };
+const jacket = garmentNode('jacket', 'jacket', draft, form);
+const model = clothModel(jacket, new THREE.Matrix4(), [form, jacket]);
+let adr = 0;
+const flexes: FlexInfo[] = model.groups.map((g) => {
+  const f: FlexInfo = { name: g.name, vertadr: adr, vertnum: g.particles.length, elems: g.tris.slice(), rgba: g.rgba, ...(g.tint !== undefined ? { tint: g.tint } : {}), material: g.material, flat: g.flat };
+  adr += g.particles.length;
+  return f;
+});
+const flexOf = (piece: string) => flexes.find((f) => f.name === `jacket__${piece}`)!;
+
+describe('two-sided fabric', () => {
+  it('resolves each piece\'s inside: the garment\'s, a piece\'s own over it, none for a lining or facing', () => {
+    expect(garmentPieceInside(draft, 'frontL')).toEqual({ rgba: RED, material: 'velvet' });
+    expect(garmentPieceInside(draft, 'sleeveL')).toEqual({ rgba: GOLD, material: 'velvet' });
+    expect(garmentPieceInside(draft, 'lining_frontL', 'lining')).toBeUndefined();
+    expect(garmentPieceInside({ garment: 'jacket' }, 'frontL')).toBeUndefined();
+  });
+
+  it('reaches the renderer: the inner face its own colour and look, drawn as the slab\'s inner group', () => {
+    const front = flexOf('frontL');
+    const look = clothPieceLook(jacket, front, 'frontL');
+    expect(look.inside?.material).toBe('velvet');
+    expect(look.insideRgba.slice(0, 3)).toEqual(RED.slice(0, 3));
+    expect(look.rgba.slice(0, 3)).not.toEqual(RED.slice(0, 3));
+    expect(clothPieceLook(jacket, flexOf('sleeveL'), 'sleeveL').insideRgba.slice(0, 3)).toEqual(GOLD.slice(0, 3));
+    // A garment with none: one material both sides.
+    const plain = garmentNode('p', 'p', { garment: 'jacket' }, form);
+    expect(clothPieceLook(plain, front, 'frontL').inside).toBeUndefined();
+    // The inner group is the slab's bottom face: the triangles wound back, on the second copy of the points.
+    const g = clothSlabGeometry(front), nt = front.elems.length, idx = g.getIndex()!.array;
+    expect(g.groups.map((q) => q.materialIndex)).toEqual([0, 1, 0]);
+    expect(g.groups[1]).toMatchObject({ start: nt, count: nt });
+    for (let t = 0; t < nt; t += 3) {
+      expect(idx[nt + t]).toBe(front.elems[t] + front.vertnum);
+      expect(idx[nt + t + 1]).toBe(front.elems[t + 2] + front.vertnum);
+    }
+    g.dispose();
+  });
+
+  it('is checked at the door, crosses MCP in mm, and is read back per piece', () => {
+    expect(clothSpecProblems({ garment: { garment: 'jacket', inside: { material: 'tweed' } } }).join(' ')).toMatch(/inside\.material/);
+    expect(clothSpecProblems({ garment: { garment: 'jacket', pieceFabrics: [{ piece: 'back', inside: 'red' }] } }).join(' ')).toMatch(/inside must be an object/);
+    const viaMcp = clothFromMcp({ garment: { garment: 'jacket', inside: { rgba: RED, pattern: { svg: '<svg/>', scale: 100 } } } });
+    expect(viaMcp.garment!.inside!.pattern!.scale).toBeCloseTo(0.1);
+    expect(viaMcp.garment!.inside!.rgba).toEqual(RED);
+    expect(clothToMcp(viaMcp).garment!.inside!.pattern!.scale).toBeCloseTo(100);
+    const details = pieceDetails(flexes, draft);
+    expect(details.find((d) => d.name === 'back')!.inside).toEqual({ rgba: RED, material: 'velvet' });
+    expect(details.find((d) => d.name === 'sleeveR')!.inside!.rgba).toEqual(GOLD);
+  });
+});

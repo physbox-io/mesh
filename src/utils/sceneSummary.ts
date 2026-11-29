@@ -17,7 +17,7 @@ import { collidersAreStale, intrusionSentence, solidMeshGeoms, uncoveredSentence
 import { measurePart } from './solidMachiningExporter';
 import { collidingGeomBoxes } from './collisionCheck';
 import type { BodyWorldPos } from './bodyWorld';
-import { garmentSettings } from './cloth/garments';
+import { clothFabricName } from './cloth/clothFabrics';
 import { needsBodyFormBuild } from './cloth/bodyFormEdit';
 
 export const bboxOf = (flatVerts: number[] | undefined) => {
@@ -240,6 +240,9 @@ function clothPhysicsSpec(cloth: SceneNode['cloth']): unknown {
             ...(typeof garment.belt === 'object' && garment.belt ? { belt: { ...garment.belt, rgba: undefined } } : {}),
             ...(garment.collar ? { collar: { ...garment.collar, rgba: undefined } } : {}),
             attached: garment.attached?.map((a) => ({ ...a, rgba: undefined, pattern: undefined })),
+            inside: undefined,
+            pieceFabrics: garment.pieceFabrics?.map((f) => ({ ...f, rgba: undefined, inside: undefined })),
+            ...(typeof garment.lining === 'object' && garment.lining ? { lining: { ...garment.lining, rgba: undefined, pattern: undefined } } : {}),
           },
         }
       : {}),
@@ -617,10 +620,9 @@ function summarizeCloth(node: SceneNode, model: ModelMirror | null, stale: boole
   const name = node.name || node.id;
   const matched = (model?.flexes ?? []).filter((f) => f.name.slice(0, f.name.lastIndexOf('__')) === name);
   const draft = cloth.garment;
-  const settings = draft ? garmentSettings(draft) : null;
   return {
     kind: draft ? draft.garment : 'sheet',
-    material: settings ? settings.material : (cloth.material ?? 'woven'),
+    material: clothFabricName(cloth),
     ...(draft?.fitTo ? { fitTo: draft.fitTo } : {}),
     ...(cloth.layer !== undefined ? { layer: cloth.layer } : {}),
     ...(cloth.ties?.length ? { ties: cloth.ties.length } : {}),

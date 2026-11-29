@@ -33,8 +33,8 @@ describe('cloth spec validation', () => {
   it('refuses an unknown fabric, anywhere one is named', () => {
     const p = clothSpecProblems({
       material: 'cotton',
-      garment: { garment: 'dress', material: 'silk', collar: { material: 'linen' }, attached: [{ name: 'r', outline: [[0, 0], [1, 0], [1, 1]], along: 'hem', material: 'wool' }], belt: { material: 'hemp' } },
-      pieces: [{ name: 'a', edges: [], material: 'satin' }],
+      garment: { garment: 'dress', material: 'silk', collar: { material: 'hessian' }, attached: [{ name: 'r', outline: [[0, 0], [1, 0], [1, 1]], along: 'hem', material: 'wool' }], belt: { material: 'hemp' } },
+      pieces: [{ name: 'a', edges: [], material: 'sateen' }],
     });
     for (const f of ['cloth.material', 'cloth.garment.material', 'cloth.garment.collar.material', 'cloth.garment.attached[0].material', 'cloth.garment.belt.material', 'cloth.pieces[0].material']) {
       expect(p.some((s) => s.startsWith(`${f} is`))).toBe(true);

@@ -15,6 +15,10 @@ export interface FlatEdge {
   open?: boolean;
   /** The pieces it is sewn to: its own name for a seam sewn to itself (a sleeve's underarm, a dart). */
   to?: string[];
+  /** Cut this much longer past its sewing line besides the allowance, metres: a lining's jump pleat where it is sewn to a turn-up. */
+  extra?: number;
+  /** Turned up (a hem, a cuff) and what is in `to` sewn to the turn-up's edge (a lining). */
+  turnUp?: boolean;
 }
 
 export interface CutLine { name: string; path: number[]; open?: boolean; sewn: boolean }

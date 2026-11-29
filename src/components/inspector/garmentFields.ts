@@ -1,4 +1,5 @@
 import type { ClothMaterialName, FormLimbName, GarmentDraft, GarmentKind } from '../../types/cloth';
+import { FABRIC_INFO } from '../../utils/cloth/clothFabricData';
 import type { GarmentSettings } from '../../utils/cloth/garments';
 
 /**
@@ -61,11 +62,8 @@ export const GARMENT_KINDS: { id: GarmentKind; label: string }[] = [
   { id: 'sock', label: 'Sock' }, { id: 'hat', label: 'Hat' },
 ];
 
-export const FABRICS: { id: ClothMaterialName; label: string }[] = [
-  { id: 'jersey', label: 'Jersey' }, { id: 'rib', label: 'Rib knit' }, { id: 'spandex', label: 'Spandex' }, { id: 'woven', label: 'Woven' },
-  { id: 'ripstop', label: 'Ripstop nylon' }, { id: 'denim', label: 'Denim' }, { id: 'canvas', label: 'Canvas' }, { id: 'leather', label: 'Leather' },
-  { id: 'taffeta', label: 'Taffeta' }, { id: 'velvet', label: 'Velvet' }, { id: 'shadeCloth', label: 'Shade cloth' },
-];
+/** The built-in fabrics as the editor names them (the pickers add the scene's own: FabricSelect). */
+export const FABRICS: { id: ClothMaterialName; label: string }[] = (Object.keys(FABRIC_INFO) as ClothMaterialName[]).map((id) => ({ id, label: FABRIC_INFO[id].label }));
 
 export const LIMBS: { id: FormLimbName; label: string }[] = [
   { id: 'armL', label: 'Left arm' }, { id: 'armR', label: 'Right arm' }, { id: 'legL', label: 'Left leg' }, { id: 'legR', label: 'Right leg' }, { id: 'head', label: 'Head' },

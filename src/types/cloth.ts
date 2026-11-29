@@ -103,7 +103,7 @@ export interface ClothPiece {
   start?: ClothPlacement;
   rgba?: number[];
   /** Fabric material for this piece (defaults to the cloth's material). */
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Printed SVG pattern on this piece (overrides the cloth's own). */
   pattern?: ClothPatternPrint;
   /** Trims along this piece's edges (`button`, `buckle`, `stud`, `bead`, `zipper`). */
@@ -188,7 +188,34 @@ export interface ClothTie {
   toCloth?: string;
 }
 
-export type ClothMaterialName = 'jersey' | 'rib' | 'spandex' | 'woven' | 'canvas' | 'ripstop' | 'shadeCloth' | 'denim' | 'leather' | 'taffeta' | 'velvet';
+/** The built-in fabrics (utils/cloth/clothFabricData: each with its numbers, look and sources). */
+export type ClothMaterialName =
+  | 'jersey' | 'rib' | 'spandex' | 'woven' | 'canvas' | 'ripstop' | 'shadeCloth' | 'denim' | 'leather' | 'taffeta' | 'velvet'
+  | 'chiffon' | 'organza' | 'tulle' | 'cottonLawn' | 'cottonPoplin' | 'chambray' | 'linen' | 'silkCharmeuse' | 'satin' | 'crepe'
+  | 'twill' | 'corduroy' | 'woolSuiting' | 'woolMelton' | 'flannel' | 'fleece' | 'frenchTerry' | 'ponte'
+  | 'fusibleWoven' | 'fusibleKnit' | 'quilted';
+
+/** A fabric by name: a built-in one, or one the scene defines (SceneGraph.fabrics). */
+export type FabricName = ClothMaterialName | (string & {});
+
+/**
+ * A fabric of the scene's own (SceneGraph.fabrics): a built-in one with its
+ * numbers changed, under a name of its own, for any cloth or piece of the
+ * scene to use by that name. Its look (weave, sheen) is its base's.
+ */
+export interface SceneFabric {
+  /** What cloth names it by: not a built-in fabric's name. */
+  name: string;
+  /** The built-in fabric it starts from: every number not overridden, and its look. */
+  base: ClothMaterialName;
+  /** Its numbers changed from `base`'s, as a cloth's own `materialOverrides` (thickness in metres). */
+  overrides?: Partial<ClothMaterial>;
+}
+
+/** A fabric's numbers in full, with the built-in fabric it looks like. */
+export interface ResolvedFabric extends ClothMaterial {
+  base: ClothMaterialName;
+}
 
 /**
  * An elastic band embedded along a chain of piece edges. Gathers the fabric edge
@@ -274,9 +301,15 @@ export interface ClothSpec {
   elastics?: ClothElastic[];
   /** Printed SVG pattern across the cloth's pieces. */
   pattern?: ClothPatternPrint;
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Overrides of the named material. */
   materialOverrides?: Partial<ClothMaterial>;
+  /**
+   * The scene's own fabrics this cloth names (SceneGraph.fabrics), resolved:
+   * filled in where the cloth is built (clothInputs), never stored or sent
+   * over MCP, so a fabric edited in the scene reaches every cloth using it.
+   */
+  sceneFabrics?: Record<string, ResolvedFabric>;
   /** Mesh edge length, metres. Finer drapes better and costs more. */
   spacing?: number;
   /**
@@ -413,7 +446,7 @@ export interface GarmentBelt {
   ratio?: number;
   /** Round the garment at this height above the floor, metres. */
   at?: number;
-  material?: ClothMaterialName;
+  material?: FabricName;
   rgba?: number[];
   /** Show a buckle at the centre front (default true). */
   buckle?: boolean;
@@ -444,7 +477,7 @@ export interface GarmentCollar {
   round?: number;
   /** The stand cut as a piece of its own, sewn to the fall along the roll line (a shirt's collar band). Default false: one piece, folded. */
   separateStand?: boolean;
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Its fabric changed from `material`'s: interfaced or padded, so it stands (a puffer's stand collar, a shirt collar's band). */
   materialOverrides?: Partial<ClothMaterial>;
   rgba?: number[];
@@ -555,6 +588,12 @@ export interface GarmentDart {
   back?: number;
   /** Also its mirror image across the body's centre (x to -x): a pair, left and right. */
   mirror?: boolean;
+  /**
+   * Round the limb its apex is on (a point on a limb), not straight: from the
+   * seam under the limb round to the apex, at the apex's place along it (an
+   * elbow's dart). `direction`, `to`, `length` and `back` are not read.
+   */
+  round?: boolean;
 }
 
 /**
@@ -684,8 +723,11 @@ export interface GarmentAttachment {
   outline: [number, number][];
   /** The stretch of the outline sewn on: from point `sewn[0]` round the way the outline runs to point `sewn[1]`. Default [0, 1], its first side. */
   sewn?: [number, number];
-  /** The garment line it is sewn along, by name: an edge (`hem`, `neckline`, `cuff`), a seam (`side`, `armholeL`), a drawn curve. A name with L and R takes both. */
-  along: string;
+  /**
+   * The garment line it is sewn along, by name: an edge (`hem`, `neckline`, `cuff`), a seam (`side`, `armholeL`), a drawn curve. A name with L and R takes both.
+   * Unset (with `worn`): sewn on where it lies, onto the garment under its sewn side (a patch pocket on a panel).
+   */
+  along?: string;
   /**
    * From where to where along the line, as fractions of its length. Default the whole of it.
    * Round a closed line (a hem, a neckline, a cuff) 0 is the point of it furthest to the front, and it runs toward
@@ -699,12 +741,28 @@ export interface GarmentAttachment {
    * by fraction along each (`reversed`: the second's end to the first's start): a hood's crown folded and sewn, a tube, a pouch.
    */
   joins?: { a: [number, number]; b: [number, number]; reversed?: boolean; /** `b` is a stretch of this other piece sewn on (by its name): two halves of a hood sewn along their curved back seam. */ with?: string }[];
-  material?: ClothMaterialName;
+  material?: FabricName;
   rgba?: number[];
   /** Its fabric's properties changed from `material`'s (a cap's peak: a stiff board, thick and hard to bend), as a cloth's own `materialOverrides`. */
   materialOverrides?: Partial<ClothMaterial>;
   /** Printed on it (a bandana's paisley, a scarf's check). */
   pattern?: ClothPatternPrint;
+  /** More stretches of its outline sewn down onto the garment where they lie as worn (`worn`), each from one point round to another: a pocket's sides, a loop's two ends. */
+  tacked?: [number, number][];
+  /**
+   * Where it lies as worn: points [u, v, x, y, z], a place on its flat outline
+   * (u, v) and where that is on the form (x, y, z, the form's frame), metres.
+   * It starts so, the cloth between following (a piece detached from a collar
+   * or a pocket keeps its shape and place), instead of hung from its line; its
+   * sewn side still goes onto `along` when that is set.
+   */
+  worn?: number[][];
+  /** Held on the garment where it starts lying over it: free to lift off, not to slide (a patch pocket's body, a belt through its loops). */
+  lies?: boolean;
+  /** Rests in the shape it starts in (`worn`), not flat: pressed, or interfaced (a collar's roll). */
+  pressed?: boolean;
+  /** Trims on it, each at a point of its flat outline (u, v): a buckle, buttons on a stand. */
+  trims?: { kind: GarmentTrim['kind']; at: [number, number]; size?: number; rgba?: number[] }[];
   /**
    * Set in a curve, metres: bent round an axis running out from the middle
    * of its sewn side, this radius, its sides turned down toward the garment
@@ -715,6 +773,22 @@ export interface GarmentAttachment {
 }
 
 /**
+ * A pattern piece redrawn: points on its outline as cut (`from`, in order
+ * round it, in the piece's flat frame as the pattern draws it, metres) moved
+ * to `to`. The outline between two of them follows the pair (turned and
+ * stretched with it), the cloth inside with the outline, and the garment is
+ * sewn from the piece so drawn: one source for the pattern and the drape.
+ */
+export interface GarmentOutline {
+  /** The piece, by its exact name: a panel of the garment (`frontL`, `back`, `sleeveR`). */
+  piece: string;
+  from: [number, number][];
+  to: [number, number][];
+  /** Also on the piece cut as its mirror image (frontR of frontL), mirrored. Default true. */
+  mirror?: boolean;
+}
+
+/**
  * A piece of a garment in a fabric or colour of its own: one of its panels
  * (`front` takes frontL and frontR, as a pocket's panel does) or a piece sewn
  * on (`collar`, a pocket, an attachment by its name). A yoke in a contrast
@@ -722,10 +796,51 @@ export interface GarmentAttachment {
  */
 export interface GarmentPieceFabric {
   piece: string;
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Its fabric's properties changed from `material`'s, as a cloth's own `materialOverrides`. */
   materialOverrides?: Partial<ClothMaterial>;
   rgba?: number[];
+  /** Its face toward the body drawn otherwise than its outside (a two-sided fabric), over the garment's `inside`. */
+  inside?: GarmentFace;
+}
+
+/**
+ * How the face of a fabric toward the body looks, where it is not as the
+ * outside: a two-sided fabric (a bonded double-face wool, a suede-backed
+ * leather, a reversible print). Only how it is drawn; the cloth is one sheet.
+ * Shows wherever that face is seen: inside the neck and cuffs, an open front,
+ * a lapel or cuff turned back.
+ */
+export interface GarmentFace {
+  rgba?: number[];
+  /** Printed on that face instead of the outside's print (none: plain). */
+  pattern?: ClothPatternPrint;
+  /** How that face catches the light, as this fabric's (its weight and stretch stay the cloth's). */
+  material?: FabricName;
+}
+
+/**
+ * A lining drafted from the garment: its body pieces again, less the facings
+ * and a little less ease, sewn inside it to the facings at its openings and
+ * neckline and to the turn-up of its hem and cuffs, so it shows at none of
+ * them. Its pieces are named `lining_<panel>`, the facings `facing_<panel>`.
+ */
+export interface GarmentLining {
+  /** Its fabric (default taffeta). */
+  material?: FabricName;
+  /** Its colour (default the garment's, darker). */
+  rgba?: number[];
+  pattern?: ClothPatternPrint;
+  /** Round the body less than the shell, metres of circumference (default what lying inside it takes: it rests just inside). */
+  ease?: number;
+  /** Facing width along the faced lines, metres (default 0.06; 0: no facings, the lining sewn right at the edge). */
+  facing?: number;
+  /** The lines faced (default every opening and the top: the neckline or a band); the other open edges are turned up. */
+  faced?: GarmentLine[];
+  /** How far up the hem, cuffs and other open edges are turned, the lining sewn to the turn-up's edge, metres (default 0.04). */
+  turnUp?: number;
+  /** The jump pleat at a turn-up: lining cut this much longer than where it is sewn, a fold that lets the shell move, metres (default 0.015; pattern only). */
+  jump?: number;
 }
 
 export interface GarmentDraft {
@@ -854,9 +969,15 @@ export interface GarmentDraft {
   curves?: GarmentCurve[];
   /** Cloth of any shape sewn on along its lines: ruffles, ribbons, capes, flounces. */
   attached?: GarmentAttachment[];
+  /** Its panels' pattern pieces redrawn (GarmentOutline): the garment is cut and sewn to them. */
+  outlines?: GarmentOutline[];
   /** Pieces in a fabric or colour of their own, over the garment's; later entries win. */
   pieceFabrics?: GarmentPieceFabric[];
-  material?: ClothMaterialName;
+  /** Its fabric's face toward the body, where that is not as its outside (two-sided fabric). Unset: the same both sides. */
+  inside?: GarmentFace;
+  /** Lined: true for the default lining, or one of these. Unset or false: unlined. */
+  lining?: boolean | GarmentLining;
+  material?: FabricName;
   rgba?: number[];
 }
 
@@ -926,4 +1047,11 @@ export interface BodyFormMeasurements {
    * only — does not alter form geometry or garment fitting.
    */
   skinTone?: number;
+  /**
+   * The standard size the measurements were started from ('UK 12', 'US 8',
+   * 'EU 38'; utils/cloth/sizeCharts.ts). Given in a change, it sets them to
+   * that size's; any measurement can then be changed. A label, not a
+   * measurement: the form is built from the measurements alone.
+   */
+  size?: string;
 }

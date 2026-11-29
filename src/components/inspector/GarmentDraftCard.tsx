@@ -5,10 +5,11 @@ import { SettledColorInput } from '../SettledInputs';
 import { useStore } from '../../store/useStore';
 import type { SceneNode } from '../../types/scene';
 import type { GarmentDraft, GarmentKind } from '../../types/cloth';
-import { garmentSettings } from '../../utils/cloth/garments';
+import { garmentFabricName, garmentSettings } from '../../utils/cloth/garments';
 import { changeGarmentKind } from '../../utils/cloth/garmentKindChange';
 import { ClothWarnings } from './ClothWarnings';
-import { DRAFT_SLIDERS, DRAFT_SWITCHES, FABRICS, GARMENT_KINDS, LIMBS, hasSleeves, sleevesApart, type DraftUnit } from './garmentFields';
+import { DRAFT_SLIDERS, DRAFT_SWITCHES, GARMENT_KINDS, LIMBS, hasSleeves, sleevesApart, type DraftUnit } from './garmentFields';
+import { FabricSelect } from './garment/FabricSelect';
 import { GarmentSleevePieces } from './garment/GarmentSleevePieces';
 
 const SCALE: Record<DraftUnit, number> = { mm: 1000, '%': 100, '×': 1, '': 1 };
@@ -53,9 +54,7 @@ export function GarmentDraftCard({ node }: { node: SceneNode }) {
         </label>
         <label className="flex flex-col gap-1" title="The cloth: how it stretches, bends, drapes and shines">
           <span className={label}>Fabric</span>
-          <select className={select} value={s.material} onChange={(e) => set('material', e.target.value as GarmentDraft['material'])}>
-            {FABRICS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-          </select>
+          <FabricSelect className={select} value={garmentFabricName(cloth)} onChange={(m) => set('material', m)} />
         </label>
         <label className="flex items-center justify-between gap-2" title="Colour of the cloth">
           <span className={label}>Colour</span>

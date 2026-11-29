@@ -20,10 +20,10 @@ import { extractBoreWaveguide, solvePlayableWindVoice } from './windAcoustics';
 import { evaluateTensionedMembrane } from './membraneAcoustics';
 import { extractTubeAirColumn } from './resonatorAcoustics';
 import { isNonlinearPlateCandidate } from './nonlinearPlateAcoustics';
-import type { ClothMaterialName } from '../types/cloth';
+import type { SceneFabric } from '../types/cloth';
 import type { ModelMirror } from '../types/sceneLayer';
-import { CLOTH_MATERIALS } from './cloth/clothMesh';
-import { garmentSettings } from './cloth/garments';
+import { clothFabricName, sceneFabricMaterial } from './cloth/clothFabrics';
+import { sizeChanges } from './cloth/bodyFormSize';
 import { bodyFormLandmarksSummary, clothNodeSummary } from './cloth/clothSummary';
 import { formMeasurementsShown } from './cloth/formMeasurements';
 import { draftToMcp, formAsBuiltToMcp } from './cloth/clothUnits';
@@ -107,6 +107,8 @@ export interface ObjectReplyOptions {
   model?: ModelMirror | null;
   /** Live MuJoCo data mirror (provides `flexvert_xpos` for `clothSummary.bboxMm`). */
   data?: { flexvert_xpos?: ArrayLike<number> } | null;
+  /** The scene's own fabrics (SceneGraph.fabrics). */
+  fabrics?: readonly SceneFabric[];
 }
 
 const round = (v: number) => +v.toFixed(6);
@@ -139,15 +141,12 @@ const hasAcousticFields = (n: SceneNode) => !!(n.cloth || n.deformMaterial || n.
  * cloth sheet's whip-snap and weave-rustle frequencies. Only for a body with an
  * acoustic field or cloth; null when nothing could be solved.
  */
-function acousticsOf(node: SceneNode, scene?: SceneNode[]): Record<string, unknown> | null {
+function acousticsOf(node: SceneNode, scene?: SceneNode[], fabrics?: readonly SceneFabric[]): Record<string, unknown> | null {
   if (!hasAcousticFields(node)) return null;
   try {
     if (node.cloth) {
-      const rawMat = node.cloth.material
-        ?? (node.cloth.garment ? garmentSettings(node.cloth.garment).material : node.cloth.pieces?.[0]?.material)
-        ?? 'woven';
-      const material = (rawMat in CLOTH_MATERIALS ? rawMat : 'woven') as ClothMaterialName;
-      const mat = { ...CLOTH_MATERIALS[material], ...(node.cloth.materialOverrides ?? {}) };
+      const material = node.cloth.garment || node.cloth.material ? clothFabricName(node.cloth) : node.cloth.pieces?.[0]?.material ?? clothFabricName(node.cloth);
+      const mat = { ...sceneFabricMaterial(material, fabrics), ...(node.cloth.materialOverrides ?? {}) };
       const snap = solveClothSnapPulse({
         nodeId: node.id,
         impulseNs: 0.08,
@@ -305,8 +304,9 @@ function replyNode(node: SceneNode, opts: ObjectReplyOptions): Record<string, un
     ...(clothSummary ? { clothSummary } : {}),
     ...(formLandmarks ? formLandmarks : {}),
     ...(formAsBuilt ? { bodyFormAsBuilt: formAsBuilt } : {}),
+    ...(node.bodyForm?.size ? { bodyFormSize: { size: node.bodyForm.size, changed: sizeChanges(node.bodyForm) } } : {}),
     ...(() => {
-      const acoustics = acousticsOf(node, opts.scene);
+      const acoustics = acousticsOf(node, opts.scene, opts.fabrics);
       return acoustics ? { acoustics } : {};
     })(),
     ...(world ? { worldPos: world.pos.map((v) => metresToMm(round(v))), worldPosSource: world.source } : {}),

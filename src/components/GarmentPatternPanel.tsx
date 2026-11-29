@@ -6,13 +6,13 @@ import type { ModelMirror } from '../types/sceneLayer';
 import { layoutPattern, patternSvg } from '../utils/cloth/patternSvg';
 import { cutLayoutSvg, DEFAULT_PATTERN_OPTIONS, FABRIC_WIDTHS_MM, fabricLayouts, garmentPatternPieces, patternLayoutOptions, patternLines, patternTitle, printPattern, printWidth, stalePatternIds } from '../utils/cloth/patternExport';
 import { buildEtchHandoffUrl, openInEtch } from '../utils/etchHandoff';
-import { CLOTH_MATERIALS } from '../utils/cloth/clothMesh';
-import type { ClothMaterialName } from '../types/cloth';
+import { sceneFabricMaterial } from '../utils/cloth/clothFabrics';
 import { staleBodies } from '../utils/sceneSummary';
 import { modelBuiltFrom } from '../store/modelProvenance';
 import { downloadBlob } from '../utils/downloadBlob';
 import { openTiledPrintWindow, PAPER_SPECS, type PaperFormat } from '../utils/tiledPaperPrint';
 import { layoutRects } from '../utils/cloth/patternSvg';
+import { GradedPatternExport } from './GradedPatternExport';
 
 /** Overlay colours on the pattern preview. */
 const OVERLAY = { boning: '#d97706', zipper: '#2563eb', trim: '#334' };
@@ -194,8 +194,8 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
       </label>
       <ul className="text-[11px] text-slate-600 dark:text-slate-300">
         {fabrics.map((f) => (
-          <li key={`${f.fabric}${f.colour ?? ''}`} title={`${f.pieces.join(', ')}, single layer, grain along the selvedge`}>
-            <span className="font-semibold">{f.fabric}{f.colour ? ` ${f.colour}` : ''}</span>: buy {f.metres.toFixed(1)} m ({f.yards} yd) of {Math.round(f.widthMm / 10)} cm
+          <li key={`${f.fabric}${f.use ?? ''}${f.colour ?? ''}`} title={`${f.pieces.join(', ')}, single layer, grain along the selvedge`}>
+            <span className="font-semibold">{f.fabric}{f.use ? ` ${f.use}` : ''}{f.colour ? ` ${f.colour}` : ''}</span>: buy {f.metres.toFixed(1)} m ({f.yards} yd) of {Math.round(f.widthMm / 10)} cm
             {f.tooWide.length > 0 && <span className="text-amber-700 dark:text-amber-300"> · {f.tooWide.join(', ')} wider than the fabric</span>}
           </li>
         ))}
@@ -213,7 +213,7 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
           disabled={stale}
           onClick={async () => {
             setEtchError(null);
-            const thick = Math.max(...fabrics.map((f) => CLOTH_MATERIALS[f.fabric as ClothMaterialName]?.thickness ?? 0.001)) * 1000;
+            const thick = Math.max(...fabrics.map((f) => sceneFabricMaterial(f.fabric, sceneGraph.fabrics).thickness)) * 1000;
             try {
               await openInEtch(async () => {
                 const c = cutLayoutSvg(pieces, fabrics, title, opts);
@@ -260,6 +260,7 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
           <Printer className="w-3.5 h-3.5" /> Print 1:1 ({pages} page{pages === 1 ? '' : 's'})
         </button>
       </div>
+      <GradedPatternExport nodes={nodes} title={title} options={{ seamAllowanceMm, hemAllowanceMm, edgeAllowanceMm, fold }} disabled={stale} />
     </>
   );
 }
