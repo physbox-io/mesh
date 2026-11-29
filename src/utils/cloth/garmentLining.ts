@@ -74,6 +74,8 @@ export interface LiningPiece {
   ids: number[];
   /** Held to the shell where it lies (a facing all over; a lining along its edge). */
   tacked: boolean[];
+  /** Where on the shell each point is cut from: between shell points a and b, `t` of the way (a point of the shell's own: a = b, t 0). */
+  src: [number, number, number][];
   edges: FlatEdge[];
   strain95: number;
   /** The piece it is the mirror image of, cut as a pair. */
@@ -190,7 +192,7 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
     return id;
   };
 
-  interface Cut { panel: number; role: 'lining' | 'facing'; uv: [number, number][]; tris: number[]; at: number[][]; normal: number[][]; keys: string[]; ids: number[]; on: boolean[]; shellOf: number[]; hTermOf: number[]; fTermOf: number[]; from: string[] }
+  interface Cut { panel: number; role: 'lining' | 'facing'; uv: [number, number][]; tris: number[]; at: number[][]; normal: number[][]; keys: string[]; ids: number[]; on: boolean[]; shellOf: number[]; hTermOf: number[]; fTermOf: number[]; from: string[]; src: [number, number, number][] }
   const normals = vertexNormals(points, tris);
   const cuts: Cut[] = [];
   flats.forEach((flat, k) => {
@@ -203,7 +205,7 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
       const f = role === 'lining' ? liningF : facingF;
       const fl = (l: number) => f(flat.points[l]);
       const local = new Map<string, number>();
-      const cut: Cut = { panel: k, role, uv: [], tris: [], at: [], normal: [], keys: [], ids: [], on: [], shellOf: [], hTermOf: [], fTermOf: [], from: [] };
+      const cut: Cut = { panel: k, role, uv: [], tris: [], at: [], normal: [], keys: [], ids: [], on: [], shellOf: [], hTermOf: [], fTermOf: [], from: [], src: [] };
       const vertex = (cp: CutPoint) => {
         let { a, b, t } = cp;
         if (t <= 1e-9) b = a;
@@ -229,6 +231,7 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
         const fv = a === b ? f(ga) : 0;
         cut.on.push(fv === 0);
         cut.shellOf.push(a === b ? ga : -1);
+        cut.src.push([ga, gb, a === b ? 0 : t]);
         const lerp = (fn: (g: number) => number) => { const x = fn(ga), y = fn(gb); return Number.isFinite(x) && Number.isFinite(y) ? x + (y - x) * t : Math.min(x, y); };
         cut.hTermOf.push(lerp(hTerm));
         cut.fTermOf.push(lerp(fTerm));
@@ -275,7 +278,7 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
       const map = new Map<number, number>(), keep: number[] = [];
       const piece: LiningPiece = {
         name: `${cut.role}_${shell.panels[cut.panel].name}${i ? `_${i + 1}` : ''}`, role: cut.role, panel: cut.panel,
-        uv: [], tris: [], outline: [], at: [], normal: [], keys: [], ids: [], tacked: [], edges: [], strain95: flats[cut.panel].strain95,
+        uv: [], tris: [], outline: [], at: [], normal: [], keys: [], ids: [], tacked: [], src: [], edges: [], strain95: flats[cut.panel].strain95,
       };
       const terms = { hTerm: [] as number[], fTerm: [] as number[], from: [] as string[], shellOf: [] as number[] };
       const lv = (v: number) => {
@@ -284,6 +287,7 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
           m = piece.uv.length; map.set(v, m); keep.push(v);
           piece.uv.push(cut.uv[v]); piece.at.push(cut.at[v]); piece.normal.push(cut.normal[v]); piece.keys.push(cut.keys[v]); piece.ids.push(cut.ids[v]);
           piece.tacked.push(cut.role === 'facing' || cut.on[v]);
+          piece.src.push(cut.src[v]);
           terms.hTerm.push(cut.hTermOf[v]); terms.fTerm.push(cut.fTermOf[v]); terms.from.push(cut.from[v]); terms.shellOf.push(cut.shellOf[v]);
         }
         return m;

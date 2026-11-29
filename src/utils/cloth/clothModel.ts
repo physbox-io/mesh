@@ -1005,89 +1005,6 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       const classified = cutEdges(cutPieces, lines);
       cutPieces.forEach((c, i) => { const f = groups[c.group].flat; if (f) { f.ids = c.ids; f.edges = classified[i]; } });
     }
-    // Lined: the lining and facings cut from the panels (garmentLining), each a
-    // little inside the shell, the facings held to it all over and the lining
-    // along its edges, its own seams sewn where its points are one.
-    const lining = liningSettings(spec.garment);
-    if (lining && asPieces) warnings.push('lining: modelled on the garment as worn; laid out as pieces it is left out (and from the pattern): set layout to worn.');
-    if (lining && !asPieces) {
-      const lineNames = [...shell.edges, ...shell.seams].map((l) => l.name);
-      for (const f of lining.faced ?? []) if (!lineNames.some((l) => linePicks(l, f))) warnings.push(`lining.faced '${f}' names no line of this garment (its lines: ${[...new Set(lineNames)].sort().join(', ')}).`);
-      const t = material.thickness;
-      const liningDepth = liningStart(t);
-      const panelWedges: number[][] = [];
-      const keyOf = (k: number, local: number) => {
-        const g = flats[k].points[local];
-        return openPoints.has(g) ? `${g}w${(panelWedges[k] ??= pieceWedges(wedges, shell.tris, flats[k], k))[local]}` : `${g}`;
-      };
-      const cut = liningPieces(shell, flats, keyOf, {
-        facing: lining.facing, faced: lining.faced, turnUp: lining.turnUp, jump: lining.jump,
-        ease: lining.ease ?? 2 * Math.PI * liningDepth,
-      }, mirroredOf);
-      // The shell's triangles, by panel, as particles: what each point is held to.
-      const hostTris = hostPanels.map((hp) => hp.tris.map((l) => hp.particles[l]));
-      const normalOfParticle = new Map<number, number[]>();
-      hostPanels.forEach((hp) => hp.particles.forEach((p, l) => { if (!normalOfParticle.has(p)) normalOfParticle.set(p, hp.normal(l)); }));
-      const normalOf = (p: number) => normalOfParticle.get(p) ?? [0, 0, 1];
-      const nWorld = new THREE.Vector3();
-      const particleOfKey = new Map<string, number>(), heldAt = new Map<number, ClothTack>();
-      for (const piece of cut.pieces) {
-        const panelName = shell.panels[piece.panel].name;
-        const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
-        const matName: ClothMaterialName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
-        const pm = resolveClothMaterial(CLOTH_MATERIALS[matName] ?? material, { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
-        const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
-        const particles = piece.keys.map((key, l) => {
-          const have = particleOfKey.get(key);
-          if (have !== undefined) return have;
-          const p = x0.length;
-          particleOfKey.set(key, p);
-          const at = toWorld(piece.at[l]);
-          nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
-          if (piece.tacked[l]) {
-            // Held inside the shell where it lies: the sheets' gap in from it.
-            const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
-            heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
-            x0.push(held);
-          } else x0.push([at[0] - nWorld.x * liningDepth, at[1] - nWorld.y * liningDepth, at[2] - nWorld.z * liningDepth]);
-          mass.push(0);
-          shellNormals.push(nWorld.toArray());
-          return p;
-        });
-        const particleOf = (l: number) => particles[l];
-        for (let q = 0; q < piece.tris.length; q += 3) {
-          const [i, j, l] = [piece.tris[q], piece.tris[q + 1], piece.tris[q + 2]];
-          tris.push(particleOf(i), particleOf(j), particleOf(l));
-          panelOf.push(piece.panel);
-          for (const [a, b] of [[i, j], [j, l], [l, i]]) edges.add(particleOf(a), particleOf(b), Math.hypot(piece.uv[a][0] - piece.uv[b][0], piece.uv[a][1] - piece.uv[b][1]), stretch);
-          addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(piece.uv[i], piece.uv[j], piece.uv[l]), pm.arealDensity);
-        }
-        if (material.bending) addBends(piece.tris, piece.uv, particleOf, bends, bendScale);
-        addLimits(piece.tris, piece.uv, particleOf, limits);
-        const own = fab.rgba;
-        groups.push({
-          name: `${name}__${piece.name}`, role: piece.role,
-          rgba: own ?? (piece.role === 'lining' ? lining.rgba : shade(colour, 1)), ...(own || piece.role === 'lining' ? {} : { tint: 1 }),
-          material: matName, particles, tris: piece.tris.slice(),
-          flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, ids: piece.ids.slice(), edges: piece.edges.map((e) => ({ ...e })), ...(piece.mirror ? { mirror: piece.mirror } : {}) },
-          ...(piece.role === 'lining' && lining.pattern ? { pattern: lining.pattern } : {}),
-          trims: [],
-        });
-      }
-      tacks.push(...heldAt.values());
-      // The shell's edges the lining and facings are sewn to: along a faced line by its points, at a turn-up the whole line on that panel.
-      for (const j of cut.joins) {
-        const f = groups[cutPieces[j.panel].group].flat;
-        if (!f?.edges || !f.ids) continue;
-        const m = f.outline.length;
-        f.edges = f.edges.map((e, k) => {
-          const a = f.ids![f.outline[k]], b = f.ids![f.outline[(k + 1) % m]];
-          const hit = j.pair ? (a === j.pair[0] && b === j.pair[1]) || (a === j.pair[1] && b === j.pair[0]) : !e.sewn && e.line === j.line;
-          if (!hit && !(j.line && e.turnUp && e.line === j.line)) return e;
-          return { ...e, sewn: true, to: [...new Set([...(e.to ?? []), j.to])], ...(j.line ? { turnUp: true } : {}) };
-        });
-      }
-    }
     // A spread piece hangs from the seam it is tacked to, whose points no
     // longer share its triangles' mass: half of each tacked point's mass is
     // carried on the seam, as a shared point's would be. Without, the slivers
@@ -1250,6 +1167,105 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
           if (l > 1e-12) for (let c = 0; c < 3; c++) x0[p][c] += (acc[c] / l) * (OPEN_GAP / 2);
         }
       }
+    }
+    // Lined: the lining and facings cut from the panels (garmentLining), each a
+    // little inside the shell (where its opening's two sides start parted, so
+    // a facing either side of an opening is held to its own), the facings held to it all over and the lining
+    // along its edges, its own seams sewn where its points are one.
+    const lining = liningSettings(spec.garment);
+    if (lining && asPieces) warnings.push('lining: modelled on the garment as worn; laid out as pieces it is left out (and from the pattern): set layout to worn.');
+    if (lining && !asPieces) {
+      const lineNames = [...shell.edges, ...shell.seams].map((l) => l.name);
+      for (const f of lining.faced ?? []) if (!lineNames.some((l) => linePicks(l, f))) warnings.push(`lining.faced '${f}' names no line of this garment (its lines: ${[...new Set(lineNames)].sort().join(', ')}).`);
+      const t = material.thickness;
+      const liningDepth = liningStart(t);
+      const panelWedges: number[][] = [];
+      const keyOf = (k: number, local: number) => {
+        const g = flats[k].points[local];
+        return openPoints.has(g) ? `${g}w${(panelWedges[k] ??= pieceWedges(wedges, shell.tris, flats[k], k))[local]}` : `${g}`;
+      };
+      const cut = liningPieces(shell, flats, keyOf, {
+        facing: lining.facing, faced: lining.faced, turnUp: lining.turnUp, jump: lining.jump,
+        ease: lining.ease ?? 2 * Math.PI * liningDepth,
+      }, mirroredOf);
+      // The shell's triangles, by panel, as particles: what each point is held to.
+      const hostTris = hostPanels.map((hp) => hp.tris.map((l) => hp.particles[l]));
+      const normalOfParticle = new Map<number, number[]>();
+      hostPanels.forEach((hp) => hp.particles.forEach((p, l) => { if (!normalOfParticle.has(p)) normalOfParticle.set(p, hp.normal(l)); }));
+      const normalOf = (p: number) => normalOfParticle.get(p) ?? [0, 0, 1];
+      const nWorld = new THREE.Vector3();
+      const particleOfKey = new Map<string, number>(), heldAt = new Map<number, ClothTack>();
+      const liningGroupStart = groups.length;
+      for (const piece of cut.pieces) {
+        const panelName = shell.panels[piece.panel].name;
+        const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
+        const matName: ClothMaterialName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
+        const pm = resolveClothMaterial(CLOTH_MATERIALS[matName] ?? material, { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
+        const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
+        const particles = piece.keys.map((key, l) => {
+          const have = particleOfKey.get(key);
+          if (have !== undefined) return have;
+          const p = x0.length;
+          particleOfKey.set(key, p);
+          const at = toWorld(piece.at[l]);
+          nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
+          if (piece.tacked[l]) {
+            // Held inside the shell where it lies: the sheets' gap in from it.
+            const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
+            heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
+            x0.push(held);
+          } else x0.push([at[0] - nWorld.x * liningDepth, at[1] - nWorld.y * liningDepth, at[2] - nWorld.z * liningDepth]);
+          mass.push(0);
+          shellNormals.push(nWorld.toArray());
+          return p;
+        });
+        const particleOf = (l: number) => particles[l];
+        for (let q = 0; q < piece.tris.length; q += 3) {
+          const [i, j, l] = [piece.tris[q], piece.tris[q + 1], piece.tris[q + 2]];
+          tris.push(particleOf(i), particleOf(j), particleOf(l));
+          panelOf.push(piece.panel);
+          for (const [a, b] of [[i, j], [j, l], [l, i]]) edges.add(particleOf(a), particleOf(b), Math.hypot(piece.uv[a][0] - piece.uv[b][0], piece.uv[a][1] - piece.uv[b][1]), stretch);
+          addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(piece.uv[i], piece.uv[j], piece.uv[l]), pm.arealDensity);
+        }
+        if (material.bending) addBends(piece.tris, piece.uv, particleOf, bends, bendScale);
+        addLimits(piece.tris, piece.uv, particleOf, limits);
+        const own = fab.rgba;
+        groups.push({
+          name: `${name}__${piece.name}`, role: piece.role,
+          rgba: own ?? (piece.role === 'lining' ? lining.rgba : shade(colour, 1)), ...(own || piece.role === 'lining' ? {} : { tint: 1 }),
+          material: matName, particles, tris: piece.tris.slice(),
+          flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, ids: piece.ids.slice(), edges: piece.edges.map((e) => ({ ...e })), ...(piece.mirror ? { mirror: piece.mirror } : {}) },
+          ...(piece.role === 'lining' && lining.pattern ? { pattern: lining.pattern } : {}),
+          trims: [],
+        });
+      }
+      tacks.push(...heldAt.values());
+      // Where an opening is done up (a button through its hole), its two
+      // fronts are sewn shut edge to edge: their facings' edges there too,
+      // each held at the same place inside its own front, and else edge
+      // through edge.
+      if (!asPieces) {
+        const atFastened = new Map<number, number[]>();
+        cut.pieces.forEach((piece, pi) => {
+          if (piece.role !== 'facing') return;
+          piece.src.forEach(([ga, gb], l) => { if (ga === gb && openPoints.has(ga) && fastenAt.has(ga)) (atFastened.get(ga) ?? atFastened.set(ga, []).get(ga)!).push(groups[liningGroupStart + pi].particles[l]); });
+        });
+        for (const list of atFastened.values()) { const u = [...new Set(list)]; for (let q = 1; q < u.length; q++) addStitch(u[q - 1], u[q], 0); }
+      }
+      // The shell's edges the lining and facings are sewn to: along a faced line by its points, at a turn-up the whole line on that panel.
+      for (const j of cut.joins) {
+        const f = groups[cutPieces[j.panel].group].flat;
+        if (!f?.edges || !f.ids) continue;
+        const m = f.outline.length;
+        f.edges = f.edges.map((e, k) => {
+          const a = f.ids![f.outline[k]], b = f.ids![f.outline[(k + 1) % m]];
+          const hit = j.pair ? (a === j.pair[0] && b === j.pair[1]) || (a === j.pair[1] && b === j.pair[0]) : !e.sewn && e.line === j.line;
+          if (!hit && !(j.line && e.turnUp && e.line === j.line)) return e;
+          return { ...e, sewn: true, to: [...new Set([...(e.to ?? []), j.to])], ...(j.line ? { turnUp: true } : {}) };
+        });
+      }
+      // Its seams bend as modelled, as the garment's do.
+      if (material.bending && !asPieces) addSeamBends(x0, tris, bends, bends);
     }
     // Elastic in its casings along the garment's lines.
     for (const el of settings.elastics ?? []) for (const { run, closed } of chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], el.along)) addElasticRun(run, closed, el);
