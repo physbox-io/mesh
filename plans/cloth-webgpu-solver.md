@@ -238,5 +238,14 @@ dispatches a pass.
   | menswear_on_form | 7,645 | 5 | 47 | 0.075 mm | 22 / 9 | 1,255.0 | 1,696.5 | ~9.3× |
 
   Note: `ms / sim s (+ CCD)` includes a synchronous `mapAsync` stall every 8 substeps in the bench harness;
-  in the app, CCD readback piggybacks on the frame readback. Next: Step 5 (air/wind forces + settle/presew
-  on GPU) and Step 6 (wire into `xpbd.ts` / `physicsWorker.ts` behind resumable `advance()`/`finish()`).
+  in the app, CCD readback piggybacks on the frame readback.
+
+### Step 5: done (cloth/webgpu)
+- `clothAirWgsl.ts` + `clothGpuAir.ts`: per-triangle aerodynamic drag & wind forces in WGSL (Hoerner/Rayleigh
+  normal + skin-friction drag, Kaimal + spatial-eddy turbulence, slender-cylinder vortex wakes), reading
+  live `simTime = clock[0]` on the GPU.
+- `clothSubstepWgsl.ts` + `clothGpuSubstep.ts`: added `holdMirrored` kernel and `encodeSettle(enc, passes)`
+  (with `settleList`, stitches, tacks, body/layer/self contact, and mirror pairing) and wired `GpuAir`
+  before `tick` + `predict`.
+- Next: Step 6 (wire `ClothGpuRunner` into `xpbd.ts` / `physicsWorker.ts` behind resumable `advance()`/`finish()`,
+  auto-defaulting to WebGPU when an adapter is available, with CPU fallback, plus `GUIDE.md`).

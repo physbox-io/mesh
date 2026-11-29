@@ -7,6 +7,9 @@ import { packLayerGroups } from '../src/utils/cloth/gpu/clothGpuLayers';
 import { layerForwardWgsl, layerRecipApplyWgsl, layerRecipWgsl, layerSearchWgsl } from '../src/utils/cloth/gpu/clothLayerWgsl';
 import { packCcdData } from '../src/utils/cloth/gpu/clothGpuCcd';
 import { ccdEdgeEdgeWgsl, ccdPointTriWgsl } from '../src/utils/cloth/gpu/clothCcdWgsl';
+import { packAirData } from '../src/utils/cloth/gpu/clothGpuAir';
+import { airApplyWgsl, airComputeWgsl } from '../src/utils/cloth/gpu/clothAirWgsl';
+import { substepWgsl } from '../src/utils/cloth/gpu/clothSubstepWgsl';
 
 describe('GPU cloth contact packing & shaders', () => {
   it('nextHashBuckets returns power of two in [1024, 262144]', () => {
@@ -76,6 +79,16 @@ describe('GPU cloth contact packing & shaders', () => {
     expect(d.pInfo[3] & 0x7fffffff).toBe(3);
   });
 
+  it('packAirData packs triangle indices, drag coefficients, and piece chords', () => {
+    const d = packAirData([0, 1, 2, 1, 3, 2], [1.2, 0.8], [0, 1], [0.6, 0]);
+    expect(d.nt).toBe(2);
+    expect(Array.from(d.tris)).toEqual([0, 1, 2, 1, 3, 2]);
+    expect(d.triAir[0]).toBeCloseTo(1.2);
+    expect(d.triAir[1]).toBeCloseTo(0.6);
+    expect(d.triAir[2]).toBeCloseTo(0.8);
+    expect(d.triAir[3]).toBeCloseTo(0.5);
+  });
+
   it('generates WGSL shaders with expected entry points and no undefined interpolations', () => {
     const shaders: [string, string[]][] = [
       [hashBuildWgsl(), ['fn zeroCounts', 'fn boxAndCount', 'fn fill']],
@@ -90,6 +103,9 @@ describe('GPU cloth contact packing & shaders', () => {
       [layerRecipApplyWgsl(), ['fn layerRecipApply']],
       [ccdPointTriWgsl(), ['fn ccdPointTri']],
       [ccdEdgeEdgeWgsl(), ['fn ccdEdgeEdge']],
+      [airComputeWgsl(), ['fn airCompute']],
+      [airApplyWgsl(), ['fn airApply']],
+      [substepWgsl(), ['fn tick', 'fn predict', 'fn tiesIn', 'fn velocity', 'fn holdMirrored']],
     ];
     for (const [code, entries] of shaders) {
       expect(code).not.toContain('undefined');
