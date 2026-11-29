@@ -23,6 +23,7 @@ import { isNonlinearPlateCandidate } from './nonlinearPlateAcoustics';
 import type { SceneFabric } from '../types/cloth';
 import type { ModelMirror } from '../types/sceneLayer';
 import { clothFabricName, sceneFabricMaterial } from './cloth/clothFabrics';
+import { sizeChanges } from './cloth/bodyFormSize';
 import { bodyFormLandmarksSummary, clothNodeSummary } from './cloth/clothSummary';
 import { formMeasurementsShown } from './cloth/formMeasurements';
 import { draftToMcp, formAsBuiltToMcp } from './cloth/clothUnits';
@@ -303,6 +304,7 @@ function replyNode(node: SceneNode, opts: ObjectReplyOptions): Record<string, un
     ...(clothSummary ? { clothSummary } : {}),
     ...(formLandmarks ? formLandmarks : {}),
     ...(formAsBuilt ? { bodyFormAsBuilt: formAsBuilt } : {}),
+    ...(node.bodyForm?.size ? { bodyFormSize: { size: node.bodyForm.size, changed: sizeChanges(node.bodyForm) } } : {}),
     ...(() => {
       const acoustics = acousticsOf(node, opts.scene, opts.fabrics);
       return acoustics ? { acoustics } : {};

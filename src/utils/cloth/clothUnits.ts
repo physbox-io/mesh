@@ -10,7 +10,7 @@
 import type {
   BodyFormMeasurements, ClothElastic, ClothFastening, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
   ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, GarmentAttachment, GarmentBelt, GarmentCollar,
-  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFullness, GarmentLapels, GarmentPieceFabric,
+  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentLapels, GarmentLining, GarmentPieceFabric,
   GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim, SceneFabric,
 } from '../../types/cloth';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitTable } from '../unitTable';
@@ -100,7 +100,11 @@ const ATTACHED: UnitTable<GarmentAttachment> = {
   name: 'text', outline: 'len', sewn: 'index', along: 'text', span: 'fraction', repeat: 'count', joins: 'index',
   material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL_UNITS), pattern: sub(() => PATTERN), bend: 'len',
 };
-const PIECE_FABRIC: UnitTable<GarmentPieceFabric> = { piece: 'text', material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), rgba: 'rgba' };
+const FACE: UnitTable<GarmentFace> = { rgba: 'rgba', pattern: sub(() => PATTERN), material: 'text' };
+const PIECE_FABRIC: UnitTable<GarmentPieceFabric> = { piece: 'text', material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), rgba: 'rgba', inside: sub(() => FACE) };
+const LINING: UnitTable<GarmentLining> = {
+  material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), ease: 'len', facing: 'len', faced: 'text', turnUp: 'len', jump: 'len',
+};
 
 export const BODY_FORM_UNITS: UnitTable<BodyFormMeasurements> = {
   figure: 'text', height: 'len', chest: 'len', underbust: 'len', waist: 'len', hip: 'len', neck: 'len',
@@ -108,7 +112,7 @@ export const BODY_FORM_UNITS: UnitTable<BodyFormMeasurements> = {
   armAngle: 'deg', elbowBend: 'deg', stance: 'deg', kneeBend: 'deg',
   inseam: 'len', rise: 'len', waistToHip: 'len', backLength: 'len', shoulderToBust: 'len', bustSpan: 'len',
   wrist: 'len', thigh: 'len', knee: 'len', calf: 'len', ankle: 'len',
-  skinTone: 'fraction',
+  skinTone: 'fraction', size: 'text',
 };
 /** As the Measurements card and physics_get_object's bodyFormAsBuilt show it: the outseam too. */
 const BODY_FORM_AS_BUILT: UnitTable<BodyFormMeasurements & { outseam: number }> = { ...BODY_FORM_UNITS, outseam: 'len' };
@@ -122,7 +126,8 @@ export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
   beltLoops: 'count', belt: sub(() => BELT), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),
   over: 'text', from: 'fraction', to: 'fraction', cap: 'flag', gores: 'count', fitted: 'flag', pressed: 'flag',
   darts: sub(() => DART), edges: sub(() => GARMENT_EDGE), sculpt: sub(() => SCULPT), curves: sub(() => CURVE),
-  attached: sub(() => ATTACHED), pieceFabrics: sub(() => PIECE_FABRIC), material: 'text', rgba: 'rgba',
+  attached: sub(() => ATTACHED), pieceFabrics: sub(() => PIECE_FABRIC), inside: sub(() => FACE), lining: sub(() => LINING),
+  material: 'text', rgba: 'rgba',
 };
 
 export const CLOTH_UNITS: UnitTable<ClothSpec> = {

@@ -11,6 +11,7 @@ import { bodyLandmarks } from './bodyForm';
 import { legPose, proportions } from './formProportions';
 import { modelForReadBack } from './clothReadBack';
 import { pieceDetails, resolvedGarmentDraft, type PieceDetail } from './garmentReadBack';
+import { fabricTable } from './clothFabrics';
 
 const r1 = (v: number) => +v.toFixed(1);
 
@@ -141,8 +142,8 @@ export function clothNodeSummary(
     return {
       pieceCount: pieces.length,
       pieces,
-      pieceDetails: pieceDetails(flexes),
-      ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment) } : {}),
+      pieceDetails: pieceDetails(flexes, node.cloth.garment),
+      ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment, fabricTable(opts?.fabrics)) } : {}),
       vertCount,
       triCount,
       ...(bboxMm ? { bboxMm } : {}),
@@ -168,8 +169,8 @@ export function clothNodeSummary(
     return {
       pieceCount: pieces.length,
       pieces,
-      pieceDetails: pieceDetails(built.groups),
-      ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment) } : {}),
+      pieceDetails: pieceDetails(built.groups, node.cloth.garment),
+      ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment, fabricTable(opts?.fabrics)) } : {}),
       vertCount,
       triCount,
       ...(bboxMm ? { bboxMm } : {}),

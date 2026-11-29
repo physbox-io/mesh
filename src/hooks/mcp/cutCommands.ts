@@ -41,6 +41,8 @@ import { patternSvg } from '../../utils/cloth/patternSvg';
 
 const PAPER_FORMATS = Object.keys(PAPER_SPECS) as PaperFormat[];
 import { modelClothsForBuild } from '../../utils/cloth/clothModelClient';
+import { gradeRequest } from '../../utils/cloth/bodyFormSize';
+import { exportGradedPattern, gradeForm } from '../../utils/cloth/patternGrading';
 import { withoutMeshData } from '../../store/physicsWorkerClient';
 import type { McpCommands } from './types';
 
@@ -316,6 +318,9 @@ export const cutCommands: McpCommands = {
         if (!clothRes.ok) {
           return { ok: false, error: clothRes.error, warnings: clothRes.warnings };
         }
+        // Graded across sizes: the same draft cut again on a form at each size.
+        const grade = gradeRequest(msg.sizes, gradeForm(clothNodes, store.sceneGraph.nodes));
+        if (grade?.error) return { ok: false, error: grade.error };
         const leftOut: string[] = [];
         const walkLeft = (list: SceneNode[]) => {
           for (const n of list) {
@@ -348,7 +353,7 @@ export const cutCommands: McpCommands = {
         if (splitSheets && clothRes.cut.layouts.length > 1) {
           for (const l of clothRes.cut.layouts) {
             const one = cutLayoutSvg(clothRes.pieces, [l], subject.label, clothRes.options).svg;
-            files.push({ name: `${stem}_cut_${fileSafe(l.fabric + (l.colour ? `_${l.colour.slice(1)}` : ''))}.svg`, bytes: enc(one) });
+            files.push({ name: `${stem}_cut_${fileSafe(l.fabric + (l.use ? `_${l.use}` : '') + (l.colour ? `_${l.colour.slice(1)}` : ''))}.svg`, bytes: enc(one) });
           }
         } else {
           files.push({ name: `${stem}_cut_layout.svg`, bytes: enc(clothRes.cut.svg) });
@@ -365,6 +370,21 @@ export const cutCommands: McpCommands = {
           files.push({ name: `${stem}_${clothRes.print.paper}_tiled.html`, bytes: enc(clothRes.print.html) });
           if (splitSheets) clothRes.print.pageSvgs.forEach((pg, i) => files.push({ name: `${stem}_${clothRes.print!.paper}_page_${i + 1}.svg`, bytes: enc(pg) }));
         }
+        let graded: { sizes: string[]; files: string[] } | undefined;
+        if (grade) {
+          const g = await exportGradedPattern(clothNodes, withoutMeshData(store.sceneGraph).nodes, grade.sizes, {
+            seamAllowanceMm: clothSeamMm,
+            ...(hem.value !== undefined ? { hemAllowanceMm: hem.value } : {}),
+            ...(rawByLine ? { edgeAllowanceMm: rawByLine as Record<string, number> } : {}),
+            ...(typeof rawFold === 'boolean' ? { fold: rawFold } : {}),
+            title: subject.label,
+          });
+          if (!g.ok) return { ok: false, error: `grading: ${g.error}`, warnings: g.warnings };
+          warnings.push(...g.warnings);
+          const names = [`${stem}_graded.svg`, ...g.perSize.map((f) => `${stem}_${fileSafe(f.size)}.svg`)];
+          files.push({ name: names[0], bytes: enc(g.svg) }, ...g.perSize.map((f, i) => ({ name: names[i + 1], bytes: enc(f.svg) })));
+          graded = { sizes: g.sizes, files: names };
+        }
         const reply = pack(
           clothRes.cut.svg,
           clothThick,
@@ -377,13 +397,14 @@ export const cutCommands: McpCommands = {
             ...(clothRes.options.edgeAllowanceMm ? { edgeAllowanceMm: clothRes.options.edgeAllowanceMm } : {}),
             lines: patternLines(clothRes.pieces),
             fabricWidthMm: clothRes.cut.fabricWidthMm,
-            yardage: clothRes.cut.layouts.map((l) => ({ fabric: l.fabric, ...(l.colour ? { colour: l.colour } : {}), widthMm: l.widthMm, lengthMm: l.lengthMm, metres: l.metres, yards: l.yards, pieces: l.pieces })),
+            yardage: clothRes.cut.layouts.map((l) => ({ fabric: l.fabric, ...(l.use ? { use: l.use } : {}), ...(l.colour ? { colour: l.colour } : {}), widthMm: l.widthMm, lengthMm: l.lengthMm, metres: l.metres, yards: l.yards, pieces: l.pieces })),
             sheets: clothRes.cut.layouts.length,
             widthMm: sheetW,
             heightMm: sheetH,
             seamAllowanceMm: clothRes.seamAllowanceMm,
             fabrics: clothRes.fabrics,
             ...(clothRes.print ? { paper: clothRes.print.paper, printPages: clothRes.print.pages } : {}),
+            ...(graded ? { graded } : {}),
           },
           warnings,
           clothRes.cut.sheets.map((sh) => ({ ...sh, thicknessMm: clothThick })),

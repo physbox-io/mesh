@@ -3,6 +3,7 @@
 // constraints, cuts, rounded edges, hardware, patterns, the knife
 // ---------------------------------------------------------------------------
 
+import { bodyFormSizeError } from '../../utils/cloth/bodyFormSize';
 import { clothNamesIn, clothWarningsFor } from '../../store/clothStatus';
 import { fabricNamesOf } from '../../utils/cloth/clothFabrics';
 import { scriptSyntaxError, scriptWarnings } from '../../utils/scriptCheck';
@@ -223,6 +224,8 @@ export const objectCommands: McpCommands = {
     // Every length of the body's own fields (cloth and dress form too) comes in
     // as millimetres (utils/sceneUnits.ts); geoms and joints as they are filled.
     Object.assign(updates, nodeOwnFromMcp({ ...updates }));
+    const sizeError = bodyFormSizeError(updates.bodyForm, target.bodyForm?.figure);
+    if (sizeError) return { ok: false, error: sizeError };
     if (updates.joints !== undefined) {
       if (!Array.isArray(updates.joints) || !updates.joints.every(isPlainObject)) {
         return { ok: false, error: 'joints must be an array of joint objects' };

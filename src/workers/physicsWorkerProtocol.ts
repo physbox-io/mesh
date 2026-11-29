@@ -96,6 +96,8 @@ export interface FlexInfo {
   rgba: number[];
   /** Its colour is its garment's times this, and follows the garment's live; unset, `rgba` is its own. */
   tint?: number;
+  /** A piece of the garment's lining, or a facing. */
+  role?: 'lining' | 'facing';
   /** The fabric, for how it is drawn. */
   material?: FabricName;
   /** The piece as it is cut, flat, for a garment modelled on a form (utils/cloth/clothModel FlatPattern). */

@@ -12,6 +12,7 @@ import type { SceneFabric } from '../../types/cloth';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { modelForReadBack } from './clothReadBack';
 import { fabricLabel } from './clothFabricData';
+import type { ClothModel } from './clothModel';
 import { layoutPattern, layoutRects, patternSvg, type PatternLayout, type PatternLayoutOptions, type PatternPiece } from './patternSvg';
 import { tileGeometry, tilePages, tileSvgForHomePrint, type PaperFormat } from '../tiledPaperPrint';
 
@@ -69,10 +70,10 @@ export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[]
   const lines = [`${clothNodes.map((n) => n.name || n.id).join(' + ')}: sewing pattern`];
   for (const fit of new Set(clothNodes.map((n) => n.cloth?.garment?.fitTo).filter((f): f is string => !!f))) {
     const m = forms.get(fit)?.bodyForm;
-    if (m) lines.push(`Size: fitted to ${fit}, height ${Math.round(m.height * 1000)}, chest ${Math.round(m.chest * 1000)}, waist ${Math.round(m.waist * 1000)}, hip ${Math.round(m.hip * 1000)} mm`);
+    if (m) lines.push(`Size${m.size ? ` ${m.size}` : ''}: fitted to ${fit}, height ${Math.round(m.height * 1000)}, chest ${Math.round(m.chest * 1000)}, waist ${Math.round(m.waist * 1000)}, hip ${Math.round(m.hip * 1000)} mm`);
   }
-  const fabrics = [...new Set(pieces.map((p) => p.fabric).filter((f): f is string => !!f))];
-  if (fabrics.length) lines.push(`Fabric: ${fabrics.map(fabricLabel).join(', ')}`);
+  const fabrics = [...new Set(pieces.map((p) => (p.fabric ? `${fabricLabel(p.fabric)}${p.use ? ` ${p.use}` : ''}` : undefined)).filter((f): f is string => !!f))];
+  if (fabrics.length) lines.push(`Fabric: ${fabrics.join(', ')}`);
   const sa = o.seamAllowanceMm ?? 0, hem = o.hemAllowanceMm ?? sa;
   const byLine = Object.entries(o.edgeAllowanceMm ?? {}).map(([k, v]) => `${k} ${v}`).join(', ');
   lines.push(sa > 0 ? `${sa} mm seam allowance included, hem ${hem} mm${byLine ? `; ${byLine} mm` : ''}` : `Net sewing lines: add your own allowance${hem > 0 ? ` (hem ${hem} mm included)` : ''}`);
@@ -98,6 +99,18 @@ const hexOf = (rgba: number[]) => '#' + rgba.slice(0, 3).map((c) => Math.round(M
 
 const pieceOf = (flexName: string) => flexName.slice(flexName.lastIndexOf('__') + 2);
 const bodyOf = (flexName: string) => flexName.slice(0, flexName.lastIndexOf('__'));
+
+/** A garment's pieces from its model; named for the garment too when there are several. */
+export function piecesFromModel(m: ClothModel, bodyName: string, multi: boolean): PatternPiece[] {
+  const named = (piece: string) => (multi ? `${bodyName}_${piece}` : piece);
+  const out: PatternPiece[] = [];
+  for (const g of m.groups) {
+    if (!g.flat) continue;
+    const sep = g.name.lastIndexOf('__');
+    out.push({ ...g.flat, name: named(sep > 0 ? g.name.slice(sep + 2) : g.name), ...(g.flat.mirror ? { mirror: named(g.flat.mirror) } : {}), garment: bodyName, ...(g.material ? { fabric: g.material } : {}), ...(g.role === 'lining' ? { use: 'lining' as const } : {}), ...(g.rgba ? { colour: hexOf(g.rgba) } : {}) });
+  }
+  return out;
+}
 
 /**
  * The pieces of `clothNodes`: from the compiled model where it describes them,
@@ -128,7 +141,7 @@ export function garmentPatternPieces(
       ? []
       : (modelFlexes ?? []).filter((f) => f.flat && f.name.lastIndexOf('__') > 0 && bodyOf(f.name) === bodyName);
     if (live.length > 0) {
-      for (const f of live) pieces.push({ ...f.flat!, name: named(pieceOf(f.name)), ...(f.flat!.mirror ? { mirror: named(f.flat!.mirror) } : {}), garment: bodyName, ...(f.material ? { fabric: f.material } : {}), ...(f.rgba ? { colour: hexOf(f.rgba) } : {}) });
+      for (const f of live) pieces.push({ ...f.flat!, name: named(pieceOf(f.name)), ...(f.flat!.mirror ? { mirror: named(f.flat!.mirror) } : {}), garment: bodyName, ...(f.material ? { fabric: f.material } : {}), ...(f.role === 'lining' ? { use: 'lining' as const } : {}), ...(f.rgba ? { colour: hexOf(f.rgba) } : {}) });
       continue;
     }
     if (options?.build === false) continue;
@@ -137,11 +150,7 @@ export function garmentPatternPieces(
       if (!m) { warnings.push(`${bodyName}: still being modelled; export again once its build is done`); continue; }
       if (m.warnings?.length) warnings.push(...m.warnings.map((w) => `${bodyName}: ${w}`));
       built.push(bodyName);
-      for (const g of m.groups) {
-        if (!g.flat) continue;
-        const sep = g.name.lastIndexOf('__');
-        pieces.push({ ...g.flat, name: named(sep > 0 ? g.name.slice(sep + 2) : g.name), ...(g.flat.mirror ? { mirror: named(g.flat.mirror) } : {}), garment: bodyName, ...(g.material ? { fabric: g.material } : {}), ...(g.rgba ? { colour: hexOf(g.rgba) } : {}) });
-      }
+      pieces.push(...piecesFromModel(m, bodyName, multi));
     } catch (err) {
       warnings.push(`${bodyName}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -225,7 +234,7 @@ export function exportClothPatternUnfold(
     return { ok: false, error: 'No flat 2D garment pattern pieces could be extracted from the selected cloth bodies.', warnings };
   }
   const title = options?.title ?? (clothNodes.length === 1 ? `${clothNodes[0].name || clothNodes[0].id} pattern` : 'garment pattern');
-  const fabrics = [...new Set(pieces.map((p) => p.fabric).filter((f): f is string => !!f))];
+  const fabrics = [...new Set(pieces.map((p) => (p.fabric ? `${p.fabric}${p.use ? ` ${p.use}` : ''}` : undefined)).filter((f): f is string => !!f))];
   const opts: PatternLayoutOptions = { ...base, titleBlock: patternTitle(clothNodes, allSceneNodes, pieces, base) };
   const fabricWidthMm = options?.fabricWidthMm ?? DEFAULT_PATTERN_OPTIONS.fabricWidthMm;
   const layouts = fabricLayouts(pieces, base, fabricWidthMm, !!options?.groupByColour);
@@ -267,6 +276,8 @@ export function stalePatternIds(clothNodes: SceneNode[], allSceneNodes: SceneNod
 /** One fabric's cut layout: its pieces laid on its width along the grain, single layer, and how much to buy. */
 export interface FabricLayout {
   fabric: string;
+  /** Bought for the lining: laid out apart from the same fabric used for the garment. */
+  use?: 'lining';
   /** With pieces grouped by colour too: the colour, #rrggbb. */
   colour?: string;
   widthMm: number;
@@ -289,16 +300,16 @@ export interface FabricLayout {
 export function fabricLayouts(pieces: PatternPiece[], options: PatternLayoutOptions, fabricWidthMm: number, byColour = false): FabricLayout[] {
   const groups = new Map<string, PatternPiece[]>();
   for (const p of pieces) {
-    // As a pair, not joined: a scene fabric's name may hold any character.
-    const k = JSON.stringify([p.fabric ?? 'fabric', byColour ? p.colour ?? '' : '']);
+    // As a list, not joined: a scene fabric's name may hold any character.
+    const k = JSON.stringify([p.fabric ?? 'fabric', p.use ?? '', byColour ? p.colour ?? '' : '']);
     (groups.get(k) ?? groups.set(k, []).get(k)!).push(p);
   }
   return [...groups.entries()].map(([k, list]) => {
-    const [fabric, colour] = JSON.parse(k) as [string, string];
+    const [fabric, use, colour] = JSON.parse(k) as [string, string, string];
     const layout = layoutPattern(list, { ...options, fold: false, titleBlock: undefined, widthMm: fabricWidthMm, marginMm: 10 });
     const lengthMm = Math.ceil(layout.height);
     return {
-      fabric, ...(byColour && colour ? { colour } : {}), widthMm: fabricWidthMm, lengthMm,
+      fabric, ...(use === 'lining' ? { use: 'lining' as const } : {}), ...(byColour && colour ? { colour } : {}), widthMm: fabricWidthMm, lengthMm,
       metres: Math.ceil(lengthMm / 100) / 10,
       yards: Math.ceil((lengthMm / 914.4) * 8) / 8,
       pieces: list.map((p) => p.name),
@@ -318,7 +329,7 @@ export function cutLayoutSvg(pieces: PatternPiece[], layouts: FabricLayout[], ti
     const group = pieces.filter((p) => l.pieces.includes(p.name));
     const one = patternSvg(group, title, { ...options, fold: false, titleBlock: undefined, widthMm: l.widthMm, marginMm: 10 });
     const inner = one.slice(one.indexOf('>', one.indexOf('<svg')) + 1, one.lastIndexOf('</svg>')).replace(/<title>[^<]*<\/title>\n?/, '');
-    const head = `${fabricLabel(l.fabric)}${l.colour ? ` ${l.colour}` : ''}: ${Math.round(l.widthMm / 10)} cm wide, buy ${l.metres.toFixed(1)} m (${l.yards} yd); single layer, grain along the selvedge`;
+    const head = `${fabricLabel(l.fabric)}${l.use ? ` ${l.use}` : ''}${l.colour ? ` ${l.colour}` : ''}: ${Math.round(l.widthMm / 10)} cm wide, buy ${l.metres.toFixed(1)} m (${l.yards} yd); single layer, grain along the selvedge`;
     parts.push(`<text x="0" y="${(y + 9).toFixed(1)}" font-size="7" font-family="sans-serif">${head.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`);
     const top = y + HEAD;
     parts.push(`<g transform="translate(0 ${top.toFixed(1)})">`, inner, `</g>`);

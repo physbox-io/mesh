@@ -153,7 +153,7 @@ const HEIGHT_MEASUREMENTS = ['inseam', 'rise', 'waistToHip', 'backLength', 'shou
  * heights are also kept in order against each other and the form's height
  * (formProportions resolveHeights), which can narrow these.
  */
-export const BODY_FORM_LIMITS: Record<Exclude<keyof BodyFormMeasurements, 'figure' | 'skinTone'>, [number, number]> = {
+export const BODY_FORM_LIMITS: Record<Exclude<keyof BodyFormMeasurements, 'figure' | 'skinTone' | 'size'>, [number, number]> = {
   height: [0.9, 2.2],
   chest: [0.5, 1.6],
   underbust: [0.45, 1.5],
@@ -204,6 +204,8 @@ export function clampBodyForm(m: Partial<BodyFormMeasurements>): BodyFormMeasure
   } else {
     out.skinTone = +Math.min(1, Math.max(0, Number(out.skinTone))).toFixed(4);
   }
+  // The size it was started from, a label: anything but a name is no size.
+  if (typeof out.size !== 'string' || !out.size.trim()) delete out.size;
   const s = out.height / 1.75;
   // Anatomical coupling so extreme independent slider combinations cannot invert or self-intersect:
   // underbust stays within a realistic bust projection of chest, shoulders stay outside the upper ribcage,

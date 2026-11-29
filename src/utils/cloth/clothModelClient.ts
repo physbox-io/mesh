@@ -10,7 +10,7 @@
  * worker's own fallback (clothWorld) models what it is not given.
  */
 
-import type { SceneGraph } from '../../types/scene';
+import type { SceneGraph, SceneNode } from '../../types/scene';
 import type { ClothModel } from './clothModel';
 import { clothInputs } from './clothInputs';
 import type { ClothModelRequest, ClothModelResponse } from '../../workers/clothModelProtocol';
@@ -32,6 +32,8 @@ interface Job {
   exact: string;
   req: ClothModelRequest;
   done: (m: ClothModel | null) => void;
+  /** Modelled for one use (a size it is graded to): not cached, not handed to the physics worker. */
+  aside?: boolean;
 }
 interface Slot { worker: Worker; job: Job | null; timer: ReturnType<typeof setTimeout> | null }
 
@@ -55,8 +57,8 @@ function finish(slot: Slot, model: ClothModel | null) {
   slot.job = null;
   if (slot.timer) { clearTimeout(slot.timer); slot.timer = null; }
   if (job) {
-    if (model) remember(job.exact, model);
-    pending.delete(job.exact);
+    if (model && !job.aside) remember(job.exact, model);
+    if (!job.aside) pending.delete(job.exact);
     job.done(model);
   }
   pump();
@@ -106,7 +108,7 @@ export async function modelClothsForBuild(graph: SceneGraph): Promise<void> {
   const inputs = clothInputs(graph.nodes, graph.fabrics);
   const wanted = new Set(inputs.map((c) => c.exact));
   for (let i = queue.length - 1; i >= 0; i--) {
-    if (wanted.has(queue[i].exact)) continue;
+    if (wanted.has(queue[i].exact) || queue[i].aside) continue;
     const [job] = queue.splice(i, 1);
     pending.delete(job.exact);
     job.done(null);
@@ -150,4 +152,19 @@ export function clothModelsToSend(graph: SceneGraph, sent: Set<string>): [string
 /** The model of a cloth by its `exact` key (clothInputs), if it was made here. */
 export function cachedClothModel(exact: string): ClothModel | undefined {
   return cache.get(exact);
+}
+
+/**
+ * One cloth modelled on the pool for a single use (a pattern graded to
+ * another size): queued beside a build's without dropping it, and kept out
+ * of the cache so the scene's own models stay. Null under Node (no Worker),
+ * or when the pool could not.
+ */
+export function modelClothAside(node: SceneNode, world: number[], nodes: SceneNode[]): Promise<ClothModel | null> {
+  if (typeof Worker === 'undefined') return Promise.resolve(null);
+  return new Promise<ClothModel | null>((done) => {
+    const id = ++seq;
+    queue.push({ id, exact: `aside:${id}`, done, aside: true, req: { type: 'MODEL', id, node, world, nodes } });
+    pump();
+  });
 }
