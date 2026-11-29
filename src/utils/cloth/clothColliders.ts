@@ -16,6 +16,7 @@ import { resolveCsgGeoms } from '../csg';
 import { bodyLocalMatrix } from '../bodyWorld';
 import { generateWedgeMeshData } from '../geom';
 import { primitiveInto, SdfGrid, type ColliderShape, type Contact, type ContactOut } from './clothShapes';
+import { clothMemoised } from './clothMemo';
 
 export { SdfGrid, type ColliderShape, type Contact, type ContactOut } from './clothShapes';
 
@@ -68,6 +69,14 @@ export function closestOnTri(px: number, py: number, pz: number, a: number[], b:
  * from the grid's edge, inside as minus the band.
  */
 export function buildSdf(points: number[][], tris: ArrayLike<number>): SdfGrid {
+  // Pure, so kept by the memo when one is set (clothMemo); a kept copy is plain data, made a grid again.
+  return clothMemoised('buildSdf', [points, tris], () => sdfOf(points, tris), (g) => {
+    const s = g as SdfGrid;
+    return new SdfGrid(s.min, s.cell, s.dims, s.d);
+  });
+}
+
+function sdfOf(points: number[][], tris: ArrayLike<number>): SdfGrid {
   let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   for (const p of points) for (let a = 0; a < 3; a++) { min[a] = Math.min(min[a], p[a]); max[a] = Math.max(max[a], p[a]); }
   const extent = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]);

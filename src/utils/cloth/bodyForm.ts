@@ -22,6 +22,7 @@ import { torsoRelief } from './formMuscles';
 import type { LimbPath } from './limbPath';
 import type { BodyFigure, BodyFormMeasurements } from '../../types/cloth';
 import type { SceneGeom } from '../../types/scene';
+import { clothMemoised } from './clothMemo';
 
 /** Neutral studio-plaster colour when `skinTone` is unset (or at `1` on the continuous gradient). */
 export const DEFAULT_MANNEQUIN_RGBA: [number, number, number, number] = [0.93, 0.89, 0.82, 1];
@@ -493,6 +494,11 @@ function unitCircle(n: number): { cos: Float64Array; sin: Float64Array } {
 
 /** The form's geoms, named `<prefix>_<part>`. */
 export function bodyFormGeoms(m: BodyFormMeasurements, prefix: string): SceneGeom[] {
+  // Pure, so kept by the memo when one is set (clothMemo).
+  return clothMemoised('bodyFormGeoms', [m, prefix], () => formGeoms(m, prefix));
+}
+
+function formGeoms(m: BodyFormMeasurements, prefix: string): SceneGeom[] {
   const key = geomCacheKey(m);
   let templates = geomsCache.get(key);
   if (!templates) {
