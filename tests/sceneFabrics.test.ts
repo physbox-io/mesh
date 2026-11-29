@@ -14,8 +14,8 @@ import { clothSpecProblems } from '../src/utils/cloth/clothValidate';
 import { clothInputs } from '../src/utils/cloth/clothInputs';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { clothModel } from '../src/utils/cloth/clothModel';
-import { fabricLayouts, patternLayoutOptions } from '../src/utils/cloth/patternExport';
-import type { PatternPiece } from '../src/utils/cloth/patternSvg';
+import { cutLayoutSvg, fabricLayouts, patternLayoutOptions } from '../src/utils/cloth/patternExport';
+import { patternSvg, type PatternPiece } from '../src/utils/cloth/patternSvg';
 import { graphFromMcp, graphToMcp } from '../src/utils/sceneUnits';
 import { fillBodyDefaults } from '../src/hooks/mcp/bodyDefaults';
 import { fabricCommands } from '../src/hooks/mcp/fabricCommands';
@@ -90,6 +90,11 @@ describe('a cloth naming one', () => {
     const pieces: PatternPiece[] = m.groups.filter((g) => g.flat).map((g) => ({ name: g.name.split('__')[1], ...g.flat!, garment: 'tee', fabric: g.material }));
     const layouts = fabricLayouts(pieces, patternLayoutOptions(), 1500);
     expect(layouts.map((l) => l.fabric).sort()).toEqual(['heavy linen', 'woven']);
+    // On the pattern and the cut layout by name: the scene's own as it is, a built-in one by its label.
+    const sheet = patternSvg(pieces.map((p) => ({ ...p, fabric: p.fabric === 'woven' ? 'cottonPoplin' : p.fabric })));
+    expect(sheet).toContain('heavy linen');
+    expect(sheet).toContain('Cotton poplin');
+    expect(cutLayoutSvg(pieces, layouts, 'tee', patternLayoutOptions()).svg).toMatch(/heavy linen: 150 cm wide, buy/);
     // A name with any character in it, a bar included.
     const odd = fabricLayouts(pieces.map((p) => ({ ...p, fabric: 'a|b' })), patternLayoutOptions(), 1500, true);
     expect(odd.every((l) => l.fabric === 'a|b')).toBe(true);

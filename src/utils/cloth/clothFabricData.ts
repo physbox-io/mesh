@@ -209,3 +209,6 @@ export const FABRIC_INFO: Record<ClothMaterialName, { label: string; group: Fabr
   ripstop: { label: 'Ripstop nylon', group: 'Outdoor and technical' },
   shadeCloth: { label: 'Shade cloth', group: 'Outdoor and technical' },
 };
+
+/** A fabric's name as people read it: a built-in one's label, a scene fabric's own name. */
+export const fabricLabel = (name: string): string => (Object.hasOwn(FABRIC_INFO, name) ? FABRIC_INFO[name as ClothMaterialName].label : name);

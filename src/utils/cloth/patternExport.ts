@@ -11,6 +11,7 @@ import type { SceneNode } from '../../types/scene';
 import type { SceneFabric } from '../../types/cloth';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { modelForReadBack } from './clothReadBack';
+import { fabricLabel } from './clothFabricData';
 import { layoutPattern, layoutRects, patternSvg, type PatternLayout, type PatternLayoutOptions, type PatternPiece } from './patternSvg';
 import { tileGeometry, tilePages, tileSvgForHomePrint, type PaperFormat } from '../tiledPaperPrint';
 
@@ -71,7 +72,7 @@ export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[]
     if (m) lines.push(`Size: fitted to ${fit}, height ${Math.round(m.height * 1000)}, chest ${Math.round(m.chest * 1000)}, waist ${Math.round(m.waist * 1000)}, hip ${Math.round(m.hip * 1000)} mm`);
   }
   const fabrics = [...new Set(pieces.map((p) => p.fabric).filter((f): f is string => !!f))];
-  if (fabrics.length) lines.push(`Fabric: ${fabrics.join(', ')}`);
+  if (fabrics.length) lines.push(`Fabric: ${fabrics.map(fabricLabel).join(', ')}`);
   const sa = o.seamAllowanceMm ?? 0, hem = o.hemAllowanceMm ?? sa;
   const byLine = Object.entries(o.edgeAllowanceMm ?? {}).map(([k, v]) => `${k} ${v}`).join(', ');
   lines.push(sa > 0 ? `${sa} mm seam allowance included, hem ${hem} mm${byLine ? `; ${byLine} mm` : ''}` : `Net sewing lines: add your own allowance${hem > 0 ? ` (hem ${hem} mm included)` : ''}`);
@@ -230,7 +231,7 @@ export function exportClothPatternUnfold(
   const layouts = fabricLayouts(pieces, base, fabricWidthMm, !!options?.groupByColour);
   const cl = cutLayoutSvg(pieces, layouts, title, base);
   const cut = { layouts, svg: cl.svg, sheets: cl.sheets.map(({ widthMm, heightMm }) => ({ widthMm, heightMm })), fabricWidthMm };
-  for (const l of layouts) if (l.tooWide.length) warnings.push(`${l.tooWide.join(', ')} ${l.tooWide.length === 1 ? 'is' : 'are'} wider than ${Math.round(fabricWidthMm / 10)} cm ${l.fabric}: choose a wider fabric or add a seam.`);
+  for (const l of layouts) if (l.tooWide.length) warnings.push(`${l.tooWide.join(', ')} ${l.tooWide.length === 1 ? 'is' : 'are'} wider than ${Math.round(fabricWidthMm / 10)} cm ${fabricLabel(l.fabric)}: choose a wider fabric or add a seam.`);
   if (options?.paper) {
     const pr = printPattern(pieces, title, opts, options.paper);
     if (pr.layout.pieces.length === 0) return { ok: false, error: 'Cloth pattern pieces had degenerate outlines (fewer than 3 points).', warnings };
@@ -317,7 +318,7 @@ export function cutLayoutSvg(pieces: PatternPiece[], layouts: FabricLayout[], ti
     const group = pieces.filter((p) => l.pieces.includes(p.name));
     const one = patternSvg(group, title, { ...options, fold: false, titleBlock: undefined, widthMm: l.widthMm, marginMm: 10 });
     const inner = one.slice(one.indexOf('>', one.indexOf('<svg')) + 1, one.lastIndexOf('</svg>')).replace(/<title>[^<]*<\/title>\n?/, '');
-    const head = `${l.fabric}${l.colour ? ` ${l.colour}` : ''}: ${Math.round(l.widthMm / 10)} cm wide, buy ${l.metres.toFixed(1)} m (${l.yards} yd); single layer, grain along the selvedge`;
+    const head = `${fabricLabel(l.fabric)}${l.colour ? ` ${l.colour}` : ''}: ${Math.round(l.widthMm / 10)} cm wide, buy ${l.metres.toFixed(1)} m (${l.yards} yd); single layer, grain along the selvedge`;
     parts.push(`<text x="0" y="${(y + 9).toFixed(1)}" font-size="7" font-family="sans-serif">${head.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`);
     const top = y + HEAD;
     parts.push(`<g transform="translate(0 ${top.toFixed(1)})">`, inner, `</g>`);

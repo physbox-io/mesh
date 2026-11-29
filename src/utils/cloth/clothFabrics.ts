@@ -10,7 +10,9 @@
 import type { ClothMaterial, ClothMaterialName, ClothSpec, ResolvedFabric, SceneFabric } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { CLOTH_MATERIALS, fabricMaterial, resolveClothMaterial } from './clothMesh';
-import { FABRIC_GROUPS, FABRIC_INFO, type FabricGroup } from './clothFabricData';
+import { FABRIC_GROUPS, FABRIC_INFO, fabricLabel, type FabricGroup } from './clothFabricData';
+
+export { fabricLabel };
 import { garmentFabricName } from './garments';
 
 export { garmentFabricName };
@@ -48,8 +50,6 @@ export function fabricLook(name: string | undefined, fabrics?: readonly SceneFab
 export const sceneFabricMaterial = (name: string | undefined, fabrics?: readonly SceneFabric[], fallback: ClothMaterialName = 'jersey'): ClothMaterial =>
   fabricMaterial(name, fabricTable(fabrics), fallback);
 
-/** A fabric's name as the editor lists it. */
-export const fabricLabel = (name: string): string => (isBuiltInFabric(name) ? FABRIC_INFO[name].label : name);
 
 /** The fabrics to pick from, in their families, the scene's own first. */
 export function fabricOptions(fabrics?: readonly SceneFabric[]): { group: FabricGroup | 'This scene'; options: { id: string; label: string }[] }[] {
