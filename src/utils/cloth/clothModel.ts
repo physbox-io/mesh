@@ -1343,11 +1343,12 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
         const particles = piece.keys.map((key0, l) => {
           const key = asPieces ? `${piece.name}|${key0}` : key0;
-          if (asPieces) (copiesOfKey.get(key0) ?? copiesOfKey.set(key0, []).get(key0)!).push(x0.length);
           const have = particleOfKey.get(key);
           if (have !== undefined) return have;
           const p = x0.length;
           particleOfKey.set(key, p);
+          // One copy per piece of each key: the particle made for it, which its copies on the neighbours are sewn to.
+          if (asPieces) (copiesOfKey.get(key0) ?? copiesOfKey.set(key0, []).get(key0)!).push(p);
           const at = toWorld(piece.at[l]);
           nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
           if (asPieces) {
