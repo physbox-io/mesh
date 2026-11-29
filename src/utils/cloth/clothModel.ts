@@ -1554,7 +1554,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const pieceOwn = resolveClothMaterial(fabricMaterial(piece.material ?? materialName, fabrics), piece.materialOverrides);
       const pm = pieceFused ? fused(pieceOwn, pieceFused) : pieceOwn;
       const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bend = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
-      if (clothBendRigidity(pm) >= BOARD_STIFFNESS) boards.push({ particles: piece.uv.map((_, i) => particleOf(i)), rest: piece.rest3 ?? piece.uv.map(([u, vv]) => [u * (piece.shrink ?? 1), vv]), tris: piece.tris, held: [...piece.tacks.map((tk) => tk.local), ...(piece.shared ?? []).map((sh) => sh.local)] });
+      // Fusible interfacing stiffens cloth without turning a curved piece (e.g. a padded stand collar) into a rigid flat board.
+      if (clothBendRigidity(pieceOwn) >= BOARD_STIFFNESS) boards.push({ particles: piece.uv.map((_, i) => particleOf(i)), rest: piece.rest3 ?? piece.uv.map(([u, vv]) => [u * (piece.shrink ?? 1), vv]), tris: piece.tris, held: [...piece.tacks.map((tk) => tk.local), ...(piece.shared ?? []).map((sh) => sh.local)] });
       // Cut short of where it starts, if drawn in: its flat length is its rest.
       const uv = piece.uv.map(([u, vv]) => [u * (piece.shrink ?? 1), vv]);
       piece.start.forEach((q, i) => { if (own.has(i)) { x0.push(q); mass.push(0); } });
@@ -1643,7 +1644,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       // Soft cloth sewn on hinges at its seam as a seam does: held to the
       // angle it started at, a hood pulled down off the head climbed back up
       // over it once let go.
-      const setShape = piece.pressed || !!piece.rest3 || clothBendRigidity(pm) >= BOARD_STIFFNESS;
+      const setShape = piece.pressed || !!piece.rest3 || clothBendRigidity(pieceOwn) >= BOARD_STIFFNESS;
       if (material.bending && piece.tacks.length && setShape) {
         for (let t = 0; t < piece.tris.length; t += 3) for (let e = 0; e < 3; e++) {
           const a = piece.tris[t + e], b = piece.tris[t + ((e + 1) % 3)], o = piece.tris[t + ((e + 2) % 3)];

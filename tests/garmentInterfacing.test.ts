@@ -51,4 +51,10 @@ describe('interfacing', () => {
     expect(inter.pieces.length).toBe(pieces.filter((p) => p.interfacing).length);
     expect(layouts.find((l) => l.fabric === 'woolSuiting')!.pieces.length).toBe(pieces.length);
   }, 240_000);
+
+  it('fusing interfacing onto a padded stand collar does not promote it to a rigid flat board', () => {
+    const m = model({ material: 'taffeta', collar: { stand: 0.06, standFront: 0.035, fall: 0, materialOverrides: { thickness: 0.003, young: 2e7 } } });
+    expect(m.groups.find((g) => g.name.endsWith('__collar'))!.interfacing).toBe('woven');
+    expect(m.boards ?? []).toEqual([]);
+  }, 120_000);
 });
