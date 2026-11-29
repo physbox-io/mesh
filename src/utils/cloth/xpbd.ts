@@ -27,14 +27,15 @@ import { contourStep, findCrossings, trianglesNear, untangleMesh, type UntangleM
 import { ClothCcd, edgeCount, edgeFill, triCount, triFill, type CcdFillSplit, type CcdSplit, type Hit } from './clothCcd';
 import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
 import {
-  airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans, solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan,
-  solveRodBendsRange, solveRodLinksRange, wholePlan, type AirArrays, type BoxHash, type BoxHashSplit, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
+  airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans,
+  wholePlan, type AirArrays, type BoxHash, type BoxHashSplit, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
 } from './clothKernels';
 import {
-  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
-  HIT_CAP, HIT_SIZE, PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_REACH2, PAR_REACH_HAIR, PAR_THICK, PAR_TIME, type ClothPool, type HelperLists, type HelperState,
+  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_LAYER, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
+  HIT_CAP, HIT_SIZE, PAR_AIR, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_REACH2, PAR_REACH_HAIR, PAR_THICK, type ClothPool, type HelperLists, type HelperState,
 } from './clothPool';
 import { clothBendRigidity } from './clothMesh';
+import { clothBackend, type ClothSolveBackend } from './clothBackend';
 
 /** Each mesh grid's distances in shared memory, once, for the helper threads (clothPool). */
 const sharedGrids = new WeakMap<SdfGrid, Float32Array>();
@@ -298,6 +299,8 @@ export class ClothSim {
   /** A stretch pass's constraints: all of them, or one share per thread (null: one island, nothing to share). */
   private passPlan: PassPlan;
   private islandShares: PassPlan[] | null = null;
+  /** Where the constraint passes run (clothBackend). */
+  private backend: ClothSolveBackend;
   /** The helper threads, once they hold this cloth (clothPool). */
   private pool: ClothPool | null = null;
   /** Fewest points in contact worth splitting over the helpers (a share costs about a microsecond to hand out). */
@@ -612,6 +615,10 @@ export class ClothSim {
       pieceAccAreaSum: this.pieceAccAreaSum, pieceAccTipMax: this.pieceAccTipMax,
     };
     this.passPlan = wholePlan(this.ks);
+    this.backend = clothBackend(this.ks, this.n, this.passPlan, () => {
+      const pool = this.islandShares ? this.helpers() : null;
+      return pool ? { pool, mine: this.islandShares![0] } : null;
+    });
     if (share) this.joinPool();
   }
 
@@ -1468,10 +1475,7 @@ export class ClothSim {
     const doLayers = this.layers.active;
     for (let pass = 0; pass < SETTLE_PASSES; pass++) {
       this.prev.set(this.x);
-      this.edgeLambda.fill(0);
-      this.elasticLambda.fill(0);
-      this.rodBendLambda.fill(0);
-      this.bendLambda.fill(0);
+      this.backend.resetLambdas();
       this.contactPush.fill(0);
       this.contactMu.fill(0);
       this.contactN.fill(0);
@@ -1479,10 +1483,7 @@ export class ClothSim {
       this.contactHeld.fill(0);
       for (let i = 0; i < this.n; i++) this.skip[i] = !this.w[i] ? 1 : 0;
       for (let sp = 0; sp < STRETCH_PASSES; sp++) {
-        this.solveDistances(h2);
-        this.solveLimits(h2);
-        this.solveRods(h2);
-        this.solveBends(h2);
+        this.backend.settlePass(h2);
         this.boards.solve(this.x, this.w);
         for (let k = 0; k < this.stitchGap.length; k++) {
           if (this.stitchOn[k] && this.stitchSew[k] <= 0) this.project(this.stitches[2 * k], this.stitches[2 * k + 1], 0, 0);
@@ -1577,16 +1578,13 @@ export class ClothSim {
     // contact and Coulomb friction each pass so points held by friction pull
     // their neighbours in subsequent passes rather than stretching the edges
     // between them at the end of the substep.
-    this.edgeLambda.fill(0);
-    this.elasticLambda.fill(0);
-    this.rodBendLambda.fill(0);
-    this.bendLambda.fill(0);
+    this.backend.resetLambdas();
     for (let ti = 0; ti < this.ties.length; ti++) this.ties[ti].lambda = 0;
     for (let pass = 0; pass < STRETCH_PASSES; pass++) {
       // Distances, elastics, limits, boning, then bends. Bends every pass:
       // once a substep, a stiff piece (a board, heavy leather) bent however
       // stiff its material, held to what one pass could do.
-      this.solvePass(h2);
+      this.backend.pass(h2, this.time);
       // Boards held to their shape in their plane, once a substep (a few
       // passes of the rest hold a cloth, not a board; every pass cost a cap
       // a sixth of a second a simulated second and held it no better).
@@ -1682,36 +1680,6 @@ export class ClothSim {
     this.maxFloatUntil = m;
   }
 
-  /** Distance constraints over the edges (clothKernels). */
-  private solveDistances(h2: number) {
-    solveDistancesRange(this.ks, 0, this.edgeRest.length, h2);
-  }
-
-  /**
-   * One stretch pass's constraints, kind by kind: distances, elastics,
-   * limits, boning, bends. Split by island over the helper threads when
-   * there are (two islands share no particle, so the order within each is all
-   * there is to keep).
-   */
-  private solvePass(h2: number) {
-    const pool = this.islandShares ? this.helpers() : null;
-    if (!pool) { solvePassPlan(this.ks, this.passPlan, h2, this.time); return; }
-    pool.params[PAR_H2] = h2; pool.params[PAR_TIME] = this.time;
-    pool.start(CMD_PASS);
-    solvePassPlan(this.ks, this.islandShares![0], h2, this.time);
-    pool.join();
-  }
-
-  /**
-   * Boning (clothRods): its links held to length, and its curvature vector
-   * a + c - 2b at each point driven toward its modelled shape with XPBD
-   * compliance h^3 / (E I) and signed curvature preservation.
-   */
-  private solveRods(h2: number) {
-    solveRodLinksRange(this.ks, 0, this.rodLinkRest.length);
-    solveRodBendsRange(this.ks, 0, this.rodBendRest.length, h2);
-  }
-
   /**
    * Tacks: what is sewn onto a garment (pockets, loops, a belt) held at
    * `offset` out along the normal of the garment's triangle under it, at its
@@ -1757,29 +1725,6 @@ export class ClothSim {
       x[ib] += s1 * cx; x[ib + 1] += s1 * cy; x[ib + 2] += s1 * cz;
       x[ic] += s2 * cx; x[ic + 1] += s2 * cy; x[ic + 2] += s2 * cz;
     }
-  }
-
-  /**
-   * Strain limits: pairs two edges apart held to at most their flat
-   * distance, so stretch cannot spread over a region as the edges alone,
-   * each a little over, let it. One-sided: they do nothing when slack.
-   * (Compliant up to the fabric's give instead, a shade sail no longer held
-   * still in wind, and nothing passed that failed hard: measured 2026-11-07.)
-   */
-  private solveLimits(h2: number) {
-    void h2;
-    solveLimitsRange(this.ks, 0, this.limitRest.length);
-  }
-
-  /**
-   * Isometric bending: each stencil's curvature, sum K_i x_i, driven to the
-   * size (and dihedral sign, when non-zero) it rests at. Unlike a distance
-   * across the hinge, which barely changes for a small fold, this resists a
-   * fold in proportion to its angle: with the distance, a draped shirt
-   * crumpled into facets a triangle across.
-   */
-  private solveBends(h2: number) {
-    solveBendsRange(this.ks, 0, this.bendAlpha.length, h2);
   }
 
   /** One distance constraint, |xa - xb| = rest, with compliance alphaTilde (XPBD, one pass). */
