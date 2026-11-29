@@ -11,8 +11,8 @@
  */
 
 import {
-  solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan, solveRodBendsRange, solveRodLinksRange,
-  type ConstraintArrays, type PassPlan,
+  solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan, solveRodBendsRange, solveRodLinksRange, solveTacksRange,
+  type ConstraintArrays, type PassPlan, type TackArrays,
 } from './clothKernels';
 import { PAR_H2, PAR_TIME, CMD_PASS, type ClothPool } from './clothPool';
 import { ColouredBackend } from './clothColoured';
@@ -32,6 +32,8 @@ export interface ClothSolveBackend {
   pass(h2: number, time: number): void;
   /** One settle pass's constraints: distances, limits, boning, bends (no elastics: they wind in over the run). */
   settlePass(h2: number): void;
+  /** Every tack drawn to its place (only those whose point is in `only`, if given). */
+  tacks(only: Uint8Array | null): void;
 }
 
 /** The helper threads a pass may be split over, and the calling thread's own share (null: run it whole, alone). */
@@ -49,16 +51,18 @@ export function setClothBackend(kind: ClothBackendKind, iterations = 1): void { 
 export function clothBackendWanted(): ClothBackendKind { return wanted; }
 
 /** The backend for a cloth with these arrays. */
-export function clothBackend(S: ConstraintArrays, n: number, whole: PassPlan, share: PassShare): ClothSolveBackend {
-  if (wanted !== 'cpu') return new ColouredBackend(S, n, wanted === 'coloured-f32', wantedIterations);
-  return new CpuBackend(S, whole, share, wantedIterations);
+export function clothBackend(S: ConstraintArrays, n: number, whole: PassPlan, T: TackArrays, share: PassShare): ClothSolveBackend {
+  if (wanted !== 'cpu') return new ColouredBackend(S, n, T, wanted === 'coloured-f32', wantedIterations);
+  return new CpuBackend(S, whole, T, share, wantedIterations);
 }
 
 /** The solver's own loops (clothKernels), over the helper threads when they hold the cloth. */
 class CpuBackend implements ClothSolveBackend {
   readonly kind = 'cpu' as const;
-  private S: ConstraintArrays; private whole: PassPlan; private share: PassShare; private iterations: number;
-  constructor(S: ConstraintArrays, whole: PassPlan, share: PassShare, iterations: number) { this.S = S; this.whole = whole; this.share = share; this.iterations = iterations; }
+  private S: ConstraintArrays; private whole: PassPlan; private T: TackArrays; private share: PassShare; private iterations: number;
+  constructor(S: ConstraintArrays, whole: PassPlan, T: TackArrays, share: PassShare, iterations: number) { this.S = S; this.whole = whole; this.T = T; this.share = share; this.iterations = iterations; }
+
+  tacks(only: Uint8Array | null) { solveTacksRange(this.T, 0, this.T.tackP.length, only); }
 
   resetLambdas() {
     const S = this.S;

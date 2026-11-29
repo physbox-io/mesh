@@ -12,12 +12,12 @@
 
 import { colourConstraints } from './clothColour';
 import {
-  solveBendsRange, solveDistancesRange, solveElasticsRange, solveLimitsRange, solveRodBendsRange, solveRodLinksRange,
-  type ConstraintArrays,
+  solveBendsRange, solveDistancesRange, solveElasticsRange, solveLimitsRange, solveRodBendsRange, solveRodLinksRange, solveTacksRange,
+  type ConstraintArrays, type TackArrays,
 } from './clothKernels';
 import type { ClothSolveBackend } from './clothBackend';
 
-type Arr = Float64Array | Int32Array | Int8Array;
+type Arr = Float64Array | Int32Array | Int8Array | Uint8Array;
 
 /** `A` with its records of `size` reordered by `order`. */
 function permute<T extends Arr>(A: T, size: number, order: Int32Array): T {
@@ -35,9 +35,20 @@ export class ColouredBackend implements ClothSolveBackend {
   private edgeOrder: Int32Array; private bendOrder: Int32Array;
   private f32: boolean;
   private iterations: number;
+  /** The tacks in colour order, and where each colour starts. */
+  private T: TackArrays; private tack: Int32Array;
 
-  constructor(S: ConstraintArrays, n: number, f32: boolean, iterations = 1) {
+  constructor(S: ConstraintArrays, n: number, T: TackArrays, f32: boolean, iterations = 1) {
     this.S = S; this.f32 = f32; this.iterations = iterations;
+    const tp = new Int32Array(4 * T.tackP.length);
+    for (let i = 0; i < T.tackP.length; i++) tp.set([T.tackP[i], T.tackA[i], T.tackB[i], T.tackC[i]], 4 * i);
+    const tc = colourConstraints(tp, 4, n), to = tc.order;
+    this.tack = tc.start;
+    this.T = {
+      x: T.x, w: T.w, extra: T.extra,
+      tackP: permute(T.tackP, 1, to), tackA: permute(T.tackA, 1, to), tackB: permute(T.tackB, 1, to), tackC: permute(T.tackC, 1, to),
+      tackW0: permute(T.tackW0, 1, to), tackW1: permute(T.tackW1, 1, to), tackW2: permute(T.tackW2, 1, to), tackOff: permute(T.tackOff, 1, to), tackLift: permute(T.tackLift, 1, to),
+    };
     this.kind = f32 ? 'coloured-f32' : 'coloured';
     const e = colourConstraints(S.edges, 2, n), el = colourConstraints(S.elastics, 2, n), li = colourConstraints(S.limits, 2, n);
     const rl = colourConstraints(S.rodLinks, 2, n), rb = colourConstraints(S.rodBends, 3, n), b = colourConstraints(S.bends, 4, n);
@@ -52,6 +63,11 @@ export class ColouredBackend implements ClothSolveBackend {
       rodBends: permute(S.rodBends, 3, rb.order), rodBendRest: permute(S.rodBendRest, 1, rb.order), rodBendAlpha: permute(S.rodBendAlpha, 1, rb.order), rodBendLambda: new Float64Array(S.rodBendLambda.length), rodBendDir: permute(S.rodBendDir, 3, rb.order),
       bends: permute(S.bends, 4, b.order), bendWeights: permute(S.bendWeights, 4, b.order), bendAlpha: permute(S.bendAlpha, 1, b.order), bendRest: permute(S.bendRest, 1, b.order), bendSign: permute(S.bendSign, 1, b.order), bendLambda: new Float64Array(S.bendLambda.length), bendCurC: permute(S.bendCurC, 1, b.order),
     };
+  }
+
+  tacks(only: Uint8Array | null) {
+    this.each(this.tack, (a, b) => solveTacksRange(this.T, a, b, only));
+    if (this.f32) { const x = this.T.x; for (let i = 0; i < x.length; i++) x[i] = Math.fround(x[i]); }
   }
 
   /** How many colours (dispatches) each kind takes. */
