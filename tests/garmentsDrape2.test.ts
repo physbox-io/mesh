@@ -67,5 +67,5 @@ describe.each(cases.slice(8))('%s', (_label, garment, measurements, options = {}
     const give = (d.ease ?? 0) <= 0.02 ? CLOTH_MATERIALS[d.material].give : 0;
     expect(percentile(s, 0.95)).toBeLessThan(Math.max(0.03, give));
     expect(percentile(s, 0.99)).toBeLessThan(Math.max(0.08, 1.5 * give));
-  }, 120_000);
+  }, 180_000); // 53-70 s alone, 146 s with another drape file running beside it (2026-11-29); fixed 2.5 s simulated
 });
