@@ -726,6 +726,23 @@ export interface GarmentPieceFabric {
   /** Its fabric's properties changed from `material`'s, as a cloth's own `materialOverrides`. */
   materialOverrides?: Partial<ClothMaterial>;
   rgba?: number[];
+  /** Its face toward the body drawn otherwise than its outside (a two-sided fabric), over the garment's `inside`. */
+  inside?: GarmentFace;
+}
+
+/**
+ * How the face of a fabric toward the body looks, where it is not as the
+ * outside: a two-sided fabric (a bonded double-face wool, a suede-backed
+ * leather, a reversible print). Only how it is drawn; the cloth is one sheet.
+ * Shows wherever that face is seen: inside the neck and cuffs, an open front,
+ * a lapel or cuff turned back.
+ */
+export interface GarmentFace {
+  rgba?: number[];
+  /** Printed on that face instead of the outside's print (none: plain). */
+  pattern?: ClothPatternPrint;
+  /** How that face catches the light, as this fabric's (its weight and stretch stay the cloth's). */
+  material?: ClothMaterialName;
 }
 
 export interface GarmentDraft {
@@ -848,6 +865,8 @@ export interface GarmentDraft {
   attached?: GarmentAttachment[];
   /** Pieces in a fabric or colour of their own, over the garment's; later entries win. */
   pieceFabrics?: GarmentPieceFabric[];
+  /** Its fabric's face toward the body, where that is not as its outside (two-sided fabric). Unset: the same both sides. */
+  inside?: GarmentFace;
   material?: ClothMaterialName;
   rgba?: number[];
 }

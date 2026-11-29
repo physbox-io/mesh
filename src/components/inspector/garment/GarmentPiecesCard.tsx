@@ -22,8 +22,8 @@ export function GarmentPiecesCard({ node }: { node: SceneNode }) {
   const write = (piece: string, p: Partial<GarmentPieceFabric> | null) => {
     const rest = list.filter((f) => f.piece !== piece);
     const merged = p ? { ...exact(piece), ...p, piece } : null;
-    const keep = merged && (merged.material || merged.rgba || merged.materialOverrides) ? [...rest, merged] : rest;
-    setDraft({ ...draft, pieceFabrics: keep.length ? keep : undefined }, !!p?.rgba);
+    const keep = merged && (merged.material || merged.rgba || merged.materialOverrides || merged.inside) ? [...rest, merged] : rest;
+    setDraft({ ...draft, pieceFabrics: keep.length ? keep : undefined }, !!(p?.rgba || p?.inside));
   };
   // Entries naming a pair or a group (front, pocket) that no piece is named exactly.
   const shared = list.filter((f) => !pieces.some((p) => p.piece === f.piece));
@@ -36,7 +36,7 @@ export function GarmentPiecesCard({ node }: { node: SceneNode }) {
         const w = p.flat ? Math.round((Math.max(...p.flat.uv.map((q) => q[0])) - Math.min(...p.flat.uv.map((q) => q[0]))) * 1000) : null;
         const h = p.flat ? Math.round((Math.max(...p.flat.uv.map((q) => q[1])) - Math.min(...p.flat.uv.map((q) => q[1]))) * 1000) : null;
         return (
-          <div key={p.piece} className="grid grid-cols-[1fr_auto_auto_auto] gap-1.5 items-center">
+          <div key={p.piece} className="grid grid-cols-[1fr_auto_auto_auto_auto] gap-1.5 items-center">
             <span className={`${labelCls} truncate`} title={w !== null ? `${w} × ${h} mm flat; stretched ${((p.flat?.strain95 ?? 0) * 100).toFixed(1)}% to lie flat` : p.piece}>
               {p.piece}{w !== null && <span className="text-slate-400"> · {w}×{h}</span>}
             </span>
@@ -45,6 +45,8 @@ export function GarmentPiecesCard({ node }: { node: SceneNode }) {
               {FABRICS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
             </select>
             <SettledColorInput value={hex(own?.rgba ?? p.rgba)} onChange={(c) => write(p.piece, { rgba: rgbaOf(c, (own?.rgba ?? p.rgba)[3] ?? 1) })} className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900" />
+            {/* Its face toward the body (two-sided fabric): the garment's inside unless set. */}
+            <SettledColorInput value={hex(own?.inside?.rgba ?? draft.inside?.rgba ?? own?.rgba ?? p.rgba)} title="Inside colour: its face toward the body" onChange={(c) => write(p.piece, { inside: { ...own?.inside, rgba: rgbaOf(c, (own?.rgba ?? p.rgba)[3] ?? 1) } })} className="w-5 h-5 border border-slate-200 dark:border-slate-700 rounded-full cursor-pointer bg-white dark:bg-slate-900" />
             <button type="button" className={removeCls} title="Back to the garment's fabric and colour" disabled={!own} style={{ visibility: own ? 'visible' : 'hidden' }} onClick={() => write(p.piece, null)}>×</button>
           </div>
         );

@@ -13,34 +13,17 @@ import * as THREE from 'three';
 import { useStore } from '../../store/useStore';
 import { useCapture } from '../../store/captureStore';
 import type { SceneGraph, SceneNode } from '../../types/scene';
-import type { ClothMaterialName } from '../../types/cloth';
 import type { DataMirror, FrameFlagWindow, ModelMirror } from '../../types/sceneLayer';
 import type { FlexInfo } from '../../workers/physicsWorkerProtocol';
 import { CLOTH_MATERIALS } from '../../utils/cloth/clothMesh';
-import { garmentPieceRgba, garmentSettings } from '../../utils/cloth/garments';
-import { acquirePrintTexture } from './clothPrintTexture';
+import { garmentPieceInside, garmentPieceRgba, garmentSettings } from '../../utils/cloth/garments';
 import { useClothSculpt } from './useClothSculpt';
 import { useClothGrab } from './useClothGrab';
-import { weaveTexture } from './clothWeaveTexture';
 import { useClothTrims } from './clothTrims';
+import { fillFaceUv, useClothFaceMaterial } from './clothFaceMaterial';
 
 /** Stitched points further apart than this are still being sewn, and drawn where they are. */
 const MEET = 0.03;
-
-/** How each fabric catches the light. */
-const FABRIC_LOOK: Record<ClothMaterialName, { roughness: number; clearcoat?: number; sheen?: number }> = {
-  jersey: { roughness: 0.95, sheen: 0.3 },
-  rib: { roughness: 0.95, sheen: 0.35 },
-  spandex: { roughness: 0.45, clearcoat: 0.15, sheen: 0.4 },
-  woven: { roughness: 0.85 },
-  canvas: { roughness: 1 },
-  ripstop: { roughness: 0.35, clearcoat: 0.12, sheen: 0.25 },
-  shadeCloth: { roughness: 0.9 },
-  denim: { roughness: 0.9 },
-  leather: { roughness: 0.45, clearcoat: 0.5 },
-  taffeta: { roughness: 0.3, sheen: 0.5 },
-  velvet: { roughness: 1, sheen: 1 },
-};
 
 interface Props {
   model: ModelMirror | null;
@@ -77,6 +60,21 @@ function livePieceRgba(node: SceneNode | undefined, flex: FlexInfo, pieceName: s
     return node.cloth.pieces.find((p) => p.name === pieceName)?.rgba ?? flex.rgba;
   }
   return flex.rgba;
+}
+
+/** How a piece looks, live from its node: its colour and print, and its face toward the body where that is its own (two-sided fabric). */
+// eslint-disable-next-line react-refresh/only-export-components
+export function clothPieceLook(node: SceneNode | undefined, flex: FlexInfo, pieceName: string) {
+  const rgba = livePieceRgba(node, flex, pieceName);
+  const pieceSpec = node?.cloth?.pieces?.find((p) => p.name === pieceName);
+  const draft = node?.cloth?.garment;
+  const pattern = node?.cloth
+    ? (pieceSpec?.pattern ?? (draft ? draft.pattern : node.cloth.pattern))
+    : flex.pattern;
+  const inside = draft ? garmentPieceInside(draft, pieceName) : undefined;
+  const insideRgba = inside?.rgba ? [inside.rgba[0], inside.rgba[1], inside.rgba[2], rgba[3] ?? 1] : rgba;
+  const insidePattern = inside ? inside.pattern : pattern;
+  return { rgba, pattern, inside, insideRgba, insidePattern };
 }
 
 /** Physical half-thickness (metres) of a cloth piece from its real fabric material (`0.1 mm` ripstop .. `0.8 mm` velvet). */
@@ -227,13 +225,42 @@ export function syncClothSlabGeometry(
   return true;
 }
 
-function applyMaterialAlpha(mat: THREE.MeshPhysicalMaterial, alpha: number): void {
-  const translucent = alpha < 1;
-  const toggled = mat.transparent !== translucent;
-  mat.opacity = alpha;
-  mat.transparent = translucent;
-  mat.depthWrite = !translucent;
-  if (toggled) mat.needsUpdate = true;
+/**
+ * A piece's slab as drawn: both faces and the walls of its open edges, its
+ * flat pattern as texture coordinates on each face. Drawn in three groups:
+ * the outside (material 0), the face toward the body (1), the walls (0).
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function clothSlabGeometry(flex: FlexInfo): THREE.BufferGeometry {
+  const N = flex.vertnum;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * N), 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(4 * N), 2));
+  // The flat pattern in metres, both faces: where the fabric's weave lies (clothWeaveTexture).
+  const metres = new Float32Array(4 * N);
+  const flatUv = flex.flat?.uv;
+  if (flatUv && flatUv.length === N) for (let i = 0; i < N; i++) { metres[2 * i] = metres[2 * (i + N)] = flatUv[i][0]; metres[2 * i + 1] = metres[2 * (i + N) + 1] = flatUv[i][1]; }
+  g.setAttribute('uv1', new THREE.BufferAttribute(metres, 2));
+  const seen = new Map<number, number>();
+  const elems = flex.elems;
+  for (let t = 0; t < elems.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = elems[t + e], b = elems[t + ((e + 1) % 3)], k = a < b ? a * N + b : b * N + a;
+    seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  const index: number[] = [...elems];
+  for (let t = 0; t < elems.length; t += 3) index.push(elems[t] + N, elems[t + 2] + N, elems[t + 1] + N);
+  for (let t = 0; t < elems.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = elems[t + e], b = elems[t + ((e + 1) % 3)];
+    if ((seen.get(a < b ? a * N + b : b * N + a) ?? 0) !== 1) continue;
+    index.push(a, b + N, b, a, a + N, b + N);
+  }
+  g.setIndex(index);
+  // Outside, the face toward the body, the walls: drawn with the outside's material, the inside's, and the outside's.
+  const nt = elems.length;
+  g.addGroup(0, nt, 0);
+  g.addGroup(nt, nt, 1);
+  g.addGroup(2 * nt, index.length - 2 * nt, 0);
+  return g;
 }
 
 const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partners }: { flex: FlexInfo; node: SceneNode | undefined; selected: boolean; data: DataMirror; partners: Map<number, number[]> }) {
@@ -252,42 +279,10 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
   // particles, closed with walls along its open edges, so a hem or a cuff
   // shows an edge. As one surface, cloth read as paper.
   const N = flex.vertnum;
-  const rgba = livePieceRgba(node, flex, pieceName);
-  const pieceSpec = node?.cloth?.pieces?.find((p) => p.name === pieceName);
-  const pattern = node?.cloth
-    ? (pieceSpec?.pattern ?? (node.cloth.garment ? node.cloth.garment.pattern : node.cloth.pattern))
-    : flex.pattern;
-  const patSvg = pattern?.svg ?? '';
-  const patTile = pattern?.tile !== false;
-  const patScale = pattern?.scale;
-  const patAngle = pattern?.angle;
+  const { rgba, pattern, inside, insideRgba, insidePattern } = clothPieceLook(node, flex, pieceName);
   // Memoize slab BufferGeometry on [flex, N] alone so pattern scale/rotation/tile slider edits
   // update UVs in place without destroying and reallocating GPU position/normal/index buffers.
-  const geometry = useMemo(() => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * N), 3));
-    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(4 * N), 2));
-    // The flat pattern in metres, both faces: where the fabric's weave lies (clothWeaveTexture).
-    const metres = new Float32Array(4 * N);
-    const flatUv = flex.flat?.uv;
-    if (flatUv && flatUv.length === N) for (let i = 0; i < N; i++) { metres[2 * i] = metres[2 * (i + N)] = flatUv[i][0]; metres[2 * i + 1] = metres[2 * (i + N) + 1] = flatUv[i][1]; }
-    g.setAttribute('uv1', new THREE.BufferAttribute(metres, 2));
-    const seen = new Map<number, number>();
-    const elems = flex.elems;
-    for (let t = 0; t < elems.length; t += 3) for (let e = 0; e < 3; e++) {
-      const a = elems[t + e], b = elems[t + ((e + 1) % 3)], k = a < b ? a * N + b : b * N + a;
-      seen.set(k, (seen.get(k) ?? 0) + 1);
-    }
-    const index: number[] = [...elems];
-    for (let t = 0; t < elems.length; t += 3) index.push(elems[t] + N, elems[t + 2] + N, elems[t + 1] + N);
-    for (let t = 0; t < elems.length; t += 3) for (let e = 0; e < 3; e++) {
-      const a = elems[t + e], b = elems[t + ((e + 1) % 3)];
-      if ((seen.get(a < b ? a * N + b : b * N + a) ?? 0) !== 1) continue;
-      index.push(a, b + N, b, a, a + N, b + N);
-    }
-    g.setIndex(index);
-    return g;
-  }, [flex, N]);
+  const geometry = useMemo(() => clothSlabGeometry(flex), [flex]);
   const invalidate = useThree((s) => s.invalidate);
   // Mutable work buffers and the mesh as drawn, reached through refs: what
   // useMemo returns is not to be written to after render.
@@ -300,95 +295,20 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
     const uvBuf = g.attributes.uv as THREE.BufferAttribute | undefined;
     if (!uvBuf) return;
     const uvAttr = uvBuf.array as Float32Array;
-    const tile = patTile;
-    const scale = Math.max(0.01, patScale ?? (tile ? 0.25 : 1));
-    const ang = ((patAngle ?? 0) * Math.PI) / 180;
-    const ca = Math.cos(ang), sa = Math.sin(ang);
-    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
-    for (let i = 0; i < N; i++) {
-      const u = flatUv[i][0], v = flatUv[i][1];
-      if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
-    }
-    const span = Math.max(1e-4, u1 - u0, v1 - v0) * scale;
-    const uMid = 0.5 * (u0 + u1), vMid = 0.5 * (v0 + v1);
-    const invDiv = tile ? 1 / scale : 1 / span;
-    let uvChanged = false;
-    for (let i = 0; i < N; i++) {
-      const du = flatUv[i][0] - uMid, dv = flatUv[i][1] - vMid;
-      const tu = Math.fround((ca * du - sa * dv) * invDiv + 0.5);
-      const tv = Math.fround((sa * du + ca * dv) * invDiv + 0.5);
-      const o0 = 2 * i, o1 = 2 * (i + N);
-      if (uvAttr[o0] !== tu || uvAttr[o0 + 1] !== tv) uvChanged = true;
-      uvAttr[o0] = tu; uvAttr[o0 + 1] = tv;
-      uvAttr[o1] = tu; uvAttr[o1 + 1] = tv;
-    }
-    if (uvChanged) {
+    const a = fillFaceUv(uvAttr, flatUv, 0, pattern), b = fillFaceUv(uvAttr, flatUv, 1, insidePattern);
+    if (a || b) {
       uvBuf.needsUpdate = true;
       invalidate();
     }
-  }, [geometry, flex, N, patTile, patScale, patAngle, invalidate]);
+  }, [geometry, flex, N, pattern, insidePattern, invalidate]);
   // Trims ride on the cloth (clothTrims), placed from it each time it is drawn.
   const trims = useClothTrims(flex, rgba);
   useEffect(() => () => geometry.dispose(), [geometry]);
-  const r = rgba[0], gCol = rgba[1], b = rgba[2], alpha = rgba[3] ?? 1;
-  // The fabric's look: leather and taffeta take a shine, velvet and knits a
-  // soft sheen; one matte shading for all made a leather jacket a sweater.
-  // Memoized on [flex] alone so opacity edits update in place without shader teardown/recreation.
-  const material = useMemo(() => {
-    const look = FABRIC_LOOK[flex.material ?? 'jersey'] ?? FABRIC_LOOK.jersey;
-    const initAlpha = flex.rgba[3] ?? 1;
-    const translucent = initAlpha < 1;
-    return new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(flex.rgba[0], flex.rgba[1], flex.rgba[2]),
-      roughness: look.roughness,
-      clearcoat: look.clearcoat ?? 0,
-      clearcoatRoughness: 0.35,
-      sheen: look.sheen ?? 0,
-      sheenRoughness: 0.8,
-      sheenColor: new THREE.Color(1, 1, 1),
-      side: THREE.FrontSide,
-      transparent: translucent,
-      opacity: initAlpha,
-      depthWrite: !translucent,
-      // Its weave, where the piece has a flat pattern to lay it by.
-      ...(flex.flat?.uv ? { normalMap: weaveTexture(flex.material ?? 'jersey'), normalScale: new THREE.Vector2(0.6, 0.6) } : {}),
-    });
-  }, [flex]);
-  useEffect(() => () => material.dispose(), [material]);
-  useEffect(() => {
-    const mat = meshRef.current?.material as THREE.MeshPhysicalMaterial | undefined;
-    if (!mat) return;
-    applyMaterialAlpha(mat, alpha);
-    invalidate();
-  }, [material, alpha, invalidate]);
-  useEffect(() => {
-    material.emissive.set(selected ? 0x223355 : 0x000000);
-  }, [material, selected]);
-  // Live colour updates when no SVG print overrides `material.color`.
-  useEffect(() => {
-    if (!patSvg) {
-      material.color.setRGB(r, gCol, b);
-      invalidate();
-    }
-  }, [material, r, gCol, b, patSvg, invalidate]);
-  // A print: one texture per print and colour, shared by every panel wearing it.
-  useEffect(() => {
-    if (!patSvg || typeof document === 'undefined') return;
-    const baseColor = [r, gCol, b, alpha];
-    const release = acquirePrintTexture({ svg: patSvg, tile: patTile }, baseColor, (tex) => {
-      material.map = tex;
-      material.color.set(0xffffff);
-      material.needsUpdate = true;
-      invalidate();
-    });
-    return () => {
-      release();
-      material.map = null;
-      material.color.setRGB(r, gCol, b);
-      material.needsUpdate = true;
-      invalidate();
-    };
-  }, [patSvg, patTile, r, gCol, b, alpha, material, invalidate]);
+  const weave = !!flex.flat?.uv;
+  const look = flex.material ?? 'jersey';
+  const material = useClothFaceMaterial(look, flex.rgba, weave, rgba, pattern, selected, invalidate);
+  const insideMaterial = useClothFaceMaterial(inside?.material ?? look, flex.rgba, weave, insideRgba, insidePattern, selected, invalidate);
+  const materials = useMemo(() => [material, insideMaterial], [material, insideMaterial]);
 
   // Positions before the first frame too, so a paused scene shows its cloth.
   // Read from the store, not the prop: after a rebuild this mounts with the
@@ -484,7 +404,7 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
           ...(node ? { bodyId: node.id } : {}),
         }}
         geometry={geometry}
-        material={material}
+        material={inside ? materials : material}
         frustumCulled={false}
         castShadow
         receiveShadow

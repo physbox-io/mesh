@@ -5,11 +5,11 @@
  * (garmentFlatten.ts).
  */
 
-import type { BodyFormMeasurements, GarmentDraft, GarmentKind } from '../../types/cloth';
+import type { BodyFormMeasurements, GarmentDraft, GarmentFace, GarmentKind } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { pieceNamePicks } from './clothNames';
 
-type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'pieceFabrics';
+type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'pieceFabrics' | 'inside';
 
 /** Settings every garment has; what it covers (`top`, `legs`, or a tube's `over`, `from`, `to`, `cap`) says which kind it is. */
 export type GarmentSettings = Required<Omit<GarmentDraft, 'garment' | 'fitTo' | 'form' | OptionalGarmentFields>> & Pick<GarmentDraft, OptionalGarmentFields>;
@@ -65,4 +65,16 @@ export function garmentForm(draft: GarmentDraft, nodes: SceneNode[]): BodyFormMe
 export function garmentPieceRgba(draft: GarmentDraft, piece: string): number[] | undefined {
   const fab = [...(draft.pieceFabrics ?? [])].reverse().find((f) => f.rgba && pieceNamePicks(piece, f.piece));
   return fab?.rgba ?? draft.attached?.find((a) => a.name === piece)?.rgba;
+}
+
+/**
+ * How a piece's face toward the body is drawn where it is not as its
+ * outside: its pieceFabrics entries' `inside` merged in order over the
+ * garment's. Undefined: the same both sides.
+ */
+export function garmentPieceInside(draft: GarmentDraft, piece: string): GarmentFace | undefined {
+  const own = (draft.pieceFabrics ?? []).filter((f) => f.inside && pieceNamePicks(piece, f.piece)).map((f) => f.inside!);
+  const base = draft.inside;
+  const merged = Object.assign({}, base, ...own) as GarmentFace;
+  return merged.rgba || merged.pattern || merged.material ? merged : undefined;
 }

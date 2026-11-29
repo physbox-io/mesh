@@ -7,7 +7,7 @@
  */
 
 import type { GarmentDraft } from '../../types/cloth';
-import { garmentSettings } from './garments';
+import { garmentPieceInside, garmentSettings } from './garments';
 import { COLLAR_DEFAULTS, LAPEL_DEFAULTS } from './garmentCollars';
 
 const given = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null)) as Partial<T>;
@@ -30,12 +30,15 @@ export interface PieceDetail {
   flatMm?: [number, number];
   /** How far the 95th-percentile triangle stretched to lie flat, as a fraction. */
   strain95?: number;
+  /** Its face toward the body, where drawn otherwise than its outside (two-sided fabric). */
+  inside?: { rgba?: number[]; material?: string; print?: boolean };
 }
 
 /** Each piece of a cloth as last built, from the model's flexes named `<body>__<piece>`. */
-export function pieceDetails(flexes: { name: string; rgba: number[]; material?: string; flat?: { uv: number[][]; strain95: number } }[]): PieceDetail[] {
+export function pieceDetails(flexes: { name: string; rgba: number[]; material?: string; flat?: { uv: number[][]; strain95: number } }[], draft?: GarmentDraft): PieceDetail[] {
   return flexes.map((f) => {
     const name = f.name.slice(f.name.lastIndexOf('__') + 2);
+    const inside = draft ? garmentPieceInside(draft, name) : undefined;
     let flatMm: [number, number] | undefined;
     if (f.flat?.uv.length) {
       let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
@@ -48,6 +51,7 @@ export function pieceDetails(flexes: { name: string; rgba: number[]; material?: 
       rgba: f.rgba.map((c) => +c.toFixed(3)),
       ...(flatMm ? { flatMm } : {}),
       ...(f.flat ? { strain95: +f.flat.strain95.toFixed(4) } : {}),
+      ...(inside ? { inside: { ...(inside.rgba ? { rgba: inside.rgba.map((c) => +c.toFixed(3)) } : {}), ...(inside.material ? { material: inside.material } : {}), ...(inside.pattern ? { print: true } : {}) } } : {}),
     };
   });
 }
