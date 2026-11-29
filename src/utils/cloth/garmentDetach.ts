@@ -18,7 +18,8 @@ import type { BodyFormMeasurements, GarmentAttachment, GarmentDart, GarmentDraft
 import type { ClothModel, ClothRenderGroup } from './clothModel';
 import { garmentPlan, lapelDraftCuts } from './garmentPlan';
 import { garmentSettings } from './garments';
-import { wornSamples } from './wornShape';
+import { sculptWorn, wornSamples } from './wornShape';
+import { sculptField } from './garmentSculpt';
 
 /** A piece sewn on as the model has it: its particles and flat shape, and what made it. */
 interface Unit {
@@ -181,6 +182,7 @@ export function detachPieces(draft: GarmentDraft, model: Pick<ClothModel, 'group
   }
   const x = (p: number) => [model.x0[3 * p], model.x0[3 * p + 1], model.x0[3 * p + 2]];
   const settings = garmentSettings(draft);
+  const sculpt = sculptField(draft.sculpt);
   const used = new Set((draft.attached ?? []).map((a) => a.name));
   const made: GarmentAttachment[] = [];
   const nameOf = new Map<Unit, string>();
@@ -252,7 +254,8 @@ export function detachPieces(draft: GarmentDraft, model: Pick<ClothModel, 'group
       sewn: sewn ?? [0, 0],
       ...(along ? { along } : {}),
       ...(tacked.length ? { tacked } : {}),
-      worn: wornSamples(u.uv, part.map(x), u.outline, toForm),
+      // Kept as it would be unsculpted: the garment's sculpting pushes it out again as it is built.
+      worn: sculpt.most ? sculptWorn(wornSamples(u.uv, part.map(x), u.outline, toForm), sculpt.at, -1) : wornSamples(u.uv, part.map(x), u.outline, toForm),
       ...(lies ? { lies: true } : {}),
       ...(pressed ? { pressed: true } : {}),
       ...(joins.length ? { joins } : {}),

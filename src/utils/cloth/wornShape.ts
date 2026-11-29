@@ -58,3 +58,32 @@ export function wornSamples(uv: number[][], at: number[][], outline: number[], t
   return pick.map((i) => { const p = toFrame(at[i]); return [r(uv[i][0]), r(uv[i][1]), r(p[0]), r(p[1]), r(p[2])]; });
 }
 
+/**
+ * Samples moved off the body by a sculpt field (GarmentDraft.sculpt) as the
+ * garment's own cloth is: each along its piece's normal, turned away from the
+ * body's axis, by the field there. `sign` -1 takes a field's push back out
+ * (what a piece detached from a sculpted garment is kept as, so building it
+ * again pushes it out once).
+ */
+export function sculptWorn(samples: number[][], at: (p: number[]) => number, sign = 1): number[][] {
+  if (samples.length < 3) return samples;
+  const n = samples.map(() => [0, 0, 0]);
+  const tris = delaunay(samples.map((s) => [s[0], s[1]] as V2));
+  for (let t = 0; t + 2 < tris.length; t += 3) {
+    const [a, b, c] = [samples[tris[t]], samples[tris[t + 1]], samples[tris[t + 2]]];
+    const u = [b[2] - a[2], b[3] - a[3], b[4] - a[4]], v = [c[2] - a[2], c[3] - a[3], c[4] - a[4]];
+    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const i of [tris[t], tris[t + 1], tris[t + 2]]) for (let k = 0; k < 3; k++) n[i][k] += f[k];
+  }
+  return samples.map((s, i) => {
+    const p = [s[2], s[3], s[4]], d = at(p);
+    if (!d) return s;
+    let m = n[i];
+    const l = Math.hypot(m[0], m[1], m[2]);
+    if (l < 1e-12) return s;
+    m = m.map((v) => v / l);
+    if (m[0] * p[0] + m[1] * p[1] < 0) m = m.map((v) => -v);
+    const r = (v: number) => Math.round(v * 1e5) / 1e5;
+    return [s[0], s[1], r(p[0] + sign * m[0] * d), r(p[1] + sign * m[1] * d), r(p[2] + sign * m[2] * d)];
+  });
+}
