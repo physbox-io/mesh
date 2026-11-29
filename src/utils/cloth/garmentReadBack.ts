@@ -6,23 +6,23 @@
  * kind's defaults, and judging a pattern meant parsing its SVG.
  */
 
-import type { GarmentDraft } from '../../types/cloth';
+import type { ClothMaterial, GarmentDraft } from '../../types/cloth';
 import { garmentPieceInside, garmentSettings, liningSettings, type GarmentPieceRole } from './garments';
-import { CLOTH_MATERIALS } from './clothMesh';
+import { fabricMaterial } from './clothMesh';
 import { liningStart } from './garmentLining';
 import { COLLAR_DEFAULTS, LAPEL_DEFAULTS } from './garmentCollars';
 import { panelHandles } from './pieceOutline';
 
 const given = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null)) as Partial<T>;
 
-/** The draft with every setting the builder reads filled in from its kind (and a collar's and lapels' from theirs). */
-export function resolvedGarmentDraft(draft: GarmentDraft): GarmentDraft {
+/** The draft with every setting the builder reads filled in from its kind (and a collar's and lapels' from theirs); `fabrics` the scene's own, resolved. */
+export function resolvedGarmentDraft(draft: GarmentDraft, fabrics?: Record<string, ClothMaterial>): GarmentDraft {
   const s = garmentSettings(draft), lining = liningSettings(draft);
   return {
     ...s,
     ...(s.collar ? { collar: { ...COLLAR_DEFAULTS, ...given(s.collar) } } : {}),
     ...(s.lapels ? { lapels: { ...LAPEL_DEFAULTS, ...given(s.lapels) } } : {}),
-    ...(lining ? { lining: { ...lining, ease: lining.ease ?? +(2 * Math.PI * liningStart(CLOTH_MATERIALS[s.material]?.thickness ?? 0.001)).toFixed(4) } } : {}),
+    ...(lining ? { lining: { ...lining, ease: lining.ease ?? +(2 * Math.PI * liningStart(fabricMaterial(s.material, fabrics).thickness)).toFixed(4) } } : {}),
   };
 }
 

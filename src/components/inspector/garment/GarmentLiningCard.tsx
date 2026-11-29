@@ -1,11 +1,12 @@
 import { useRef } from 'react';
 import { SettledColorInput } from '../../SettledInputs';
 import type { SceneNode } from '../../../types/scene';
-import type { ClothMaterialName, GarmentLining } from '../../../types/cloth';
-import { CLOTH_MATERIALS } from '../../../utils/cloth/clothMesh';
+import type { GarmentLining } from '../../../types/cloth';
+import { useStore } from '../../../store/useStore';
+import { clothFabricName, sceneFabricMaterial } from '../../../utils/cloth/clothFabrics';
 import { isFaced, liningStart } from '../../../utils/cloth/garmentLining';
-import { garmentSettings, LINING_DEFAULTS, liningSettings } from '../../../utils/cloth/garments';
-import { FABRICS } from '../garmentFields';
+import { LINING_DEFAULTS, liningSettings } from '../../../utils/cloth/garments';
+import { FabricSelect } from './FabricSelect';
 import { Check, FieldSlider, Heading } from './garmentUi';
 import { cardCls, hex, labelCls, rgbaOf, selectCls, smallButtonCls } from './garmentStyle';
 import { useClothPieces, useGarmentWriters } from './useGarmentDraft';
@@ -20,6 +21,7 @@ export function GarmentLiningCard({ node }: { node: SceneNode }) {
   const { setDraft } = useGarmentWriters(node);
   const pieces = useClothPieces(node);
   const fileRef = useRef<HTMLInputElement>(null);
+  const fabrics = useStore((st) => st.sceneGraph.fabrics);
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const given: GarmentLining | null = draft.lining ? (draft.lining === true ? {} : draft.lining) : null;
@@ -30,7 +32,7 @@ export function GarmentLiningCard({ node }: { node: SceneNode }) {
     setDraft({ ...draft, lining: Object.keys(kept).length ? kept : true }, settle);
   };
   const set = (patch: Partial<GarmentLining>, settle = false) => write({ ...given, ...patch }, settle);
-  const t = (node.cloth?.materialOverrides?.thickness ?? CLOTH_MATERIALS[garmentSettings(draft).material]?.thickness ?? 0.001);
+  const t = node.cloth?.materialOverrides?.thickness ?? sceneFabricMaterial(clothFabricName(node.cloth!), fabrics).thickness;
   const defaultEase = 2 * Math.PI * liningStart(t);
   // The garment's open edges as last built (its panels', not the lining's): each faced or turned up.
   const lines = new Map<string, boolean>();
@@ -51,9 +53,7 @@ export function GarmentLiningCard({ node }: { node: SceneNode }) {
         <>
           <div className="grid grid-cols-[auto_1fr_auto] gap-1.5 items-center">
             <span className={labelCls}>Fabric</span>
-            <select className={selectCls} value={given?.material ?? LINING_DEFAULTS.material} title="The lining's fabric" onChange={(e) => set({ material: e.target.value as ClothMaterialName })}>
-              {FABRICS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-            </select>
+            <FabricSelect className={selectCls} value={given?.material ?? LINING_DEFAULTS.material} title="The lining's fabric" onChange={(material) => set({ material })} />
             <SettledColorInput value={hex(s.rgba)} title="The lining's colour" onChange={(c) => set({ rgba: rgbaOf(c, s.rgba[3] ?? 1) }, true)} className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900" />
           </div>
           <div className="flex items-center gap-1.5">

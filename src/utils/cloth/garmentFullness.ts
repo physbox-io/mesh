@@ -12,7 +12,7 @@
  * as the fabric does not give.
  */
 
-import type { ClothMaterialName, GarmentFullness } from '../../types/cloth';
+import type { ClothMaterial, ClothMaterialName, GarmentFullness } from '../../types/cloth';
 import { CLOTH_MATERIALS } from './clothMesh';
 import { linePicks } from './clothNames';
 import type { GarmentShell } from './garmentShell';
@@ -39,7 +39,10 @@ export interface FullSide {
  * ease, 4.8% with 6%.
  */
 export const CAP_NEED = 0.06;
-export const capEase = (material: ClothMaterialName) => (CLOTH_MATERIALS[material].give >= CAP_NEED ? 0 : Math.min(CAP_NEED, CLOTH_MATERIALS[material].easeIn));
+export const capEase = (material: ClothMaterialName | Pick<ClothMaterial, 'give' | 'easeIn'>) => {
+  const m = typeof material === 'string' ? CLOTH_MATERIALS[material] : material;
+  return m.give >= CAP_NEED ? 0 : Math.min(CAP_NEED, m.easeIn);
+};
 
 /**
  * A line's name matches: by the same rule as every other `along` (trims,
@@ -58,7 +61,7 @@ const LIMBS = new Set(['armL', 'armR', 'legL', 'legR', 'head']);
  * limb's side of every seam between a limb and the body unless the draft
  * names that seam itself.
  */
-export function fullSides(shell: GarmentShell, fullness: GarmentFullness[] = [], material: ClothMaterialName): FullSide[] {
+export function fullSides(shell: GarmentShell, fullness: GarmentFullness[] = [], material: ClothMaterialName | Pick<ClothMaterial, 'give' | 'easeIn'>): FullSide[] {
   const n = shell.points.length, key = (a: number, b: number) => (a < b ? a * n + b : b * n + a);
   const panelOfTri = new Int32Array(shell.tris.length / 3).fill(-1);
   shell.panels.forEach((p, k) => { for (const t of p.tris) panelOfTri[t] = k; });

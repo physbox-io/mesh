@@ -36,9 +36,8 @@ import { collectClothNodes, cutLayoutSvg, DEFAULT_PATTERN_OPTIONS, exportClothPa
 import { staleBodies } from '../../utils/sceneSummary';
 import { modelBuiltFrom } from '../../store/modelProvenance';
 import { PAPER_SPECS, type PaperFormat } from '../../utils/tiledPaperPrint';
-import { CLOTH_MATERIALS } from '../../utils/cloth/clothMesh';
+import { sceneFabricMaterial } from '../../utils/cloth/clothFabrics';
 import { patternSvg } from '../../utils/cloth/patternSvg';
-import type { ClothMaterialName } from '../../types/cloth';
 
 const PAPER_FORMATS = Object.keys(PAPER_SPECS) as PaperFormat[];
 import { modelClothsForBuild } from '../../utils/cloth/clothModelClient';
@@ -314,6 +313,7 @@ export const cutCommands: McpCommands = {
           title: subject.label,
           stale,
           ...(paper ? { paper } : {}),
+          fabrics: store.sceneGraph.fabrics,
         });
         if (!clothRes.ok) {
           return { ok: false, error: clothRes.error, warnings: clothRes.warnings };
@@ -341,7 +341,7 @@ export const cutCommands: McpCommands = {
         if (unused.length) warnings.push(`Not used for a garment pattern (drawn 1:1, seams sewn, not glued or bent): ${unused.join(', ')}.`);
         if (sheetPreset && !paper) warnings.push(`sheetPreset '${sheetPreset}' is not a paper to print on; the pattern is one sheet.`);
         // Etch is handed the fabric's thickness; it has no fabric stock, so its material is left to choose there.
-        const fabricMm = clothRes.fabrics.map((f) => CLOTH_MATERIALS[f as ClothMaterialName]?.thickness).filter((t): t is number => typeof t === 'number');
+        const fabricMm = clothRes.fabrics.map((f) => sceneFabricMaterial(f, store.sceneGraph.fabrics).thickness);
         const clothThick = t1.value ?? t2.value ?? (fabricMm.length ? +(Math.max(...fabricMm) * 1000).toFixed(2) : 1);
         warnings.push(`Etch has no fabric stock: set its material and laser power for ${clothRes.fabrics.join(', ') || 'the fabric'} before cutting.`);
         const sheetW = Math.round(clothRes.layout.width);
@@ -378,6 +378,7 @@ export const cutCommands: McpCommands = {
             ...(rawByLine ? { edgeAllowanceMm: rawByLine as Record<string, number> } : {}),
             ...(typeof rawFold === 'boolean' ? { fold: rawFold } : {}),
             title: subject.label,
+            fabrics: store.sceneGraph.fabrics,
           });
           if (!g.ok) return { ok: false, error: `grading: ${g.error}`, warnings: g.warnings };
           warnings.push(...g.warnings);

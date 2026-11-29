@@ -13,9 +13,10 @@ import * as THREE from 'three';
 import { useStore } from '../../store/useStore';
 import { useCapture } from '../../store/captureStore';
 import type { SceneGraph, SceneNode } from '../../types/scene';
+import type { SceneFabric } from '../../types/cloth';
 import type { DataMirror, FrameFlagWindow, ModelMirror } from '../../types/sceneLayer';
 import type { FlexInfo } from '../../workers/physicsWorkerProtocol';
-import { CLOTH_MATERIALS } from '../../utils/cloth/clothMesh';
+import { fabricLook, sceneFabricMaterial } from '../../utils/cloth/clothFabrics';
 import { garmentPieceInside, garmentPieceRgba, garmentSettings, liningSettings } from '../../utils/cloth/garments';
 import { useClothSculpt } from './useClothSculpt';
 import { useClothGrab } from './useClothGrab';
@@ -81,9 +82,9 @@ export function clothPieceLook(node: SceneNode | undefined, flex: FlexInfo, piec
 
 /** Physical half-thickness (metres) of a cloth piece from its real fabric material (`0.1 mm` ripstop .. `0.8 mm` velvet). */
 // eslint-disable-next-line react-refresh/only-export-components
-export function clothPieceHalfThickness(flex: Pick<FlexInfo, 'material'>, node?: SceneNode): number {
+export function clothPieceHalfThickness(flex: Pick<FlexInfo, 'material'>, node?: SceneNode, fabrics?: readonly SceneFabric[]): number {
   const overrideT = node?.cloth?.materialOverrides?.thickness;
-  const matT = CLOTH_MATERIALS[flex.material ?? 'jersey']?.thickness ?? 0.0008;
+  const matT = sceneFabricMaterial(flex.material, fabrics).thickness;
   return Math.max(5e-5, (overrideT ?? matT) * 0.5);
 }
 
@@ -265,7 +266,7 @@ export function clothSlabGeometry(flex: FlexInfo): THREE.BufferGeometry {
   return g;
 }
 
-const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partners }: { flex: FlexInfo; node: SceneNode | undefined; selected: boolean; data: DataMirror; partners: Map<number, number[]> }) {
+const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partners, fabrics }: { flex: FlexInfo; node: SceneNode | undefined; selected: boolean; data: DataMirror; partners: Map<number, number[]>; fabrics: readonly SceneFabric[] | undefined }) {
   const sep = flex.name.lastIndexOf('__');
   const pieceName = sep >= 0 ? flex.name.slice(sep + 2) : flex.name;
   // This piece's stitched vertices: local index, and every vertex it is sewn to.
@@ -307,9 +308,10 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
   const trims = useClothTrims(flex, rgba);
   useEffect(() => () => geometry.dispose(), [geometry]);
   const weave = !!flex.flat?.uv;
-  const look = flex.material ?? 'jersey';
+  // A scene fabric looks like the built-in one it is made from.
+  const look = fabricLook(flex.material, fabrics);
   const material = useClothFaceMaterial(look, flex.rgba, weave, rgba, pattern, selected, invalidate);
-  const insideMaterial = useClothFaceMaterial(inside?.material ?? look, flex.rgba, weave, insideRgba, insidePattern, selected, invalidate);
+  const insideMaterial = useClothFaceMaterial(inside?.material ? fabricLook(inside.material, fabrics) : look, flex.rgba, weave, insideRgba, insidePattern, selected, invalidate);
   const materials = useMemo(() => [material, insideMaterial], [material, insideMaterial]);
 
   // Positions before the first frame too, so a paused scene shows its cloth.
@@ -353,7 +355,7 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
     filled.current = true;
     if (scratch.current?.p.length !== 3 * N) scratch.current = { p: new Float32Array(3 * N), n: new Float32Array(3 * N) };
     const { p, n } = scratch.current;
-    const halfThickness = clothPieceHalfThickness(flex, node);
+    const halfThickness = clothPieceHalfThickness(flex, node, fabrics);
     const geomChanged = syncClothSlabGeometry(g, flex, src, sewn, scratch.current, halfThickness);
     const trimsChanged = trims.place(p, n, halfThickness, zips);
     lastSyncRef.current = {
@@ -465,7 +467,7 @@ export function ClothLayer({ model, data, sceneGraph }: Props) {
       {groupedEntries.map(([key, { node, items }]) => {
         const selected = !cleanCapture && !!node && selectedIds.has(node.id);
         const children = items.map((flex) => (
-          <ClothPiece key={flex.name} flex={flex} node={node} selected={selected} data={data} partners={partners} />
+          <ClothPiece key={flex.name} flex={flex} node={node} selected={selected} data={data} partners={partners} fabrics={sceneGraph?.fabrics} />
         ));
         return node ? (
           <group key={node.id} name={node.id} userData={{ bodyId: node.id }}>

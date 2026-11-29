@@ -5,7 +5,7 @@
  * (garmentFlatten.ts).
  */
 
-import type { BodyFormMeasurements, ClothMaterialName, ClothPatternPrint, GarmentDraft, GarmentFace, GarmentKind, GarmentLine } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothPatternPrint, FabricName, GarmentDraft, GarmentFace, GarmentKind, GarmentLine } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { pieceNamePicks } from './clothNames';
 
@@ -44,6 +44,18 @@ export function garmentSettings(draft: GarmentDraft): GarmentSettings & GarmentD
 }
 
 /**
+ * A garment's fabric by name: its draft's, else the cloth's, else its kind's.
+ * The draft's is the one the editor and MCP write; the cloth's is the one a
+ * garment was made with, kept for older scenes. The draft's alone left the
+ * cloth's to set the weight, stretch and look while the draft's set the darts:
+ * a fabric changed in the editor recut the garment but left it the old cloth.
+ */
+export function garmentFabricName(spec: { material?: FabricName; garment?: GarmentDraft }): FabricName {
+  const d = spec.garment;
+  return d?.material ?? spec.material ?? (d ? GARMENT_DEFAULTS[d.garment]?.material : undefined) ?? 'jersey';
+}
+
+/**
  * The measurements a garment is cut to: those of the form it is fitted to,
  * found by name in `nodes`; or, on no form, its own. Undefined when the form
  * it names is not there.
@@ -69,7 +81,7 @@ export function garmentPieceRgba(draft: GarmentDraft, piece: string): number[] |
 
 /** A lining's settings, every one filled in. */
 export interface LiningSettings {
-  material: ClothMaterialName;
+  material: FabricName;
   rgba: number[];
   pattern?: ClothPatternPrint;
   /** Unset: what lying inside the shell takes (garmentLining's LINING_DEPTH round). */
@@ -80,7 +92,7 @@ export interface LiningSettings {
   jump: number;
 }
 
-export const LINING_DEFAULTS = { material: 'taffeta' as ClothMaterialName, facing: 0.06, turnUp: 0.04, jump: 0.015 };
+export const LINING_DEFAULTS = { material: 'taffeta' as FabricName, facing: 0.06, turnUp: 0.04, jump: 0.015 };
 /** A lining's colour unless given: the garment's, this much darker. */
 export const LINING_SHADE = 0.6;
 

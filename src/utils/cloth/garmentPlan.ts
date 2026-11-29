@@ -10,12 +10,12 @@
  * Z-up, metres, in the form's frame; +x the wearer's left, -y the front.
  */
 
-import type { BodyFormMeasurements, EdgeProfile, GarmentDart, GarmentDraft, GarmentCurve, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentCurve, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
 import { draftLines, mirrorSide } from './garmentCurves';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
 import { DRAFT_ELBOW, ELBOW_ROOM, formLimbs, type LimbName } from './formLimbs';
 import { garmentSettings } from './garments';
-import { CLOTH_MATERIALS } from './clothMesh';
+import { fabricMaterial } from './clothMesh';
 import { bodiceDarts, dartLines, dartNear, formPlace, type DartLine } from './garmentDarts';
 import { lapelCuts } from './garmentCollars';
 import { edgeOf } from './edgeProfile';
@@ -110,9 +110,14 @@ const standOff = (ease: number, layer: number) => Math.max(0, ease) / (2 * Math.
 /** The least a garment worn as `layer` stands off the body: what it rests at. */
 export const restOff = (layer: number) => standOff(0, layer);
 
-/** The plan for a draft on a form, worn as `layer` (0 next to the body). */
-export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0): GarmentPlan {
+/**
+ * The plan for a draft on a form, worn as `layer` (0 next to the body).
+ * `fabric` is the garment's fabric as it is cut (its overrides applied): its
+ * give and ease decide the bust, cap and elbow darts. Unset, its draft's.
+ */
+export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>): GarmentPlan {
   const d = garmentSettings(draft) as Required<GarmentDraft>;
+  const mat = fabric ?? fabricMaterial(d.material);
   const L = bodyLandmarks(form), s = form.height / 1.75, limbs = formLimbs(form);
   const off = standOff(d.ease, layer);
   const covers: PartCover[] = [], cuts: GarmentCut[] = [], seams: GarmentSeam[] = [];
@@ -258,7 +263,7 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // not where one of the draft's own darts already shapes.
   const own = draftDarts(draft, form);
   const auto: GarmentDart[] = [];
-  if (d.darts !== false && topZ > L.bustZ && L.bustProminence > 0.01 && (d.fitted || CLOTH_MATERIALS[d.material].give < BUST_STRETCH)) {
+  if (d.darts !== false && topZ > L.bustZ && L.bustProminence > 0.01 && (d.fitted || mat.give < BUST_STRETCH)) {
     const zBust = L.bustZ - 0.02 * s;
     const zUnder = limbs.armL.path.at(0)[2] - d.armhole * s - standOff(Math.max(0.03, d.ease * 0.5), layer) - 0.025 * s;
     // Sloped down to under a batwing's arm, it runs on onto the web, short of the shoulder.
@@ -280,7 +285,6 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // down the arm, not 0.12: the dome runs on below where it ended, and the
   // sleeves lay flat 0.1-0.5 points better (a short woven one 2.7% -> 2.35%,
   // a dress's short sleeve 3.0% -> 2.5%, a jacket's 3.4% -> 3.2%).
-  const mat = CLOTH_MATERIALS[d.material];
   if (d.darts !== false && sleeved && !batwing && mat.give < CAP_NEED && mat.easeIn <= CAP_NEED) {
     const capSpecs = sleevedL && sleevedR
       ? [{ name: 'cap', apex: { limb: 'armL' as const, along: 0.18, face: [0, 0, 1] }, direction: [-1, 0, 1], mirror: true }]
@@ -304,7 +308,7 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // cap). A draft's own dart at the elbow stands for it.
   if (d.darts !== false && !batwing && mat.give < CAP_NEED) {
     for (const [arm, need] of overElbow) {
-      if (need <= capEase(d.material)) continue;
+      if (need <= capEase(mat)) continue;
       const limb = limbs[arm], at = limb.path.at(limb.path.jointAt);
       if ([...own, ...ownRound(draft, form)].some((o) => o.apex.point && Math.hypot(o.apex.point[0] - at[0], o.apex.point[1] - at[1], o.apex.point[2] - at[2]) < 0.1 * s)) continue;
       // The bend's outside: away from the way the elbow turns, at the root.

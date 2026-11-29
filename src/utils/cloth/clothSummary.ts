@@ -4,13 +4,14 @@
  * directly without pulling Zustand into workers.
  */
 
-import type { BodyFormMeasurements, GarmentDraft } from '../../types/cloth';
+import type { BodyFormMeasurements, GarmentDraft, SceneFabric } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { bodyLandmarks } from './bodyForm';
 import { legPose, proportions } from './formProportions';
 import { modelForReadBack } from './clothReadBack';
 import { pieceDetails, resolvedGarmentDraft, type PieceDetail } from './garmentReadBack';
+import { fabricTable } from './clothFabrics';
 
 const r1 = (v: number) => +v.toFixed(1);
 
@@ -111,6 +112,8 @@ export function clothNodeSummary(
     model?: ModelMirror | null;
     data?: { flexvert_xpos?: ArrayLike<number> } | null;
     scene?: SceneNode[];
+    /** The scene's own fabrics (SceneGraph.fabrics). */
+    fabrics?: readonly SceneFabric[];
   },
 ): ClothSummaryReport | null {
   if (!node.cloth) return null;
@@ -140,7 +143,7 @@ export function clothNodeSummary(
       pieceCount: pieces.length,
       pieces,
       pieceDetails: pieceDetails(flexes, node.cloth.garment),
-      ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment) } : {}),
+      ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment, fabricTable(opts?.fabrics)) } : {}),
       vertCount,
       triCount,
       ...(bboxMm ? { bboxMm } : {}),
@@ -150,7 +153,7 @@ export function clothNodeSummary(
   // Fallback when physics model flexes aren't populated yet (e.g. headless/unit calls):
   // build the cloth model directly from the scene graph.
   try {
-    const built = modelForReadBack(node, opts?.scene ?? [node]);
+    const built = modelForReadBack(node, opts?.scene ?? [node], opts?.fabrics);
     if (!built) throw new Error('not modelled yet');
     const pieces = built.groups.map((g) => {
       const sep = g.name.lastIndexOf('__');
@@ -167,7 +170,7 @@ export function clothNodeSummary(
       pieceCount: pieces.length,
       pieces,
       pieceDetails: pieceDetails(built.groups, node.cloth.garment),
-      ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment) } : {}),
+      ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment, fabricTable(opts?.fabrics)) } : {}),
       vertCount,
       triCount,
       ...(bboxMm ? { bboxMm } : {}),

@@ -8,7 +8,7 @@
  * Tacks pull both ways, so a belt drawn tight takes the garment in.
  */
 
-import type { ClothMaterial, ClothMaterialName, ClothPatternPrint, GarmentBelt, GarmentPocket, GarmentTrim } from '../../types/cloth';
+import type { ClothMaterial, ClothPatternPrint, FabricName, GarmentBelt, GarmentPocket, GarmentTrim } from '../../types/cloth';
 import { meshOutline } from './clothMesh';
 
 /** A panel of the garment as the add-ons see it: flat, by particle. */
@@ -46,7 +46,7 @@ export interface AddOnPiece {
   rgba: number[];
   /** Its colour is the garment's times this, and follows it (a pocket a shade darker); unset, its own. */
   tint?: number;
-  material?: ClothMaterialName;
+  material?: FabricName;
   uv: number[][];
   tris: number[];
   outline: number[];

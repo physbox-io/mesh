@@ -11,44 +11,8 @@ import type {
   AlongPlacement, ClothEdge, ClothMaterial, ClothMaterialName, ClothPiece, ClothPlacement, ClothSpec, GirthPlacement, PathPlacement, SeamSide, UV,
 } from '../../types/cloth';
 
-/*
- * Damping 0.2 throughout. At MuJoCo's lighter defaults a tensioned sheet on a
- * fine mesh rang itself apart, and at 0.05 a shade sail still grew a flutter
- * that tore it loose after ~15 s, calm or windy. Damping does not change where
- * cloth comes to rest (the sail's corner loads were the same), only whether
- * it gets there. Cloth is heavily damped in life too: it does not ring.
- */
-export const CLOTH_MATERIALS: Record<ClothMaterialName, ClothMaterial> = {
-  // 160 g/m2 cotton jersey, a t-shirt: 0.8 mm, as jersey is. Modelled 2 mm
-  // thick (the same stretch at 2.5x less modulus), it was 15x stiffer to
-  // bend, could not follow the form into the armpit, and chattered there.
-  // Its yarn loops slide when bent, so flexural rigidity is ~0.1x the solid
-  // plate E t^3 / 12 (~1.1e-5 N m, Peirce bending length ~1.9 cm); at 1x, a
-  // folded hoodie hood sprang back up against gravity like neoprene.
-  jersey: { arealDensity: 0.16, young: 2.5e6, poisson: 0.2, thickness: 0.0008, bending: true, bendFactor: 0.1, damping: 0.2, friction: 0.6, windCd: 1.2, give: 0.15, easeIn: 0 },
-  // 2x2 rib knit: heavier and softer to stretch across the wales, for cuffs,
-  // waistbands, socks and close-fitting tops.
-  rib: { arealDensity: 0.22, young: 1.5e6, poisson: 0.25, thickness: 0.0012, bending: true, damping: 0.2, friction: 0.65, windCd: 1.2, give: 0.35, easeIn: 0 },
-  // Elastane (spandex, Lycra) jersey: soft to stretch, and gives up to 60%.
-  spandex: { arealDensity: 0.19, young: 8e5, poisson: 0.35, thickness: 0.0007, bending: true, damping: 0.2, friction: 0.65, windCd: 1.2, give: 0.6, easeIn: 0 },
-  // Shirting or poplin: about twice as heavy for its stretch, and stiffer.
-  woven: { arealDensity: 0.12, young: 4e6, poisson: 0.2, thickness: 0.0015, bending: true, damping: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.06 },
-  // Heavy cotton duck.
-  canvas: { arealDensity: 0.4, young: 1e7, poisson: 0.25, thickness: 0.001, bending: true, damping: 0.2, friction: 0.7, windCd: 1.2, give: 0.01, easeIn: 0.03 },
-  // 55 g/m2 marine ripstop nylon: ultralight, tight plain weave with a reinforcing grid, crisp in the wind.
-  ripstop: { arealDensity: 0.055, young: 8e6, poisson: 0.22, thickness: 0.0002, bending: true, damping: 0.16, friction: 0.30, windCd: 1.25, give: 0.01, easeIn: 0.01 },
-  // Knitted HDPE shade cloth. Open, so it takes less of the wind; a membrane
-  // with no bending stiffness worth paying for.
-  // 12 oz denim: heavy, stiff, barely gives.
-  denim: { arealDensity: 0.4, young: 1.2e7, poisson: 0.25, thickness: 0.0009, bending: true, damping: 0.2, friction: 0.7, windCd: 1.2, give: 0.02, easeIn: 0.04 },
-  // Garment leather, about 1 mm: heavy and stiff to bend, no give to speak of.
-  leather: { arealDensity: 0.7, young: 2e7, poisson: 0.35, thickness: 0.0012, bending: true, damping: 0.25, friction: 0.8, windCd: 1.2, give: 0.01, easeIn: 0 },
-  // Silk taffeta: light and crisp, so a full skirt of it stands out in folds.
-  taffeta: { arealDensity: 0.09, young: 6e6, poisson: 0.2, thickness: 0.001, bending: true, damping: 0.2, friction: 0.35, windCd: 1.2, give: 0.01, easeIn: 0.02 },
-  // Velvet: heavy and soft, its pile thick.
-  velvet: { arealDensity: 0.3, young: 2.5e6, poisson: 0.25, thickness: 0.0016, bending: true, damping: 0.25, friction: 0.8, windCd: 1.2, give: 0.03, easeIn: 0.02 },
-  shadeCloth: { arealDensity: 0.185, young: 1e7, poisson: 0.3, thickness: 0.0008, bending: false, damping: 0.2, friction: 0.6, windCd: 0.8, give: 0.05, easeIn: 0 },
-};
+export { CLOTH_MATERIALS } from './clothFabricData';
+import { CLOTH_MATERIALS } from './clothFabricData';
 
 /**
  * The stiffest a sheet may be on a mesh this fine, as the square of its wave
@@ -89,8 +53,21 @@ export function clothBendRigidity(mat: Pick<ClothMaterial, 'young' | 'thickness'
   return ((mat.bendFactor ?? 1) * mat.young * mat.thickness ** 3) / 12;
 }
 
+/**
+ * A fabric's numbers by name: one of the scene's own (`table`, a spec's
+ * resolved sceneFabrics) or a built-in one; `fallback`'s for no name. A name
+ * that is neither is refused where it comes in (clothValidate) and read as
+ * `fallback` here, never off undefined.
+ */
+export function fabricMaterial(name: string | undefined, table?: Record<string, ClothMaterial>, fallback: ClothMaterialName = 'jersey'): ClothMaterial {
+  const own = name != null && table && Object.hasOwn(table, name) ? table[name] : undefined;
+  const built = name != null && Object.hasOwn(CLOTH_MATERIALS, name) ? CLOTH_MATERIALS[name as ClothMaterialName] : undefined;
+  const { base: _base, ...m } = (own ?? built ?? CLOTH_MATERIALS[fallback]) as ClothMaterial & { base?: string };
+  return m;
+}
+
 export function clothMaterial(spec: ClothSpec): ClothMaterial {
-  return resolveClothMaterial(CLOTH_MATERIALS[spec.material ?? 'jersey'], spec.materialOverrides);
+  return resolveClothMaterial(fabricMaterial(spec.material, spec.sceneFabrics), spec.materialOverrides);
 }
 
 // ---------- 2D ----------
