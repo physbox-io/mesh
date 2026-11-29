@@ -82,8 +82,11 @@ export function warnAboutTooling(
     if (tip?.shape === 'v_bit') {
       const cone = vBitConeHeight(dia, tip.vBitAngleDeg ?? 60);
       if (depthMm > cone + 1e-6) {
+        const advice = opts.roughingEnabled
+          ? 'use a wider V-bit or a narrower angle.'
+          : 'use a wider V-bit, a narrower angle, or rough first.';
         warnings.push(
-          `${dia} mm ${tip.vBitAngleDeg ?? 60}° V-bit cone height is ${cone.toFixed(1)} mm (${noun} depth is ${depthMm.toFixed(1)} mm); use a wider V-bit, a narrower angle, or rough first.`
+          `${dia} mm ${tip.vBitAngleDeg ?? 60}° V-bit cone height is ${cone.toFixed(1)} mm (${noun} depth is ${depthMm.toFixed(1)} mm); ${advice}`
         );
       }
       return;

@@ -886,30 +886,43 @@ export function stockFor(partW: number, partD: number, partH: number, opts: Soli
     (board.widthMm > want.stockW + BOARD_SLACK_PLAN_MM || board.depthMm > want.stockD + BOARD_SLACK_PLAN_MM);
   const cutPlan = needsPlanTrim || windowInBoard;
   const step = flush.size > 0 ? 0.1 : 1;
-  const cutW = +up(want.stockW, step).toFixed(1);
-  const cutD = +up(want.stockD, step).toFixed(1);
+  // Never plan a cut-down block larger than the bench board we actually have.
+  const cutW = Math.min(board.widthMm, +up(want.stockW, step).toFixed(1));
+  const cutD = Math.min(board.depthMm, +up(want.stockD, step).toFixed(1));
+  const trimmedPlan = needsPlanTrim && (cutW < board.widthMm - 1e-6 || cutD < board.depthMm - 1e-6);
   const sizes = [
-    needsPlanTrim ? `${cutW} x ${cutD} mm` : null,
+    trimmedPlan ? `${cutW} x ${cutD} mm` : null,
     thick ? `${stockT} mm thick` : null,
   ].filter(Boolean).join(', ');
-  const why = flush.size > 0 && needsPlanTrim
+  const why = flush.size > 0 && trimmedPlan
     ? 'side setups reference flush faces'
     : 'to avoid excess facing';
   const prep = sizes ? `Trim stock to ${sizes} before machining (${why}).` : null;
+  // Keep flush faces on the stock boundary; split any remaining margin evenly.
+  const centerIn = (loFace: BlockFace, hiFace: BlockFace, partLen: number, stockLen: number) =>
+    flush.has(loFace) && !flush.has(hiFace)
+      ? partLen / 2
+      : flush.has(hiFace) && !flush.has(loFace)
+        ? stockLen - partLen / 2
+        : stockLen / 2;
   if (!cutPlan) {
-    // The board as it is, the part centred in it.
-    return { stockW: board.widthMm, stockD: board.depthMm, stockT, partCx: board.widthMm / 2, partCy: board.depthMm / 2, prep, tooSmall: null };
+    // The board as it is, the part centred in it (or flush against any flush face).
+    return {
+      stockW: board.widthMm,
+      stockD: board.depthMm,
+      stockT,
+      partCx: centerIn('-x', '+x', partW, board.widthMm),
+      partCy: centerIn('-y', '+y', partD, board.depthMm),
+      prep,
+      tooSmall: null,
+    };
   }
-  // What rounding up adds goes on the side away from a flush face, or half
-  // each side when neither is: a flush face stays on the part.
-  const shift = (lo: BlockFace, hi: BlockFace, spare: number) =>
-    flush.has(lo) ? 0 : flush.has(hi) ? spare : spare / 2;
   return {
     stockW: cutW,
     stockD: cutD,
     stockT,
-    partCx: want.partCx + shift('-x', '+x', cutW - want.stockW),
-    partCy: want.partCy + shift('-y', '+y', cutD - want.stockD),
+    partCx: centerIn('-x', '+x', partW, cutW),
+    partCy: centerIn('-y', '+y', partD, cutD),
     prep,
     tooSmall: null,
   };

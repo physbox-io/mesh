@@ -315,8 +315,9 @@ export function generateWindowGcode(params: {
     const halfU = Math.max(0, m.widthYMm * 0.5 - rBit);
     const passes = Math.max(1, Math.ceil(m.depthMm / stepdownMm));
 
-    // Rapid over center of mortise
+    // Rapid over center of mortise, then drop to 1 mm clearance before ramping in
     lines.push(`G0 X${fmt(m.centerXMm)} Y${fmt(m.centerYMm)}`);
+    lines.push(`G0 Z1`);
 
     for (let p = 1; p <= passes; p++) {
       const z = -Math.min(m.depthMm, p * stepdownMm);

@@ -83,6 +83,7 @@ export function machineSurface(
   w.gcode.push('G21 ; millimetres');
   w.gcode.push('G90 ; absolute positioning');
   w.gcode.push('G94 ; feed per minute');
+  w.gcode.push('G17 ; XY plane');
   w.gcode.push(`G0 Z${f(opts.safeZ)}`);
   // Written out as its own line because on a router with a dial rather than a
   // controlled spindle the `S` word below does nothing at all, and this comment

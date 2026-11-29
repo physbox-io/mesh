@@ -12,7 +12,7 @@ import {
 } from '@physbox-io/machining';
 import { webSerialManager, ZERO_SEARCH_MM } from './webSerialManager';
 import type { ResumeOptions } from '@physbox-io/machining';
-import { fetchMachineDevices } from './apiClient';
+import { fetchMachineDevices, getStoredAuthToken } from './apiClient';
 import {
   measurePart,
   deriveSolidOptions,
@@ -366,16 +366,22 @@ function frameArgs(args: McpArgs) {
   };
 }
 
-/** Bounds an agent gave for a probe grid, checked against the machine. */
+/** Bounds an agent gave for a probe grid or framing lap, checked against the machine. */
 function probeBounds(raw: Record<string, unknown>) {
   const reach = travel();
   const side = (name: string, max: number) => requireNumber(raw, name, { default: 0, min: -max, max })!;
-  return {
+  const bounds = {
     minX: side('minX', reach.x),
     minY: side('minY', reach.y),
     maxX: side('maxX', reach.x),
     maxY: side('maxY', reach.y),
   };
+  if (bounds.minX >= bounds.maxX || bounds.minY >= bounds.maxY) {
+    throw new Error(
+      `Bounds must have minX < maxX and minY < maxY; got X[${bounds.minX}, ${bounds.maxX}] Y[${bounds.minY}, ${bounds.maxY}].`
+    );
+  }
+  return bounds;
 }
 
 /** A resume's options, each one a checked number or left out. */
@@ -421,19 +427,36 @@ export function createMeshMachineHandlers(): Record<
   });
 
   return {
-    MACHINE_STATUS: shared.status,
+    MACHINE_STATUS: async (args: McpArgs) => {
+      const status = (await shared.status(args)) as Record<string, unknown>;
+      return { ...status, needsZZero: webSerialManager.getState().needsZZero };
+    },
     MACHINE_SETTINGS: shared.settings,
-    MACHINE_LIST_DEVICES: shared.devices,
+    MACHINE_LIST_DEVICES: async (args: McpArgs) => {
+      if (!getStoredAuthToken()) {
+        return { ok: true, devices: [], note: 'Not signed in — sign in to list paired Tekno Box devices.' };
+      }
+      return shared.devices(args);
+    },
     MACHINE_ARM: shared.arm,
     MACHINE_DISARM: shared.disarm,
-    MACHINE_CONNECT: shared.connect,
+    MACHINE_CONNECT: async (args: McpArgs) => {
+      const transport = args.transport;
+      if (transport !== undefined && transport !== 'usb' && transport !== 'wifi') {
+        throw new Error(`transport must be 'usb' or 'wifi'; got ${JSON.stringify(transport)}.`);
+      }
+      if (transport === 'wifi' && (typeof args.deviceId !== 'string' || !args.deviceId.trim())) {
+        throw new Error("transport 'wifi' requires a non-empty deviceId (see physics_machine_list_devices).");
+      }
+      return shared.connect(args);
+    },
     MACHINE_DISCONNECT: shared.disconnect,
     MACHINE_JOG: async (args: McpArgs) => {
       const reach = travel();
       for (const axis of ['x', 'y', 'z'] as const) {
         requireNumber(args, axis, { min: -reach[axis], max: reach[axis] });
       }
-      requireNumber(args, 'feedRate', { max: maxFeed() });
+      requireNumber(args, 'feedRate', { min: 1, max: maxFeed() });
       return shared.jog(args);
     },
     MACHINE_HOME: shared.home,
@@ -447,7 +470,10 @@ export function createMeshMachineHandlers(): Record<
     },
     MACHINE_ZERO_XY: shared.zero_xy,
     MACHINE_FRAME_JOB: async (args: McpArgs) => {
-      if (args.bounds && typeof args.bounds === 'object') return shared.frame_job(args);
+      if (args.bounds && typeof args.bounds === 'object') {
+        const validated = probeBounds(args.bounds as Record<string, unknown>);
+        return shared.frame_job({ ...args, bounds: validated });
+      }
       // Round the carve's stock, which takes planning the carve: on the
       // worker, and only once the lap would not be refused anyway.
       machineArming.requireArmed('frame_job');
@@ -517,8 +543,9 @@ export function createMeshMachineHandlers(): Record<
     MACHINE_PROBE_SURFACE: async (args: McpArgs) => {
       machineArming.requireArmed('probe_surface');
       refuseWhileJobHoldsMachine(machine, 'probe the surface');
-      machineArming.noteAgentCommand('probe_surface');
 
+      const cols = requireNumber(args, 'cols', { default: 3, min: 2, max: MAX_PROBE_POINTS })!;
+      const rows = requireNumber(args, 'rows', { default: 3, min: 2, max: MAX_PROBE_POINTS })!;
       const bounds =
         args.bounds && typeof args.bounds === 'object'
           ? probeBounds(args.bounds as Record<string, unknown>)
@@ -527,11 +554,8 @@ export function createMeshMachineHandlers(): Record<
         throw new Error('There is nothing to probe: pass bounds, or load a scene first.');
       }
 
-      const grid = await webSerialManager.probeGrid(
-        bounds,
-        requireNumber(args, 'cols', { default: 3, min: 2, max: MAX_PROBE_POINTS })!,
-        requireNumber(args, 'rows', { default: 3, min: 2, max: MAX_PROBE_POINTS })!
-      );
+      machineArming.noteAgentCommand('probe_surface');
+      const grid = await webSerialManager.probeGrid(bounds, cols, rows);
 
       const zs = grid.points.flat().map(p => p.z);
       return {

@@ -424,8 +424,18 @@ export function generateReliefCarveGcode(
     ? Math.max(3, (opts.roughingEnabled ? opts.roughingToolDiaMm : opts.finishingToolDiaMm) * 1.5)
     : 0;
   // An intaglio has no background to carve: round the impression is the
-  // stock face, the model's lowest level, whatever Background says.
-  if (!opts.invertRelief && !cutOutPerimeter && asModelled && backgroundMode === 'skip' && (modelW < stockW - 1 || modelD < stockD - 1)) {
+  // stock face, the model's lowest level, whatever Background says. Also stay
+  // quiet when the operator asked to skip background or is cutting through
+  // (where surrounding stock holds the tabs).
+  if (
+    !opts.invertRelief &&
+    !cutOutPerimeter &&
+    cutThrough <= 0 &&
+    opts.backgroundMode === 'auto' &&
+    asModelled &&
+    backgroundMode === 'skip' &&
+    (modelW < stockW - 1 || modelD < stockD - 1)
+  ) {
     warnings.push(
       `The model (${modelW.toFixed(1)} x ${modelD.toFixed(1)} mm) is smaller than the stock, and the board ` +
         `round it is left uncut. Set Background to Carve to cut it down to the floor.`

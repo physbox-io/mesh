@@ -104,7 +104,7 @@ export const machiningCommands: McpCommands = {
         material: options.material,
         heightMode: result.heightMode,
         scalePercent: Math.round(result.scaleFactor * 1000) / 10,
-        carveDepthMm: result.heightMode === 'model' ? null : options.carveDepthMm,
+        carveDepthMm: result.heightMode === 'fill' ? options.carveDepthMm : null,
         reliefDepthMm: result.reliefDepthMm,
         undercut: result.undercut
           ? {
@@ -403,9 +403,9 @@ export const machiningCommands: McpCommands = {
         const bitDiaMm = bitChk.value ?? 3.175;
         const routerRadiusMm = router ? bitDiaMm / 2 : 0;
         const stock = state.stock;
-        // A contour layer is one sheet of the bench's stock, as in its dialog.
+        // Default to the bench stock thickness for both panel and contour simulations.
         const thicknessMm = thickChk.value
-          ?? (msg.kind === 'contour' ? stock.thicknessMm : 3);
+          ?? (stock.thicknessMm > 0 ? stock.thicknessMm : 3);
         const scaleFactor = scaleChk.value;
         if (msg.kind === 'laser') {
           if (msg.jointMode !== undefined && msg.jointMode !== null
