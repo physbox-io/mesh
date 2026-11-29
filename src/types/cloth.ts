@@ -675,6 +675,12 @@ export interface GarmentCurve {
   closed?: boolean;
   /** Also its mirror across the centre (x to -x), the pair named L and R. */
   mirror?: boolean;
+  /**
+   * Drawn on a piece sewn on (by its name), not on the garment: it cuts,
+   * seams or opens that piece alone, never the garment's cloth under it.
+   * Unset, it is on the garment's own panels.
+   */
+  on?: string;
 }
 
 /**

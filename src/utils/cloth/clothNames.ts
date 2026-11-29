@@ -30,7 +30,7 @@ const listed = (names: Iterable<string>) => [...new Set(names)].sort().join(', '
  * panels, `panels` its panels and `pieces` every piece it was cut into, add-ons
  * included.
  */
-export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'outlines'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'>, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
+export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'outlines' | 'curves'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'>, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
   const out: string[] = [];
   const line = (where: string, along: string | undefined) => {
     if (along === undefined || lines.some((l) => linePicks(l, along))) return;
@@ -46,6 +46,14 @@ export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' |
       ? `fullness[${i}].along '${f.along}' is an edge, not a seam between panels: add a seam where it goes in (its seams: ${listed(seams) || 'none'}).`
       : `fullness[${i}].along '${f.along}' names no seam of this garment (its seams: ${listed(seams) || 'none'}).`);
     for (const p of f.panels ?? []) if (!panels.some((q) => piecePicks(q, p))) out.push(`fullness[${i}].panels '${p}' names no panel (its panels: ${listed(panels)}).`);
+  });
+  (draft.curves ?? []).forEach((c, i) => {
+    if (!c.on) return;
+    const mine = (draft.attached ?? []).some((a) => c.on === a.name || c.on!.startsWith(`${a.name}_`));
+    if (mine) return;
+    out.push(pieces.some((q) => q === c.on || q.startsWith(`${c.on}_`))
+      ? `curves[${i}].on '${c.on}' is a piece the garment's settings make: detach it (physics_detach_piece) to draw on it; the line does nothing until then.`
+      : `curves[${i}].on '${c.on}' names no piece sewn on (its pieces: ${listed(pieces)}).`);
   });
   (draft.outlines ?? []).forEach((o, i) => { if (!panels.includes(o.piece)) out.push(`outlines[${i}].piece '${o.piece}' names no panel (its panels: ${listed(panels)}); a piece sewn on is redrawn by its own outline.`); });
   (draft.pockets ?? []).forEach((p, i) => { if (!panels.some((q) => piecePicks(q, p.panel))) out.push(`pockets[${i}].panel '${p.panel}' names no panel (its panels: ${listed(panels)}).`); });
