@@ -46,6 +46,16 @@ const STAND_LEAN = 0.27, STAND_CLEAR = 0.003;
 const GORGE_TURN = Math.PI / 6;
 /** How far apart a collar's two ends start where they meet round a closed neckline, metres. */
 const END_GAP = 0.001;
+/** Over how many falls' length of the neckline a notched collar's stand dies out before the gorge. */
+const TAPER = 1;
+/**
+ * How far a gorge's columns fall the gorge's one way rather than each square
+ * to the gorge where it lies: all one way, they kept clear of each other but
+ * the collar's end cut 5.6% off flat; each its own, they met and crossed.
+ */
+const GORGE_WAY = 0.5;
+/** What is left of the stand along a gorge: the collar's fold there, a crease over its own thickness or so. */
+const MIN_STAND = 0.006;
 
 /**
  * The cuts that make lapels: each front cut along its roll line, a plane
@@ -467,6 +477,53 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     return cur;
   };
 
+  // Run on along a lapel's gorge (a notched collar) the stand dies out, as
+  // the collar's roll line runs on into the lapel's: the collar lies there
+  // turned back with the lapel, its fall over a crease of a stand. The gorge is the neckline folded
+  // back across the roll line, so the run turns back on itself where it
+  // meets the neckline; stood up along it, the stand's ribbon and the fall
+  // off the neckline's end were modelled through each other (57 crossings on
+  // a notched jacket's collar). Down to that crease (MIN_STAND) over a fall's
+  // length of the neckline before the gorge: to nothing, the stand's rows lay
+  // on one point, and a column all fall beside one folded over its stand crossed it.
+  const gorgeArcs = neckPts.flatMap((q, i) => (!q.lapel && (neckPts[i - 1]?.lapel || neckPts[i + 1]?.lapel) ? [arc[i]] : []));
+  const standOnGorge = (i: number) => {
+    if (neckPts[i].lapel) return 0;
+    if (!gorgeArcs.length) return 1;
+    const d = Math.min(...gorgeArcs.map((s) => Math.abs(arc[i] - s))), f = Math.min(1, d / Math.max(0.01, TAPER * F));
+    return f * f * (3 - 2 * f);
+  };
+  // Each gorge's way off it: square to its chord, in the garment, away from its lapel.
+  const gorgeWay = new Map<LapelBuilt, V3>();
+  for (const l of new Set(neckPts.map((q) => q.lapel).filter((q): q is LapelBuilt => !!q))) {
+    const idx = neckPts.map((q, i) => (q.lapel === l ? i : -1)).filter((i) => i >= 0);
+    const a = P[idx[0]], b = P[idx[idx.length - 1]], c = unit(sub(b, a));
+    const nm = onSurface(add(a, sub(b, a), 0.5)).n;
+    let w = unit(cross(nm, c));
+    const mid = l.piece.start.reduce((acc, q) => add(acc, ctx.fromWorld(q), 1 / l.piece.start.length), [0, 0, 0]);
+    if (dot(w, sub(mid, add(a, sub(b, a), 0.5))) > 0) w = w.map((v) => -v);
+    gorgeWay.set(l, w);
+  }
+  // Which side of the run each column's fall goes: off the neck at the centre
+  // back, and from there on round each way the side its neighbour's went.
+  // Each told by its own way off the neck, an end column (an opening's, at
+  // the centre front; a gorge's, whose way off the neck runs nearly along
+  // it) could take the other side from its neighbour and fold the collar's
+  // end through itself.
+  const lapelOf = (i: number) => (!shawl ? neckPts[i].lapel : undefined);
+  const sideOf = new Array<number>(n).fill(1);
+  {
+    const raw = P.map((p, i) => unit(cross(onSurface(p).n, tangent(i))));
+    let c0 = 0;
+    for (let i = 0; i < n; i++) if (Math.abs(arc[i] - cbArc) < Math.abs(arc[c0] - cbArc)) c0 = i;
+    const ref = offNeck(c0) ?? sub([Math.cos(Math.atan2(P[c0][1] - neck.centreY(P[c0][2]), P[c0][0])), Math.sin(Math.atan2(P[c0][1] - neck.centreY(P[c0][2]), P[c0][0])), 0], [0, 0, 1]);
+    sideOf[c0] = dot(raw[c0], ref) < 0 ? -1 : 1;
+    for (const dir of [1, -1]) for (let i = c0 + dir; i >= 0 && i < n; i += dir) {
+      if (lapelOf(i)) continue;
+      const prev = i - dir;
+      sideOf[i] = dot(raw[i], raw[prev].map((v) => v * sideOf[prev])) < 0 ? -1 : 1;
+    }
+  }
   const nS = hMax > 0 ? Math.max(1, Math.round(hMax / 0.01)) : 0, nF = F > 0 ? Math.max(1, Math.round(F / 0.01)) : 0;
   const rows = nS + nF + 1;
   const Lb = Math.max(0.04, 2 * Math.abs(o.point), 1.5 * o.round);
@@ -479,7 +536,8 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     // point, its corner rounded off there.
     const toFront = Math.min(1, Math.abs(arc[i] - cbArc) / (arc[i] < cbArc ? cbArc : total - cbArc)), ease = toFront * toFront * (3 - 2 * toFront);
     const narrow = shawl ? 1 - 0.6 * gorgeFrac[i] : 1;
-    const h = (hBack + (hFront - hBack) * ease) * narrow, Fi = F * narrow;
+    const hFull = (hBack + (hFront - hBack) * ease) * narrow;
+    const h = shawl || hFull <= 0 ? hFull : Math.max(Math.min(hFull, MIN_STAND), hFull * standOnGorge(i)), Fi = F * narrow;
     const th = Math.atan2(p[1] - neck.centreY(p[2]), p[0]);
     const rhat = [Math.cos(th), Math.sin(th), 0];
     const rP = Math.hypot(p[0], p[1] - neck.centreY(p[2]));
@@ -505,7 +563,18 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     const S = sub(top, p);
     const nP = onSurface(p).n;
     let away = unit(cross(nP, t));
-    if (dot(away, offNeck(i) ?? sub(rhat, [0, 0, 1])) < 0) away = away.map((v) => -v);
+    const lapelHere = lapelOf(i);
+    // Along a gorge, off it on the side away from the lapel, as the collar
+    // lies beside its lapel.
+    if (lapelHere) {
+      // Halfway to the gorge's one way off it, square to the gorge as a
+      // whole (GORGE_WAY): each square to the gorge where it is, on the
+      // garment's curve, they came together and crossed short of the collar's edge.
+      const g = gorgeWay.get(lapelHere)!;
+      if (dot(away, g) < 0) away = away.map((v) => -v);
+      const proj = sub(g, nP.map((v) => v * dot(g, nP))), w = GORGE_WAY;
+      if (len(proj) > 1e-6) away = unit(add(away.map((v) => v * (1 - w)), unit(proj), w));
+    } else if (sideOf[i] < 0) away = away.map((v) => -v);
     // Along a sloped gorge (or the neckline corner turning onto it) on a folded
     // collar, perpendicular-to-gorge points uphill onto the shoulder: keep the
     // fall headed slightly downward so it folds below the roll line without
@@ -521,8 +590,12 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     // then lies over the garment. (Taken as away from the neck's axis, it was
     // a guess along a gorge, which runs out from the neck: the stand there
     // faces round the neck, and the fall was folded down its inside, through it.)
+    // Where the fall heads nearly along the stand (straight down off it, at an
+    // opening's end at the centre front), that says neither side: there, the
+    // side away from the neck's axis (the fall went down the stand's inside).
     let out = h > 0 ? unit(cross(t, S)) : rhat;
-    if (dot(out, h > 0 ? away : rhat) < 0) out = out.map((v) => -v);
+    const outRef = h > 0 && Math.abs(dot(out, away)) > 0.3 ? away : rhat;
+    if (dot(out, outRef) < 0) out = out.map((v) => -v);
     // Toward the nearer end; how much of the corner shaping reaches here.
     const fromEnd = Math.min(arc[i], total - arc[i]), endward = arc[i] < total / 2 ? -1 : 1;
     const reach = Math.max(0, 1 - fromEnd / Lb);
