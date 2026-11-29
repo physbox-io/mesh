@@ -42,6 +42,8 @@ import type { ClothMaterialName } from '../../types/cloth';
 
 const PAPER_FORMATS = Object.keys(PAPER_SPECS) as PaperFormat[];
 import { modelClothsForBuild } from '../../utils/cloth/clothModelClient';
+import { gradeRequest } from '../../utils/cloth/bodyFormSize';
+import { exportGradedPattern, gradeForm } from '../../utils/cloth/patternGrading';
 import { withoutMeshData } from '../../store/physicsWorkerClient';
 import type { McpCommands } from './types';
 
@@ -316,6 +318,9 @@ export const cutCommands: McpCommands = {
         if (!clothRes.ok) {
           return { ok: false, error: clothRes.error, warnings: clothRes.warnings };
         }
+        // Graded across sizes: the same draft cut again on a form at each size.
+        const grade = gradeRequest(msg.sizes, gradeForm(clothNodes, store.sceneGraph.nodes));
+        if (grade?.error) return { ok: false, error: grade.error };
         const leftOut: string[] = [];
         const walkLeft = (list: SceneNode[]) => {
           for (const n of list) {
@@ -365,6 +370,21 @@ export const cutCommands: McpCommands = {
           files.push({ name: `${stem}_${clothRes.print.paper}_tiled.html`, bytes: enc(clothRes.print.html) });
           if (splitSheets) clothRes.print.pageSvgs.forEach((pg, i) => files.push({ name: `${stem}_${clothRes.print!.paper}_page_${i + 1}.svg`, bytes: enc(pg) }));
         }
+        let graded: { sizes: string[]; files: string[] } | undefined;
+        if (grade) {
+          const g = await exportGradedPattern(clothNodes, withoutMeshData(store.sceneGraph).nodes, grade.sizes, {
+            seamAllowanceMm: clothSeamMm,
+            ...(hem.value !== undefined ? { hemAllowanceMm: hem.value } : {}),
+            ...(rawByLine ? { edgeAllowanceMm: rawByLine as Record<string, number> } : {}),
+            ...(typeof rawFold === 'boolean' ? { fold: rawFold } : {}),
+            title: subject.label,
+          });
+          if (!g.ok) return { ok: false, error: `grading: ${g.error}`, warnings: g.warnings };
+          warnings.push(...g.warnings);
+          const names = [`${stem}_graded.svg`, ...g.perSize.map((f) => `${stem}_${fileSafe(f.size)}.svg`)];
+          files.push({ name: names[0], bytes: enc(g.svg) }, ...g.perSize.map((f, i) => ({ name: names[i + 1], bytes: enc(f.svg) })));
+          graded = { sizes: g.sizes, files: names };
+        }
         const reply = pack(
           clothRes.cut.svg,
           clothThick,
@@ -384,6 +404,7 @@ export const cutCommands: McpCommands = {
             seamAllowanceMm: clothRes.seamAllowanceMm,
             fabrics: clothRes.fabrics,
             ...(clothRes.print ? { paper: clothRes.print.paper, printPages: clothRes.print.pages } : {}),
+            ...(graded ? { graded } : {}),
           },
           warnings,
           clothRes.cut.sheets.map((sh) => ({ ...sh, thicknessMm: clothThick })),

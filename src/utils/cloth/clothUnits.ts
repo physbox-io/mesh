@@ -105,7 +105,7 @@ export const BODY_FORM_UNITS: UnitTable<BodyFormMeasurements> = {
   armAngle: 'deg', elbowBend: 'deg', stance: 'deg', kneeBend: 'deg',
   inseam: 'len', rise: 'len', waistToHip: 'len', backLength: 'len', shoulderToBust: 'len', bustSpan: 'len',
   wrist: 'len', thigh: 'len', knee: 'len', calf: 'len', ankle: 'len',
-  skinTone: 'fraction',
+  skinTone: 'fraction', size: 'text',
 };
 /** As the Measurements card and physics_get_object's bodyFormAsBuilt show it: the outseam too. */
 const BODY_FORM_AS_BUILT: UnitTable<BodyFormMeasurements & { outseam: number }> = { ...BODY_FORM_UNITS, outseam: 'len' };

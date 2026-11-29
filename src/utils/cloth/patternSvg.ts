@@ -112,7 +112,7 @@ function pointBack(tip: Pt, toward: Pt) {
 }
 
 /** A piece drawn in its own frame, mm, y down: everything about it but where it goes. */
-interface Drawn {
+export interface Drawn {
   name: string;
   names: string[];
   cut: string;
@@ -304,7 +304,7 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   };
 }
 
-const pathOf = (pts: Pt[], dx: number, dy: number, close = true) =>
+export const pathOf = (pts: Pt[], dx: number, dy: number, close = true) =>
   pts.map((q, k) => `${k ? 'L' : 'M'}${(q.x + dx).toFixed(1)} ${(q.y + dy).toFixed(1)}`).join(' ') + (close ? ' Z' : '');
 
 /** A drawn piece put at (x, y), its box's top left corner. */
@@ -416,32 +416,41 @@ function cutPlan(pieces: PatternPiece[], fold: boolean): { piece: PatternPiece; 
   return out;
 }
 
-const TITLE_W = 190;
-const titleHeight = (lines: string[]) => Math.max(68, 16 + 6.5 * lines.length);
-
 /** The pieces packed onto one sheet, grain down the page; everything in mm, y down the page. */
-export function layoutPattern(pieces: PatternPiece[], options?: PatternLayoutOptions): PatternLayout {
+/** Every piece drawn in its own frame, as cut (pairs once, halves on the fold), notched across the set; by name. */
+export function drawPieces(pieces: PatternPiece[], options?: PatternLayoutOptions): Drawn[] {
   const sa = Math.max(0, options?.seamAllowanceMm ?? 0);
   const hem = Math.max(0, options?.hemAllowanceMm ?? sa);
   const byLine = options?.edgeAllowanceMm ?? {};
   const sorted = [...pieces].sort((a, b) => a.name.localeCompare(b.name));
   const notches = placeNotches(sorted, sorted.map((p) => wedgeEdges(p).edges));
   const notchOf = new Map(sorted.map((p, i) => [p, notches[i]]));
-  const drawn = cutPlan(sorted, !!options?.fold)
+  return cutPlan(sorted, !!options?.fold)
     .map((c) => drawPiece(c.piece, { sa, hem, byLine, notches: notchOf.get(c.piece) ?? [], names: c.names, cut: c.cut, ...(c.foldAt !== undefined ? { foldAt: c.foldAt } : {}) }))
     .filter((d): d is Drawn => !!d);
+}
+
+/** Lines for the title block's cut list, wrapped to its width. */
+export function cutListLines(drawn: { name: string; cut: string }[]): string[] {
+  const out: string[] = [];
+  let line = 'Cut:';
+  for (const d of drawn) {
+    const item = ` ${d.name} ${d.cut.replace(/^Cut /, '\u00d7')}${d === drawn[drawn.length - 1] ? '' : ';'}`;
+    if ((line + item).length > 62) { out.push(line); line = ' '; }
+    line += item;
+  }
+  out.push(line);
+  return out;
+}
+
+export const TITLE_W = 190;
+export const titleHeight = (lines: string[]) => Math.max(68, 16 + 6.5 * lines.length);
+
+export function layoutPattern(pieces: PatternPiece[], options?: PatternLayoutOptions): PatternLayout {
+  const drawn = drawPieces(pieces, options);
   const rects = drawn.map((d) => ({ w: d.x1 - d.x0, h: d.y1 - d.y0 }));
   // The title block ends with the cut list, wrapped to its width.
-  const title = options?.titleBlock?.length ? [...options.titleBlock] : undefined;
-  if (title) {
-    let line = 'Cut:';
-    for (const d of drawn) {
-      const item = ` ${d.name} ${d.cut.replace(/^Cut /, '\u00d7')}${d === drawn[drawn.length - 1] ? '' : ';'}`;
-      if ((line + item).length > 62) { title.push(line); line = ' '; }
-      line += item;
-    }
-    title.push(line);
-  }
+  const title = options?.titleBlock?.length ? [...options.titleBlock, ...cutListLines(drawn)] : undefined;
   if (title) rects.push({ w: TITLE_W, h: titleHeight(title) });
   const M = Math.max(0, options?.marginMm ?? MARGIN);
   const area = rects.reduce((acc, r) => acc + (r.w + GAP) * (r.h + GAP), 0);

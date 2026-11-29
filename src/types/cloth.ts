@@ -918,4 +918,11 @@ export interface BodyFormMeasurements {
    * only — does not alter form geometry or garment fitting.
    */
   skinTone?: number;
+  /**
+   * The standard size the measurements were started from ('UK 12', 'US 8',
+   * 'EU 38'; utils/cloth/sizeCharts.ts). Given in a change, it sets them to
+   * that size's; any measurement can then be changed. A label, not a
+   * measurement: the form is built from the measurements alone.
+   */
+  size?: string;
 }
