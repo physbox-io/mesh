@@ -11,7 +11,8 @@
  */
 
 import type { SceneNode } from '../../types/scene';
-import type { BodyFormMeasurements } from '../../types/cloth';
+import * as THREE from 'three';
+import type { BodyFormMeasurements, SceneFabric } from '../../types/cloth';
 import { garmentForm } from './garments';
 import type { ClothModel } from './clothModel';
 import { clothModel } from './clothModel';
@@ -64,8 +65,7 @@ export type GradeModeller = (node: SceneNode, world: number[], nodes: SceneNode[
 /** On the modelling pool; under Node, here. */
 export const defaultGradeModeller: GradeModeller = async (node, world, nodes) => {
   if (typeof Worker !== 'undefined') return modelClothAside(node, world, nodes);
-  const input = clothInputs(nodes).find((c) => c.node.id === node.id);
-  return input ? clothModel(input.node, input.world, nodes) : null;
+  return clothModel(node, new THREE.Matrix4().fromArray(world), nodes);
 };
 
 export interface GradedSize {
@@ -76,13 +76,13 @@ export interface GradedSize {
   nodes: SceneNode[];
 }
 
-/** Each size's pieces: the garments cut again on forms at that size. `nodes` is the scene as the worker gets it (meshes stripped). */
-export async function gradePatternPieces(clothNodes: SceneNode[], nodes: SceneNode[], sizes: ChartSize[], modeller: GradeModeller = defaultGradeModeller): Promise<{ sizes: GradedSize[]; warnings: string[] }> {
+/** Each size's pieces: the garments cut again on forms at that size. `nodes` is the scene as the worker gets it (meshes stripped); `fabrics` its own fabrics. */
+export async function gradePatternPieces(clothNodes: SceneNode[], nodes: SceneNode[], sizes: ChartSize[], modeller: GradeModeller = defaultGradeModeller, fabrics?: readonly SceneFabric[]): Promise<{ sizes: GradedSize[]; warnings: string[] }> {
   const warnings: string[] = [];
   const multi = clothNodes.length > 1;
   const out = await Promise.all(sizes.map(async (size) => {
     const at = sceneAtSize(nodes, clothNodes, size);
-    const inputs = clothInputs(at);
+    const inputs = clothInputs(at, fabrics);
     const pieces: PatternPiece[] = [];
     for (const node of clothNodes) {
       const input = inputs.find((c) => c.node.id === node.id);
@@ -140,19 +140,29 @@ function protrusion(small: Pt[], big: Pt[], dx: number, dy: number, stop: number
 
 /**
  * Where to put `next` (its shift from its anchor's) so `prev` (placed at
- * `prevAt`) sits inside it best: searched within SEARCH mm, coarse then
- * fine; a piece on the fold moves only along it.
+ * `prevAt`) sits inside it best: first its notches (where the sizes are
+ * matched, each inside the larger's cutting line), then the rest of its
+ * cutting line. Searched within SEARCH mm, coarse then fine, to a quarter
+ * millimetre; a piece on the fold moves only along it.
  */
 function nestShift(prev: Drawn, prevAt: { dx: number; dy: number }, next: Drawn, at: { dx: number; dy: number }, onFold: boolean): { dx: number; dy: number } {
   const big = next.cutLines[0].map((q) => ({ x: q.x + at.dx, y: q.y + at.dy }));
   const step = Math.max(1, Math.ceil(prev.cutLines[0].length / 120));
   const small = prev.cutLines[0].filter((_, i) => i % step === 0).map((q) => ({ x: q.x + prevAt.dx, y: q.y + prevAt.dy }));
-  // Moving the larger by (u, v) is moving the smaller by (-u, -v).
-  let best = { u: 0, v: 0, w: protrusion(small, big, 0, 0, Infinity) };
-  const tryAt = (u: number, v: number) => { const w = protrusion(small, big, -u, -v, best.w); if (w < best.w - 1e-9) best = { u, v, w }; };
+  const notches = prev.notches.flat().map((q) => ({ x: q.x + prevAt.dx, y: q.y + prevAt.dy }));
+  // Moving the larger by (u, v) is moving the smaller by (-u, -v). Notches first, to a hundredth of a millimetre.
+  const score = (u: number, v: number, stop: { n: number; w: number }) => {
+    const n = Math.round(protrusion(notches, big, -u, -v, Infinity) * 100) / 100;
+    if (n > stop.n) return null;
+    return { n, w: protrusion(small, big, -u, -v, n < stop.n ? Infinity : stop.w) };
+  };
+  let best = { u: 0, v: 0, ...score(0, 0, { n: Infinity, w: Infinity })! };
+  const tryAt = (u: number, v: number) => { const r = score(u, v, best); if (r && (r.n < best.n || r.w < best.w - 1e-9)) best = { u, v, ...r }; };
   for (let u = onFold ? 0 : -SEARCH; u <= (onFold ? 0 : SEARCH); u += 4) for (let v = -SEARCH; v <= SEARCH; v += 4) tryAt(u, v);
   const c = { ...best };
   for (let u = c.u - 3; u <= c.u + 3; u++) for (let v = c.v - 3; v <= c.v + 3; v++) if (!onFold || u === 0) tryAt(u, v);
+  const f = { ...best };
+  for (let u = f.u - 1; u <= f.u + 1 + 1e-9; u += 0.25) for (let v = f.v - 1; v <= f.v + 1 + 1e-9; v += 0.25) if (!onFold || u === 0) tryAt(u, v);
   return { dx: at.dx + best.u, dy: at.dy + best.v };
 }
 
@@ -329,10 +339,10 @@ export interface GradedPatternResult {
  */
 export async function exportGradedPattern(
   clothNodes: SceneNode[], nodes: SceneNode[], sizes: ChartSize[],
-  options: GarmentPatternOptions & { title?: string } = {}, modeller?: GradeModeller,
+  options: GarmentPatternOptions & { title?: string; fabrics?: readonly SceneFabric[] } = {}, modeller?: GradeModeller,
 ): Promise<GradedPatternResult | { ok: false; error: string; warnings: string[] }> {
   if (!sizes.length) return { ok: false, error: 'no sizes to grade across', warnings: [] };
-  const { sizes: graded, warnings } = await gradePatternPieces(clothNodes, nodes, sizes, modeller);
+  const { sizes: graded, warnings } = await gradePatternPieces(clothNodes, nodes, sizes, modeller, options.fabrics);
   const done = graded.filter((g) => g.pieces.length);
   if (!done.length) return { ok: false, error: 'no size could be cut', warnings };
   const base = patternLayoutOptions(options);

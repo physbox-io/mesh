@@ -6,22 +6,25 @@
  * kind's defaults, and judging a pattern meant parsing its SVG.
  */
 
-import type { GarmentDraft } from '../../types/cloth';
-import { garmentPieceInside, garmentSettings, liningSettings, type GarmentPieceRole } from './garments';
-import { CLOTH_MATERIALS } from './clothMesh';
+import type { ClothMaterial, GarmentDraft } from '../../types/cloth';
+import { garmentPieceInside, garmentSettings, liningSettings, sleevePieces, type GarmentPieceRole } from './garments';
+import { fabricMaterial } from './clothMesh';
 import { liningStart } from './garmentLining';
 import { COLLAR_DEFAULTS, LAPEL_DEFAULTS } from './garmentCollars';
+import { panelHandles } from './pieceOutline';
 
 const given = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null)) as Partial<T>;
 
-/** The draft with every setting the builder reads filled in from its kind (and a collar's and lapels' from theirs). */
-export function resolvedGarmentDraft(draft: GarmentDraft): GarmentDraft {
+/** The draft with every setting the builder reads filled in from its kind (and a collar's and lapels' from theirs, and how many pieces its sleeves are cut in); `fabrics` the scene's own, resolved. */
+export function resolvedGarmentDraft(draft: GarmentDraft, fabrics?: Record<string, ClothMaterial>): GarmentDraft {
   const s = garmentSettings(draft), lining = liningSettings(draft);
   return {
     ...s,
+    // How many pieces its set-in sleeves are cut in (one, unset).
+    ...(!s.over && s.top === 'neck' && Math.max(s.sleeveL ?? s.sleeve, s.sleeveR ?? s.sleeve) > 0.03 && s.armhole <= 0.05 ? { sleevePieces: sleevePieces(draft) } : {}),
     ...(s.collar ? { collar: { ...COLLAR_DEFAULTS, ...given(s.collar) } } : {}),
     ...(s.lapels ? { lapels: { ...LAPEL_DEFAULTS, ...given(s.lapels) } } : {}),
-    ...(lining ? { lining: { ...lining, ease: lining.ease ?? +(2 * Math.PI * liningStart(CLOTH_MATERIALS[s.material]?.thickness ?? 0.001)).toFixed(4) } } : {}),
+    ...(lining ? { lining: { ...lining, ease: lining.ease ?? +(2 * Math.PI * liningStart(fabricMaterial(s.material, fabrics).thickness)).toFixed(4) } } : {}),
   };
 }
 
@@ -37,10 +40,14 @@ export interface PieceDetail {
   role?: GarmentPieceRole;
   /** Its face toward the body, where drawn otherwise than its outside (two-sided fabric). */
   inside?: { rgba?: number[]; material?: string; print?: boolean };
+  /** Its outline as cut, simplified (within 3 mm), [u, v] mm in its flat frame: points `outlines` can move (a panel's `from`). */
+  outlineMm?: [number, number][];
+  /** What in the draft made it, for a piece sewn on (`collar`, `pockets.0`, `attached.2`): physics_detach_piece takes it. */
+  source?: string;
 }
 
 /** Each piece of a cloth as last built, from the model's flexes named `<body>__<piece>`. */
-export function pieceDetails(flexes: { name: string; rgba: number[]; material?: string; role?: GarmentPieceRole; flat?: { uv: number[][]; strain95: number } }[], draft?: GarmentDraft): PieceDetail[] {
+export function pieceDetails(flexes: { name: string; rgba: number[]; material?: string; role?: GarmentPieceRole; flat?: { uv: number[][]; outline?: number[]; strain95: number; source?: string } }[], draft?: GarmentDraft): PieceDetail[] {
   return flexes.map((f) => {
     const name = f.name.slice(f.name.lastIndexOf('__') + 2);
     const inside = draft ? garmentPieceInside(draft, name, f.role) : undefined;
@@ -58,6 +65,8 @@ export function pieceDetails(flexes: { name: string; rgba: number[]; material?: 
       ...(f.flat ? { strain95: +f.flat.strain95.toFixed(4) } : {}),
       ...(f.role ? { role: f.role } : {}),
       ...(inside ? { inside: { ...(inside.rgba ? { rgba: inside.rgba.map((c) => +c.toFixed(3)) } : {}), ...(inside.material ? { material: inside.material } : {}), ...(inside.pattern ? { print: true } : {}) } } : {}),
+      ...(f.flat?.outline?.length ? { outlineMm: panelHandles(f.flat.uv, f.flat.outline).map((q) => [Math.round(q[0] * 10000) / 10, Math.round(q[1] * 10000) / 10] as [number, number]) } : {}),
+      ...(f.flat?.source ? { source: f.flat.source } : {}),
     };
   });
 }

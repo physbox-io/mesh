@@ -146,12 +146,13 @@ describe('a graded t-shirt', () => {
       for (let i = 1; i < p.sizes.length; i++) {
         const small = p.sizes[i - 1], big = p.sizes[i];
         expect(big.notches.length, `${p.name} ${big.size} notches`).toBe(notchCount);
-        // Inside it, or on it (a fold every size shares, a hem the sizes share): the cutting lines
-        // are the shell's outline, cut on a 25 mm grid, so a line sits within a few mm of where it is.
-        const out = small.outlinePts.map((q) => (pointInPolygon(q, big.outlinePts) ? 0 : distToLoop(q, big.outlinePts)));
-        expect(Math.max(...out), `${p.name}: ${big.size} round ${small.size}`).toBeLessThan(6);
-        // And all but a sliver of the smaller piece's cloth is inside the larger's.
-        expect(outsideShare(small.outlinePts, big.outlinePts), `${p.name}: ${big.size} round ${small.size}`).toBeLessThan(0.01);
+        // At every notch, the larger size's cutting line round the smaller's, to half a millimetre: the
+        // sizes nest where they are matched. (Between notches a larger neckline or the top of its armhole is
+        // cut away further than the smaller's, as grading does with the height held: those lines cross.)
+        for (const n of small.notches) for (const q of [{ x: n.x1, y: n.y1 }, { x: n.x2, y: n.y2 }]) {
+          const out = pointInPolygon(q, big.outlinePts) ? 0 : distToLoop(q, big.outlinePts);
+          expect(out, `${p.name}: ${big.size} round ${small.size} at a notch`).toBeLessThanOrEqual(0.5);
+        }
         // Larger: more area.
         expect(Math.abs(area(big.outlinePts))).toBeGreaterThan(Math.abs(area(small.outlinePts)));
       }
@@ -190,16 +191,4 @@ function area(pts: { x: number; y: number }[]) {
   let a = 0;
   for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p.x * q.y - q.x * p.y; }
   return a / 2;
-}
-
-/** The share of `a`'s area outside `b`, sampled every 3 mm. */
-function outsideShare(a: { x: number; y: number }[], b: { x: number; y: number }[]) {
-  const xs = a.map((q) => q.x), ys = a.map((q) => q.y);
-  let n = 0, out = 0;
-  for (let x = Math.min(...xs); x <= Math.max(...xs); x += 3) for (let y = Math.min(...ys); y <= Math.max(...ys); y += 3) {
-    if (!pointInPolygon({ x, y }, a)) continue;
-    n++;
-    if (!pointInPolygon({ x, y }, b)) out++;
-  }
-  return out / n;
 }

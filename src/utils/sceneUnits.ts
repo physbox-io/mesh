@@ -21,7 +21,7 @@ import type {
 import type { FaceSplit as FaceSplitT, SurfaceTexture as SurfaceTextureT } from './surfaceTexture';
 import type { PocketSpec } from './pocketCutter';
 import type { PaintLayer } from './vertexPaint';
-import { BODY_FORM_UNITS, CLOTH_UNITS } from './cloth/clothUnits';
+import { BODY_FORM_UNITS, CLOTH_UNITS, SCENE_FABRIC_UNITS } from './cloth/clothUnits';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitNode, type UnitTable } from './unitTable';
 
 /** Shorthand a geom may be written with (utils/geom.ts normaliseMeshGeomData), kept on the stored geom. */
@@ -236,6 +236,7 @@ const CAST_PREP: UnitTable<CastPrep> = {
 export const GRAPH_UNITS: UnitTable<SceneGraph & { noteCards: unknown }> = {
   nodes: sub(() => NODE_UNITS), name: 'text', castPrep: sub(() => CAST_PREP), simFidelity: 'text',
   referenceImages: sub(() => REFERENCE_IMAGE), environment: sub(() => ENVIRONMENT), brickwork: 'named', noteCards: 'markup',
+  fabrics: sub(() => SCENE_FABRIC_UNITS),
 };
 
 type Table = UnitTable<object>;

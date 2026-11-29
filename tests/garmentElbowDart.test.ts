@@ -41,6 +41,10 @@ describe('elbow ease and its dart', () => {
     expect(knit.lengthen).toBeUndefined();
     // The draft's own darts off: none of the plan's either.
     const off = garmentShell({ garment: 'jacket', trims: [], darts: false } as GarmentDraft, clampBodyForm({}));
+    // In two pieces, no dart: the hind-arm seam takes the elbow's shaping up.
+    const two = garmentShell({ garment: 'jacket', trims: [], sleevePieces: 2 } as GarmentDraft, clampBodyForm({}));
+    expect(two.seams.some((s) => /^elbowDart/.test(s.name))).toBe(false);
+    expect(two.seams.some((s) => s.name === 'hindArmL')).toBe(true);
     expect(off.seams.some((s) => /^elbowDart/.test(s.name))).toBe(false);
   }, 400000);
 

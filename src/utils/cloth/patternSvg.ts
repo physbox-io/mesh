@@ -11,6 +11,7 @@ import { signedArea2 } from '../polygonOffset';
 import { outlineDarts, type FlatEdge } from './patternEdges';
 import { bounds, clipHalf, deepPoint, offsetEdges, sameShape, verticalChord, type Pt } from './patternGeometry';
 import { edgeRuns, placeNotches } from './patternNotches';
+import { fabricLabel } from './clothFabricData';
 
 export interface PatternPiece {
   name: string;
@@ -31,7 +32,7 @@ export interface PatternPiece {
   edges?: FlatEdge[];
   /** The garment it is cut for. */
   garment?: string;
-  /** Its fabric (a ClothMaterialName). */
+  /** Its fabric by name: a built-in one, or one of the scene's own (printed as fabricLabel). */
   fabric?: string;
   /** What it is cut as, where not the garment itself: its lining (bought and laid out apart). */
   use?: 'lining';
@@ -179,10 +180,11 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   const m = p.outline.length;
   const net = netOf(p);
   const edge = (k: number): FlatEdge => p.edges?.[((k % m) + m) % m] ?? {};
+  // A hem sewn to something (a ruffle on it) is a seam there, not turned up.
   // A lining's edge sewn to a turn-up is seamed (with its jump pleat past it), not hemmed.
   const allowance = (e: FlatEdge) => e.extra !== undefined
     ? Math.max(0, o.sa + e.extra * MM)
-    : Math.max(0, (e.line !== undefined ? o.byLine[e.line] : undefined) ?? (isHemLine(e.line) || e.turnUp ? o.hem : o.sa));
+    : Math.max(0, (e.line !== undefined ? o.byLine[e.line] : undefined) ?? ((isHemLine(e.line) && !e.sewn) || e.turnUp ? o.hem : o.sa));
   // Outward from the outline (it runs either way round).
   const ccw = signedArea2(net) > 0;
   const outward = (k: number) => {
@@ -508,7 +510,7 @@ export function patternSvg(pieces: PatternPiece[], title = 'pattern', options?: 
   const L = layoutPattern(pieces, options);
   const body = L.pieces.map((p) => {
     const lx = p.label.x, ly = p.label.y;
-    const sub = [p.cut, ...(p.fabric ? [`${p.fabric}${p.use ? ` ${p.use}` : ''}`] : [])].join(' \u00b7 ');
+    const sub = [p.cut, ...(p.fabric ? [`${fabricLabel(p.fabric)}${p.use ? ` ${p.use}` : ''}`] : [])].join(' \u00b7 ');
     return [
       `<path d="${p.path}" data-operation="cut" fill="none" stroke="#000" stroke-width="0.5"/>`,
       ...(p.sewPath ? [`<path d="${p.sewPath}" data-operation="etch" fill="none" stroke="#64748b" stroke-width="0.35" stroke-dasharray="2.5 1.5"><title>stitching line</title></path>`] : []),

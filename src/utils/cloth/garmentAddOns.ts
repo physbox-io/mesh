@@ -8,7 +8,7 @@
  * Tacks pull both ways, so a belt drawn tight takes the garment in.
  */
 
-import type { ClothMaterial, ClothMaterialName, ClothPatternPrint, GarmentBelt, GarmentPocket, GarmentTrim } from '../../types/cloth';
+import type { ClothMaterial, ClothPatternPrint, FabricName, GarmentBelt, GarmentPocket, GarmentTrim } from '../../types/cloth';
 import { meshOutline } from './clothMesh';
 
 /** A panel of the garment as the add-ons see it: flat, by particle. */
@@ -46,7 +46,7 @@ export interface AddOnPiece {
   rgba: number[];
   /** Its colour is the garment's times this, and follows it (a pocket a shade darker); unset, its own. */
   tint?: number;
-  material?: ClothMaterialName;
+  material?: FabricName;
   uv: number[][];
   tris: number[];
   outline: number[];
@@ -90,6 +90,14 @@ export interface AddOnPiece {
   joinPath?: number[];
   /** How far it had to stretch to lie flat (cut from a modelled shape). */
   strain95?: number;
+  /**
+   * What in the draft made it (`collar`, `pockets.0`, `belt`, `beltLoops`,
+   * `lapels`, `trims.2`, `attached.1`): the pieces one entry makes are
+   * detached together (garmentDetach).
+   */
+  source?: string;
+  /** The garment line its sewn side is sewn along, when it is one (a collar's neckline, a ruffle's hem): what the pattern names that edge. */
+  sewnLine?: string;
 }
 
 type V3 = number[];
@@ -345,7 +353,7 @@ function patch(name: string, panel: HostPanel, centre: number[], w: number, h: n
 /** Pockets: on the panels named, at `at` (fractions across and up the panel; mirrored on a right-hand panel), sewn round three sides, open at the top. */
 export function pocketPieces(pockets: GarmentPocket[], panels: HostPanel[], x: number[][], spacing: number, colour: number[]): AddOnPiece[] {
   const out: AddOnPiece[] = [];
-  for (const pk of pockets) {
+  for (const [k, pk] of pockets.entries()) {
     for (const panel of panelsNamed(panels, pk.panel)) {
       const box = bbox(panel.uv);
       const [fu, fv] = pk.at ?? [0.5, 0.6];
@@ -355,6 +363,7 @@ export function pocketPieces(pockets: GarmentPocket[], panels: HostPanel[], x: n
       const piece = patch(`pocket_${panel.name}`, panel, centre, w, h, 0.1 * h, new Set(['left', 'bottom', 'right']), SEWN_OFF + 0.0006, x, spacing, out);
       piece.rgba = pk.rgba ?? [colour[0] * 0.86, colour[1] * 0.86, colour[2] * 0.86, colour[3] ?? 1];
       if (!pk.rgba) piece.tint = 0.86;
+      piece.source = `pockets.${k}`;
       out.push(piece);
     }
   }
@@ -595,7 +604,7 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
       const outline = edges.flatMap((e) => m.edgeVerts[e.id].slice(0, -1));
       const buckle: GarmentTrim = { kind: 'buckle', along: 'left', size: width * 1.15 };
       out.push(beltPiece = {
-        name: `belt${suffix}`, rgba: belt.rgba ?? [0.18, 0.12, 0.08, 1], material: belt.material ?? 'leather',
+        name: `belt${suffix}`, rgba: belt.rgba ?? [0.18, 0.12, 0.08, 1], material: belt.material ?? 'leather', source: 'belt',
         uv: m.uv, tris: m.tris, outline, start, tacks, shrink: Math.max(0.8, Math.min(1, belt.ratio ?? 0.97)),
         ...(belt.buckle !== false ? { trims: m.edgeVerts.left.map((local, j, arr) => (j === Math.floor(arr.length / 2) ? { trim: buckle, local } : null)).filter((q): q is { trim: GarmentTrim; local: number } => q !== null) } : {}),
       });
@@ -615,6 +624,7 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
       const piece = patch(`beltLoop${suffix}_${j + 1}`, panel, uv, 0.013, width * 1.4, 0, new Set(['top', 'bottom']), LOOP_OFF, x, spacing, beltPiece ? [...below, beltPiece] : below);
       piece.rgba = [colour[0] * 0.78, colour[1] * 0.78, colour[2] * 0.78, colour[3] ?? 1];
       piece.tint = 0.78;
+      piece.source = 'beltLoops';
       out.push(piece);
     }
   });

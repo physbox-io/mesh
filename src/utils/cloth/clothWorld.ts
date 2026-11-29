@@ -156,7 +156,7 @@ export function buildClothWorld(
 ): ClothWorld | null {
   const graphWorlds = new Map<string, THREE.Matrix4>();
   walkBodiesWorld(scene.nodes, (n, world) => { graphWorlds.set(n.name || n.id, world); });
-  const cloths = clothInputs(scene.nodes);
+  const cloths = clothInputs(scene.nodes, scene.fabrics);
   lastFailures = [];
   if (!cloths.length) return null;
   // What each cloth is built from (its spec, where it stands, and the

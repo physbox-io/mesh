@@ -14,14 +14,14 @@
  * Z-up, metres, in the form's frame; +x the wearer's left, -y the front.
  */
 
-import type { BodyFormMeasurements, GarmentDraft, GarmentPlane } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, GarmentDraft, GarmentPlane } from '../../types/cloth';
 import { clothSpecProblems } from './clothValidate';
 import { bodyFormGeoms, bodyFormSection, bodyLandmarks, formSkin } from './bodyForm';
 import { ELBOW_ROOM, formLimbs, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
 import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
 import { gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ } from './formSdf';
-import { CLOTH_MATERIALS } from './clothMesh';
+import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
 import { ontoField, surfaceNet } from './surfaceNets';
 import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
@@ -32,7 +32,7 @@ import { CAP_NEED, capEase } from './garmentFullness';
 import { profileAt, turnRound } from './edgeProfile';
 import { sculptDabs, sculptField } from './garmentSculpt';
 import { sculptDarts } from './sculptDarts';
-import { curveSlit, draftLines, surfaceCurve, trimOvershoot } from './garmentCurves';
+import { curveSlit, shellLines, surfaceCurve, trimOvershoot } from './garmentCurves';
 import type { GarmentCurve } from '../../types/cloth';
 import type { EdgeProfile } from '../../types/cloth';
 
@@ -98,11 +98,17 @@ const SAME_SIDES = 5e-4;
 /** Shell area, m^2, past which low-curvature regions coarsen toward cloth spacing. */
 const COARSEN_FROM_M2 = 4;
 
-export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0): GarmentShell {
+/**
+ * `fabric` is the garment's fabric as it is cut, its overrides applied (what
+ * gives and eases decides its darts, cap and elbow ease); unset, its draft's.
+ * `sceneFabrics` names the scene's own fabrics the draft may use.
+ */
+export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>, sceneFabrics: readonly string[] = []): GarmentShell {
   // An unknown kind modelled to nothing, and an unknown fabric read its numbers off undefined.
-  const problems = clothSpecProblems({ garment: draft });
+  const problems = clothSpecProblems({ garment: draft }, 'cloth', sceneFabrics);
   if (problems.length) throw new Error(problems.join(' '));
-  const plan = garmentPlan(draft, form, layer);
+  const fab = fabric ?? fabricMaterial(garmentSettings(draft).material);
+  const plan = garmentPlan(draft, form, layer, fab);
   const L = bodyLandmarks(form);
   const rawLimbs = formLimbs(form);
   const covers = new Map<Part, PartCover>(plan.covers.map((c) => [c.part, c]));
@@ -227,7 +233,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // Each part as the cloth meets it: its hollows spanned as far as the fabric
   // cannot stretch into them. Part by part, so the gap between an arm and the
   // side it hangs by stays open.
-  const bridge = BRIDGE * Math.max(0, 1 - CLOTH_MATERIALS[garmentSettings(draft).material ?? 'jersey'].give / HUG_GIVE);
+  const bridge = BRIDGE * Math.max(0, 1 - fab.give / HUG_GIVE);
   for (const part of parts) sdf.set(part, meshSdfWithin(grid, meshes[part].points, meshes[part].tris, boxes.get(part)!.lo, boxes.get(part)!.hi, bridge));
 
   // ---- Which part a point is nearest.
@@ -559,7 +565,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // Drawn cuts, with the openings: the smaller part each cuts off taken away,
   // its edge named for it. One that cuts nothing off is left as a slit.
   const slits: { name: string; path: [number, number] }[] = [];
-  for (const line of draftLines(draft.curves)) {
+  for (const line of shellLines(draft.curves)) {
     if (line.kind !== 'cut') continue;
     const curve = surfaceCurve(liftCurve(line), points, tris);
     if (!curve) {
@@ -612,6 +618,14 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // longer at 80 degrees than at 15).
   const offRoot = (limb: FormLimb, p: number[]) => { const c = limb.path.closest(p, limb.length + 0.2); return limb.path.carry([p[0] - c.p[0], p[1] - c.p[1], p[2] - c.p[2]], c.s, 0); };
   const limbPlane = (limb: FormLimb, p: number[]) => { const t = limb.path.tangent(0), l = Math.hypot(t[0], t[1]), side = Math.sign(limb.path.at(0)[0]) || 1; if (l < 0.2) return front(p); const v = offRoot(limb, p); return (side * (v[0] * -t[1] + v[1] * t[0])) / l; };
+  // Under the limb and its front, square to its line at the root: what a seam's angle round it is told by.
+  const rootRound = (limb: FormLimb) => {
+    const t0 = limb.path.tangent(0), tl = Math.hypot(t0[0], t0[1], t0[2]) || 1, t = t0.map((x) => x / tl);
+    const unit = (v: number[]) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return v.map((x) => x / l); };
+    const dn = unit([t[2] * t[0], t[2] * t[1], t[2] * t[2] - 1]);
+    const f0 = [t[1] * t[0], t[1] * t[1] - 1, t[1] * t[2]], fd = f0[0] * dn[0] + f0[1] * dn[1] + f0[2] * dn[2];
+    return [dn, unit([f0[0] - fd * dn[0], f0[1] - fd * dn[1], f0[2] - fd * dn[2]])];
+  };
   const underLimb = (limb: FormLimb, p: number[]) => { const t = limb.path.tangent(0), v = offRoot(limb, p); return v[2] - t[2] * (v[0] * t[0] + v[1] * t[1] + v[2] * t[2]) < 0; };
   const frontOf = (c: PartCover, p: number[]) => { const limb = limbOf(c.part), leg = posedLegs.get(c.part); return limb && limb.name.startsWith('arm') ? limbPlane(limb, p) : front(leg ? straightOn(leg, p) : p); };
   const frontBlend = (p: number[]) => {
@@ -692,7 +706,15 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
       }
       case 'alongLimb': {
         const limb = limbs[sm.limb];
-        runSeam(sm.name, (p) => limbPlane(limb, p), (c, _, t) => triPart[t] === sm.limb && (sm.over || underLimb(limb, c)));
+        if (sm.angle === undefined) {
+          runSeam(sm.name, (p) => limbPlane(limb, p), (c, _, t) => triPart[t] === sm.limb && (sm.over || underLimb(limb, c)));
+          break;
+        }
+        // The half plane `angle` round from under the limb toward its front, at the root.
+        const [dn, fr] = rootRound(limb), a = (sm.angle * Math.PI) / 180;
+        const out = [0, 1, 2].map((k) => Math.cos(a) * dn[k] + Math.sin(a) * fr[k]), across = [0, 1, 2].map((k) => -Math.sin(a) * dn[k] + Math.cos(a) * fr[k]);
+        const dot = (u: number[], w: number[]) => u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+        runSeam(sm.name, (p) => dot(offRoot(limb, p), across), (c, _, t) => triPart[t] === sm.limb && dot(offRoot(limb, c), out) > 0);
         break;
       }
       case 'roundLimb': {
@@ -815,14 +837,14 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     edges = remapped(edges);
   }
   // Lines drawn only to mark (GarmentCurve kind 'line'): kept by name, not seams to part the panels at.
-  const markNames = new Set(draftLines(draft.curves).filter((l) => l.kind === 'line').map((l) => l.name));
+  const markNames = new Set(shellLines(draft.curves).filter((l) => l.kind === 'line').map((l) => l.name));
   const marks = seams.filter((sm) => markNames.has(sm.name)).map(({ name, path }) => ({ name, path }));
   seams = seams.filter((sm) => !markNames.has(sm.name));
 
   // ---- Panels, named for where they are, as the part they cover says:
   // front and back (and which side), a sleeve (upper and lower past a ring), gores.
-  const rings = new Map<Part, number>();
-  for (const sm of plan.seams) if (sm.kind === 'limbRing') rings.set(sm.limb, sm.s);
+  const rings = new Map<Part, number>(), pieced = new Set<Part>();
+  for (const sm of plan.seams) if (sm.kind === 'limbRing') rings.set(sm.limb, sm.s); else if (sm.kind === 'alongLimb' && sm.angle !== undefined) pieced.add(sm.limb);
   let panelTris = splitPanels(points.length, tris, seams.map((sm) => sm.path));
   // Absorb corner slivers across non-open seam edges: where seams cross near
   // a point (a crotch, four panels meeting) they can box in a scrap. A
@@ -909,8 +931,10 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     const cover = covers.get(part)!, tag = part.slice(-1);
     const leg = posedLegs.get(part), sc = leg ? straightOn(leg, c) : c, fb = sc[1] < centreY(sc[2]) ? 'front' : 'back';
     const ring = rings.get(part);
+    // A sleeve in two pieces: the top sleeve over the arm, the under sleeve beneath it.
+    const twoPiece = pieced.has(part) ? (() => { const l = limbOf(part)!, v = offRoot(l, c), dn = rootRound(l)[0]; return v[0] * dn[0] + v[1] * dn[1] + v[2] * dn[2] > 0 ? 'Under' : 'Top'; })() : '';
     const base = cover.names === 'gore' ? 'gore'
-      : cover.names === 'sleeve' ? `sleeve${tag}${ring !== undefined ? (alongLimb(part, c) < ring ? 'Upper' : 'Lower') : ''}`
+      : cover.names === 'sleeve' ? `sleeve${tag}${ring !== undefined ? (alongLimb(part, c) < ring ? 'Upper' : 'Lower') : ''}${twoPiece}`
         : cover.names === 'frontBackSide' ? `${fb}${c[0] > 0 ? 'L' : 'R'}` : fb;
     const limb = limbOf(part);
     // Up the piece as it is cut: along the limb's drafted line.
@@ -959,7 +983,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // the elbow; the same pattern whatever the pose.
   const easeOf = new Map<number[], { reach: number[][]; dir: number[] }>();
   // A knit gives over the elbow as it is (as at the cap: garmentFullness.capEase): no ease cut in.
-  const material = garmentSettings(draft).material ?? 'jersey', elbowEased = CLOTH_MATERIALS[material].give < CAP_NEED;
+  const elbowEased = fab.give < CAP_NEED;
   // The lines a point over a limb is carried between, each turning on the
   // radius the tube round the limb is modelled on (as `limbs`): the posed
   // line, the drafted one, and the one bent to the joint's room. Carried by
@@ -1102,8 +1126,39 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     shell.lengthen = {
       reach: Array.from({ length: nReach }, (_, k) => shell.points.map((p, i) => easeOf.get(p)?.reach[k] ?? C[i])),
       dir: shell.points.map((p) => easeOf.get(p)?.dir ?? [0, 0, 1]),
-      seam: capEase(material),
+      seam: capEase(fab),
     };
+    // Along the seams the pieces either side are cut alike on (a two-piece
+    // sleeve's): how much longer the seam's own line is bent to the room, the
+    // most of any bend, smoothed along it as a piece's lengthening is; both
+    // pieces are laid to it there (laid each its own way, the two edges came
+    // out up to 30% apart over the elbow, and worn the shorter was stretched).
+    const alike = new Set(plan.seams.flatMap((sm) => (sm.kind === 'alongLimb' && sm.matched ? [sm.name] : [])));
+    if (alike.size) {
+      const L = shell.lengthen, sum = new Float64Array(shell.points.length), wt = new Float64Array(shell.points.length);
+      const len = (q: number[], r: number[]) => Math.hypot(q[0] - r[0], q[1] - r[1], q[2] - r[2]);
+      const runs = shell.seams.filter((sm) => alike.has(sm.name));
+      for (const sm of runs) for (let k = 1; k < sm.path.length; k++) {
+        const a = sm.path[k - 1], b = sm.path[k], l = len(C[a], C[b]);
+        if (!(l > 1e-9)) continue;
+        const by = Math.max(0, ...L.reach.map((set) => len(set[a], set[b]) / l - 1));
+        for (const i of [a, b]) { sum[i] += by * l; wt[i] += l; }
+      }
+      const raw = shell.points.map((_, i) => (wt[i] > 0 ? sum[i] / wt[i] : NaN));
+      // Smoothed over the points of the same seam within SMOOTH of each.
+      const SMOOTH = 0.02, byName = new Map<string, Set<number>>();
+      for (const sm of runs) { const set = byName.get(sm.name) ?? byName.set(sm.name, new Set()).get(sm.name)!; for (const i of sm.path) set.add(i); }
+      const matched = raw.slice();
+      for (const set of byName.values()) {
+        const pts = [...set];
+        for (const i of pts) {
+          let acc = 0, w = 0;
+          for (const j of pts) { const d = len(C[i], C[j]); if (d < SMOOTH) { const ww = 1 - d / SMOOTH; acc += raw[j] * ww; w += ww; } }
+          if (w > 0) matched[i] = acc / w;
+        }
+      }
+      L.matched = matched;
+    }
   }
   shell.girth = asCut.map((p, i) => {
     const part = shell.part![i] as Part, limb = limbOf(part);

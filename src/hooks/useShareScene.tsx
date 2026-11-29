@@ -123,13 +123,14 @@ export function useShareScene(noteCards: NoteCard[], loadUserPresetWithCard: (na
     const name = activePreset?.startsWith('user:')
       ? activePreset.slice('user:'.length)
       : synced.name || 'Shared scene';
-    const { simFidelity, referenceImages, brickwork } = synced;
+    const { simFidelity, referenceImages, brickwork, fabrics } = synced;
     return {
       name, nodes: synced.nodes, noteCards,
       environment: readEnvironment(useStore.getState()),
       ...(simFidelity ? { simFidelity } : {}),
       ...(referenceImages?.length ? { referenceImages } : {}),
       ...(brickwork ? { brickwork } : {}),
+      ...(fabrics?.length ? { fabrics } : {}),
     };
   }, [sceneGraph, model, data, mujoco, noteCards, activePreset]);
 

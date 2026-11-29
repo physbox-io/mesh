@@ -158,7 +158,7 @@ describe('a lined garment', () => {
     expect(lining.metres).toBeGreaterThan(0.3);
     expect(shell.metres).toBeGreaterThan(lining.metres * 0.8);
     expect(res.fabrics).toEqual(expect.arrayContaining(['woven', 'taffeta lining']));
-    expect(res.cut.svg).toMatch(/taffeta lining: 150 cm wide, buy/);
+    expect(res.cut.svg).toMatch(/Taffeta lining: 150 cm wide, buy/);
     expect(res.svg).toMatch(/jump pleat/);
     // Lined in the same fabric as the garment, still laid out apart.
     const same = garmentNode('jacket', 'jacket', { garment: 'jacket', lining: { material: 'woven' } }, form);

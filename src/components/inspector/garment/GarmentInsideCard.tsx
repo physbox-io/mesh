@@ -1,9 +1,9 @@
 import { useRef } from 'react';
 import { SettledColorInput } from '../../SettledInputs';
 import type { SceneNode } from '../../../types/scene';
-import type { ClothMaterialName, GarmentFace } from '../../../types/cloth';
+import type { GarmentFace } from '../../../types/cloth';
 import { garmentSettings } from '../../../utils/cloth/garments';
-import { FABRICS } from '../garmentFields';
+import { FabricSelect } from './FabricSelect';
 import { Check, Heading } from './garmentUi';
 import { cardCls, hex, labelCls, rgbaOf, selectCls, smallButtonCls } from './garmentStyle';
 import { useGarmentWriters } from './useGarmentDraft';
@@ -34,10 +34,7 @@ export function GarmentInsideCard({ node }: { node: SceneNode }) {
       {inside && (
         <div className="grid grid-cols-[auto_1fr_auto] gap-1.5 items-center">
           <span className={labelCls}>Inside</span>
-          <select className={selectCls} value={inside.material ?? ''} title="How the inside catches the light; its weight and stretch stay the garment's" onChange={(e) => write({ ...inside, material: (e.target.value || undefined) as ClothMaterialName | undefined })}>
-            <option value="">Same look</option>
-            {FABRICS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-          </select>
+          <FabricSelect className={selectCls} value={inside.material ?? ''} inherit="Same look" title="How the inside catches the light; its weight and stretch stay the garment's" onChange={(m) => write({ ...inside, material: m || undefined })} />
           <SettledColorInput value={hex(inside.rgba ?? outside)} onChange={(c) => write({ ...inside, rgba: rgbaOf(c, outside[3] ?? 1) })} className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900" title="Inside colour" />
         </div>
       )}

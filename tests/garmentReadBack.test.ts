@@ -29,7 +29,8 @@ describe('physics_get_object on a garment and its form', () => {
   it('returns each piece\'s fabric, colour, flat size and strain, from the built model', () => {
     const model = { flexes: [{ name: 'tee__front', vertadr: 0, vertnum: 3, elems: [0, 1, 2], rgba: [1, 0, 0, 1], material: 'jersey', flat: { uv: [[0, 0], [0.5, 0], [0.25, 0.7]], outline: [0, 1, 2], strain95: 0.0123 } }] } as unknown as ModelMirror;
     const r = objectReply(tee, { scene: [form, tee], model }) as { clothSummary: { pieceDetails: unknown[] } };
-    expect(r.clothSummary.pieceDetails).toEqual([{ name: 'front', material: 'jersey', rgba: [1, 0, 0, 1], flatMm: [500, 700], strain95: 0.0123 }]);
+    // Its outline too, as the points `outlines` moves, in mm.
+    expect(r.clothSummary.pieceDetails).toEqual([{ name: 'front', material: 'jersey', rgba: [1, 0, 0, 1], flatMm: [500, 700], strain95: 0.0123, outlineMm: [[0, 0], [500, 0], [250, 700]] }]);
   });
 
   it('returns every form measurement as built, unset ones filled, lengths in mm and the pose in degrees', () => {

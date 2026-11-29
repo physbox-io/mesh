@@ -59,6 +59,27 @@ describe('the garment editor', () => {
     for (const s of ['Stand at front', 'Corner round', 'Separate stand', 'Lapel break', 'Lapel width', 'Notch', 'Roll line at', 'Shawl', 'Darts', 'waistDart', 'Other end', 'Gathers and pleats', 'Knife pleats', 'Stitched down', 'Sleeve ends']) expect(html, s).toContain(s);
   });
 
+  it('Shape: every pattern piece edited flat, what the settings make detached first, a piece sewn on with its fields', () => {
+    const panels = ['back', 'frontL', 'frontR'].map(flex);
+    const collar = { ...flex('collar'), flat: { ...flex('collar').flat, source: 'collar' } };
+    const frill = { ...flex('frill'), flat: { ...flex('frill').flat, source: 'attached.0' } };
+    seed(useStore, { model: { flexes: [...panels, collar, frill] } });
+    let html = render('shape');
+    expect(html).toContain('Pattern pieces');
+    // A panel first: its outline and handles to drag.
+    expect(html).toContain('<svg');
+    expect(html).toContain('Both sides');
+    expect(html).toContain('Add piece');
+    // The collar is made from the settings: detached before it is drawn.
+    for (const name of ['back', 'frontL', 'collar', 'frill']) expect(html).toContain(`value="${name}"`);
+    const withFrill = garmentNode('jacket', 'jacket', { ...jacket.cloth!.garment!, attached: [{ name: 'frill', outline: [[0, 0], [0.2, 0], [0.2, 0.1], [0, 0.1]], along: 'hem', sewn: [0, 1] }] }, form);
+    seed(useStore, { sceneGraph: { nodes: [form, withFrill] }, model: { flexes: [frill, collar, ...panels] } });
+    seed(usePanels, { inspectorTab: 'shape' });
+    html = renderToStaticMarkup(React.createElement(InspectorCards, { node: withFrill, threeSceneRef: { current: null } }));
+    expect(html).toContain('along hem');
+    expect(html).toContain('Take this piece off the garment');
+  });
+
   it('Texture: each piece with its own fabric and colour, and a group entry', () => {
     const html = render('texture');
     expect(html).toContain('frontL');

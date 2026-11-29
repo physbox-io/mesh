@@ -18,7 +18,7 @@
 import { holdMirrored, mirrorCloth, type MirrorCloth } from './clothMirrorSim';
 import * as THREE from 'three';
 import type { ClothModel, ClothTrim, FlatPattern } from './clothModel';
-import type { ClothMaterialName, ClothPatternPrint } from '../../types/cloth';
+import type { ClothPatternPrint, FabricName } from '../../types/cloth';
 import type { GarmentPieceRole } from './garments';
 import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../../workers/physicsWorkerProtocol';
 import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
@@ -1218,6 +1218,8 @@ export class ClothSim {
     this.settle(CLOTH_SUBSTEP);
     this.ccdOf().resolve(built, this.x, this.w);
     holdApart();
+    // Held the same either side after collision too (the order it resolves contacts in is not).
+    if (this.mirrored) holdMirrored(this.mirrored, this.x);
     this.ccdFrom = Float64Array.from(this.x);
     this.ccdSince = 0;
     // Cloth that starts apart and is sewn together (a piece sewn on, plain
@@ -1315,10 +1317,13 @@ export class ClothSim {
         // Over several of these long steps at a time (CCD_EVERY of them, in
         // the fine ones as long a while): the guarantee is the same at any.
         span += h;
-        if (span >= CCD_EVERY * PRESEW_STEP - 1e-9) { this.collideAlong(span); span = 0; holdApart(); }
+        // Collision too is held the same either side (the order it resolves
+        // contacts in is not): cloth sewn into a crease (an armpit) touched
+        // there, and one side settled a micron off the other's mirror image.
+        if (span >= CCD_EVERY * PRESEW_STEP - 1e-9) { this.collideAlong(span); span = 0; holdApart(); if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev); }
         t += h;
       }
-      if (span > 0) this.collideAlong(span);
+      if (span > 0) { this.collideAlong(span); if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev); }
       // Let go: what was held weighs again.
       this.w.set(held);
       this.time = 0; this.accumulator = 0;
@@ -1909,7 +1914,7 @@ export class ClothSim {
   }
 
   /** The render groups, with where each starts in the render buffer. */
-  renderLayout(): { name: string; vertadr: number; vertnum: number; elems: number[]; rgba: number[]; tint?: number; role?: GarmentPieceRole; material: ClothMaterialName; flat?: FlatPattern; trims?: ClothTrim[]; pattern?: ClothPatternPrint }[] {
+  renderLayout(): { name: string; vertadr: number; vertnum: number; elems: number[]; rgba: number[]; tint?: number; role?: GarmentPieceRole; material: FabricName; flat?: FlatPattern; trims?: ClothTrim[]; pattern?: ClothPatternPrint }[] {
     const out: ReturnType<ClothSim['renderLayout']> = [];
     let adr = 0;
     for (const { model } of this.pieces) for (const g of model.groups) {

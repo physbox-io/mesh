@@ -8,8 +8,10 @@
  */
 
 import type { SceneNode } from '../../types/scene';
+import type { SceneFabric } from '../../types/cloth';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { modelForReadBack } from './clothReadBack';
+import { fabricLabel } from './clothFabricData';
 import type { ClothModel } from './clothModel';
 import { layoutPattern, layoutRects, patternSvg, type PatternLayout, type PatternLayoutOptions, type PatternPiece } from './patternSvg';
 import { tileGeometry, tilePages, tileSvgForHomePrint, type PaperFormat } from '../tiledPaperPrint';
@@ -70,7 +72,7 @@ export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[]
     const m = forms.get(fit)?.bodyForm;
     if (m) lines.push(`Size${m.size ? ` ${m.size}` : ''}: fitted to ${fit}, height ${Math.round(m.height * 1000)}, chest ${Math.round(m.chest * 1000)}, waist ${Math.round(m.waist * 1000)}, hip ${Math.round(m.hip * 1000)} mm`);
   }
-  const fabrics = [...new Set(pieces.map((p) => (p.fabric ? `${p.fabric}${p.use ? ` ${p.use}` : ''}` : undefined)).filter((f): f is string => !!f))];
+  const fabrics = [...new Set(pieces.map((p) => (p.fabric ? `${fabricLabel(p.fabric)}${p.use ? ` ${p.use}` : ''}` : undefined)).filter((f): f is string => !!f))];
   if (fabrics.length) lines.push(`Fabric: ${fabrics.join(', ')}`);
   const sa = o.seamAllowanceMm ?? 0, hem = o.hemAllowanceMm ?? sa;
   const byLine = Object.entries(o.edgeAllowanceMm ?? {}).map(([k, v]) => `${k} ${v}`).join(', ');
@@ -124,6 +126,8 @@ export function garmentPatternPieces(
     stale?: Set<string>;
     /** Build a piece the model lacks from the graph (slow: the whole garment is modelled). Default true. */
     build?: boolean;
+    /** The scene's own fabrics (SceneGraph.fabrics), for a garment built from the graph. */
+    fabrics?: readonly SceneFabric[];
   },
 ): { pieces: PatternPiece[]; warnings: string[]; built: string[] } {
   const pieces: PatternPiece[] = [];
@@ -142,7 +146,7 @@ export function garmentPatternPieces(
     }
     if (options?.build === false) continue;
     try {
-      const m = modelForReadBack(node, allSceneNodes);
+      const m = modelForReadBack(node, allSceneNodes, options?.fabrics);
       if (!m) { warnings.push(`${bodyName}: still being modelled; export again once its build is done`); continue; }
       if (m.warnings?.length) warnings.push(...m.warnings.map((w) => `${bodyName}: ${w}`));
       built.push(bodyName);
@@ -221,11 +225,11 @@ export function exportClothPatternUnfold(
   clothNodes: SceneNode[],
   allSceneNodes: SceneNode[],
   modelFlexes: ModelMirror['flexes'] | undefined,
-  options?: GarmentPatternOptions & { title?: string; stale?: Set<string>; paper?: PaperFormat },
+  options?: GarmentPatternOptions & { title?: string; stale?: Set<string>; paper?: PaperFormat; fabrics?: readonly SceneFabric[] },
 ): ClothPatternUnfoldResult | ClothPatternUnfoldError {
   const base = patternLayoutOptions(options);
   const seamAllowanceMm = base.seamAllowanceMm!;
-  const { pieces, warnings } = garmentPatternPieces(clothNodes, allSceneNodes, modelFlexes, { stale: options?.stale });
+  const { pieces, warnings } = garmentPatternPieces(clothNodes, allSceneNodes, modelFlexes, { stale: options?.stale, fabrics: options?.fabrics });
   if (pieces.length === 0) {
     return { ok: false, error: 'No flat 2D garment pattern pieces could be extracted from the selected cloth bodies.', warnings };
   }
@@ -236,7 +240,7 @@ export function exportClothPatternUnfold(
   const layouts = fabricLayouts(pieces, base, fabricWidthMm, !!options?.groupByColour);
   const cl = cutLayoutSvg(pieces, layouts, title, base);
   const cut = { layouts, svg: cl.svg, sheets: cl.sheets.map(({ widthMm, heightMm }) => ({ widthMm, heightMm })), fabricWidthMm };
-  for (const l of layouts) if (l.tooWide.length) warnings.push(`${l.tooWide.join(', ')} ${l.tooWide.length === 1 ? 'is' : 'are'} wider than ${Math.round(fabricWidthMm / 10)} cm ${l.fabric}: choose a wider fabric or add a seam.`);
+  for (const l of layouts) if (l.tooWide.length) warnings.push(`${l.tooWide.join(', ')} ${l.tooWide.length === 1 ? 'is' : 'are'} wider than ${Math.round(fabricWidthMm / 10)} cm ${fabricLabel(l.fabric)}: choose a wider fabric or add a seam.`);
   if (options?.paper) {
     const pr = printPattern(pieces, title, opts, options.paper);
     if (pr.layout.pieces.length === 0) return { ok: false, error: 'Cloth pattern pieces had degenerate outlines (fewer than 3 points).', warnings };
@@ -296,11 +300,12 @@ export interface FabricLayout {
 export function fabricLayouts(pieces: PatternPiece[], options: PatternLayoutOptions, fabricWidthMm: number, byColour = false): FabricLayout[] {
   const groups = new Map<string, PatternPiece[]>();
   for (const p of pieces) {
-    const k = `${p.fabric ?? 'fabric'}|${p.use ?? ''}${byColour ? `|${p.colour ?? ''}` : ''}`;
+    // As a list, not joined: a scene fabric's name may hold any character.
+    const k = JSON.stringify([p.fabric ?? 'fabric', p.use ?? '', byColour ? p.colour ?? '' : '']);
     (groups.get(k) ?? groups.set(k, []).get(k)!).push(p);
   }
   return [...groups.entries()].map(([k, list]) => {
-    const [fabric, use, colour] = k.split('|');
+    const [fabric, use, colour] = JSON.parse(k) as [string, string, string];
     const layout = layoutPattern(list, { ...options, fold: false, titleBlock: undefined, widthMm: fabricWidthMm, marginMm: 10 });
     const lengthMm = Math.ceil(layout.height);
     return {
@@ -324,7 +329,7 @@ export function cutLayoutSvg(pieces: PatternPiece[], layouts: FabricLayout[], ti
     const group = pieces.filter((p) => l.pieces.includes(p.name));
     const one = patternSvg(group, title, { ...options, fold: false, titleBlock: undefined, widthMm: l.widthMm, marginMm: 10 });
     const inner = one.slice(one.indexOf('>', one.indexOf('<svg')) + 1, one.lastIndexOf('</svg>')).replace(/<title>[^<]*<\/title>\n?/, '');
-    const head = `${l.fabric}${l.use ? ` ${l.use}` : ''}${l.colour ? ` ${l.colour}` : ''}: ${Math.round(l.widthMm / 10)} cm wide, buy ${l.metres.toFixed(1)} m (${l.yards} yd); single layer, grain along the selvedge`;
+    const head = `${fabricLabel(l.fabric)}${l.use ? ` ${l.use}` : ''}${l.colour ? ` ${l.colour}` : ''}: ${Math.round(l.widthMm / 10)} cm wide, buy ${l.metres.toFixed(1)} m (${l.yards} yd); single layer, grain along the selvedge`;
     parts.push(`<text x="0" y="${(y + 9).toFixed(1)}" font-size="7" font-family="sans-serif">${head.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`);
     const top = y + HEAD;
     parts.push(`<g transform="translate(0 ${top.toFixed(1)})">`, inner, `</g>`);

@@ -70,7 +70,7 @@ describe('a pattern a sewist can put together', () => {
     expect(r.svg).not.toMatch(/ease to lie flat/);
     expect(r.svg).toContain('50 × 50 mm');
     expect(r.svg).toMatch(/Size: fitted to form, height \d+, chest \d+/);
-    expect(r.svg).toContain('Fabric: jersey');
+    expect(r.svg).toContain('Fabric: Jersey');
     expect(r.svg).toMatch(/Cut: .*on fold/);
     expect(r.svg).toContain('25 mm hem');
     for (const p of r.layout.pieces) {

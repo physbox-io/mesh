@@ -37,6 +37,7 @@ import {
   SUSPICIOUSLY_LARGE_DIAGONAL_M, findNodeInScene, isPlainObject, isFiniteNumber, isFiniteVec3,
 } from './bridgeUtils';
 import { graphFromMcp } from '../../utils/sceneUnits';
+import { fabricNamesOf, normalizeSceneFabrics } from '../../utils/cloth/clothFabrics';
 import { frameToMcp } from '../../utils/historyUnits';
 import { metresToMm } from '../../utils/unitTable';
 import { vecMToMm } from './mcpUnits';
@@ -713,6 +714,11 @@ export const sceneCommands: McpCommands = {
     // editing the output of GET_SCENE_SUMMARY, which strips these arrays)
     // doesn't crash compileToMJCF's unconditional .forEach on those fields.
     // Two bodies with one id were one body to every lookup; the later is renamed.
+    // The fabrics its cloth may name: those it brings (GET_SCENE's answer), else the scene's.
+    const fabricsIn = Array.isArray(rawScene) || rawScene.fabrics === undefined
+      ? { fabrics: useStore.getState().sceneGraph.fabrics ?? [] }
+      : normalizeSceneFabrics(graphFromMcp({ fabrics: rawScene.fabrics }).fabrics);
+    if ('error' in fabricsIn) return { ok: false, error: fabricsIn.error };
     const opsMap = new Map<string, PendingDeclarativeOps>();
     let nodes: SceneNode[];
     let renamed: { from: string; to: string }[];
@@ -720,7 +726,7 @@ export const sceneCommands: McpCommands = {
       const unique = withUniqueRawIds(rawNodes);
       renamed = unique.renamed;
       // Strings and heads with a `tuneTo` are retuned with the whole scene in view.
-      nodes = applyPendingTuneTo(unique.bodies.map((b) => fillBodyDefaults(b, null, opsMap)));
+      nodes = applyPendingTuneTo(unique.bodies.map((b) => fillBodyDefaults(b, null, opsMap, fabricNamesOf(fabricsIn.fabrics))));
     } catch (err) {
       opsMap.clear();
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -739,11 +745,13 @@ export const sceneCommands: McpCommands = {
         ...(current.simFidelity ? { simFidelity: current.simFidelity } : {}),
         ...(current.referenceImages?.length ? { referenceImages: current.referenceImages } : {}),
         ...(current.brickwork ? { brickwork: current.brickwork } : {}),
+        // The scene's own fabrics, which the new bodies may name.
+        ...(current.fabrics?.length ? { fabrics: current.fabrics } : {}),
       };
     } else {
       const { nodes: _nodes, noteCards: cards, ...fields } = rawScene;
       // Get_scene's own answer: its lengths (cast prep, pictures, water) are millimetres.
-      sceneFields = graphFromMcp(fields);
+      sceneFields = { ...graphFromMcp(fields), fabrics: fabricsIn.fabrics.length ? fabricsIn.fabrics : undefined };
       if (Array.isArray(cards)) noteCards = cards as NoteCard[];
     }
     if (typeof msg.name === 'string' && msg.name.trim()) {
@@ -901,6 +909,9 @@ export const sceneCommands: McpCommands = {
     const shapeErr = validateRawNodeTree(bodies, 'bodies');
     if (shapeErr) return { ok: false, error: shapeErr };
 
+    // A new scene's own fabrics (mm), which its cloth may name.
+    const fabricsIn = normalizeSceneFabrics(msg.fabrics == null ? undefined : graphFromMcp({ fabrics: msg.fabrics }).fabrics);
+    if ('error' in fabricsIn) return { ok: false, error: fabricsIn.error };
     // Two bodies with one id were one body to every lookup; the later is renamed.
     const opsMap = new Map<string, PendingDeclarativeOps>();
     let nodes: SceneNode[];
@@ -908,7 +919,7 @@ export const sceneCommands: McpCommands = {
     try {
       const unique = withUniqueRawIds(bodies);
       renamed = unique.renamed;
-      nodes = applyPendingTuneTo(unique.bodies.map((b) => fillBodyDefaults(b, null, opsMap)));
+      nodes = applyPendingTuneTo(unique.bodies.map((b) => fillBodyDefaults(b, null, opsMap, fabricNamesOf(fabricsIn.fabrics))));
     } catch (err) {
       opsMap.clear();
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -920,7 +931,7 @@ export const sceneCommands: McpCommands = {
     useStore.getState().setActivePreset(undefined);
     const settled = await settleScene(nodes, {
       freshStart: true,
-      sceneFields: name ? { name } : {},
+      sceneFields: { ...(name ? { name } : {}), ...(fabricsIn.fabrics.length ? { fabrics: fabricsIn.fabrics } : {}) },
       opsMap,
     });
     const liveNodes = useStore.getState().sceneGraph.nodes;

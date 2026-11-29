@@ -35,6 +35,9 @@ export function mirrorSide(key: number[]): 'L' | 'R' | null {
   return null;
 }
 
+/** The lines drawn on the garment's own cloth (not on a piece sewn on: GarmentCurve.on), each with its mirror. */
+export const shellLines = (lines: GarmentCurve[] | undefined): GarmentCurve[] => draftLines(lines).filter((l) => !l.on);
+
 /** Each line, and its mirror (named L and R) where it has one. */
 export function draftLines(lines: GarmentCurve[] | undefined): GarmentCurve[] {
   return (lines ?? []).flatMap((l) => {
@@ -43,7 +46,9 @@ export function draftLines(lines: GarmentCurve[] | undefined): GarmentCurve[] {
     // Its side by where it lies on the whole, else point by point (a curve across the centre); its own mirror image, one line.
     const side = mirrorSide([l.points.reduce((a, p) => a + p[0], 0), ...l.points.map((p) => p[0])]);
     if (!side) return [l];
-    const m: GarmentCurve = { ...l, points: l.points.map((p) => [-p[0], p[1], p[2]] as [number, number, number]) };
+    // On a piece sewn on, the mirror is on its pair (pocket_frontL's on pocket_frontR).
+    const onMirror = l.on && /[LR]$/.test(l.on) ? `${l.on.slice(0, -1)}${l.on.endsWith('L') ? 'R' : 'L'}` : l.on;
+    const m: GarmentCurve = { ...l, points: l.points.map((p) => [-p[0], p[1], p[2]] as [number, number, number]), ...(onMirror ? { on: onMirror } : {}) };
     return [{ ...l, name: `${l.name}${side}` }, { ...m, name: `${l.name}${side === 'L' ? 'R' : 'L'}` }];
   });
 }
@@ -317,7 +322,7 @@ export const PEN_STEP = 0.01;
 const CLOSE_WITHIN = 0.03;
 
 /** A pen stroke (garment frame) as a curve: closed if it came back to its start, mirrored only if it keeps to one side. */
-export function penCurve(pts: number[][], kind: GarmentCurve['kind'], mirror: boolean, taken: string[]): GarmentCurve | null {
+export function penCurve(pts: number[][], kind: GarmentCurve['kind'], mirror: boolean, taken: string[], on?: string): GarmentCurve | null {
   if (pts.length < 2) return null;
   let length = 0;
   for (let i = 1; i < pts.length; i++) length += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]);
@@ -335,6 +340,7 @@ export function penCurve(pts: number[][], kind: GarmentCurve['kind'], mirror: bo
     points: kept.map((p) => [round(p[0]), round(p[1]), round(p[2])] as [number, number, number]),
     ...(closed ? { closed: true } : {}),
     ...(mirror && oneSide ? { mirror: true } : {}),
+    ...(on ? { on } : {}),
   };
 }
 
