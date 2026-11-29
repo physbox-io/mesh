@@ -1262,5 +1262,24 @@ describe('Section 7 Store & V-HACD Audit Fixes', () => {
         paintSpy.mockRestore();
       }
     });
+
+    it('recycleWorkerSeamlessly resolves (never rejects) when the worker cannot be started', async () => {
+      // It is fired from a timer nobody awaits: a throw from getPhysicsWorkerClient
+      // (here, no Worker in Node) must be logged, not become an unhandled rejection.
+      const origHeap = physicsEngine.lastHeapBytes;
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        physicsEngine.recycleWorker();
+        physicsEngine.setLastHeapBytes(physicsEngine.RECYCLE_HEAP_BYTES + 10_000_000);
+        useStore.setState({
+          data: { qpos: new Float64Array(0), qvel: new Float64Array(0), ctrl: new Float64Array(0), time: 0 } as never,
+        });
+        await expect(useStore.getState().recycleWorkerSeamlessly()).resolves.toBeUndefined();
+        expect(errSpy).toHaveBeenCalledWith('Seamless proactive worker recycle failed:', expect.anything());
+      } finally {
+        physicsEngine.setLastHeapBytes(origHeap);
+        errSpy.mockRestore();
+      }
+    });
   });
 });
