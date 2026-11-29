@@ -691,8 +691,18 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     const tacks: AddOnTack[] = [];
     for (let i = i0; i <= i1; i++) for (let j = j0 + 1; j <= j1; j++) {
       const l = loc(i, j);
-      if (!onGarment[id(i, j)] || isShared.has(l)) continue;
+      if (isShared.has(l)) continue;
       const w = start[l];
+      if (!onGarment[id(i, j)]) {
+        // Transition row between stand and garment on a notched collar's fall: if it dipped inside the shell mesh, lift it clear.
+        if (j > nS && !shawl && gorgeArcs.length > 0) {
+          const { tack, at } = nearestTack(w, ctx.tris, ctx.x, ctx.worldNormal, LAYER_OFF, true, l);
+          const bp = [0, 1, 2].map((k) => tack.bary[0] * ctx.x[tack.tri[0]][k] + tack.bary[1] * ctx.x[tack.tri[1]][k] + tack.bary[2] * ctx.x[tack.tri[2]][k]);
+          const nrm = unit(sub(at, bp));
+          if (dot(sub(w, bp), nrm) < LAYER_OFF * 0.5) start[l] = at;
+        }
+        continue;
+      }
       // Over a lapel, a layer further off.
       const overLapel = lapelPts.some((q) => len(sub(q, w)) < 1.5 * ctx.spacing);
       const { tack, at } = nearestTack(w, ctx.tris, ctx.x, ctx.worldNormal, overLapel ? 2 * LAYER_OFF : LAYER_OFF, true, l);
