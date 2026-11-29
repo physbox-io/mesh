@@ -21,6 +21,7 @@ import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, FabricName
 import type { SceneNode } from '../../types/scene';
 import { chain, clothBendRigidity, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, fabricMaterial, meshCloth, resolveClothMaterial } from './clothMesh';
 import { specFabric } from './clothFabrics';
+import { clothLayerGap } from './clothSelf';
 import { LAYER_GAP, restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
@@ -911,7 +912,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     // skirt over the release tucks of its bodice).
     const spreads: (ReturnType<typeof spreadPanel>)[] = new Array(shell.panels.length).fill(null);
     const overs = shell.panels.map((_, k) => spreadOver(sides, k));
-    shell.panels.forEach((_, k) => { if (!overs[k]) spreads[k] = spreadPanel(shell, k, flats[k], sides, material.thickness); });
+    shell.panels.forEach((_, k) => { if (!overs[k]) spreads[k] = spreadPanel(shell, k, flats[k], sides, clothLayerGap(material.thickness)); });
     shell.panels.forEach((_, k) => {
       if (!overs[k]) return;
       const across = new Set(sides.find((sd) => sd.panel === k && sd.kind !== 'ease')!.across.values());
@@ -923,7 +924,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         for (const l of layers) if (l.y > y && Math.hypot(l.at[0] - q[0], l.at[1] - q[1], l.at[2] - q[2]) < reach) y = l.y;
         return y;
       };
-      spreads[k] = spreadPanel(shell, k, flats[k], sides, material.thickness, under);
+      spreads[k] = spreadPanel(shell, k, flats[k], sides, clothLayerGap(material.thickness), under);
     });
     /** Panels redrawn on one side only: no longer their mate's mirror image. */
     const unmirrored = new Set<number>();
