@@ -15,6 +15,7 @@
 
 ## 3. Task boundaries & CI/CD ownership in multi-agent runs
 - **CI/CD Failure = You Fix It**: Whenever a CI/CD run or repo-wide check (`tsc -b`, `npm run lint`, `vitest`, `npm run build:image`, or Cloud Build) fails on `main` — even if the failure was introduced by another commit or touches files outside your initial task scope — diagnose and fix it so CI/CD turns green and deploys cleanly.
+- **Cancel Superseded CI Runs**: When pushing a follow-up commit or CI fix to `main` while an earlier GitHub Actions run is still `in_progress` or `queued`, cancel the superseded run (`env -u GITHUB_TOKEN gh run cancel <id>`) so the latest commit starts immediately instead of waiting behind an obsolete run.
 - **Respect Uncommitted Concurrent Edits**: Do not overwrite or `git add -A` uncommitted working-tree files actively being edited by another local agent; stage explicit paths/hunks only (`git add <paths>`) and revert only accidental local edits of your own (`git checkout <file>`).
 - **Verification**: Always use `./node_modules/.bin/tsc -b --noEmit` (never bare `tsc --noEmit`, because the root `tsconfig.json` uses project `references` with `"files": []`).
 

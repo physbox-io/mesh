@@ -177,6 +177,8 @@ export interface SolidMachiningOptions extends Omit<ReliefCarveOptions, ReliefOn
    * so holding tabs avoid blocking side-setup pockets or getting severed.
    */
   tabKeepOut?: { minX: number; maxX: number; minY: number; maxY: number }[];
+  /** Optional header label when called as part of a multi-setup plan (e.g. "Setup 2 of 2 — TOP UP"). */
+  setupHeaderLabel?: string;
 }
 
 /** A cube of waste cut out of one corner of the block from the top. mm, setup 1's frame. */
@@ -1397,7 +1399,11 @@ function generateSolidSides(
     const header =
       side === 'A'
         ? [
-            twoSided ? '; Solid part machining — SIDE A of 2' : '; Solid part machining — one side',
+            opts.setupHeaderLabel
+              ? `; Solid part machining — ${opts.setupHeaderLabel}`
+              : twoSided
+                ? '; Solid part machining — SIDE A of 2'
+                : '; Solid part machining — one side',
             ...common,
             ...(twoSided
               ? [

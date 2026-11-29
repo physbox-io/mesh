@@ -1045,6 +1045,9 @@ export function generateSetups(scene: SceneGraph, asked: SolidMachiningOptions, 
     ...(earlierCutsA.length > 0 ? { earlierCuts: earlierCutsA } : {}),
     ...(earlierCutsB.length > 0 ? { earlierCutsB } : {}),
     ...(tabKeepOut.length > 0 ? { tabKeepOut } : {}),
+    ...(plan.order.length > 1 && idxPlusZ >= 0
+      ? { setupHeaderLabel: `Setup ${idxPlusZ + 1} of ${plan.order.length} — TOP UP` }
+      : {}),
     up: chosen.p.up,
     sides: twoSided ? 2 : 1,
   };

@@ -1700,7 +1700,17 @@ function analyseCnc(
     }
   }
 
-  if (trappedShare > T.undercutShare) {
+  // A functional side bore or slot (e.g. Ø8 × 12 mm = ~600 mm³) is often under
+  // 5% of a large block's volume, yet still unreachable from +Z alone. Catch
+  // any true side-reachable or enclosed undercut ≥ 50 mm³ in addition to the
+  // 5% bulk-overhang threshold.
+  const trappedMm3 = trapped * 1e9;
+  const hasUndercut =
+    trappedShare > T.undercutShare ||
+    (trappedMm3 >= 50 && (sideReachableTris > 0 || trappedAllFacesTris > 0));
+  if (hasUndercut) {
+    const pct =
+      trappedShare < 0.01 ? (trappedShare * 100).toFixed(1) : (trappedShare * 100).toFixed(0);
     const sideList = [...sideFacesUsed];
     const reachNote =
       trappedAllFacesTris > 0
@@ -1718,8 +1728,8 @@ function analyseCnc(
       id: 'cnc_undercut',
       process: 'cnc',
       severity: trappedShare > T.undercutShareCritical ? 'critical' : 'warning',
-      title: `${(trappedShare * 100).toFixed(0)}% is under an overhang`,
-      detail: `${(trappedShare * 100).toFixed(0)}% of part volume is occluded from +Z.${reachNote}`,
+      title: `${pct}% is under an overhang`,
+      detail: `${pct}% of part volume is occluded from +Z.${reachNote}`,
       fix: fixText,
       position: hotSpot(tris, heat, 0.5) ?? [0, 0, b.maxZ],
       metric: trappedShare,
@@ -1823,8 +1833,8 @@ function analyseCnc(
 
   const summary = findings.length === 0
     ? 'A 3-axis machine can reach all of this from one side.'
-    : trappedShare > T.undercutShare
-      ? `${(trappedShare * 100).toFixed(0)}% unreachable from above, ${depthMm.toFixed(0)} mm deep.`
+    : hasUndercut
+      ? `${trappedShare < 0.01 ? (trappedShare * 100).toFixed(1) : (trappedShare * 100).toFixed(0)}% unreachable from above, ${depthMm.toFixed(0)} mm deep.`
       : primaryFindingSummary(findings);
 
   return {

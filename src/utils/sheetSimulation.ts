@@ -57,24 +57,101 @@ export interface SheetJobResult {
 const area = (loop: Point2D[]) => signedArea2(loop) / 2;
 
 /**
- * A loop without a repeated last point, or points on top of each other. Three's
- * triangulator drops those itself, which would shift its indices off ours.
+ * A loop without repeated, near-coincident, or collinear points. Earcut
+ * (`ShapeUtils.triangulateShape`) filters out collinear and coincident vertices
+ * internally; leaving them in the wall loop while Earcut skips them on the cap
+ * creates T-junctions (boundary edges and diagonal cap seams).
  */
 function cleanLoop(loop: Point2D[]): Point2D[] {
-  const out: Point2D[] = [];
+  let out: Point2D[] = [];
   for (const p of loop) {
     const q = out[out.length - 1];
-    if (!q || Math.hypot(p.x - q.x, p.y - q.y) > 1e-6) out.push(p);
+    if (!q || Math.hypot(p.x - q.x, p.y - q.y) > 1e-4) out.push(p);
   }
-  while (out.length > 1 && Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= 1e-6) out.pop();
+  while (out.length > 1 && Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= 1e-4) {
+    out.pop();
+  }
+  // Remove collinear points and 180-degree hairpins so wall edges match Earcut's cap edges 1:1.
+  let changed = true;
+  while (changed && out.length >= 3) {
+    changed = false;
+    const next: Point2D[] = [];
+    const n = out.length;
+    for (let i = 0; i < n; i++) {
+      const prev = next.length > 0 ? next[next.length - 1] : out[n - 1];
+      const curr = out[i];
+      const succ = out[(i + 1) % n];
+      const ax = curr.x - prev.x, ay = curr.y - prev.y;
+      const bx = succ.x - curr.x, by = succ.y - curr.y;
+      const la = Math.hypot(ax, ay);
+      if (la <= 1e-4) {
+        changed = true;
+        continue;
+      }
+      const cross = Math.abs(ax * by - ay * bx);
+      // Perpendicular distance of curr from line prev->succ (or hairpin reversal)
+      const chord = Math.hypot(succ.x - prev.x, succ.y - prev.y);
+      const isCollinear = chord > 1e-9 ? cross / chord < 1e-5 : true;
+      if (isCollinear) {
+        changed = true;
+        continue;
+      }
+      next.push(curr);
+    }
+    out = next;
+  }
   return out;
+}
+
+/**
+ * Splits a loop that touches itself at a non-adjacent vertex (a figure-8 pinch
+ * left by morphological +r/-r closing) into simple sub-loops so Earcut never
+ * sees a self-touching contour.
+ */
+function splitPinchedLoop(loop: Point2D[], eps = 1e-4): Point2D[][] {
+  const queue: Point2D[][] = [loop];
+  const result: Point2D[][] = [];
+  while (queue.length > 0) {
+    const cur = cleanLoop(queue.pop()!);
+    if (cur.length < 3) continue;
+    let split = false;
+    for (let i = 0; i < cur.length && !split; i++) {
+      for (let j = i + 2; j < cur.length; j++) {
+        if (i === 0 && j === cur.length - 1) continue;
+        if (Math.hypot(cur[i].x - cur[j].x, cur[i].y - cur[j].y) <= eps) {
+          queue.push(cur.slice(i, j));
+          queue.push([...cur.slice(0, i), ...cur.slice(j)]);
+          split = true;
+          break;
+        }
+      }
+    }
+    if (!split) result.push(cur);
+  }
+  return result;
 }
 
 /** What a round bit of `radius` leaves of a region: grown, then shrunk back. */
 export function routerClosing(loops: Point2D[][], radius: number): Point2D[][] {
   if (!(radius > 0)) return loops;
-  const grown = offsetNestedLoops(loops, radius).paths;
-  return offsetNestedLoops(grown, -radius).paths;
+  const minMicroArea = 1e-4;
+  // On the +radius pass holes shrink by `radius`, so only drop microscopic
+  // numeric slivers here (valid holes with r < R < 1.5r have small eroded area).
+  const grown = offsetNestedLoops(loops, radius).paths
+    .flatMap((l) => splitPinchedLoop(l))
+    .filter((l) => Math.abs(area(l)) >= minMicroArea);
+  const shrunk = offsetNestedLoops(grown, -radius).paths
+    .flatMap((l) => splitPinchedLoop(l))
+    .filter((l) => Math.abs(area(l)) >= minMicroArea);
+  // After shrinking back, a round bit of radius r cannot cut a real interior
+  // hole smaller than pi*r^2; drop residual dogbone sliver holes and tiny
+  // offset artifacts while keeping valid outer islands.
+  const minHoleArea = Math.PI * radius * radius * 0.25;
+  const minIslandArea = 0.05;
+  const depths = nestingDepths(shrunk);
+  return shrunk.filter((l, i) =>
+    Math.abs(area(l)) >= (depths[i] % 2 === 1 ? minHoleArea : minIslandArea)
+  );
 }
 
 /** Net area of a region, holes taken off, mm². */

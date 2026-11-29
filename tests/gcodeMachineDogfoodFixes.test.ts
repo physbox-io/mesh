@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { stockFor, DEFAULT_SOLID_OPTIONS } from '../src/utils/solidMachiningExporter';
+import { stockFor, generateSolidMachining, deriveSolidOptions, DEFAULT_SOLID_OPTIONS } from '../src/utils/solidMachiningExporter';
 import { generateReliefCarveGcode, DEFAULT_RELIEF_OPTIONS } from '../src/utils/reliefCarveExporter';
 import { warnAboutTooling } from '../src/utils/surfaceToolingWarnings';
 import { generateWindowGcode } from '../src/utils/timberCutList';
+import { analyseDfm } from '../src/utils/dfm';
 import type { SceneGraph, SceneGeom } from '../src/types/scene';
 
 vi.mock('../src/utils/apiClient', async (importOriginal) => ({
@@ -169,5 +170,81 @@ describe('gcode & machine control dogfooding fixes', () => {
     await expect(h.MACHINE_FRAME_JOB({ bounds: { minX: 50, minY: 0, maxX: 10, maxY: 40 } })).rejects.toThrow(
       /minX < maxX/
     );
+  });
+
+  it('cuts a perimeter moat past the model bounding box when cutThroughMm > 0 even if modelH < stockThicknessMm - 1', () => {
+    // 60 x 40 x 14 mm stepped part in 100 x 80 x 20 mm stock (14 < 20 - 1 = 19)
+    // with cutThroughMm = 0.5: cutter must clear past X=20..80, Y=20..60 to free the outline.
+    const scene = steppedScene();
+    const res = generateReliefCarveGcode(scene, {
+      ...DEFAULT_RELIEF_OPTIONS,
+      stockWidthMm: 100,
+      stockDepthMm: 80,
+      stockThicknessMm: 20,
+      verticalScaleMode: 'model',
+      backgroundMode: 'skip',
+      cutThroughMm: 0.5,
+      holdingTabs: true,
+      tabHeightMm: 3,
+      tabWidthMm: 8,
+      roughingEnabled: false,
+      finishingToolDiaMm: 3,
+      finishingStepoverMm: 1.5,
+    });
+    expect(res.success).toBe(true);
+    // Find minimum and maximum X of deep through-cuts (Z <= -20)
+    let minDeepX = Infinity;
+    let maxDeepX = -Infinity;
+    let curX = 0;
+    let curZ = 5;
+    for (const line of res.gcode.split('\n')) {
+      if (!line.startsWith('G1')) continue;
+      const mx = /X([-\d.]+)/.exec(line);
+      const mz = /Z([-\d.]+)/.exec(line);
+      if (mx) curX = parseFloat(mx[1]);
+      if (mz) curZ = parseFloat(mz[1]);
+      if (curZ <= -20) {
+        if (curX < minDeepX) minDeepX = curX;
+        if (curX > maxDeepX) maxDeepX = curX;
+      }
+    }
+    // Model X spans [20, 80]; perimeter moat must extend outside both edges!
+    expect(minDeepX).toBeLessThan(19);
+    expect(maxDeepX).toBeGreaterThan(81);
+  });
+
+  it('labels multi-setup +z G-code header with Setup N of M instead of "one side"', () => {
+    const scene = steppedScene();
+    const opts = deriveSolidOptions(scene, {
+      sides: 1,
+      roughingEnabled: false,
+      finishingStepoverMm: 2,
+      setupHeaderLabel: 'Setup 2 of 2 — TOP UP',
+    });
+    const res = generateSolidMachining(scene, opts);
+    expect(res.success).toBe(true);
+    expect(res.sides[0].gcode).toContain('; Solid part machining — Setup 2 of 2 — TOP UP');
+    expect(res.sides[0].gcode).not.toContain('; Solid part machining — one side');
+  });
+
+  it('flags small-volume (>= 50 mm3) side-reachable CNC undercuts in analyseDfm', () => {
+    // 80 x 50 x 25 mm block with an internal horizontal slot (overhung roof) of ~600 mm^3 (~0.6% of volume)
+    // Built as a solid base + upper bridge leaving an open-sided horizontal pocket on +X.
+    const geoms: SceneGeom[] = [
+      { name: 'left_body', type: 'box', size: [0.034, 0.025, 0.0125], pos: [-0.006, 0, 0.0125] },
+      { name: 'right_bot', type: 'box', size: [0.006, 0.005, 0.004], pos: [0.034, 0, 0.004] },
+      { name: 'right_top', type: 'box', size: [0.006, 0.005, 0.004], pos: [0.034, 0, 0.021] },
+      { name: 'right_back', type: 'box', size: [0.006, 0.01, 0.0125], pos: [0.034, 0.015, 0.0125] },
+      { name: 'right_front', type: 'box', size: [0.006, 0.01, 0.0125], pos: [0.034, -0.015, 0.0125] },
+    ];
+    const scene: SceneGraph = {
+      nodes: [{ id: 'block', name: 'block', type: 'body', pos: [0, 0, 0], geoms, joints: [], children: [] }],
+    };
+    const report = analyseDfm(scene, 'cnc', {
+      stock: { widthMm: 120, depthMm: 80, thicknessMm: 30 },
+    });
+    const undercut = report.findings.find((f) => f.id === 'cnc_undercut');
+    expect(undercut).toBeDefined();
+    expect(undercut!.detail).toMatch(/\+X|right/i);
   });
 });

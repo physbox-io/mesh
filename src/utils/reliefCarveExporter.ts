@@ -411,15 +411,15 @@ export function generateReliefCarveGcode(
 
   const backgroundMode =
     opts.backgroundMode === 'auto' ? (asModelled ? 'skip' : 'carve') : opts.backgroundMode;
-  // When cutting through a part that spans the stock thickness on a larger board
-  // with background skipped, cut a hugging perimeter moat around the silhouette
-  // (matching 1-sided solid machining) so the cutter frees the outline and
-  // holding tabs bridge it without clearing the whole bounding box or sheet.
+  // When cutting through a part on a larger board with background skipped, cut
+  // a hugging perimeter moat around the silhouette (matching 1-sided solid
+  // machining) so the cutter frees the outline — including flat/cardinal edges
+  // on the bounding box — and holding tabs bridge it cleanly without clearing
+  // the whole sheet.
   const cutOutPerimeter =
     !opts.invertRelief &&
     cutThrough > 0 &&
-    backgroundMode === 'skip' &&
-    modelH * zScale >= opts.stockThicknessMm - 1;
+    backgroundMode === 'skip';
   const cutOutMoatMm = cutOutPerimeter
     ? Math.max(3, (opts.roughingEnabled ? opts.roughingToolDiaMm : opts.finishingToolDiaMm) * 1.5)
     : 0;

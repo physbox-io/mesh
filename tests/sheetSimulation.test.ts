@@ -149,4 +149,57 @@ describe('sheet parts', () => {
     // The volume is still three whole sheets.
     expect(res.volumeMm3).toBeCloseTo(3 * 2500 * 20, 0);
   });
+
+  it('produces a closed, manifold mesh for router-cut dogbone finger-joint panels', () => {
+    const W = 0.16, D = 0.11, H = 0.06, T = 0.006;
+    const box = (name: string, sx: number, sy: number, sz: number, px: number, py: number, pz: number) => ({
+      name,
+      type: 'box' as const,
+      size: [sx / 2, sy / 2, sz / 2],
+      pos: [px, py, pz] as [number, number, number],
+    });
+    const tray: SceneGraph = {
+      nodes: [{
+        id: 'tray', name: 'Tray', type: 'body', pos: [0, 0, 0], joints: [], children: [],
+        geoms: [
+          box('bot', W, D, T, 0, 0, T / 2),
+          box('f', W, T, H - T, 0, -D / 2 + T / 2, T + (H - T) / 2),
+          box('b', W, T, H - T, 0, D / 2 - T / 2, T + (H - T) / 2),
+          box('l', T, D - 2 * T, H - T, -W / 2 + T / 2, 0, T + (H - T) / 2),
+          box('r', T, D - 2 * T, H - T, W / 2 - T / 2, 0, T + (H - T) / 2),
+        ],
+      }],
+    };
+    const result = exportLaserCutSvg(tray, {
+      ...DEFAULT_LASER_OPTIONS,
+      jointMode: 'finger',
+      materialThickness: T,
+      kerf: 0,
+      cornerRelief: 'dogbone',
+      bitDiameter: 0.003175,
+      sheetWidth: 0.6,
+      sheetHeight: 0.4,
+    });
+    expect(result.success).toBe(true);
+    const parts = laserSheetParts(result.panels!, result.sheets);
+    const res = runSheetJob({ parts, routerRadiusMm: 3.175 / 2 });
+    const integrity = analyzeMesh(Array.from(res.positions), Array.from(res.faces))!;
+    expect(integrity.boundaryEdges).toBe(0);
+    expect(integrity.nonManifoldEdges).toBe(0);
+    expect(integrity.closed).toBe(true);
+    expect(integrity.consistentlyWound).toBe(true);
+  });
+
+  it('preserves valid router-cuttable holes with r < R < 1.5r', () => {
+    // 4 x 4 mm square hole (half-width = 2 mm) cut with Ø3.175 mm bit (r = 1.5875 mm):
+    // eroded hole on the +r pass is 0.825 x 0.825 mm (0.68 mm² < 0.25*pi*r² = 1.98 mm²),
+    // yet the cut hole is real (~13.8 mm² with rounded corners).
+    const loops = [rect(0, 0, 40, 40), rect(18, 18, 22, 22).reverse()];
+    const closedLoops = routerClosing(loops, 3.175 / 2);
+    expect(closedLoops.length).toBe(2);
+    const res = runSheetJob({ parts: [flat(loops, 6)], routerRadiusMm: 3.175 / 2 });
+    closed(res.positions, res.faces);
+    expect(res.cutAreaMm2).toBeLessThan(40 * 40 - 12);
+    expect(res.cutAreaMm2).toBeGreaterThan(40 * 40 - 16);
+  });
 });
