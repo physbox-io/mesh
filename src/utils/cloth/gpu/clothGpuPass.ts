@@ -14,8 +14,21 @@ import { WIDE_WORKGROUP, passWgsl } from './clothPassWgsl';
 export interface GpuPassOptions {
   /** Colours of at most this many constraints are batched (0: every colour its own dispatch). */
   batchMax: number;
-  /** Threads in a batch's one workgroup. */
+  /** Threads in a batch's one workgroup (no more than the device's maxComputeInvocationsPerWorkgroup). */
   batchWorkgroup: number;
+}
+
+/**
+ * Measured on a 2080 Ti over flag, tshirt, boned_gown, menswear and
+ * urban_collection (plan, Progress): best or within 15% of it on each;
+ * batching every colour was up to 2.5x slower on the largest.
+ */
+export const GPU_PASS_DEFAULTS: GpuPassOptions = { batchMax: 1024, batchWorkgroup: 1024 };
+
+/** The defaults, the workgroup cut to what `device` allows. */
+export function gpuPassOptions(device: GPUDevice): GpuPassOptions {
+  const wg = Math.min(GPU_PASS_DEFAULTS.batchWorkgroup, device.limits.maxComputeInvocationsPerWorkgroup, device.limits.maxComputeWorkgroupSizeX);
+  return { ...GPU_PASS_DEFAULTS, batchWorkgroup: wg };
 }
 
 /** WebGPU's flag values (the spec's; TypeScript's DOM types lack the namespaces). */
@@ -40,7 +53,7 @@ export class GpuPass {
   private settleList: { batch: boolean; offset: number; groups: number }[];
   private scratch: Float32Array;
 
-  constructor(device: GPUDevice, pack: GpuPack, n: number, opts: GpuPassOptions) {
+  constructor(device: GPUDevice, pack: GpuPack, n: number, opts: GpuPassOptions = gpuPassOptions(device)) {
     this.device = device; this.n = n;
     const S = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
     const buf = (size: number, usage = S) => device.createBuffer({ size: Math.max(16, size), usage });

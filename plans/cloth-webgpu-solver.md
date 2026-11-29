@@ -171,3 +171,28 @@ app the GPU backend arrives with step 3 (the whole substep on the GPU) and uses 
 resumable advance: `advance()` returns false while the GPU works, `finish(deadline)` resolves
 it on a later tick (physicsWorker `stepTail`). The interface also needs: upload `w` when it
 changes (grabs, settle holds), and `edgeLambda`/`bendCurC` on demand for aero telemetry.
+
+### Step 2: kernels for every kind (a0e89b29), measured on real garments
+Colouring cannot shrink much: greedy is at or within 2 of the most constraints any particle has,
+per kind; colouring kinds jointly saves 2-13 colours. Instead `clothGpuPack` groups a pass:
+colours over `batchMax` constraints get a dispatch each, runs of smaller ones (any kinds) one
+single-workgroup dispatch behind barriers. `clothPassWgsl` = clothKernels in WGSL, all six kinds;
+`clothGpuPass` holds buffers and encodes a pass. Parity with the coloured-f32 CPU schedule:
+≤0.02 mm over 3 passes on every preset. boned_gown drifts 9.7 mm over 30 passes, but the CPU's own
+f64 schedule drifts 1.1 mm from a 1e-7 m nudge (near-straight bends/boning whose correction
+direction comes from a near-zero vector: noise picks it; the CPU has it too). Physical criteria decide.
+
+Stretch pass only, ms per simulated second, 3 passes a substep, 2080 Ti:
+
+| preset | CPU 1 thread | GPU per colour | GPU batch ≤1024 ×1024 (×1 / ×2 iterations) |
+| --- | --- | --- | --- |
+| flag | 370 | 359 | 83 / 171 |
+| tshirt | 1,216 | 351 | 187 / 373 |
+| boned_gown | 4,454 | 486 | 346 / 683 |
+| menswear | 6,048 | 358 | 302 / 614 |
+| urban_collection | 9,913 | 528 | 385 / 768 |
+
+Default `GPU_PASS_DEFAULTS = { batchMax: 1024, batchWorkgroup: 1024 }` (best or within 15% on each
+preset; batching everything was up to 2.5x slower on urban). Large garments still take 33-45
+dispatches a pass. Next: step 3 (predict, body contact and the spatial hash on the GPU; the backend
+behind the resumable advance).
