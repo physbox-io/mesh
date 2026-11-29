@@ -20,4 +20,7 @@ folder from WSL and open it in the Windows browser; every result is POSTed back 
   tacks, body contact, friction, velocities) against the CPU's own substep on its coloured f32
   schedule, self contact off and no air (`<preset>.substep.{json,bin}`, `SUBSTEP_PRESETS=`).
 
+- `cloth.html` — Step 4 full cloth-cloth substeps (self contact, layer contact, stitches, tacks, body
+  contact, friction) + swept GPU CCD every 8 substeps (`<preset>.full.{json,bin}`, `FULL_PRESETS=`).
+
 `?quick` runs a short version; `garments.html?presets=a,b` picks presets.

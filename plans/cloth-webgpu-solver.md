@@ -194,5 +194,49 @@ Stretch pass only, ms per simulated second, 3 passes a substep, 2080 Ti:
 
 Default `GPU_PASS_DEFAULTS = { batchMax: 1024, batchWorkgroup: 1024 }` (best or within 15% on each
 preset; batching everything was up to 2.5x slower on urban). Large garments still take 33-45
-dispatches a pass. Next: step 3 (predict, body contact and the spatial hash on the GPU; the backend
-behind the resumable advance).
+dispatches a pass.
+
+### Step 3: done (084fe16c, 4edf15d7, 07219c87)
+- `clothGpuColliders.ts` + `clothContactWgsl.ts` + `clothGpuContact.ts`: body contact and friction in
+  WGSL (primitives + trilinear SDF grids); matches CPU to ≤0.0005 mm.
+- `clothKernels.ts` / `clothBackend.ts`: tacks moved onto `ClothSolveBackend` so the coloured CPU
+  reference matches GPU tack order.
+- `clothGpuSubstep.ts` + `clothSubstepWgsl.ts`: whole substep against bodies on GPU (tick, predict,
+  stretch passes + stitches + ties + tacks + body contact + friction, velocities). Particle state
+  stays on the GPU.
+- Plan order updated: GPU solver goes into the app once it covers a whole preset (with cloth-cloth
+  contact, CCD, air); spatial hash moved to Step 4; stitches get tested with Step 4.
+- Whole-substep bench (`scripts/clothGpuBench/substep.html`, self contact off, no air, 2080 Ti,
+  Chrome 158):
+
+  | preset | particles | after 1 substep | after 10 substeps (max / mean) | ms / simulated s |
+  | --- | ---: | ---: | ---: | ---: |
+  | flag_in_wind | 455 | 0.0005 mm | 0.0023 / 0.0006 mm | 177.5 |
+  | shade_sail | 600 | 0.0012 mm | 0.0213 / 0.0041 mm | 97.4 |
+  | tshirt_on_form | 2,017 | 0.0006 mm | 0.0118 / 0.0006 mm | 217.9 |
+  | gathers_and_pleats_on_form | 9,243 | 0.0116 mm | 1.1085 / 0.0047 mm | 399.0 |
+
+  All four presets run well under real time.
+
+### Step 4: done (cloth/webgpu)
+- `clothHashWgsl.ts` + `clothGpuHash.ts`: GPU counting-sort AABB spatial hash with a 2-level Blelloch
+  exclusive scan (zero CPU readback, reused for static and swept boxes).
+- `clothSelfWgsl.ts` + `clothGpuSelf.ts`: GPU self contact and static-CSR sagitta (writes `GpuPass.extra`,
+  hash-backed nearest-triangle search, fixed-point atomic Jacobi push + relative Coulomb friction).
+- `clothLayerWgsl.ts` + `clothGpuLayers.ts`: GPU layer contact (forward zero-atomic pass + reciprocal
+  `pushTris` atomic pass, writing directly into `GpuContact.contactN` / `contactDisp` for friction).
+- `clothCcdWgsl.ts` + `clothGpuCcd.ts`: GPU swept PT + EE cubic coplanar CCD detector with a 4-byte hit
+  counter (0-hit fast path stays on GPU; >0 falls back to CPU Bridson impact-zone resolution).
+- Wired into `GpuSubstep` (`clothGpuSubstep.ts`) in `xpbd.ts`'s order.
+- Full cloth-cloth + CCD bench (`scripts/clothGpuBench/cloth.html`, no air, 2080 Ti, Chrome 158):
+
+  | preset | particles | layers | stitches | after 10 (mean) | CCD hits (GPU/CPU) | ms / sim s (no CCD) | ms / sim s (+ CCD) | vs CPU (4-thread) |
+  | --- | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: |
+  | tshirt_on_form | 2,017 | 0 | 0 | 0.011 mm | 0 / 0 | 415.5 | 506.0 | ~4.7× |
+  | gathers_and_pleats_on_form | 9,243 | 0 | 0 | 0.073 mm | 30 / 23 | 633.5 | 1,017.0 | — |
+  | shirt_and_jacket_on_form | 7,279 | 3 | 112 | 0.229 mm | 3 / 18 | 1,293.5 | 1,769.0 | ~8.3× |
+  | menswear_on_form | 7,645 | 5 | 47 | 0.075 mm | 22 / 9 | 1,255.0 | 1,696.5 | ~9.3× |
+
+  Note: `ms / sim s (+ CCD)` includes a synchronous `mapAsync` stall every 8 substeps in the bench harness;
+  in the app, CCD readback piggybacks on the frame readback. Next: Step 5 (air/wind forces + settle/presew
+  on GPU) and Step 6 (wire into `xpbd.ts` / `physicsWorker.ts` behind resumable `advance()`/`finish()`).

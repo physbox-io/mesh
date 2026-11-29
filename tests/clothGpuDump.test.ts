@@ -17,6 +17,9 @@ import { ColouredBackend } from '../src/utils/cloth/clothColoured';
 import { setClothBackend } from '../src/utils/cloth/clothBackend';
 import { collideRange, solvePassPlan, wholePlan, type ConstraintArrays, type ContactArrays } from '../src/utils/cloth/clothKernels';
 import { packColliders, packPoses } from '../src/utils/cloth/gpu/clothGpuColliders';
+import { packCcdData } from '../src/utils/cloth/gpu/clothGpuCcd';
+import { packLayerGroups } from '../src/utils/cloth/gpu/clothGpuLayers';
+import { packSelfData } from '../src/utils/cloth/gpu/clothGpuSelf';
 import { TIE_WORDS } from '../src/utils/cloth/gpu/clothGpuSubstep';
 import { CLOTH_SUBSTEP, CLOTH_THICKNESS, ClothSim } from '../src/utils/cloth/xpbd';
 import type { SceneNode } from '../src/types';
@@ -109,6 +112,88 @@ for (const name of (process.env.SUBSTEP_PRESETS ?? 'tshirt_on_form').split(','))
     writeFileSync(`${DIR}/${name}.substep.json`, JSON.stringify({
       name, n, count: pack.count, segments: pack.segments, kindBase: pack.kindBase, colliders: sim.colliders.length, gridWords: cols.grids.length, ties: sim.ties.length,
       time, h, thickness: CLOTH_THICKNESS, gravity: env.gravity, stitches: sim.stitches.length / 2, tacks: sim.tackP.length,
+    }));
+  }, 600_000);
+}
+
+// Step 4 full cloth-cloth substep + CCD dump: <preset>.full.{json,bin}.
+// Self contact, layer contact, stitches, tacks, and CCD active; no air.
+for (const name of (process.env.FULL_PRESETS ?? '').split(',').filter(Boolean)) {
+  it.skipIf(!DIR)(`${name} full`, async () => {
+    const env = { gravity: [0, 0, -9.81] as [number, number, number], wind: [0, 0, 0] as [number, number, number], airDensity: 0 };
+    setClothBackend('coloured-f32');
+    const r = await clothRun(structuredClone(PRESETS[name].scene.nodes) as SceneNode[]);
+    setClothBackend('cpu');
+    r.run(0.3, env);
+    const sim = r.sim as any, n = sim.n as number, h = CLOTH_SUBSTEP;
+    for (const a of [sim.x, sim.prev, sim.v]) for (let i = 0; i < a.length; i++) a[i] = Math.fround(a[i]);
+    for (let ci = 0; ci < sim.colliders.length; ci++) { sim.ks.poseInv.set(sim.inv[ci].elements, 16 * ci); sim.ks.poseWorld.set(sim.world[ci].elements, 16 * ci); sim.ks.posePrev.set(sim.prevWorld[ci].elements, 16 * ci); }
+    const pack = packConstraints(sim.ks, n, sim), cols = packColliders(sim.colliders), poses = packPoses(sim.ks, sim.colliders.length, 1);
+    const ties = new ArrayBuffer(4 * TIE_WORDS * Math.max(1, sim.ties.length)), TU = new Uint32Array(ties), TF = new Float32Array(ties);
+    sim.ties.forEach((t: any, k: number) => { const o = TIE_WORDS * k; TU[o] = t.p; TF[o + 1] = t.sew; TF[o + 2] = t.anchorWorld ? 1 : 0; TF.set(t.from, o + 4); if (t.anchorWorld) TF.set(t.anchorWorld, o + 8); });
+    const sg = sim.self.group();
+    const selfData = sg ? packSelfData(sg, n) : null;
+    const layerData = sim.layers.active ? packLayerGroups(sim.layers.arrays().groups) : [];
+    const ccdData = sim.ccd ? packCcdData(n, sim.ccd.arrays().tris, sim.ccd.arrays().root) : null;
+
+    const x0 = vec4(sim.x, sim.w), p0 = vec4(sim.prev, sim.w), v0 = vec4(sim.v, sim.w), time = sim.time;
+    const fu = Float32Array.from(sim.floatUntil), extra = Float32Array.from(sim.self.extra);
+    const ccdStart = sim.x.slice();
+    // Reset CPU rebuild cadences so step 1 rebuilds hashes just like GPU.
+    sim.self.sinceBuild = 4;
+    if (sg) sg.sinceHash = 4;
+    sim.layers.sinceBuild = 4;
+    sim.layerTick = 0;
+
+    const step = () => { sim.externalForces(env); sim.substep(h, env, true); };
+    step();
+    const x1 = vec4(sim.x, sim.w);
+    for (let k = 1; k < 8; k++) step();
+    const ccdStats = sim.ccd ? sim.ccd.resolve(ccdStart, sim.x.slice(), sim.w) : { met: 0 };
+    for (let k = 8; k < 10; k++) step();
+    const x10 = vec4(sim.x, sim.w), v10 = vec4(sim.v, sim.w);
+
+    const parts: Uint8Array[] = [
+      pack.words, cols.shapes, cols.grids.buffer, poses.buffer, ties,
+      x0.buffer, p0.buffer, v0.buffer, x1.buffer, x10.buffer, v10.buffer, fu.buffer, extra.buffer,
+    ].map((b) => new Uint8Array(b as ArrayBuffer));
+    const selfMeta = selfData ? {
+      np: selfData.np, nt: selfData.nt, nAll: selfData.nAll, nPieces: selfData.nPieces, reach: selfData.reach,
+      nearStartOff: selfData.nearStartOff, nearOff: selfData.nearOff, layeredOff: selfData.layeredOff,
+      vtStartOff: selfData.vtStartOff, vtOff: selfData.vtOff, veStartOff: selfData.veStartOff, veOff: selfData.veOff, allOff: selfData.allOff,
+      metaLen: selfData.meta.length, topoLen: selfData.topo.length, sagTopoLen: selfData.sagTopo.length, allHalfLen: selfData.allHalf.length,
+    } : null;
+    if (selfData) {
+      parts.push(
+        new Uint8Array(selfData.meta.buffer), new Uint8Array(selfData.topo.buffer),
+        new Uint8Array(selfData.sagTopo.buffer), new Uint8Array(selfData.allHalf.buffer),
+      );
+    }
+    const layersMeta = layerData.map((g) => ({
+      np: g.np, nt: g.nt, outward: g.outward, pushTris: g.pushTris,
+      pMetaLen: g.pMeta.length, trisLen: g.tris.length,
+    }));
+    for (const g of layerData) {
+      parts.push(new Uint8Array(g.pMeta.buffer), new Uint8Array(g.tris.buffer));
+    }
+    const ccdMeta = ccdData ? {
+      n: ccdData.n, nt: ccdData.nt, ne: ccdData.ne, cell: ccdData.cell,
+      pInfoLen: ccdData.pInfo.length, trisLen: ccdData.tris.length, edgesLen: ccdData.edges.length,
+      cpuMet8: ccdStats.met,
+    } : null;
+    if (ccdData) {
+      parts.push(new Uint8Array(ccdData.pInfo.buffer), new Uint8Array(ccdData.tris.buffer), new Uint8Array(ccdData.edges.buffer));
+    }
+
+    const bin = new Uint8Array(parts.reduce((t, q) => t + q.length, 0));
+    let o = 0; for (const q of parts) { bin.set(q, o); o += q.length; }
+    writeFileSync(`${DIR}/${name}.full.bin`, bin);
+    writeFileSync(`${DIR}/${name}.full.json`, JSON.stringify({
+      name, n, count: pack.count, segments: pack.segments, kindBase: pack.kindBase,
+      colliders: sim.colliders.length, gridWords: cols.grids.length, ties: sim.ties.length,
+      time, h, thickness: CLOTH_THICKNESS, gravity: env.gravity,
+      stitches: sim.stitches.length / 2, tacks: sim.tackP.length,
+      self: selfMeta, layers: layersMeta, ccd: ccdMeta,
     }));
   }, 600_000);
 }

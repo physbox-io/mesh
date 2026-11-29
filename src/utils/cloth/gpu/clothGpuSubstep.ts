@@ -9,10 +9,13 @@
  * comes back only when read. Browser and worker only.
  */
 
+import { GpuCcd, type GpuCcdData } from './clothGpuCcd';
 import { GpuContact } from './clothGpuContact';
 import { type GpuColliders } from './clothGpuColliders';
+import { GpuLayers, type GpuLayerGroupData } from './clothGpuLayers';
 import { type GpuPack } from './clothGpuPack';
 import { GpuPass, gpuPassOptions, type GpuPassOptions } from './clothGpuPass';
+import { GpuSelf, type GpuSelfData } from './clothGpuSelf';
 import { SUBSTEP_WORKGROUP, substepWgsl } from './clothSubstepWgsl';
 
 const USAGE = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
@@ -31,11 +34,13 @@ export class GpuSubstep {
   readonly n: number;
   readonly pos: GPUBuffer; readonly prev: GPUBuffer; readonly vel: GPUBuffer; readonly ext: GPUBuffer;
   readonly pass: GpuPass; readonly contact: GpuContact;
+  readonly self: GpuSelf | null; readonly layers: GpuLayers | null; readonly ccd: GpuCcd | null;
   /** Stretch passes a substep (xpbd's STRETCH_PASSES). */
   readonly passes: number;
   private device: GPUDevice;
   private floatUntil: GPUBuffer; private clock: GPUBuffer; private ties: GPUBuffer; private params: GPUBuffer;
   private tieCount: number;
+  private layerTick = 0;
   private tick: GPUComputePipeline; private predict: GPUComputePipeline; private tiesIn: GPUComputePipeline; private velocity: GPUComputePipeline;
   private g0: GPUBindGroup; private g1: GPUBindGroup;
   private h: number;
@@ -43,6 +48,7 @@ export class GpuSubstep {
   constructor(device: GPUDevice, o: {
     n: number; pack: GpuPack; colliders: GpuColliders; ties: GpuTie[];
     h: number; passes: number; thickness: number; gravity: number[]; windSpeed: number; opts?: GpuPassOptions;
+    self?: GpuSelfData | null; layers?: GpuLayerGroupData[] | null; ccd?: GpuCcdData | null;
   }) {
     this.device = device; this.n = o.n; this.passes = o.passes; this.h = o.h; this.tieCount = o.ties.length;
     const n = o.n, S = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
@@ -51,6 +57,11 @@ export class GpuSubstep {
     this.floatUntil = buf(4 * n); this.clock = buf(16); this.ties = buf(4 * TIE_WORDS * Math.max(1, o.ties.length));
     this.pass = new GpuPass(device, o.pack, n, o.opts ?? gpuPassOptions(device), { pos: this.pos, clock: this.clock });
     this.contact = new GpuContact(device, this.pos, n, o.colliders, o.thickness, this.prev);
+    this.self = o.self ? new GpuSelf(device, { pos: this.pos, prev: this.prev, extra: this.pass.extra, nParticles: n, data: o.self }) : null;
+    this.layers = o.layers && o.layers.length
+      ? new GpuLayers(device, { pos: this.pos, prev: this.prev, contactN: this.contact.contactN, contactDisp: this.contact.contactDisp, nParticles: n, thickness: o.thickness, groups: o.layers })
+      : null;
+    this.ccd = o.ccd ? new GpuCcd(device, this.pos, o.ccd) : null;
     this.setTies(o.ties);
 
     const g = o.gravity, gMag = Math.hypot(g[0], g[1], g[2]);
@@ -81,6 +92,9 @@ export class GpuSubstep {
     q.writeBuffer(this.floatUntil, 0, Float32Array.from(s.floatUntil));
     q.writeBuffer(this.clock, 0, Float32Array.of(s.time, this.h * this.h, 0, 0));
     this.pass.writeExtra(s.extra);
+    this.self?.resetCadence();
+    this.layers?.resetCadence();
+    this.layerTick = 0;
   }
 
   /** The ties' anchors this step (they follow their bodies). */
@@ -100,6 +114,7 @@ export class GpuSubstep {
   encodeSubstep(enc: GPUCommandEncoder) {
     this.pass.encodeResetLambdas(enc);
     this.contact.encodeClear(enc);
+    this.layerTick = (this.layerTick + 1) % 2;
     const cp = enc.beginComputePass();
     const own = () => { cp.setBindGroup(0, this.g0); cp.setBindGroup(1, this.g1); };
     const wide = Math.ceil(this.n / SUBSTEP_WORKGROUP);
@@ -111,6 +126,12 @@ export class GpuSubstep {
       if (this.tieCount) { own(); cp.setPipeline(this.tiesIn); cp.dispatchWorkgroups(1); }
       this.pass.encodeTacks(cp);
       this.contact.encodeCollide(cp);
+      if (this.layers && (p === 0 || p === this.passes - 1 || this.layerTick === 0)) {
+        this.layers.encodeCollide(cp, p === 0, false);
+      }
+      if (this.self && p === this.passes - 1) {
+        this.self.encodeCollide(cp);
+      }
       this.pass.encodeTacks(cp);
       this.contact.encodeFriction(cp);
     }
@@ -136,6 +157,7 @@ export class GpuSubstep {
 
   destroy() {
     this.pass.destroy(); this.contact.destroy();
+    this.self?.destroy(); this.layers?.destroy(); this.ccd?.destroy();
     for (const b of [this.pos, this.prev, this.vel, this.ext, this.floatUntil, this.clock, this.ties, this.params]) b.destroy();
   }
 }
