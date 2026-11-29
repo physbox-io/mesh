@@ -1054,6 +1054,13 @@ What to know before changing it:
   `components/inspector/garment/`; every control writes the field MCP writes, with the same default.
 - **Sewing pattern.** The Pattern card on Main, or `physics_export_cut` with `sheet_mode: 'soft_goods'`,
   lays the flat pieces out as an SVG in mm (`patternSvg.ts`).
+- **Sizes and grading.** `bodyForm.size` ('UK 12', 'US 8', 'EU 38'; men by chest) is a label: picking
+  it (`mergeBodyForm` → `bodyFormSize.formAtSize`) fills the measurements from the charts in
+  `sizeCharts.ts` (data only, sources cited there), the pose kept, and they stay editable;
+  `bodyFormKey` ignores it, so the label alone never rebuilds the form. Grading (`patternGrading.ts`)
+  re-cuts the same draft on the form set to each size, on the modelling pool (`modelClothAside`, kept
+  out of the build's cache), then nests each piece's sizes at its notches and fold. The cutting lines
+  are the shell's outline on a 25 mm grid, so nested lines are only good to a few millimetres.
 - **Helper threads.** In a cross-origin isolated tab the physics worker starts up to four cloth helper
   threads (`clothPool.ts`, `workers/clothHelperWorker.ts`). The solver's arrays live in shared memory,
   and body contact (by point) and each stretch pass's constraints (by island: garments no constraint

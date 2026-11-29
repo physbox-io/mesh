@@ -13,6 +13,7 @@ import { modelBuiltFrom } from '../store/modelProvenance';
 import { downloadBlob } from '../utils/downloadBlob';
 import { openTiledPrintWindow, PAPER_SPECS, type PaperFormat } from '../utils/tiledPaperPrint';
 import { layoutRects } from '../utils/cloth/patternSvg';
+import { GradedPatternExport } from './GradedPatternExport';
 
 /** Overlay colours on the pattern preview. */
 const OVERLAY = { boning: '#d97706', zipper: '#2563eb', trim: '#334' };
@@ -260,6 +261,7 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
           <Printer className="w-3.5 h-3.5" /> Print 1:1 ({pages} page{pages === 1 ? '' : 's'})
         </button>
       </div>
+      <GradedPatternExport nodes={nodes} title={title} options={{ seamAllowanceMm, hemAllowanceMm, edgeAllowanceMm, fold }} disabled={stale} />
     </>
   );
 }

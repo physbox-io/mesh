@@ -10,6 +10,7 @@
 import type { SceneNode } from '../../types/scene';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { modelForReadBack } from './clothReadBack';
+import type { ClothModel } from './clothModel';
 import { layoutPattern, layoutRects, patternSvg, type PatternLayout, type PatternLayoutOptions, type PatternPiece } from './patternSvg';
 import { tileGeometry, tilePages, tileSvgForHomePrint, type PaperFormat } from '../tiledPaperPrint';
 
@@ -67,7 +68,7 @@ export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[]
   const lines = [`${clothNodes.map((n) => n.name || n.id).join(' + ')}: sewing pattern`];
   for (const fit of new Set(clothNodes.map((n) => n.cloth?.garment?.fitTo).filter((f): f is string => !!f))) {
     const m = forms.get(fit)?.bodyForm;
-    if (m) lines.push(`Size: fitted to ${fit}, height ${Math.round(m.height * 1000)}, chest ${Math.round(m.chest * 1000)}, waist ${Math.round(m.waist * 1000)}, hip ${Math.round(m.hip * 1000)} mm`);
+    if (m) lines.push(`Size${m.size ? ` ${m.size}` : ''}: fitted to ${fit}, height ${Math.round(m.height * 1000)}, chest ${Math.round(m.chest * 1000)}, waist ${Math.round(m.waist * 1000)}, hip ${Math.round(m.hip * 1000)} mm`);
   }
   const fabrics = [...new Set(pieces.map((p) => (p.fabric ? `${p.fabric}${p.use ? ` ${p.use}` : ''}` : undefined)).filter((f): f is string => !!f))];
   if (fabrics.length) lines.push(`Fabric: ${fabrics.join(', ')}`);
@@ -96,6 +97,18 @@ const hexOf = (rgba: number[]) => '#' + rgba.slice(0, 3).map((c) => Math.round(M
 
 const pieceOf = (flexName: string) => flexName.slice(flexName.lastIndexOf('__') + 2);
 const bodyOf = (flexName: string) => flexName.slice(0, flexName.lastIndexOf('__'));
+
+/** A garment's pieces from its model; named for the garment too when there are several. */
+export function piecesFromModel(m: ClothModel, bodyName: string, multi: boolean): PatternPiece[] {
+  const named = (piece: string) => (multi ? `${bodyName}_${piece}` : piece);
+  const out: PatternPiece[] = [];
+  for (const g of m.groups) {
+    if (!g.flat) continue;
+    const sep = g.name.lastIndexOf('__');
+    out.push({ ...g.flat, name: named(sep > 0 ? g.name.slice(sep + 2) : g.name), ...(g.flat.mirror ? { mirror: named(g.flat.mirror) } : {}), garment: bodyName, ...(g.material ? { fabric: g.material } : {}), ...(g.role === 'lining' ? { use: 'lining' as const } : {}), ...(g.rgba ? { colour: hexOf(g.rgba) } : {}) });
+  }
+  return out;
+}
 
 /**
  * The pieces of `clothNodes`: from the compiled model where it describes them,
@@ -133,11 +146,7 @@ export function garmentPatternPieces(
       if (!m) { warnings.push(`${bodyName}: still being modelled; export again once its build is done`); continue; }
       if (m.warnings?.length) warnings.push(...m.warnings.map((w) => `${bodyName}: ${w}`));
       built.push(bodyName);
-      for (const g of m.groups) {
-        if (!g.flat) continue;
-        const sep = g.name.lastIndexOf('__');
-        pieces.push({ ...g.flat, name: named(sep > 0 ? g.name.slice(sep + 2) : g.name), ...(g.flat.mirror ? { mirror: named(g.flat.mirror) } : {}), garment: bodyName, ...(g.material ? { fabric: g.material } : {}), ...(g.role === 'lining' ? { use: 'lining' as const } : {}), ...(g.rgba ? { colour: hexOf(g.rgba) } : {}) });
-      }
+      pieces.push(...piecesFromModel(m, bodyName, multi));
     } catch (err) {
       warnings.push(`${bodyName}: ${err instanceof Error ? err.message : String(err)}`);
     }

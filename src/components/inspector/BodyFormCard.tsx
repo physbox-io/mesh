@@ -5,6 +5,7 @@ import type { BodyFormMeasurements } from '../../types/cloth';
 import { BODY_FORM_LIMITS, FIGURE_DEFAULTS, SKIN_TONE_CSS_GRADIENT, skinToneRgba } from '../../utils/cloth/bodyForm';
 import { applySkinTone } from '../../utils/cloth/bodyFormEdit';
 import { BodyFormSlider } from './BodyFormSlider';
+import { BodyFormSizePicker } from './BodyFormSizePicker';
 import { FORM_SECTIONS, formMeasurementsShown, type FormField } from './bodyFormFields';
 
 const cssRgb = ([r, g, b]: [number, number, number, number]) =>
@@ -51,6 +52,7 @@ export function BodyFormCard({ node }: { node: SceneNode }) {
           </button>
         ))}
       </div>
+      <BodyFormSizePicker m={m} onPick={(size) => set({ size }, size !== null)} />
       <div className="flex flex-col gap-1 pt-0.5" title="Continuous complexion gradient from deep ebony through warm brown, bronze, olive, honey and rosy porcelain to studio plaster">
         <div className="flex items-center justify-between gap-1.5">
           <label className="text-xs text-slate-500 dark:text-slate-400 font-medium">Skin tone</label>
