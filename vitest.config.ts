@@ -79,6 +79,13 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.{ts,tsx}'],
     environment: 'node',
+    // Cloth's slow pure functions (garment shells, models, form geoms, mesh
+    // distance grids) kept on disk between runs, keyed by their inputs and
+    // source (tests/clothDiskCache.ts): on locally, off under CI unless
+    // MESH_CLOTH_CACHE=1 asks for it.
+    env: { MESH_CLOTH_CACHE: process.env.MESH_CLOTH_CACHE ?? (process.env.CI ? '0' : '1') },
+    setupFiles: ['tests/clothDiskCacheSetup.ts'],
+    globalSetup: ['tests/clothDiskCacheGlobal.ts'],
     // The preset behaviour tests load the MuJoCo wasm module and simulate tens of
     // seconds of physics, which is slower than vitest's 5s default allows.
     testTimeout: 60000,
