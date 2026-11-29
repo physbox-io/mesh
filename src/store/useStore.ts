@@ -49,6 +49,7 @@ import { sculptActions, type SculptActions } from './sculptActions';
 import { printSplitActions, type PrintSplitActions } from './printSplitActions';
 import { edgeRoundActions, type EdgeRoundActions } from './edgeRoundActions';
 import { castPrepActions, type CastPrepActions } from './castPrepActions';
+import { fabricActions, type FabricActions } from './fabricActions';
 import { cutActions, type CutActions } from './cutActions';
 import { breakageActions, type BreakageActions } from './breakageActions';
 import { paintActions, type PaintActions } from './paintActions';
@@ -73,7 +74,7 @@ import { DEFAULT_ENVIRONMENT } from './sceneEnvironment';
 export type MachineTarget = 'fdm' | 'laser' | 'cnc';
 
 
-export interface PhysicsState extends HardwarePartActions, ExtrusionActions, ClipboardActions, ShapeParamActions, LatticeActions, SculptActions, PrintSplitActions, EdgeRoundActions, CastPrepActions, CutActions, BreakageActions, PaintActions, BooleanActions, SimulationActions, HistoryActions, SceneSwapActions, AddComponentActions, GeomActions, NodeActions {
+export interface PhysicsState extends HardwarePartActions, ExtrusionActions, ClipboardActions, ShapeParamActions, LatticeActions, SculptActions, PrintSplitActions, EdgeRoundActions, CastPrepActions, FabricActions, CutActions, BreakageActions, PaintActions, BooleanActions, SimulationActions, HistoryActions, SceneSwapActions, AddComponentActions, GeomActions, NodeActions {
   
   /**
    * Welds that have sheared off during this run, by weldKey().
@@ -505,6 +506,7 @@ export const useStore = create<PhysicsState>()(sharingUnchangedNodes((set, get) 
   ...printSplitActions({ set, get }),
   ...edgeRoundActions({ set, get }),
   ...castPrepActions({ set, get }),
+  ...fabricActions({ set, get }),
   ...cutActions({ set, get }),
   ...breakageActions({ set, get }),
   ...paintActions({ set, get }),

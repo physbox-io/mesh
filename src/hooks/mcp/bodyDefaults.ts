@@ -471,6 +471,8 @@ export const fillBodyDefaults = (
   rawB: RawNode,
   parentMoves: boolean | null = null,
   opsMap: Map<string, PendingDeclarativeOps> = pendingDeclarativeOps,
+  /** The names of the scene's own fabrics (SceneGraph.fabrics), good as a cloth's `material`. */
+  fabrics: readonly string[] = [],
 ): SceneNode => {
   if (!isPlainObject(rawB)) {
     throw new Error('Each body descriptor must be a plain object.');
@@ -886,7 +888,7 @@ export const fillBodyDefaults = (
   const builtChildren: SceneNode[] = [];
   try {
     for (const c of b.children ?? []) {
-      builtChildren.push(fillBodyDefaults(c, moves, opsMap));
+      builtChildren.push(fillBodyDefaults(c, moves, opsMap, fabrics));
     }
   } catch (err) {
     clearPendingDeclarativeOps(builtChildren, opsMap);
@@ -997,7 +999,7 @@ export const fillBodyDefaults = (
       const alreadyApplied = JSON.stringify(applied.node.flexure) === JSON.stringify(bAny.flexure);
       out = alreadyApplied ? { ...applied.node, joints: out.joints } : applied.node;
     }
-    checkIncomingBody(out, resolvedJoints.length > 0);
+    checkIncomingBody(out, resolvedJoints.length > 0, fabrics);
     if (declarativeOps) opsMap.set(id, declarativeOps);
     return out;
   } catch (err) {

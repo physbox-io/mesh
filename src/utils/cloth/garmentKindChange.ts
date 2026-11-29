@@ -24,7 +24,7 @@ type Shape = { fromNeck: boolean; fromBand: boolean; body: boolean; tube: boolea
 /** The fields that need a part of the garment only some kinds have, and which. */
 const NEEDS: Partial<Record<keyof GarmentDraft, (k: Shape) => boolean>> = {
   neckline: (k) => k.fromNeck, sleeve: (k) => k.fromNeck, sleeveL: (k) => k.fromNeck, sleeveR: (k) => k.fromNeck,
-  cuff: (k) => k.fromNeck, armhole: (k) => k.fromNeck, collar: (k) => k.fromNeck, lapels: (k) => k.fromNeck, opening: (k) => k.fromNeck,
+  cuff: (k) => k.fromNeck, sleevePieces: (k) => k.fromNeck, armhole: (k) => k.fromNeck, collar: (k) => k.fromNeck, lapels: (k) => k.fromNeck, opening: (k) => k.fromNeck,
   waistEase: (k) => k.fromBand,
   length: (k) => k.body, flare: (k) => k.body, train: (k) => k.body, fitted: (k) => k.body,
   pockets: (k) => k.body, belt: (k) => k.body, beltLoops: (k) => k.body,

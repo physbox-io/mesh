@@ -6,7 +6,7 @@
 import type { OverloadCause } from '../utils/breakThresholds';
 import type { SceneGraph } from '../types/scene';
 import type { HydroBodyModel, WaterBasinWorld } from '../utils/hydrostatics';
-import type { ClothMaterialName, ClothPatternPrint } from '../types/cloth';
+import type { ClothPatternPrint, FabricName } from '../types/cloth';
 import type { ClothModel } from '../utils/cloth/clothModel';
 import type { FlatEdge } from '../utils/cloth/patternEdges';
 import type { CoSimChannel } from '../utils/coSimLink';
@@ -96,10 +96,12 @@ export interface FlexInfo {
   rgba: number[];
   /** Its colour is its garment's times this, and follows the garment's live; unset, `rgba` is its own. */
   tint?: number;
+  /** A piece of the garment's lining, or a facing. */
+  role?: 'lining' | 'facing';
   /** The fabric, for how it is drawn. */
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** The piece as it is cut, flat, for a garment modelled on a form (utils/cloth/clothModel FlatPattern). */
-  flat?: { uv: [number, number][]; outline: number[]; strain95: number; marks?: ClothTrimInfo[]; lines?: number[][]; darts?: number[][]; ids?: number[]; edges?: FlatEdge[]; mirror?: string };
+  flat?: { uv: [number, number][]; outline: number[]; strain95: number; marks?: ClothTrimInfo[]; lines?: number[][]; darts?: number[][]; ids?: number[]; edges?: FlatEdge[]; mirror?: string; source?: string; parts?: { name: string; source: string; points: number[]; outline: number[]; from: number }[] };
   /** Studs, buttons, buttonholes, beads, zipper teeth riding on its vertices. */
   trims?: ClothTrimInfo[];
   /** Printed SVG pattern on this piece. */

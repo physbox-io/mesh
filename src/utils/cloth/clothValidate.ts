@@ -56,7 +56,9 @@ function list(out: Problems, where: string, value: unknown, each: (item: Record<
   });
 }
 
-const material = (out: Problems, where: string, v: unknown) => oneOf(out, `${where}.material`, v, CLOTH_MATERIAL_NAMES);
+/** The fabrics a spec may name: the built-in ones and the scene's own (SceneGraph.fabrics), as the check is run. */
+let known: readonly string[] = CLOTH_MATERIAL_NAMES;
+const material = (out: Problems, where: string, v: unknown) => oneOf(out, `${where}.material`, v, known);
 
 const DRAFT_NUMBERS = ['ease', 'waistEase', 'length', 'flare', 'train', 'sleeve', 'sleeveL', 'sleeveR', 'cuff', 'armhole', 'neckline', 'from', 'to', 'gores'] as const;
 
@@ -69,6 +71,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     out.push(`${at}.top is ${JSON.stringify(g.top)}: use 'neck', 'waist' or a height above the floor.`);
   }
   oneOf(out, `${at}.over`, g.over, FORM_LIMBS);
+  if (g.sleevePieces != null && g.sleevePieces !== 1 && g.sleevePieces !== 2) out.push(`${at}.sleevePieces is ${JSON.stringify(g.sleevePieces)}: use 1 (one piece, an underarm seam) or 2 (a top and under sleeve), or leave it unset.`);
   list(out, `${at}.trims`, g.trims, (t, w) => { oneOf(out, `${w}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${w}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); oneOf(out, `${w}.lap`, t.lap, ['left', 'right']); finite(out, `${w}.spacing`, t.spacing); finite(out, `${w}.size`, t.size); });
   list(out, `${at}.rods`, g.rods, (r, w) => oneOf(out, `${w}.kind`, r.kind, ROD_KINDS));
   list(out, `${at}.fullness`, g.fullness, (f, w) => {
@@ -79,8 +82,32 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   });
   list(out, `${at}.edges`, g.edges, (e, w) => { oneOf(out, `${w}.along`, e.along, EDGE_ALONG); oneOf(out, `${w}.side`, e.side, ['front', 'back']); });
   list(out, `${at}.curves`, g.curves, (c, w) => oneOf(out, `${w}.kind`, c.kind, CURVE_KINDS));
-  list(out, `${at}.attached`, g.attached, (a, w) => material(out, w, a.material));
-  list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
+  list(out, `${at}.attached`, g.attached, (a, w) => {
+    material(out, w, a.material);
+    if (a.along == null && a.worn == null) out.push(`${w} needs \`along\` (the line it is sewn along) or \`worn\` (where it lies, sewn on there).`);
+    if (a.worn != null && (!Array.isArray(a.worn) || a.worn.some((q) => !Array.isArray(q) || q.length !== 5 || q.some((v) => typeof v !== 'number' || !Number.isFinite(v))))) out.push(`${w}.worn must be points [u, v, x, y, z].`);
+    if (a.wornTris != null && (!Array.isArray(a.worn) || !Array.isArray(a.wornTris) || a.wornTris.length % 3 !== 0 || a.wornTris.some((i) => !Number.isInteger(i) || i < 0 || i >= (a.worn as unknown[]).length))) out.push(`${w}.wornTris must be triangles of its worn points, three indices each.`);
+    list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); });
+  });
+  list(out, `${at}.outlines`, g.outlines, (o, w) => {
+    if (typeof o.piece !== 'string' || !o.piece) out.push(`${w}.piece must name a piece of the garment.`);
+    const pts = (v: unknown) => Array.isArray(v) && v.every((q) => Array.isArray(q) && q.length === 2 && q.every((c) => typeof c === 'number' && Number.isFinite(c)));
+    if (!pts(o.from) || !pts(o.to) || (o.from as unknown[]).length !== (o.to as unknown[]).length || (o.from as unknown[]).length < 2) out.push(`${w}.from and .to must be as many [u, v] points as each other, at least 2.`);
+  });
+  const face = (v: unknown, w: string) => { if (v == null) return; if (!isObj(v)) out.push(`${w} must be an object.`); else material(out, w, v.material); };
+  face(g.inside, `${at}.inside`);
+  if (g.lining != null && typeof g.lining !== 'boolean') {
+    if (!isObj(g.lining)) out.push(`${at}.lining must be true, false or an object.`);
+    else {
+      material(out, `${at}.lining`, g.lining.material);
+      for (const k of ['ease', 'facing', 'turnUp', 'jump']) {
+        finite(out, `${at}.lining.${k}`, g.lining[k]);
+        if (k !== 'ease' && typeof g.lining[k] === 'number' && (g.lining[k] as number) < 0) out.push(`${at}.lining.${k} must be 0 or more.`);
+      }
+      if (g.lining.faced != null && (!Array.isArray(g.lining.faced) || g.lining.faced.some((l) => typeof l !== 'string'))) out.push(`${at}.lining.faced must be a list of line names.`);
+    }
+  }
+  list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); face(f.inside, `${w}.inside`); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pockets`, g.pockets, () => {});
   list(out, `${at}.elastics`, g.elastics, () => {});
   list(out, `${at}.sculpt`, g.sculpt, () => {});
@@ -98,10 +125,27 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   if (isObj(g.belt)) material(out, `${at}.belt`, g.belt.material);
 }
 
-/** Everything wrong with `cloth` that no build could get past, each in words with what would do instead; empty when there is nothing. A null is an unset field, as everywhere in a body. */
-export function clothSpecProblems(cloth: unknown, at = 'cloth'): string[] {
-  const out: Problems = [];
+/**
+ * Everything wrong with `cloth` that no build could get past, each in words
+ * with what would do instead; empty when there is nothing. A null is an unset
+ * field, as everywhere in a body. `sceneFabrics` are the names of the scene's
+ * own fabrics, good as any built-in one; a spec built with them filled in
+ * (ClothSpec.sceneFabrics) takes those too.
+ */
+export function clothSpecProblems(cloth: unknown, at = 'cloth', sceneFabrics: readonly string[] = []): string[] {
   if (!isObj(cloth)) return [`${at} must be an object.`];
+  const own = [...sceneFabrics, ...(isObj(cloth.sceneFabrics) ? Object.keys(cloth.sceneFabrics) : [])];
+  const was = known;
+  known = own.length ? [...CLOTH_MATERIAL_NAMES, ...own.filter((n) => !CLOTH_MATERIAL_NAMES.includes(n as ClothMaterialName))] : CLOTH_MATERIAL_NAMES;
+  try {
+    return specProblems(cloth, at);
+  } finally {
+    known = was;
+  }
+}
+
+function specProblems(cloth: Record<string, unknown>, at: string): string[] {
+  const out: Problems = [];
   material(out, at, cloth.material);
   oneOf(out, `${at}.layout`, cloth.layout, ['worn', 'pieces']);
   finite(out, `${at}.layer`, cloth.layer);
@@ -122,8 +166,8 @@ export function clothSpecProblems(cloth: unknown, at = 'cloth'): string[] {
   return out;
 }
 
-/** Throws one error naming every problem with `cloth` (of body `body`), or does nothing. */
-export function assertClothSpec(cloth: ClothSpec | unknown, body: string): void {
-  const problems = clothSpecProblems(cloth);
+/** Throws one error naming every problem with `cloth` (of body `body`), or does nothing; `sceneFabrics` as clothSpecProblems. */
+export function assertClothSpec(cloth: ClothSpec | unknown, body: string, sceneFabrics: readonly string[] = []): void {
+  const problems = clothSpecProblems(cloth, 'cloth', sceneFabrics);
   if (problems.length) throw new Error(`Body '${body}': ${problems.join(' ')}`);
 }

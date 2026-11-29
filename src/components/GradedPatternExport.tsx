@@ -33,7 +33,7 @@ export function GradedPatternExport({ nodes, title, options, disabled }: { nodes
     setBusy(true);
     setMessage(`Cutting ${sizes.sizes.length} sizes…`);
     try {
-      const res = await exportGradedPattern(nodes, withoutMeshData(useStore.getState().sceneGraph).nodes, sizes.sizes, { ...options, title });
+      const res = await exportGradedPattern(nodes, withoutMeshData(useStore.getState().sceneGraph).nodes, sizes.sizes, { ...options, title, fabrics: useStore.getState().sceneGraph.fabrics });
       if (!res.ok) { setMessage(res.error); return; }
       if (perSize) for (const f of res.perSize) downloadBlob(new Blob([f.svg], { type: 'image/svg+xml' }), `${fileStem(title)}_${fileStem(f.size)}.svg`);
       else downloadBlob(new Blob([res.svg], { type: 'image/svg+xml' }), `${fileStem(title)}_graded.svg`);

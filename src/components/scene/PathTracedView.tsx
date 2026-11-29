@@ -547,6 +547,9 @@ export function tracedMaterial(live: THREE.MeshStandardMaterial, owned: THREE.Ma
   return material;
 }
 
+/** A body's material, or a two-sided cloth piece's outside one. */
+const outsideMaterial = (mesh: THREE.Mesh) => (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+
 /** The bodies, cloth trims, and realistic background scenery: visible standard-material meshes that cast shadows or mark `tracedScenery` / `tracedTrim`. */
 // eslint-disable-next-line react-refresh/only-export-components
 export function collectBodies(scene: THREE.Scene): THREE.Mesh[] {
@@ -556,8 +559,10 @@ export function collectBodies(scene: THREE.Scene): THREE.Mesh[] {
     if (!mesh.isMesh || (!mesh.castShadow && !mesh.userData?.tracedScenery && !mesh.userData?.tracedTrim)) return;
     const instanced = mesh as THREE.InstancedMesh;
     if (instanced.isInstancedMesh && instanced.count <= 0) return;
-    const material = mesh.material as THREE.MeshStandardMaterial;
-    if (Array.isArray(mesh.material) || !material.isMeshStandardMaterial) return;
+    // A two-sided cloth piece is traced as one sheet, in its outside's material.
+    const cloth2 = Array.isArray(mesh.material) && typeof mesh.userData?.clothVertCount === 'number';
+    const material = (cloth2 ? (mesh.material as THREE.Material[])[0] : mesh.material) as THREE.MeshStandardMaterial;
+    if ((Array.isArray(mesh.material) && !cloth2) || !material.isMeshStandardMaterial) return;
     if (material.wireframe || !material.visible || !(material.opacity > 0)) return;
     bodies.push(mesh);
   });
@@ -592,7 +597,7 @@ export function sceneSignature(bodies: THREE.Mesh[]): number[] {
     const position = mesh.geometry.getAttribute('position');
     const color = mesh.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
     sig.push(mesh.geometry.id, position ? (position as THREE.BufferAttribute).version : -1, color ? color.version : -1);
-    const material = mesh.material as THREE.MeshStandardMaterial;
+    const material = outsideMaterial(mesh);
     const mapKey = material.map ? material.map.version : -1;
     const normalKey = material.normalMap ? material.normalMap.version : -1;
     sig.push(
@@ -1009,7 +1014,7 @@ export function buildTracedScene(
   };
 
   for (const mesh of bodies) {
-    let material = tracedMaterial(mesh.material as THREE.MeshStandardMaterial, instanceMaterials);
+    let material = tracedMaterial(outsideMaterial(mesh), instanceMaterials);
     // Decorative stitch runs carry `castShadow = false` on the live mesh; propagate that onto
     // the traced material (`sample 14 .g`) so hundreds of thread dashes render with crisp PBR
     // shading without casting noisy micro-shadows.

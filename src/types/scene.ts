@@ -4,7 +4,7 @@ import type { PocketSpec } from '../utils/pocketCutter';
 import type { PourBoxOptions } from '../utils/siliconeMold';
 import type { LinerPairId } from '../utils/linerMaterials';
 import type { BrickworkOptions } from '../utils/brickwork';
-import type { ClothSpec, BodyFormMeasurements } from './cloth';
+import type { ClothSpec, BodyFormMeasurements, SceneFabric } from './cloth';
 export type GeomType = 'capsule' | 'sphere' | 'box' | 'plane' | 'cylinder' | 'ellipsoid' | 'mesh' | 'hfield';
 export type JointType = 'hinge' | 'slide' | 'ball' | 'free';
 
@@ -1366,6 +1366,12 @@ export interface SceneGraph {
    * inventory and wall thickness), saved with the scene and presets.
    */
   brickwork?: Partial<BrickworkOptions>;
+  /**
+   * Fabrics of the scene's own: built-in ones with their numbers changed,
+   * each under a name any cloth or piece of the scene can use as its
+   * `material` (utils/cloth/clothFabrics). Saved, shared and undone with it.
+   */
+  fabrics?: SceneFabric[];
 }
 
 /** Realistic-scale visual background environment for the 3D viewport and renders. */

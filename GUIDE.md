@@ -1036,12 +1036,31 @@ What to know before changing it:
 - **Colour.** A piece whose colour follows the garment's carries a `tint` (a back 0.85, a pocket 0.86);
   `pieceFabrics` gives any piece (a panel or a piece sewn on) its own fabric and colour. A colour-only
   edit does not rebuild the cloth.
+- **Two-sided fabric and linings.** `inside` (on the draft, or a `pieceFabrics` entry) draws the
+  slab's inner face in its own colour, print and look (`ClothLayer.tsx` draws the slab in three
+  groups: outside, inside, walls). `lining` drafts a lining from the shell (`garmentLining.ts`): each
+  panel's flat piece cut along level lines of the distance over the shell from the faced lines (by
+  the facing width) and the other open edges (by the turn-up), into `lining_<panel>` and
+  `facing_<panel>` pieces with `role` set. Facings are tacked inside the shell all over (a negative
+  tack offset is inside), the lining along its cut edges; a point two pieces share is one particle,
+  so they are sewn and their notches match. A lined shell stands off the body by the lining's room
+  (`liningRoom`). Worn layout only.
+- **Fabrics.** The built-in ones are data in `clothFabricData.ts` (numbers from measured units,
+  sources cited there; label and family); each needs a look in `clothFaceMaterial.ts` and a weave in
+  `clothWeaveTexture.ts` (the compiler holds both to the list). A scene's own fabrics
+  (`SceneGraph.fabrics`, `clothFabrics.ts`) are a built-in base plus overrides under a name of their
+  own, usable wherever a `material` goes; `clothInputs` fills the ones a cloth uses into its spec
+  (`sceneFabrics`, never stored) so the worker models them and an edit remodels what uses them. Look a
+  fabric up by name with `fabricMaterial(name, spec.sceneFabrics)`, never `CLOTH_MATERIALS[name]`. A
+  garment's fabric is its draft's, else the cloth's (`garmentFabricName`); its give and ease, as
+  overridden, decide the bust, cap and elbow darts (`garmentPlan`, `garmentShell`). The Texture tab's
+  Fabric card and `physics_set_fabric` define them; every picker is `FabricSelect`.
 - **Reading it back.** `physics_get_object` gives `clothSummary.draftResolved` (every setting the kind
   fills in) and `pieceDetails` (each piece's fabric, colour, flat size and `strain95`); a form gives
   `bodyFormAsBuilt`.
 - **Editor.** A cloth body uses the inspector's tabs: Main (kind, fabric, lengths, sleeves, pattern
   export), Shape (edges, collar and lapels, darts, gathers and pleats, sculpt, drawn lines), Texture
-  (each piece's fabric and colour), Physics (arrange, fastenings). The cards live in
+  (the fabric editor, inside face, lining, each piece's fabric and colour), Physics (arrange, fastenings). The cards live in
   `components/inspector/garment/`; every control writes the field MCP writes, with the same default.
 - **Sewing pattern.** The Pattern card on Main, or `physics_export_cut` with `sheet_mode: 'soft_goods'`,
   lays the flat pieces out as an SVG in mm (`patternSvg.ts`).

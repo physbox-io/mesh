@@ -1,0 +1,413 @@
+/**
+ * A garment's lining and facings, drafted from its shell as a tailor drafts
+ * them from the pattern: every body panel again, in the lining's fabric, cut
+ * back from the faced lines (an opening, the neckline) by the facing's width
+ * and from the other open edges (the hem, the cuffs) by their turn-up; and a
+ * facing in the garment's own fabric along each faced line, out to that
+ * width. The lining is sewn to the facings where they meet and to the shell's
+ * turn-ups, so nothing of it shows at an opening.
+ *
+ * How far each shell point is from those lines is measured along the shell
+ * (shortest paths over its mesh), and each panel's flat piece is cut along the
+ * level lines of that distance: exact edges, not the mesh's stair steps. A
+ * point where two pieces meet (a lining's side seam, a facing's shoulder, the
+ * line where facing and lining are sewn) has one key, so the cloth model makes
+ * it one particle and the pieces are sewn there; its id is the shell point's
+ * (or one of its own, past them), so the pattern's notches match.
+ *
+ * Pure: shell and flat pieces in, pieces out, in the garment's frame (Z up,
+ * metres). clothModel places them, a little inside the shell, and holds them.
+ */
+
+import type { FlatPiece } from './garmentFlatten';
+import type { FlatEdge } from './patternEdges';
+import { linePicks } from './clothNames';
+
+/**
+ * How far inside the shell a lining starts, metres, for a cloth `t` thick:
+ * clear of the shell and of a facing held inside it, each keeping the
+ * sheets' gap (clothSelf: their thickness and the sag of their mesh).
+ */
+export const liningStart = (t: number) => 2 * t + 0.002;
+/** How much further off the body a lined shell stands, to leave the lining its room. */
+export const liningRoom = (t: number) => liningStart(t) + t / 2;
+
+/** Whether a lining's facings run along a line (`open`: an open seam), `faced` the lines asked for: unset, every opening and the top. */
+export const isFaced = (name: string, open: boolean, faced?: string[]) => (faced ? faced.some((f) => linePicks(name, f)) : open || linePicks(name, 'top') || name === 'opening');
+
+export interface LiningShell {
+  points: number[][];
+  tris: number[];
+  seams: { name: string; path: number[]; open?: boolean }[];
+  edges: { name: string; path: number[] }[];
+  panels: { name: string }[];
+  girth?: number[];
+  /** How much longer than modelled the cloth along a shell edge is cut, by its two points (a pattern piece redrawn): distances from the lines are measured on the cloth as cut. */
+  stretchOf?: (a: number, b: number) => number;
+}
+
+export interface LiningOptions {
+  /** Facing width, metres; 0 for none. */
+  facing: number;
+  /** Lines faced; unset: every open seam and the top (neckline or band). */
+  faced?: string[];
+  /** Turn-up of every other open edge, metres. */
+  turnUp: number;
+  /** Lining less round than the shell, metres of circumference. */
+  ease: number;
+  /** Jump pleat at a turn-up (pattern only), metres. */
+  jump: number;
+}
+
+export interface LiningPiece {
+  name: string;
+  role: 'lining' | 'facing';
+  /** The shell panel it is cut from. */
+  panel: number;
+  uv: [number, number][];
+  tris: number[];
+  outline: number[];
+  /** Where each point lies on the shell (garment frame), and the shell's outward normal there. */
+  at: number[][];
+  normal: number[][];
+  /** Points with one key are one particle: sewn. */
+  keys: string[];
+  /** Each point's id for the pattern: its shell point, or one past them of its own. */
+  ids: number[];
+  /** Held to the shell where it lies (a facing all over; a lining along its edge). */
+  tacked: boolean[];
+  edges: FlatEdge[];
+  strain95: number;
+  /** The piece it is the mirror image of, cut as a pair. */
+  mirror?: string;
+}
+
+/** An edge of a shell panel's piece the lining or a facing is sewn to: by its shell points, or every edge of the panel on a line. */
+export interface ShellJoin { panel: number; pair?: [number, number]; line?: string; to: string }
+
+export interface LiningResult { pieces: LiningPiece[]; joins: ShellJoin[] }
+
+const ekey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+
+/** Shortest distance along the shell's edges from `sources` to each point, and the name of the source line it came from. */
+function distances(points: number[][], tris: number[], sources: Map<number, string>, stretchOf?: (a: number, b: number) => number): { d: Float64Array; from: string[] } {
+  const n = points.length, d = new Float64Array(n).fill(Infinity), from: string[] = new Array(n).fill('');
+  if (!sources.size) return { d, from };
+  const nbr: number[][] = Array.from({ length: n }, () => []);
+  const seen = new Set<string>();
+  for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = tris[t + e], b = tris[t + ((e + 1) % 3)], k = ekey(a, b);
+    if (seen.has(k)) continue;
+    seen.add(k); nbr[a].push(b); nbr[b].push(a);
+  }
+  // A binary heap of (distance, point).
+  const hd: number[] = [], hp: number[] = [];
+  const push = (dist: number, p: number) => {
+    let i = hd.length; hd.push(dist); hp.push(p);
+    while (i > 0) { const j = (i - 1) >> 1; if (hd[j] <= hd[i]) break; [hd[i], hd[j]] = [hd[j], hd[i]]; [hp[i], hp[j]] = [hp[j], hp[i]]; i = j; }
+  };
+  const pop = () => {
+    const top = hp[0], last = hd.length - 1;
+    hd[0] = hd[last]; hp[0] = hp[last]; hd.pop(); hp.pop();
+    for (let i = 0; ;) {
+      const l = 2 * i + 1, r = l + 1; let m = i;
+      if (l < hd.length && hd[l] < hd[m]) m = l;
+      if (r < hd.length && hd[r] < hd[m]) m = r;
+      if (m === i) break;
+      [hd[i], hd[m]] = [hd[m], hd[i]]; [hp[i], hp[m]] = [hp[m], hp[i]]; i = m;
+    }
+    return top;
+  };
+  for (const [p, name] of sources) { d[p] = 0; from[p] = name; push(0, p); }
+  while (hd.length) {
+    const dist = hd[0], u = pop();
+    if (dist > d[u]) continue;
+    const pu = points[u];
+    for (const v of nbr[u]) {
+      const pv = points[v], nd = dist + Math.hypot(pu[0] - pv[0], pu[1] - pv[1], pu[2] - pv[2]) * (stretchOf ? stretchOf(u, v) : 1);
+      if (nd < d[v]) { d[v] = nd; from[v] = from[u]; push(nd, v); }
+    }
+  }
+  return { d, from };
+}
+
+/** A point of a cut piece: a point of the flat piece, or one on the edge between two, `t` of the way. */
+type CutPoint = { a: number; b: number; t: number };
+
+/** The polygon of triangle (corners local points) where `f >= 0`, Sutherland-Hodgman. */
+function clipTri(c: number[], f: (l: number) => number): CutPoint[] {
+  const out: CutPoint[] = [];
+  for (let i = 0; i < 3; i++) {
+    const p = c[i], q = c[(i + 1) % 3], fp = f(p), fq = f(q);
+    if (fp >= 0) out.push({ a: p, b: p, t: 0 });
+    if ((fp > 0 && fq < 0) || (fp < 0 && fq > 0)) out.push({ a: p, b: q, t: fp / (fp - fq) });
+  }
+  return out;
+}
+
+/**
+ * The lining and facings of `shell`, cut from its panels' flat pieces
+ * `flats` (unspread: on the shell's points). `keyOf` names a panel's point
+ * as a particle (a point on an open seam is one per side of it).
+ */
+export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (panel: number, local: number) => string, o: LiningOptions, mirrorOf?: Map<number, number>): LiningResult {
+  const { points, tris } = shell;
+  // The faced lines and the turned-up ones, as sources of the distances.
+  const facedLine = (name: string, open: boolean) => isFaced(name, open, o.faced);
+  const facedSrc = new Map<number, string>(), turnSrc = new Map<number, string>();
+  const lineOf = new Map<string, { name: string; sewn: boolean; open: boolean }>();
+  for (const sm of shell.seams) {
+    for (let i = 1; i < sm.path.length; i++) {
+      const k = ekey(sm.path[i - 1], sm.path[i]);
+      if (!lineOf.get(k)?.sewn) lineOf.set(k, { name: sm.name, sewn: !sm.open, open: !!sm.open });
+    }
+    if (!sm.open) continue;
+    for (const p of sm.path) (facedLine(sm.name, true) ? facedSrc : turnSrc).set(p, sm.name);
+  }
+  for (const e of shell.edges) {
+    for (let i = 1; i < e.path.length; i++) { const k = ekey(e.path[i - 1], e.path[i]); if (!lineOf.has(k)) lineOf.set(k, { name: e.name, sewn: false, open: false }); }
+    for (const p of e.path) (facedLine(e.name, false) ? facedSrc : turnSrc).set(p, e.name);
+  }
+  // A point on a faced line and a turned one (the corner of a front and its hem) is faced.
+  for (const p of facedSrc.keys()) turnSrc.delete(p);
+  const F = Math.max(0, o.facing), H = Math.max(0, o.turnUp);
+  const DF = distances(points, tris, facedSrc, shell.stretchOf), DH = distances(points, tris, turnSrc, shell.stretchOf);
+  // Each point's mean edge length, to snap a level line onto a point it passes near (no slivers).
+  const near = new Float64Array(points.length), cnt = new Float64Array(points.length);
+  for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = tris[t + e], b = tris[t + ((e + 1) % 3)], pa = points[a], pb = points[b], l = Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
+    near[a] += l; cnt[a]++; near[b] += l; cnt[b]++;
+  }
+  const snap = (v: number, g: number) => (Math.abs(v) < 0.2 * (near[g] / Math.max(1, cnt[g])) ? 0 : v);
+  const fTerm = (g: number) => (facedSrc.size ? snap(DF.d[g] - F, g) : Infinity);
+  const hTerm = (g: number) => (turnSrc.size ? snap(DH.d[g] - H, g) : Infinity);
+  const liningF = (g: number) => Math.min(fTerm(g), hTerm(g));
+  const facingF = (g: number) => -fTerm(g);
+
+  const ownIds = new Map<string, number>();
+  const idOf = (key: string, g: number) => {
+    if (g >= 0) return g;
+    let id = ownIds.get(key);
+    if (id === undefined) { id = points.length + ownIds.size; ownIds.set(key, id); }
+    return id;
+  };
+
+  interface Cut { panel: number; role: 'lining' | 'facing'; uv: [number, number][]; tris: number[]; at: number[][]; normal: number[][]; keys: string[]; ids: number[]; on: boolean[]; shellOf: number[]; hTermOf: number[]; fTermOf: number[]; from: string[] }
+  const normals = vertexNormals(points, tris);
+  const cuts: Cut[] = [];
+  flats.forEach((flat, k) => {
+    const girth = shell.girth;
+    const meanGirth = girth ? flat.points.reduce((s, g) => s + (girth[g] ?? 0), 0) / Math.max(1, flat.points.length) : 0;
+    const uScale = meanGirth > 0 ? Math.max(0.85, Math.min(1, 1 - o.ease / meanGirth)) : 1;
+    const uMid = flat.uv.reduce((s, q) => s + q[0], 0) / Math.max(1, flat.uv.length);
+    for (const role of ['lining', 'facing'] as const) {
+      if (role === 'facing' && (F <= 0 || !facedSrc.size)) continue;
+      const f = role === 'lining' ? liningF : facingF;
+      const fl = (l: number) => f(flat.points[l]);
+      const local = new Map<string, number>();
+      const cut: Cut = { panel: k, role, uv: [], tris: [], at: [], normal: [], keys: [], ids: [], on: [], shellOf: [], hTermOf: [], fTermOf: [], from: [] };
+      const vertex = (cp: CutPoint) => {
+        let { a, b, t } = cp;
+        if (t <= 1e-9) b = a;
+        if (t >= 1 - 1e-9) { a = b; t = 0; }
+        // One point of the piece per point of its flat (the two sides of a seam sewn to itself stay two), one particle per shell place.
+        if (a !== b && a > b) { [a, b] = [b, a]; t = 1 - t; }
+        const here = a === b ? `${a}` : `${a}~${b}@${t.toFixed(5)}`;
+        const have = local.get(here);
+        if (have !== undefined) return have;
+        let ka = keyOf(k, a), kb = keyOf(k, b), tk = t;
+        if (a !== b && ka > kb) { [ka, kb] = [kb, ka]; tk = 1 - t; }
+        const key = a === b ? ka : `${ka}~${kb}@${tk.toFixed(5)}`;
+        const ga = flat.points[a], gb = flat.points[b];
+        const mix = (p: number[], q: number[]) => p.map((v, c) => v + (q[c] - v) * t);
+        const [ua, va] = flat.uv[a], [ub, vb] = flat.uv[b];
+        const u = ua + (ub - ua) * t;
+        cut.uv.push([uMid + (u - uMid) * (role === 'lining' ? uScale : 1), va + (vb - va) * t]);
+        cut.at.push(mix(points[ga], points[gb]));
+        const n = mix(normals[ga], normals[gb]), nl = Math.hypot(n[0], n[1], n[2]) || 1;
+        cut.normal.push([n[0] / nl, n[1] / nl, n[2] / nl]);
+        cut.keys.push(key);
+        cut.ids.push(idOf(key, a === b ? ga : -1));
+        const fv = a === b ? f(ga) : 0;
+        cut.on.push(fv === 0);
+        cut.shellOf.push(a === b ? ga : -1);
+        const lerp = (fn: (g: number) => number) => { const x = fn(ga), y = fn(gb); return Number.isFinite(x) && Number.isFinite(y) ? x + (y - x) * t : Math.min(x, y); };
+        cut.hTermOf.push(lerp(hTerm));
+        cut.fTermOf.push(lerp(fTerm));
+        cut.from.push((t < 0.5 ? DH.from[ga] : DH.from[gb]) || DH.from[ga] || DH.from[gb]);
+        local.set(here, cut.keys.length - 1);
+        return cut.keys.length - 1;
+      };
+      for (let t = 0; t < flat.tris.length; t += 3) {
+        const c = [flat.tris[t], flat.tris[t + 1], flat.tris[t + 2]];
+        const poly = clipTri(c, fl);
+        if (poly.length < 3) continue;
+        const vs = poly.map(vertex);
+        for (let i = 1; i + 1 < vs.length; i++) {
+          const tri = [vs[0], vs[i], vs[i + 1]];
+          if (new Set(tri).size < 3) continue;
+          const [p, q, r] = tri.map((v) => cut.uv[v]);
+          if (Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])) < 1e-10) continue;
+          cut.tris.push(...tri);
+        }
+      }
+      if (cut.tris.length) cuts.push(cut);
+    }
+  });
+
+  // Each cut split into its islands, each a piece.
+  const pieces: LiningPiece[] = [];
+  const pieceTermOf: { hTerm: number[]; fTerm: number[]; from: string[]; shellOf: number[] }[] = [];
+  for (const cut of cuts) {
+    const nt = cut.tris.length / 3, parent = Int32Array.from({ length: nt }, (_, i) => i);
+    const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    const byEdge = new Map<string, number>();
+    for (let t = 0; t < nt; t++) for (let e = 0; e < 3; e++) {
+      const k = ekey(cut.tris[3 * t + e], cut.tris[3 * t + ((e + 1) % 3)]), o2 = byEdge.get(k);
+      if (o2 === undefined) byEdge.set(k, t); else parent[find(t)] = find(o2);
+    }
+    const islands = new Map<number, number[]>();
+    for (let t = 0; t < nt; t++) { const r = find(t); (islands.get(r) ?? islands.set(r, []).get(r)!).push(t); }
+    const area = (ts: number[]) => ts.reduce((s, t) => {
+      const [p, q, r] = [0, 1, 2].map((c) => cut.uv[cut.tris[3 * t + c]]);
+      return s + Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])) / 2;
+    }, 0);
+    const list = [...islands.values()].filter((ts) => area(ts) > 2e-4).sort((a, b) => area(b) - area(a));
+    list.forEach((ts, i) => {
+      const map = new Map<number, number>(), keep: number[] = [];
+      const piece: LiningPiece = {
+        name: `${cut.role}_${shell.panels[cut.panel].name}${i ? `_${i + 1}` : ''}`, role: cut.role, panel: cut.panel,
+        uv: [], tris: [], outline: [], at: [], normal: [], keys: [], ids: [], tacked: [], edges: [], strain95: flats[cut.panel].strain95,
+      };
+      const terms = { hTerm: [] as number[], fTerm: [] as number[], from: [] as string[], shellOf: [] as number[] };
+      const lv = (v: number) => {
+        let m = map.get(v);
+        if (m === undefined) {
+          m = piece.uv.length; map.set(v, m); keep.push(v);
+          piece.uv.push(cut.uv[v]); piece.at.push(cut.at[v]); piece.normal.push(cut.normal[v]); piece.keys.push(cut.keys[v]); piece.ids.push(cut.ids[v]);
+          piece.tacked.push(cut.role === 'facing' || cut.on[v]);
+          terms.hTerm.push(cut.hTermOf[v]); terms.fTerm.push(cut.fTermOf[v]); terms.from.push(cut.from[v]); terms.shellOf.push(cut.shellOf[v]);
+        }
+        return m;
+      };
+      for (const t of ts) {
+        const tri = [0, 1, 2].map((c) => lv(cut.tris[3 * t + c]));
+        // Wound to face out, as the shell is: the triangle's normal along the shell's there.
+        const [A, B, C] = tri.map((v) => piece.at[v]);
+        const u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], w = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+        const nn = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        const sn = tri.reduce((s, v) => [s[0] + piece.normal[v][0], s[1] + piece.normal[v][1], s[2] + piece.normal[v][2]], [0, 0, 0]);
+        if (nn[0] * sn[0] + nn[1] * sn[1] + nn[2] * sn[2] < 0) [tri[1], tri[2]] = [tri[2], tri[1]];
+        piece.tris.push(...tri);
+      }
+      piece.outline = outlineOf(piece.tris, piece.uv);
+      pieces.push(piece);
+      pieceTermOf.push(terms);
+    });
+  }
+
+  // Which pieces hold each edge (by its points' keys), to say what each edge is sewn to.
+  const holders = new Map<string, Set<number>>();
+  pieces.forEach((p, pi) => {
+    for (let t = 0; t < p.tris.length; t += 3) for (let e = 0; e < 3; e++) {
+      const kk = keyPair(p.keys[p.tris[t + e]], p.keys[p.tris[t + ((e + 1) % 3)]]);
+      (holders.get(kk) ?? holders.set(kk, new Set()).get(kk)!).add(pi);
+    }
+  });
+  const joins: ShellJoin[] = [];
+  const panelName = (k: number) => shell.panels[k].name;
+  pieces.forEach((p, pi) => {
+    const m = p.outline.length, terms = pieceTermOf[pi];
+    const others = (a: number, b: number, role: LiningPiece['role']) => [...(holders.get(keyPair(p.keys[a], p.keys[b])) ?? [])].filter((q) => q !== pi && pieces[q].role === role).map((q) => pieces[q].name);
+    const samePanel = (role: LiningPiece['role']) => pieces.filter((q) => q.panel === p.panel && q.role === role).map((q) => q.name);
+    p.edges = p.outline.map((a, k) => {
+      const b = p.outline[(k + 1) % m];
+      const ga = terms.shellOf[a], gb = terms.shellOf[b];
+      const ln = ga >= 0 && gb >= 0 ? lineOf.get(ekey(ga, gb)) : undefined;
+      if (ln?.sewn) {
+        const to = [...(holders.get(keyPair(p.keys[a], p.keys[b])) ?? [])].filter((q) => pieces[q].role === p.role).map((q) => pieces[q].name).filter((nm, i2, arr) => arr.indexOf(nm) === i2);
+        const other = to.filter((nm) => nm !== p.name);
+        return { line: ln.name, sewn: true, to: other.length ? other : [p.name] };
+      }
+      if (ln) {
+        // On an edge of the shell: a facing's along its faced line (or turned up with a hem), a lining's with no facing or turn-up there; sewn to the shell along it.
+        joins.push({ panel: p.panel, pair: [ga, gb], to: p.name });
+        const turned = p.role === 'lining' && !facedSrc.has(ga) && o.jump > 0;
+        return { line: ln.name, sewn: true, to: [panelName(p.panel)], ...(turned ? { extra: o.jump } : {}) };
+      }
+      // Along the cut: where facing and lining meet, or a lining's edge on a turn-up.
+      const fT = (terms.fTerm[a] + terms.fTerm[b]) / 2, hT = (terms.hTerm[a] + terms.hTerm[b]) / 2;
+      if (p.role === 'facing' || fT <= hT) {
+        const role = p.role === 'facing' ? 'lining' : 'facing';
+        const to = others(a, b, role);
+        const list = to.length ? to : samePanel(role);
+        return list.length ? { line: 'facing', sewn: true, to: list } : { line: 'facing', sewn: false };
+      }
+      const line = terms.from[a] || terms.from[b] || 'hem';
+      joins.push({ panel: p.panel, line, to: p.name });
+      return { line, sewn: true, to: [panelName(p.panel)], ...(o.jump > 0 ? { extra: o.jump } : {}) };
+    });
+  });
+  // Cut as a pair where their panels are.
+  if (mirrorOf) {
+    for (const p of pieces) {
+      const j = mirrorOf.get(p.panel);
+      if (j === undefined) continue;
+      const mate = pieces.filter((q) => q.panel === j && q.role === p.role);
+      const mine = pieces.filter((q) => q.panel === p.panel && q.role === p.role);
+      if (mate.length === 1 && mine.length === 1 && mate[0].uv.length === p.uv.length) p.mirror = mate[0].name;
+    }
+  }
+  // Along a faced line by its points first; a turn-up's whole line takes what is left.
+  joins.sort((a, b) => (a.pair ? 0 : 1) - (b.pair ? 0 : 1));
+  return { pieces, joins };
+}
+
+const keyPair = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+/** Each point's outward normal from its triangles (wound outward), area-weighted. */
+function vertexNormals(points: number[][], tris: number[]): number[][] {
+  const n = points.map(() => [0, 0, 0]);
+  for (let t = 0; t < tris.length; t += 3) {
+    const [a, b, c] = [tris[t], tris[t + 1], tris[t + 2]];
+    const u = [points[b][0] - points[a][0], points[b][1] - points[a][1], points[b][2] - points[a][2]], v = [points[c][0] - points[a][0], points[c][1] - points[a][1], points[c][2] - points[a][2]];
+    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const i of [a, b, c]) for (let k = 0; k < 3; k++) n[i][k] += f[k];
+  }
+  return n.map((q) => { const l = Math.hypot(q[0], q[1], q[2]) || 1; return [q[0] / l, q[1] / l, q[2] / l]; });
+}
+
+/** The longest loop of a mesh's boundary edges, in order round it, anticlockwise flat. */
+function outlineOf(tris: number[], uv: [number, number][]): number[] {
+  const count = new Map<string, number>();
+  for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
+    const k = ekey(tris[t + e], tris[t + ((e + 1) % 3)]);
+    count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  const next = new Map<number, number[]>();
+  for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
+    if (count.get(ekey(a, b)) === 1) (next.get(a) ?? next.set(a, []).get(a)!).push(b);
+  }
+  const used = new Set<string>();
+  let best: number[] = [], bestA = -1;
+  for (const start of next.keys()) {
+    for (const first of next.get(start)!) {
+      if (used.has(`${start},${first}`)) continue;
+      const loop = [start];
+      used.add(`${start},${first}`);
+      let cur = first;
+      while (cur !== start && loop.length <= tris.length) {
+        loop.push(cur);
+        const nx = (next.get(cur) ?? []).find((q) => !used.has(`${cur},${q}`));
+        if (nx === undefined) break;
+        used.add(`${cur},${nx}`);
+        cur = nx;
+      }
+      let s = 0;
+      for (let i = 0; i < loop.length; i++) { const p = uv[loop[i]], q = uv[loop[(i + 1) % loop.length]]; s += p[0] * q[1] - q[0] * p[1]; }
+      if (Math.abs(s) > bestA) { bestA = Math.abs(s); best = s < 0 ? [loop[0], ...loop.slice(1).reverse()] : loop; }
+    }
+  }
+  return best;
+}

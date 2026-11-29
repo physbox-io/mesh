@@ -84,9 +84,9 @@ function checkGeom(body: string, g: SceneGeom): void {
 /**
  * Throws a plain-words error for the first thing wrong with `node` itself (its
  * children are checked as they are filled in). `moves` is whether it has a
- * joint of its own.
+ * joint of its own; `fabrics` the names of the scene's own fabrics.
  */
-export function checkIncomingBody(node: SceneNode, moves: boolean): void {
+export function checkIncomingBody(node: SceneNode, moves: boolean, fabrics: readonly string[] = []): void {
   const body = node.name || node.id;
   for (const [field, length] of [['pos', 3], ['quat', 4], ['euler', 3]] as const) {
     const bad = badNumbers((node as unknown as Record<string, unknown>)[field], length);
@@ -100,7 +100,7 @@ export function checkIncomingBody(node: SceneNode, moves: boolean): void {
   }
   const geoms = node.geoms || [];
   for (const g of geoms) checkGeom(body, g);
-  if (node.cloth != null) assertClothSpec(node.cloth, body);
+  if (node.cloth != null) assertClothSpec(node.cloth, body, fabrics);
 
   // Too small to weigh. Only a body with a joint of its own, whose solid geoms
   // can all be measured (a SCAD body's mesh is not built yet), and not a

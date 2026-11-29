@@ -232,6 +232,7 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
   // overdue MCP WORKING heartbeat timer runs before we start rendering.
   if (waitedInQueue) await yieldMacrotask();
 
+  const prepareOnly = msg.prepareOnly === true || msg.prepare_only === true;
   const viewQuality = useViewQuality.getState();
   const before = {
     colliders: viewQuality.showColliders,
@@ -243,7 +244,7 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
     colliders: typeof msg.showColliders === 'boolean' ? msg.showColliders : before.colliders,
     edges: typeof msg.showEdges === 'boolean' ? msg.showEdges : before.edges,
     wireframe: typeof msg.wireframe === 'boolean' ? msg.wireframe : before.wireframe,
-    render: typeof msg.render === 'boolean' ? msg.render : before.render,
+    render: prepareOnly ? true : (typeof msg.render === 'boolean' ? msg.render : before.render),
   };
   const apply = (v: typeof before) => {
     const vq = useViewQuality.getState();
@@ -268,10 +269,50 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
   let actualRenderSamples: number | undefined;
   try {
     if (wanted.render) {
-      // Wait for PathTracedView to build/compile and accumulate target samples,
-      // then read the path-traced canvas directly without overwriting it with
-      // the raster composer.
+      // Wait for PathTracedView to build/compile (and, unless prepareOnly,
+      // accumulate target samples), then read the path-traced canvas directly
+      // without overwriting it with the raster composer.
       await flushReactCommit();
+      const software = isSoftwareWebGL(gl as unknown as { getContext?: () => WebGLRenderingContext | WebGL2RenderingContext | null });
+      if (prepareOnly) {
+        const curNow = usePathTraceStatus.getState();
+        const readyNow = before.render && (curNow.phase === 'rendering' || curNow.phase === 'done');
+        if (!readyNow) {
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              unsub();
+              clearTimeout(timer);
+              resolve();
+            };
+            const unsub = usePathTraceStatus.subscribe((st) => {
+              if (st.phase === 'rendering' || st.phase === 'done') finish();
+            });
+            const compileTimeoutMs = software ? 45_000 : 120_000;
+            const timer = setTimeout(finish, compileTimeoutMs);
+            const cur = usePathTraceStatus.getState();
+            if (cur.phase === 'rendering' || cur.phase === 'done') finish();
+          });
+        }
+        if (isContextLost()) {
+          return { ok: false, error: 'WebGL context was lost while compiling ray-traced Render mode shader (GPU driver/shader-link crash). Reload the browser tab or switch WebGL backend.' };
+        }
+        const finalSt = usePathTraceStatus.getState();
+        const compiled = finalSt.phase === 'rendering' || finalSt.phase === 'done';
+        return {
+          ok: true,
+          prepared: true,
+          compiled,
+          phase: finalSt.phase,
+          samples: finalSt.samples,
+          compileMs: Date.now() - startMs,
+          note: compiled
+            ? `Ray-traced Render shader compiled in ${Math.round((Date.now() - startMs) / 100) / 10}s; subsequent render=true captures will run immediately.`
+            : 'Ray-traced Render shader did not finish compiling within the timeout.',
+        };
+      }
       const target = renderSamples;
       const statusNow = usePathTraceStatus.getState();
       const alreadyDone = before.render
@@ -287,21 +328,29 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
         }
         await new Promise<void>((resolve) => {
           let settled = false;
+          let sampleTimer: ReturnType<typeof setTimeout> | null = null;
+          const sampleTimeoutMs = software ? 25_000 : 45_000;
+          const hardTimeoutMs = software ? 35_000 : 120_000;
           const finish = () => {
             if (settled) return;
             settled = true;
             unsub();
-            clearTimeout(timer);
+            clearTimeout(hardTimer);
+            if (sampleTimer) clearTimeout(sampleTimer);
             resolve();
           };
+          const armSampleTimer = (phase: string) => {
+            if (sampleTimer === null && phase === 'rendering') {
+              sampleTimer = setTimeout(finish, sampleTimeoutMs);
+            }
+          };
           const unsub = usePathTraceStatus.subscribe((st) => {
+            armSampleTimer(st.phase);
             if (st.phase === 'done' || (st.phase === 'rendering' && st.samples >= target)) finish();
           });
-          const waitTimeoutMs = isSoftwareWebGL(gl as unknown as { getContext?: () => WebGLRenderingContext | WebGL2RenderingContext | null })
-            ? 25_000
-            : 45_000;
-          const timer = setTimeout(finish, waitTimeoutMs);
+          const hardTimer = setTimeout(finish, hardTimeoutMs);
           const cur = usePathTraceStatus.getState();
+          armSampleTimer(cur.phase);
           if (cur.phase === 'done' || (cur.phase === 'rendering' && cur.samples >= target)) finish();
         });
       }
@@ -745,7 +794,7 @@ export const viewCommands: McpCommands = {
       : null;
     if (page && 'error' in page) throw new Error(page.error);
     return {
-      ...objectReply(found, { full: msg.full === true, world, scene: store.sceneGraph.nodes, model: store.model, data: store.data }),
+      ...objectReply(found, { full: msg.full === true, world, scene: store.sceneGraph.nodes, model: store.model, data: store.data, fabrics: store.sceneGraph.fabrics }),
       ...(sealChecks.length ? { sealChecks } : {}),
       ...(page ? { meshPage: page } : {}),
     };

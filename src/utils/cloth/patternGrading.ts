@@ -11,7 +11,8 @@
  */
 
 import type { SceneNode } from '../../types/scene';
-import type { BodyFormMeasurements } from '../../types/cloth';
+import * as THREE from 'three';
+import type { BodyFormMeasurements, SceneFabric } from '../../types/cloth';
 import { garmentForm } from './garments';
 import type { ClothModel } from './clothModel';
 import { clothModel } from './clothModel';
@@ -64,8 +65,7 @@ export type GradeModeller = (node: SceneNode, world: number[], nodes: SceneNode[
 /** On the modelling pool; under Node, here. */
 export const defaultGradeModeller: GradeModeller = async (node, world, nodes) => {
   if (typeof Worker !== 'undefined') return modelClothAside(node, world, nodes);
-  const input = clothInputs(nodes).find((c) => c.node.id === node.id);
-  return input ? clothModel(input.node, input.world, nodes) : null;
+  return clothModel(node, new THREE.Matrix4().fromArray(world), nodes);
 };
 
 export interface GradedSize {
@@ -76,13 +76,13 @@ export interface GradedSize {
   nodes: SceneNode[];
 }
 
-/** Each size's pieces: the garments cut again on forms at that size. `nodes` is the scene as the worker gets it (meshes stripped). */
-export async function gradePatternPieces(clothNodes: SceneNode[], nodes: SceneNode[], sizes: ChartSize[], modeller: GradeModeller = defaultGradeModeller): Promise<{ sizes: GradedSize[]; warnings: string[] }> {
+/** Each size's pieces: the garments cut again on forms at that size. `nodes` is the scene as the worker gets it (meshes stripped); `fabrics` its own fabrics. */
+export async function gradePatternPieces(clothNodes: SceneNode[], nodes: SceneNode[], sizes: ChartSize[], modeller: GradeModeller = defaultGradeModeller, fabrics?: readonly SceneFabric[]): Promise<{ sizes: GradedSize[]; warnings: string[] }> {
   const warnings: string[] = [];
   const multi = clothNodes.length > 1;
   const out = await Promise.all(sizes.map(async (size) => {
     const at = sceneAtSize(nodes, clothNodes, size);
-    const inputs = clothInputs(at);
+    const inputs = clothInputs(at, fabrics);
     const pieces: PatternPiece[] = [];
     for (const node of clothNodes) {
       const input = inputs.find((c) => c.node.id === node.id);
@@ -339,10 +339,10 @@ export interface GradedPatternResult {
  */
 export async function exportGradedPattern(
   clothNodes: SceneNode[], nodes: SceneNode[], sizes: ChartSize[],
-  options: GarmentPatternOptions & { title?: string } = {}, modeller?: GradeModeller,
+  options: GarmentPatternOptions & { title?: string; fabrics?: readonly SceneFabric[] } = {}, modeller?: GradeModeller,
 ): Promise<GradedPatternResult | { ok: false; error: string; warnings: string[] }> {
   if (!sizes.length) return { ok: false, error: 'no sizes to grade across', warnings: [] };
-  const { sizes: graded, warnings } = await gradePatternPieces(clothNodes, nodes, sizes, modeller);
+  const { sizes: graded, warnings } = await gradePatternPieces(clothNodes, nodes, sizes, modeller, options.fabrics);
   const done = graded.filter((g) => g.pieces.length);
   if (!done.length) return { ok: false, error: 'no size could be cut', warnings };
   const base = patternLayoutOptions(options);

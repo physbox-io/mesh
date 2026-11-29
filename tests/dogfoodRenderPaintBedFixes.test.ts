@@ -117,6 +117,45 @@ describe('dogfooding fixes: software WebGL, render=true present, SCAD paint clea
       expect(res.view?.renderSamples).toBe(0);
       expect(calls).toEqual(['presentPathTrace', 'composer.render', 'toDataURL']);
     });
+
+    it('prepareOnly=true waits for shader compile to reach rendering phase and skips toDataURL', async () => {
+      const toDataURL = vi.fn(() => 'data:image/png;base64,iVBORw0KGgo=');
+      physicsGlobals._physics_gl = {
+        domElement: { width: 640, height: 400, toDataURL } as unknown as HTMLCanvasElement,
+        render: vi.fn(),
+      } as unknown as typeof physicsGlobals._physics_gl;
+
+      usePathTraceStatus.getState().set({ phase: 'compiling', samples: 0 });
+      const pending = viewCommands.SCREENSHOT(
+        { render: true, prepareOnly: true },
+        { store: useStore.getState() } as never,
+      ) as Promise<{ ok?: boolean; prepared?: boolean; compiled?: boolean }>;
+
+      await new Promise((r) => setTimeout(r, 20));
+      usePathTraceStatus.getState().set({ phase: 'rendering', samples: 1 });
+
+      const res = await pending;
+      expect(res.ok).toBe(true);
+      expect(res.prepared).toBe(true);
+      expect(res.compiled).toBe(true);
+      expect(toDataURL).not.toHaveBeenCalled();
+    });
+
+    it('returns an explicit error when the WebGL context is lost', async () => {
+      physicsGlobals._physics_gl = {
+        domElement: { width: 640, height: 400, toDataURL: vi.fn() } as unknown as HTMLCanvasElement,
+        render: vi.fn(),
+        getContext: () => ({ isContextLost: () => true }),
+      } as unknown as typeof physicsGlobals._physics_gl;
+
+      const res = await viewCommands.SCREENSHOT(
+        { render: true },
+        { store: useStore.getState() } as never,
+      ) as { ok?: boolean; error?: string };
+
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain('WebGL context was lost');
+    });
   });
 
   describe('updateNodeScad clears stale vertex-index paint', () => {

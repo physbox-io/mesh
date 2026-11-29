@@ -1,14 +1,14 @@
-import type { ClothMaterialName, GarmentDraft, GarmentFullness } from '../../../types/cloth';
+import type { ClothMaterial, GarmentDraft, GarmentFullness } from '../../../types/cloth';
 import { capEase } from '../../../utils/cloth/garmentFullness';
-import { garmentSettings } from '../../../utils/cloth/garments';
 import { FULLNESS_KINDS } from '../../../utils/cloth/clothValidate';
 import { Check, FieldSlider, Heading } from './garmentUi';
 import { labelCls, removeCls, selectCls, smallButtonCls } from './garmentStyle';
 
 const KIND_LABEL: Record<NonNullable<GarmentFullness['kind']>, string> = { ease: 'Eased', gather: 'Gathered', knife: 'Knife pleats', box: 'Box pleats', inverted: 'Inverted pleats' };
 const pleated = (k?: GarmentFullness['kind']) => k === 'knife' || k === 'box' || k === 'inverted';
+type Fabric = Pick<ClothMaterial, 'give' | 'easeIn'>;
 /** The ratio the builder takes when none is given (garmentFullness: the fabric's own ease, gathers 2, pleats 3). */
-const defaultRatio = (k: GarmentFullness['kind'], material: ClothMaterialName) => (k === 'ease' ? 1 + capEase(material) : (k ?? 'gather') === 'gather' ? 2 : 3);
+const defaultRatio = (k: GarmentFullness['kind'], material: Fabric) => (k === 'ease' ? 1 + capEase(material) : (k ?? 'gather') === 'gather' ? 2 : 3);
 
 /**
  * Fullness sewn into seams (GarmentDraft.fullness): ease, gathers, pleats and
@@ -16,9 +16,9 @@ const defaultRatio = (k: GarmentFullness['kind'], material: ClothMaterialName) =
  * garment's (waist, armhole, a draft seam's or drawn curve's); a name that
  * matches no seam is said on the Garment card.
  */
-export function GarmentFullnessPanel({ draft, setDraft }: { draft: GarmentDraft; setDraft: (d: GarmentDraft, settle?: boolean) => void }) {
+/** `fabric`: the garment's, as cut (its overrides applied), whose ease is an eased seam's default. */
+export function GarmentFullnessPanel({ draft, setDraft, fabric: material }: { draft: GarmentDraft; setDraft: (d: GarmentDraft, settle?: boolean) => void; fabric: Fabric }) {
   const list = draft.fullness ?? [];
-  const material = garmentSettings(draft).material;
   const setList = (next: GarmentFullness[], settle = false) => setDraft({ ...draft, fullness: next.length ? next : undefined }, settle);
   const patch = (i: number, p: Partial<GarmentFullness>, settle = true) => setList(list.map((f, j) => (j === i ? { ...f, ...p } : f)), settle);
   const seams = [...new Set(['waist', 'armhole', ...(draft.seams ?? []).map((s) => s.name), ...(draft.curves ?? []).filter((c) => c.kind === 'seam').map((c) => c.name)])];

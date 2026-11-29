@@ -9,7 +9,9 @@
 import type * as THREE from 'three';
 import type { SceneNode } from '../../types/scene';
 import { walkBodiesWorld } from '../bodyWorld';
+import type { SceneFabric } from '../../types/cloth';
 import { clothFrame } from './clothFrame';
+import { withSceneFabrics } from './clothFabrics';
 
 export interface ClothInput {
   node: SceneNode;
@@ -22,11 +24,17 @@ export interface ClothInput {
   exact: string;
 }
 
-export function clothInputs(nodes: SceneNode[]): ClothInput[] {
+/**
+ * `fabrics` are the scene's own (SceneGraph.fabrics): each cloth's node comes
+ * back with those it names filled in (withSceneFabrics), in its key too, so
+ * a fabric edited remodels what uses it.
+ */
+export function clothInputs(nodes: SceneNode[], fabrics?: readonly SceneFabric[]): ClothInput[] {
   const cloths: { node: SceneNode; world: THREE.Matrix4 }[] = [];
   walkBodiesWorld(nodes, (n, world) => { if (n.cloth) cloths.push({ node: n, world }); });
-  return cloths.map(({ node, world: own }) => {
-    const world = clothFrame(nodes, node, own);
+  return cloths.map(({ node: stored, world: own }) => {
+    const node = withSceneFabrics(stored, fabrics);
+    const world = clothFrame(nodes, stored, own);
     const draft = node.cloth?.garment, fit = draft?.fitTo;
     let form: SceneNode | undefined;
     if (fit) walkBodiesWorld(nodes, (m) => { if ((m.name || m.id) === fit && m.bodyForm) form = m; });
