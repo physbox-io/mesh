@@ -188,7 +188,12 @@ export interface ClothTie {
   toCloth?: string;
 }
 
-export type ClothMaterialName = 'jersey' | 'rib' | 'spandex' | 'woven' | 'canvas' | 'ripstop' | 'shadeCloth' | 'denim' | 'leather' | 'taffeta' | 'velvet';
+/** The built-in fabrics (utils/cloth/clothFabricData: each with its numbers, look and sources). */
+export type ClothMaterialName =
+  | 'jersey' | 'rib' | 'spandex' | 'woven' | 'canvas' | 'ripstop' | 'shadeCloth' | 'denim' | 'leather' | 'taffeta' | 'velvet'
+  | 'chiffon' | 'organza' | 'tulle' | 'cottonLawn' | 'cottonPoplin' | 'chambray' | 'linen' | 'silkCharmeuse' | 'satin' | 'crepe'
+  | 'twill' | 'corduroy' | 'woolSuiting' | 'woolMelton' | 'flannel' | 'fleece' | 'frenchTerry' | 'ponte'
+  | 'fusibleWoven' | 'fusibleKnit' | 'quilted';
 
 /**
  * An elastic band embedded along a chain of piece edges. Gathers the fabric edge
