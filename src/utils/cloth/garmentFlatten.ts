@@ -474,6 +474,15 @@ const EASE_BAND = 0.03;
 const LENGTHEN_BAND = 0.01;
 const LENGTHEN_SMOOTH = 0.02;
 const LENGTHEN_TAPER = 0.03;
+/**
+ * A lengthened piece's last ARAP pass runs this many times as long: its
+ * lengthening (up to 40% at the outside of an elbow) is far from the surface
+ * it starts from, and at the usual 15 steps it had not settled. Measured flat,
+ * strain95 at 15/30/45 steps: a woven jacket's one-piece sleeve at 80 degrees
+ * 3.76/3.44/3.43%, its two-piece top sleeve 3.46/2.77/2.60%; a plain sleeve
+ * barely moves (3.22/3.20/3.21%).
+ */
+const LENGTHEN_ARAP = 3;
 
 /**
  * `edgeEase` (shell points a, b of an outline edge): how much longer than it
@@ -721,7 +730,9 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
         return (shellEdgeCount.get(k) ?? 0) >= 2;
       }
     : undefined;
-  uv = arap(P.length, tris, frames3, uv, arapIters, eased, isSlitEdge);
+  // Lengthened, relaxed further: its shape is far from the surface's, and from
+  // where LSCM starts it ARAP takes longer to settle (pass 1 only lays it).
+  uv = arap(P.length, tris, frames3, uv, longer.size && layOn ? arapIters * LENGTHEN_ARAP : arapIters, eased, isSlitEdge);
   const outline = outlineOf(P.length, tris);
   // Fair smooth runs of the 2D outline between corners (Taubin lambda/mu
   // filter, which removes alternating triangle-split sawtooth noise without
