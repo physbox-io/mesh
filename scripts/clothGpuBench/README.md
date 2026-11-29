@@ -16,4 +16,8 @@ folder from WSL and open it in the Windows browser; every result is POSTed back 
 - `contact.html` — body contact and friction (`clothGpuContact`) against the CPU's, from the same dumps
   (`<preset>.contact.{json,bin}`); bundle `contact.ts` to `contact.js` the same way.
 
+- `substep.html` — whole substeps against bodies (`clothGpuSubstep`: prediction, passes, stitches, ties,
+  tacks, body contact, friction, velocities) against the CPU's own substep on its coloured f32
+  schedule, self contact off and no air (`<preset>.substep.{json,bin}`, `SUBSTEP_PRESETS=`).
+
 `?quick` runs a short version; `garments.html?presets=a,b` picks presets.

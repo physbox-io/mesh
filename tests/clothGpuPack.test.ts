@@ -4,7 +4,7 @@
 // dispatches and batches in the order the pass solves them.
 
 import { describe, expect, it } from 'vitest';
-import { BATCH_SEGMENTS, RECORD_WORDS, packConstraints, passGroups, type Segment } from '../src/utils/cloth/gpu/clothGpuPack';
+import { BATCH_SEGMENTS, PASS_KINDS, RECORD_WORDS, packConstraints, passGroups, type Segment } from '../src/utils/cloth/gpu/clothGpuPack';
 import { BEND, DIST, ELASTIC, LIMIT, type ConstraintArrays } from '../src/utils/cloth/clothKernels';
 
 /** A g x g grid's arrays: edges, two-apart limits, hinges across each diagonal, and a row of elastics. */
@@ -68,19 +68,19 @@ describe('GPU dispatch plan', () => {
 
   it('gives large colours a dispatch each and batches runs of small ones, in order', () => {
     const segs = [seg(DIST, 0, 1000), seg(DIST, 1000, 10), seg(DIST, 1010, 5), seg(LIMIT, 1015, 900), seg(LIMIT, 1915, 3), seg(BEND, 1918, 2)];
-    const g = passGroups(segs, 100);
+    const g = passGroups(segs, 100, PASS_KINDS);
     expect(g).toEqual([{ wide: segs[0] }, { batch: [segs[1], segs[2]] }, { wide: segs[3] }, { batch: [segs[4], segs[5]] }]);
     expect(passGroups(segs, 0).every((d) => 'wide' in d)).toBe(true);
     expect(passGroups(segs, Infinity)).toEqual([{ batch: segs }]);
   });
 
-  it('leaves out skipped kinds and empty colours, and caps a batch\'s length', () => {
+  it('leaves out kinds not asked for and empty colours, and caps a batch\'s length', () => {
     const segs = Array.from({ length: BATCH_SEGMENTS + 5 }, (_, i) => seg(i % 2 ? ELASTIC : DIST, i, 1));
     segs.push(seg(BEND, 999, 0));
     const g = passGroups(segs, 10);
     expect(g.length).toBe(2);
     expect(g.flatMap((d) => ('batch' in d ? d.batch : [d.wide])).length).toBe(BATCH_SEGMENTS + 5);
-    const settle = passGroups(segs, 10, new Set([ELASTIC]));
+    const settle = passGroups(segs, 10, new Set([DIST]));
     expect(settle.flatMap((d) => ('batch' in d ? d.batch : [d.wide])).every((s) => s.kind === DIST)).toBe(true);
   });
 });

@@ -13,17 +13,18 @@ const COMPUTE = 0x4;
 export class GpuContact {
   readonly prev: GPUBuffer;
   readonly contactN: GPUBuffer; readonly contactDisp: GPUBuffer; readonly held: GPUBuffer;
-  private device: GPUDevice; private n: number;
+  private device: GPUDevice; private n: number; private ownPrev: boolean;
   private shapes: GPUBuffer; private poses: GPUBuffer; private grids: GPUBuffer; private params: GPUBuffer;
   private collidePipe: GPUComputePipeline; private frictionPipe: GPUComputePipeline;
   private g0: GPUBindGroup; private gClear: GPUBindGroup; private gKeep: GPUBindGroup;
 
-  /** `pos`: the positions buffer (vec4 a particle) the stretch pass works on. */
-  constructor(device: GPUDevice, pos: GPUBuffer, n: number, cols: GpuColliders, margin: number) {
+  /** `pos`: the positions buffer (vec4 a particle) the stretch pass works on; `prev`, where each was at the substep's start, if a substep lends it. */
+  constructor(device: GPUDevice, pos: GPUBuffer, n: number, cols: GpuColliders, margin: number, prev?: GPUBuffer) {
     this.device = device; this.n = n;
     const S = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
     const buf = (size: number, usage = S) => device.createBuffer({ size: Math.max(16, size), usage });
-    this.prev = buf(16 * n); this.contactN = buf(16 * n); this.contactDisp = buf(16 * n); this.held = buf(4 * n);
+    this.ownPrev = !prev;
+    this.prev = prev ?? buf(16 * n); this.contactN = buf(16 * n); this.contactDisp = buf(16 * n); this.held = buf(4 * n);
     this.shapes = buf(4 * SHAPE_WORDS * Math.max(1, cols.count)); device.queue.writeBuffer(this.shapes, 0, cols.shapes);
     this.grids = buf(cols.grids.byteLength); device.queue.writeBuffer(this.grids, 0, cols.grids);
     this.poses = buf(4 * POSE_WORDS * Math.max(1, cols.count));
@@ -58,5 +59,8 @@ export class GpuContact {
     cp.dispatchWorkgroups(Math.ceil(this.n / CONTACT_WORKGROUP));
   }
 
-  destroy() { for (const b of [this.prev, this.contactN, this.contactDisp, this.held, this.shapes, this.poses, this.grids, this.params]) b.destroy(); }
+  /** Every contact record back to zero (a substep's start; outside a compute pass). */
+  encodeClear(enc: GPUCommandEncoder) { enc.clearBuffer(this.contactN); enc.clearBuffer(this.contactDisp); enc.clearBuffer(this.held); }
+
+  destroy() { if (this.ownPrev) this.prev.destroy(); for (const b of [this.contactN, this.contactDisp, this.held, this.shapes, this.poses, this.grids, this.params]) b.destroy(); }
 }

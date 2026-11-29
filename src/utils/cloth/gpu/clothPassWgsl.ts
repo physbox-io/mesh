@@ -9,7 +9,7 @@
  * segments in turn, behind a barrier after each.
  */
 
-import { BATCH_SEGMENTS } from './clothGpuPack';
+import { BATCH_SEGMENTS, STITCH, TACK } from './clothGpuPack';
 import { BEND, DIST, ELASTIC, LIMIT, ROD_BEND, ROD_LINK } from '../clothKernels';
 
 export const WIDE_WORKGROUP = 64;
@@ -23,6 +23,8 @@ struct Rec { p: vec4u, k: vec4f, rest: f32, alt: f32, alpha: f32, sgn: f32 }
 /** Each bend's curvature after its last solve (telemetry). */
 @group(0) @binding(3) var<storage, read_write> curC: array<f32>;
 @group(0) @binding(4) var<storage, read> clock: array<f32>;
+/** Each particle's extra gap from self contact (its half thickness and more), which tacks hold off by too. */
+@group(0) @binding(5) var<storage, read> extra: array<f32>;
 
 fn sDist(r: u32, h2: f32) {
   let c = recs[r];
@@ -155,6 +157,41 @@ fn sBend(r: u32, h2: f32) {
   pos[c.p.w] = vec4f(p3.xyz + p3.w * K.w * dl * n, p3.w);
 }
 
+// A stitch closing from its starting gap to nothing over its sew time (a zip's pair from where its slider ran it together).
+fn sStitch(r: u32) {
+  let c = recs[r];
+  if (c.sgn == 0.0) { return; }
+  let rest = select(c.rest * (1.0 - min(1.0, clock[0] / c.alpha)), c.alt, c.alpha <= 0.0);
+  let pa = pos[c.p.x]; let pb = pos[c.p.y];
+  let ws = pa.w + pb.w;
+  if (ws <= 0.0) { return; }
+  let d = pa.xyz - pb.xyz; let len = length(d);
+  if (len < 1e-12) { return; }
+  let s = d * ((len - rest) / (ws * len));
+  pos[c.p.x] = vec4f(pa.xyz - pa.w * s, pa.w); pos[c.p.y] = vec4f(pb.xyz + pb.w * s, pb.w);
+}
+
+// A tack: its point held at the offset out along the normal of the triangle under it, both ways by inverse mass.
+fn sTack(r: u32) {
+  let c = recs[r];
+  let pp = pos[c.p.x]; let pa = pos[c.p.y]; let pb = pos[c.p.z]; let pc = pos[c.p.w];
+  var n = cross(pb.xyz - pa.xyz, pc.xyz - pa.xyz);
+  let nl = length(n);
+  if (nl < 1e-12) { return; }
+  n = n / nl;
+  let W = c.k.xyz;
+  let off = c.k.w + extra[c.p.x] + W.x * extra[c.p.y] + W.y * extra[c.p.z] + W.z * extra[c.p.w];
+  let tgt = W.x * pa.xyz + W.y * pb.xyz + W.z * pc.xyz + n * off;
+  var e = pp.xyz - tgt;
+  if (c.sgn != 0.0) { let o = dot(e, n); if (o > 0.0) { e = e - o * n; } }
+  let ws = pp.w + W.x * W.x * pa.w + W.y * W.y * pb.w + W.z * W.z * pc.w;
+  if (ws <= 0.0) { return; }
+  pos[c.p.x] = vec4f(pp.xyz - (pp.w / ws) * e, pp.w);
+  pos[c.p.y] = vec4f(pa.xyz + (W.x * pa.w / ws) * e, pa.w);
+  pos[c.p.z] = vec4f(pb.xyz + (W.y * pb.w / ws) * e, pb.w);
+  pos[c.p.w] = vec4f(pc.xyz + (W.z * pc.w / ws) * e, pc.w);
+}
+
 fn solve(kind: u32, r: u32) {
   let h2 = clock[1];
   switch kind {
@@ -164,6 +201,8 @@ fn solve(kind: u32, r: u32) {
     case ${ROD_LINK}u: { sRodLink(r); }
     case ${ROD_BEND}u: { sRodBend(r, h2); }
     case ${BEND}u: { sBend(r, h2); }
+    case ${STITCH}u: { sStitch(r); }
+    case ${TACK}u: { sTack(r); }
     default: {}
   }
 }
