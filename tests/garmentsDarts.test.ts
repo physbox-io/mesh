@@ -92,12 +92,13 @@ describe('darts', () => {
         expect(d.legs.length, n).toBe(2);
         expect(d.ends.every(Boolean), n).toBe(true);
         // What it does: takes length out of the seam it opens at. Measured
-        // (its widest opening, at that seam), the elbow's 10.0 mm and the cap's
-        // 52 mm. The old bound held the elbow's opening over 10 mm, which it
-        // only was (12.1 mm) while its slit stopped 7 mm short of its point:
-        // the same take-up spread over a shorter dart opens wider.
+        // (its legs' ends there, sewn to one point), the elbow's 9.2 mm and the
+        // cap's 51.2 mm (its widest openings 10.0 and 51.2 mm). The old bound
+        // held the elbow's opening over 10 mm, which it only was (12.1 mm)
+        // while its slit stopped 7 mm short of its point: the same take-up
+        // spread over a shorter dart opens wider.
         expect(d.width, n).toBeGreaterThan(0);
-        expect(d.takeUp, n).toBeGreaterThan(0.008);
+        expect(d.takeUp, n).toBeGreaterThan(n.startsWith('elbow') ? 0.0085 : 0.048);
         expect(Math.abs(d.legs[0] - d.legs[1]) / d.len3, n).toBeLessThan(0.04);
       }
     }
