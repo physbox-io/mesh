@@ -1053,7 +1053,11 @@ What to know before changing it:
   (`sceneFabrics`, never stored) so the worker models them and an edit remodels what uses them. Look a
   fabric up by name with `fabricMaterial(name, spec.sceneFabrics)`, never `CLOTH_MATERIALS[name]`. A
   garment's fabric is its draft's, else the cloth's (`garmentFabricName`); its give and ease, as
-  overridden, decide the bust, cap and elbow darts (`garmentPlan`, `garmentShell`). The Texture tab's
+  overridden, decide the bust, cap and elbow darts (`garmentPlan`, `garmentShell`). Pieces fused to
+  interfacing (`GarmentDraft.interfacing`; a woven garment's collar and stand, and a jacket's fronts, by default) are the
+  composite `clothFabricData.fused` makes: what stands up in a garment stands by its interfacing,
+  never by a stiff fabric. Layers a builder lays on one another (pleats, a lining) are laid
+  `clothSelf.clothLayerGap` apart, the separation self-contact keeps. The Texture tab's
   Fabric card and `physics_set_fabric` define them; every picker is `FabricSelect`.
 - **Reading it back.** `physics_get_object` gives `clothSummary.draftResolved` (every setting the kind
   fills in) and `pieceDetails` (each piece's fabric, colour, flat size and `strain95`); a form gives

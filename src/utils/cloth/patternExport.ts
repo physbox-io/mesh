@@ -11,7 +11,7 @@ import type { SceneNode } from '../../types/scene';
 import type { SceneFabric } from '../../types/cloth';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { modelForReadBack } from './clothReadBack';
-import { fabricLabel } from './clothFabricData';
+import { fabricLabel, INTERFACINGS } from './clothFabricData';
 import type { ClothModel } from './clothModel';
 import { layoutPattern, layoutRects, patternSvg, type PatternLayout, type PatternLayoutOptions, type PatternPiece } from './patternSvg';
 import { tileGeometry, tilePages, tileSvgForHomePrint, type PaperFormat } from '../tiledPaperPrint';
@@ -107,7 +107,7 @@ export function piecesFromModel(m: ClothModel, bodyName: string, multi: boolean)
   for (const g of m.groups) {
     if (!g.flat) continue;
     const sep = g.name.lastIndexOf('__');
-    out.push({ ...g.flat, name: named(sep > 0 ? g.name.slice(sep + 2) : g.name), ...(g.flat.mirror ? { mirror: named(g.flat.mirror) } : {}), garment: bodyName, ...(g.material ? { fabric: g.material } : {}), ...(g.role === 'lining' ? { use: 'lining' as const } : {}), ...(g.rgba ? { colour: hexOf(g.rgba) } : {}) });
+    out.push({ ...g.flat, name: named(sep > 0 ? g.name.slice(sep + 2) : g.name), ...(g.flat.mirror ? { mirror: named(g.flat.mirror) } : {}), garment: bodyName, ...(g.material ? { fabric: g.material } : {}), ...(g.role === 'lining' ? { use: 'lining' as const } : {}), ...(g.interfacing ? { interfacing: g.interfacing } : {}), ...(g.rgba ? { colour: hexOf(g.rgba) } : {}) });
   }
   return out;
 }
@@ -141,7 +141,7 @@ export function garmentPatternPieces(
       ? []
       : (modelFlexes ?? []).filter((f) => f.flat && f.name.lastIndexOf('__') > 0 && bodyOf(f.name) === bodyName);
     if (live.length > 0) {
-      for (const f of live) pieces.push({ ...f.flat!, name: named(pieceOf(f.name)), ...(f.flat!.mirror ? { mirror: named(f.flat!.mirror) } : {}), garment: bodyName, ...(f.material ? { fabric: f.material } : {}), ...(f.role === 'lining' ? { use: 'lining' as const } : {}), ...(f.rgba ? { colour: hexOf(f.rgba) } : {}) });
+      for (const f of live) pieces.push({ ...f.flat!, name: named(pieceOf(f.name)), ...(f.flat!.mirror ? { mirror: named(f.flat!.mirror) } : {}), garment: bodyName, ...(f.material ? { fabric: f.material } : {}), ...(f.role === 'lining' ? { use: 'lining' as const } : {}), ...(f.interfacing ? { interfacing: f.interfacing } : {}), ...(f.rgba ? { colour: hexOf(f.rgba) } : {}) });
       continue;
     }
     if (options?.build === false) continue;
@@ -299,7 +299,9 @@ export interface FabricLayout {
  */
 export function fabricLayouts(pieces: PatternPiece[], options: PatternLayoutOptions, fabricWidthMm: number, byColour = false): FabricLayout[] {
   const groups = new Map<string, PatternPiece[]>();
-  for (const p of pieces) {
+  // A fused piece is cut in its interfacing too, laid out and bought apart.
+  const cut = [...pieces, ...pieces.filter((p) => p.interfacing).map((p) => ({ ...p, fabric: INTERFACINGS[p.interfacing!].label, use: undefined, colour: undefined, interfacing: undefined }))];
+  for (const p of cut) {
     // As a list, not joined: a scene fabric's name may hold any character.
     const k = JSON.stringify([p.fabric ?? 'fabric', p.use ?? '', byColour ? p.colour ?? '' : '']);
     (groups.get(k) ?? groups.set(k, []).get(k)!).push(p);

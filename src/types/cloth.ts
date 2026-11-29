@@ -788,6 +788,21 @@ export interface GarmentOutline {
   mirror?: boolean;
 }
 
+/** What a piece is fused to: a woven or a knit (tricot) fusible interfacing. */
+export type InterfacingKind = 'woven' | 'knit';
+
+/**
+ * A piece fused to interfacing, as a tailor fuses a jacket's fronts and
+ * collar: its fabric made firmer to bend and stretch, a little heavier, and
+ * no longer giving (clothFabricData.fused). By piece name, as pieceFabrics
+ * names them (`front` takes frontL and frontR; `collar`, `collarStand`).
+ */
+export interface GarmentInterfacing {
+  piece: string;
+  /** Default woven. */
+  kind?: InterfacingKind;
+}
+
 /**
  * A piece of a garment in a fabric or colour of its own: one of its panels
  * (`front` takes frontL and frontR, as a pocket's panel does) or a piece sewn
@@ -965,6 +980,11 @@ export interface GarmentDraft {
   outlines?: GarmentOutline[];
   /** Pieces in a fabric or colour of their own, over the garment's; later entries win. */
   pieceFabrics?: GarmentPieceFabric[];
+  /**
+   * Pieces fused to interfacing. Unset: its collar and stand, and what the kind
+   * fuses (a jacket's fronts), when its fabric is a woven (gives under 6%); [] fuses none.
+   */
+  interfacing?: GarmentInterfacing[];
   /** Its fabric's face toward the body, where that is not as its outside (two-sided fabric). Unset: the same both sides. */
   inside?: GarmentFace;
   /** Lined: true for the default lining, or one of these. Unset or false: unlined. */

@@ -5,11 +5,12 @@
  * (garmentFlatten.ts).
  */
 
-import type { BodyFormMeasurements, ClothPatternPrint, FabricName, GarmentDraft, GarmentFace, GarmentKind, GarmentLine } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothPatternPrint, FabricName, GarmentDraft, GarmentFace, GarmentInterfacing, GarmentKind, GarmentLine, InterfacingKind } from '../../types/cloth';
+import { CAP_NEED } from './garmentFullness';
 import type { SceneNode } from '../../types/scene';
 import { pieceNamePicks } from './clothNames';
 
-type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'pieceFabrics' | 'inside' | 'lining' | 'outlines';
+type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'pieceFabrics' | 'inside' | 'lining' | 'outlines' | 'interfacing';
 
 /** Settings every garment has; what it covers (`top`, `legs`, or a tube's `over`, `from`, `to`, `cap`) says which kind it is. */
 export type GarmentSettings = Required<Omit<GarmentDraft, 'garment' | 'fitTo' | 'form' | OptionalGarmentFields>> & Pick<GarmentDraft, OptionalGarmentFields>;
@@ -23,7 +24,8 @@ export const GARMENT_DEFAULTS: Record<GarmentKind, GarmentSettings> = {
   gown: { top: 'neck', ease: 0.06, length: 1.07, flare: 3, train: 0.7, sleeve: 0.5, cuff: 0.2, armhole: 0.2, neckline: 0.15, fitted: true, material: 'taffeta', rgba: [0.42, 0.18, 0.55, 1] },
   // Worn over a shirt: roomier, to the hip, long sleeves to a fitted cuff.
   // A plain woven jacket, zipped up the front; a look (leather, studs) is the draft's.
-  jacket: { top: 'neck', opening: true, trims: [{ kind: 'zipper', along: 'opening', fastened: true }], ease: 0.22, length: 0.24, flare: 1, train: 0, sleeve: 0.6, cuff: 0.3, armhole: 0.02, neckline: 0.11, fitted: false, material: 'woven', rgba: [0.17, 0.21, 0.3, 1] },
+  // Its fronts (lapels and all) fused, as a tailored jacket's are; only where its fabric is a woven (garmentInterfacing).
+  jacket: { top: 'neck', opening: true, trims: [{ kind: 'zipper', along: 'opening', fastened: true }], interfacing: [{ piece: 'front' }], ease: 0.22, length: 0.24, flare: 1, train: 0, sleeve: 0.6, cuff: 0.3, armhole: 0.02, neckline: 0.11, fitted: false, material: 'woven', rgba: [0.17, 0.21, 0.3, 1] },
   // Waistband just below the waist, to the ankle, the leg tapering a little.
   // Round any span of a limb (over, from, to; capped or open): a sleeve on
   // its own, a leg warmer, a cuff.
@@ -120,4 +122,24 @@ export function garmentPieceInside(draft: GarmentDraft, piece: string, role?: Ga
   const base = role ? undefined : draft.inside;
   const merged = Object.assign({}, base, ...own) as GarmentFace;
   return merged.rgba || merged.pattern || merged.material ? merged : undefined;
+}
+
+/**
+ * The pieces a garment fuses to interfacing: its draft's list; unset, its
+ * collar and stand and what its kind fuses (a jacket's fronts), when its
+ * fabric (as cut) is a woven, giving under CAP_NEED. A knit gives and is not
+ * fused unless asked.
+ */
+export function garmentInterfacing(draft: GarmentDraft, fabric: { give: number }): GarmentInterfacing[] {
+  if (draft.interfacing) return draft.interfacing;
+  return fabric.give < CAP_NEED ? [...FUSED_ALWAYS, ...(GARMENT_DEFAULTS[draft.garment]?.interfacing ?? [])] : [];
+}
+
+/** What every woven garment fuses: its collar and collar stand, as every shirt's and jacket's are. */
+const FUSED_ALWAYS: GarmentInterfacing[] = [{ piece: 'collar' }, { piece: 'collarStand' }];
+
+/** What a piece is fused to, by its name (the last entry naming it), if anything. */
+export function interfacingOf(list: GarmentInterfacing[], piece: string): InterfacingKind | undefined {
+  const e = [...list].reverse().find((f) => pieceNamePicks(piece, f.piece));
+  return e ? e.kind ?? 'woven' : undefined;
 }

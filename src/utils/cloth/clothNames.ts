@@ -30,7 +30,7 @@ const listed = (names: Iterable<string>) => [...new Set(names)].sort().join(', '
  * panels, `panels` its panels and `pieces` every piece it was cut into, add-ons
  * included.
  */
-export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'outlines'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'>, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
+export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'outlines'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'> & { garment?: Pick<GarmentDraft, 'interfacing'> }, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
   const out: string[] = [];
   const line = (where: string, along: string | undefined) => {
     if (along === undefined || lines.some((l) => linePicks(l, along))) return;
@@ -55,6 +55,8 @@ export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' |
     out.push(`${where} '${name}' names no piece (its pieces: ${listed(pieces)}).`);
   };
   (draft.pieceFabrics ?? []).forEach((f, i) => { if (!pieces.some((q) => pieceNamePicks(q, f.piece))) out.push(`pieceFabrics[${i}].piece '${f.piece}' names no piece (its pieces: ${listed(pieces)}).`); });
+  // As given: the kind's own list names pieces only some of its garments have (a collar's separate stand).
+  (spec.garment?.interfacing ?? []).forEach((f, i) => { if (!pieces.some((q) => pieceNamePicks(q, f.piece))) out.push(`interfacing[${i}].piece '${f.piece}' names no piece (its pieces: ${listed(pieces)}).`); });
   (spec.arrange ?? []).forEach((a, i) => piece(`arrange[${i}].piece`, a.piece, 'at' in a));
   (spec.fasten ?? []).forEach((f, i) => { piece(`fasten[${i}].a.piece`, f.a.piece, true); piece(`fasten[${i}].b.piece`, f.b.piece, true); });
   return out;

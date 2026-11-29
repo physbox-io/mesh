@@ -212,3 +212,31 @@ export const FABRIC_INFO: Record<ClothMaterialName, { label: string; group: Fabr
 
 /** A fabric's name as people read it: a built-in one's label, a scene fabric's own name. */
 export const fabricLabel = (name: string): string => (Object.hasOwn(FABRIC_INFO, name) ? FABRIC_INFO[name as ClothMaterialName].label : name);
+
+/**
+ * Fusible interfacings, as fused to a shell (InterfacingKind): what each adds
+ * to the shell's weight, thickness and stretch, and how many times stiffer to
+ * bend the fused composite is than the shell alone. Fusing stiffens bending
+ * several times over, more for a woven interfacing than a knit (J. Fan, W.
+ * Leeuwner & L. Hunter, "Compatibility of outer and fusible interlining
+ * fabrics in tailored garments", Text. Res. J. 67, 1997: composite bending
+ * 2-10x the outer's); weights are the trade's light-to-medium fusibles
+ * (30-60 g/m2). Fused, the shell no longer gives beyond the interfacing.
+ */
+export const INTERFACINGS: Record<'woven' | 'knit', { gsm: number; mm: number; tensile: number; bendScale: number; give: number; label: string }> = {
+  woven: { gsm: 45, mm: 0.15, tensile: 3000, bendScale: 6, give: 0.01, label: 'Woven fusible interfacing' },
+  knit: { gsm: 40, mm: 0.12, tensile: 1200, bendScale: 3, give: 0.08, label: 'Knit fusible interfacing' },
+};
+
+/** A fabric fused to interfacing `kind`: the composite's numbers. */
+export function fused(m: ClothMaterial, kind: 'woven' | 'knit'): ClothMaterial {
+  const f = INTERFACINGS[kind];
+  const thickness = m.thickness + f.mm / 1000, tensile = m.young * m.thickness + f.tensile;
+  const young = tensile / thickness;
+  const bending = ((m.bendFactor ?? 1) * m.young * m.thickness ** 3 / 12) * f.bendScale;
+  return {
+    ...m, arealDensity: m.arealDensity + f.gsm / 1000, thickness, young,
+    bendFactor: (12 * bending) / (young * thickness ** 3),
+    give: Math.min(m.give, f.give), easeIn: Math.min(m.easeIn, 0.02),
+  };
+}

@@ -18,7 +18,7 @@
 import { holdMirrored, mirrorCloth, type MirrorCloth } from './clothMirrorSim';
 import * as THREE from 'three';
 import type { ClothModel, ClothTrim, FlatPattern } from './clothModel';
-import type { ClothPatternPrint, FabricName } from '../../types/cloth';
+import type { ClothPatternPrint, FabricName, InterfacingKind } from '../../types/cloth';
 import type { GarmentPieceRole } from './garments';
 import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../../workers/physicsWorkerProtocol';
 import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
@@ -1909,11 +1909,11 @@ export class ClothSim {
   }
 
   /** The render groups, with where each starts in the render buffer. */
-  renderLayout(): { name: string; vertadr: number; vertnum: number; elems: number[]; rgba: number[]; tint?: number; role?: GarmentPieceRole; material: FabricName; flat?: FlatPattern; trims?: ClothTrim[]; pattern?: ClothPatternPrint }[] {
+  renderLayout(): { name: string; vertadr: number; vertnum: number; elems: number[]; rgba: number[]; tint?: number; role?: GarmentPieceRole; interfacing?: InterfacingKind; material: FabricName; flat?: FlatPattern; trims?: ClothTrim[]; pattern?: ClothPatternPrint }[] {
     const out: ReturnType<ClothSim['renderLayout']> = [];
     let adr = 0;
     for (const { model } of this.pieces) for (const g of model.groups) {
-      out.push({ name: g.name, vertadr: adr, vertnum: g.particles.length, elems: g.tris.slice(), rgba: g.rgba, ...(g.tint !== undefined ? { tint: g.tint } : {}), ...(g.role ? { role: g.role } : {}), material: g.material, flat: g.flat, trims: g.trims, pattern: g.pattern });
+      out.push({ name: g.name, vertadr: adr, vertnum: g.particles.length, elems: g.tris.slice(), rgba: g.rgba, ...(g.tint !== undefined ? { tint: g.tint } : {}), ...(g.role ? { role: g.role } : {}), ...(g.interfacing ? { interfacing: g.interfacing } : {}), material: g.material, flat: g.flat, trims: g.trims, pattern: g.pattern });
       adr += g.particles.length;
     }
     return out;

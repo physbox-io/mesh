@@ -105,6 +105,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
       if (g.lining.faced != null && (!Array.isArray(g.lining.faced) || g.lining.faced.some((l) => typeof l !== 'string'))) out.push(`${at}.lining.faced must be a list of line names.`);
     }
   }
+  list(out, `${at}.interfacing`, g.interfacing, (f, w) => { oneOf(out, `${w}.kind`, f.kind, ['woven', 'knit']); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); face(f.inside, `${w}.inside`); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pockets`, g.pockets, () => {});
   list(out, `${at}.elastics`, g.elastics, () => {});
