@@ -180,10 +180,11 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   const m = p.outline.length;
   const net = netOf(p);
   const edge = (k: number): FlatEdge => p.edges?.[((k % m) + m) % m] ?? {};
+  // A hem sewn to something (a ruffle on it) is a seam there, not turned up.
   // A lining's edge sewn to a turn-up is seamed (with its jump pleat past it), not hemmed.
   const allowance = (e: FlatEdge) => e.extra !== undefined
     ? Math.max(0, o.sa + e.extra * MM)
-    : Math.max(0, (e.line !== undefined ? o.byLine[e.line] : undefined) ?? (isHemLine(e.line) || e.turnUp ? o.hem : o.sa));
+    : Math.max(0, (e.line !== undefined ? o.byLine[e.line] : undefined) ?? ((isHemLine(e.line) && !e.sewn) || e.turnUp ? o.hem : o.sa));
   // Outward from the outline (it runs either way round).
   const ccw = signedArea2(net) > 0;
   const outward = (k: number) => {

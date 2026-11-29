@@ -1,7 +1,6 @@
 import type { SceneNode } from '../../../types/scene';
 import { garmentSettings } from '../../../utils/cloth/garments';
 import { fabricTable, specFabric } from '../../../utils/cloth/clothFabrics';
-import { useStore } from '../../../store/useStore';
 import { GarmentDetails } from '../GarmentDetails';
 import { GarmentSculptPanel } from '../GarmentSculptPanel';
 import { GarmentCurvesPanel } from '../GarmentCurvesPanel';
@@ -9,21 +8,35 @@ import { GarmentDartsPanel } from './GarmentDartsPanel';
 import { GarmentFullnessPanel } from './GarmentFullnessPanel';
 import { cardCls } from './garmentStyle';
 import { useGarmentWriters } from './useGarmentDraft';
+import { GarmentPieceEditCard } from './GarmentPieceEditCard';
+import { useMemo, useState } from 'react';
+import { useStore } from '../../../store/useStore';
+import { detachOnNode, planDarts } from '../../../utils/cloth/garmentDetachNode';
 
 /** A garment's Shape tab: its edges, collar and lapels, darts, gathers and pleats, pockets and belt, sculpt and drawn lines. */
 export function GarmentShapeCard({ node }: { node: SceneNode }) {
   const { setDraft } = useGarmentWriters(node);
   const fabrics = useStore((st) => st.sceneGraph.fabrics);
+  const scene = useStore((st) => st.sceneGraph.nodes);
+  const [dartProblem, setDartProblem] = useState<string | null>(null);
+  // The plan's own darts, to detach: from the draft and the form alone.
+  const auto = useMemo(() => planDarts(node, scene), [node, scene]);
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const s = garmentSettings(draft);
+  const detachDart = (which: string) => {
+    try { setDraft(detachOnNode(node, scene, which).draft); setDartProblem(null); } catch (e) { setDartProblem(e instanceof Error ? e.message : String(e)); }
+  };
   return (
-    <div className={cardCls}>
-      <GarmentDetails draft={draft} s={s} setDraft={setDraft} />
-      {!s.over && <GarmentDartsPanel draft={draft} setDraft={setDraft} />}
-      <GarmentFullnessPanel draft={draft} setDraft={setDraft} fabric={specFabric({ ...node.cloth!, sceneFabrics: fabricTable(fabrics) })} />
-      <GarmentSculptPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
-      <GarmentCurvesPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
-    </div>
+    <>
+      <div className={cardCls}>
+        <GarmentDetails draft={draft} s={s} setDraft={setDraft} />
+        {!s.over && <GarmentDartsPanel draft={draft} setDraft={setDraft} planDarts={auto} onDetach={detachDart} problem={dartProblem} />}
+        <GarmentFullnessPanel draft={draft} setDraft={setDraft} fabric={specFabric({ ...node.cloth!, sceneFabrics: fabricTable(fabrics) })} />
+        <GarmentSculptPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
+        <GarmentCurvesPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
+      </div>
+      <GarmentPieceEditCard node={node} />
+    </>
   );
 }

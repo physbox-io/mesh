@@ -28,6 +28,7 @@ import { objectCommands } from './mcp/objectCommands';
 import { sceneCommands } from './mcp/sceneCommands';
 import { profileCommands } from './mcp/profileCommands';
 import { fabricCommands } from './mcp/fabricCommands';
+import { garmentCommands } from './mcp/garmentCommands';
 
 // Moved into ./mcp, and still imported from here.
 export { type LatticeOpSpec, runLatticeOps } from './mcp/latticeState';
@@ -113,6 +114,7 @@ function tabIdentity(): { sessionId: string; label: string; href: string; starte
 const COMMANDS: McpCommands = {
   ...sceneCommands,
   ...profileCommands,
+  ...garmentCommands,
   ...objectCommands,
   ...viewCommands,
   ...machiningCommands,

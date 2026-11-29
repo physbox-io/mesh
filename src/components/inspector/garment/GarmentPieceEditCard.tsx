@@ -1,0 +1,107 @@
+import { useState } from 'react';
+import { useStore } from '../../../store/useStore';
+import type { SceneNode } from '../../../types/scene';
+import type { GarmentAttachment, GarmentOutline } from '../../../types/cloth';
+import { detachable } from '../../../utils/cloth/garmentDetach';
+import { detachOnNode } from '../../../utils/cloth/garmentDetachNode';
+import { addHandle, insertOutlinePoint, moveHandle, moveOutlinePoint, panelHandles, removeHandle, removeOutlinePoint } from '../../../utils/cloth/pieceOutline';
+import { Check, Heading } from './garmentUi';
+import { cardCls, selectCls, smallButtonCls } from './garmentStyle';
+import { PatternPieceSvg } from './PatternPieceSvg';
+import { SewnOnFields } from './SewnOnFields';
+import { useClothPieces, useGarmentWriters } from './useGarmentDraft';
+
+type V2 = [number, number];
+
+/** A new piece sewn on: a strip along the hem, to begin with. */
+const NEW_PIECE: Omit<GarmentAttachment, 'name'> = { outline: [[0, 0], [0.3, 0], [0.3, 0.12], [0, 0.12]], sewn: [3, 2], along: 'hem' };
+
+/**
+ * Every pattern piece edited flat: a panel's outline redrawn (the draft's
+ * `outlines`), a piece sewn on drawn as its own outline, what it is sewn
+ * along and its fabric; a piece the garment's settings make (a collar, a
+ * pocket, a belt) detached first into a piece of its own, keeping its
+ * shape, seams, fabric and place. As MCP writes the same fields.
+ */
+export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
+  const { setDraft } = useGarmentWriters(node);
+  const pieces = useClothPieces(node).filter((p) => p.flat);
+  const [pick, setPick] = useState<string>('');
+  const [problem, setProblem] = useState<string | null>(null);
+  const draft = node.cloth?.garment;
+  if (!draft) return null;
+  const body = node.name || node.id;
+  const attached = draft.attached ?? [];
+  const made = detachable(pieces.map((p) => ({ name: p.name, flat: p.flat })), body);
+  const names = [...pieces.map((p) => p.piece), ...made.flatMap((m) => m.pieces), ...attached.map((a) => a.name)].filter((v, i, a) => a.indexOf(v) === i);
+  const current = names.includes(pick) ? pick : names[0] ?? '';
+  const flex = pieces.find((p) => p.piece === current);
+  const source = flex?.flat?.source ?? made.find((m) => m.pieces.includes(current))?.source;
+  const ai = attached.findIndex((a) => a.name === current);
+  const detach = (which: string) => {
+    try {
+      const r = detachOnNode(node, useStore.getState().sceneGraph.nodes, which);
+      setProblem(null);
+      setDraft(r.draft);
+      if (r.sources[0] !== 'darts') setPick(r.pieces.includes(current) ? current : r.pieces[0]);
+    } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
+  };
+  const setAttached = (list: GarmentAttachment[]) => setDraft({ ...draft, attached: list.length ? list : undefined });
+  const addPiece = () => {
+    const taken = new Set(names);
+    let k = 1;
+    while (taken.has(`piece${k}`)) k++;
+    setAttached([...attached, { name: `piece${k}`, ...structuredClone(NEW_PIECE) }]);
+    setPick(`piece${k}`);
+  };
+  // A panel: its handles, as its entry has them or its outline simplified.
+  const entry = (draft.outlines ?? []).find((o) => o.piece === current);
+  const setEntry = (e: GarmentOutline | null) => {
+    const rest = (draft.outlines ?? []).filter((o) => o.piece !== current);
+    const list = e ? [...rest, e] : rest;
+    setDraft({ ...draft, outlines: list.length ? list : undefined });
+  };
+  const outlineOf = (f: NonNullable<typeof flex>['flat']) => (f ? f.outline.map((l) => [f.uv[l][0], f.uv[l][1]] as V2) : []);
+  const isPanel = !!flex?.flat && !source;
+  const handles = isPanel ? panelHandles(flex!.flat!.uv, flex!.flat!.outline, entry) : [];
+  return (
+    <div className={cardCls}>
+      <Heading>Pattern pieces</Heading>
+      <div className="flex items-center gap-1.5">
+        <select className={`${selectCls} flex-1`} value={current} onChange={(e) => setPick(e.target.value)} title="The piece to edit flat">
+          {names.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+        <button type="button" className={smallButtonCls} onClick={addPiece} title="A new piece of cloth sewn on: a strip along the hem to begin with; draw its outline and say where it is sewn">Add piece</button>
+      </div>
+      {isPanel && (
+        <>
+          <PatternPieceSvg outline={outlineOf(flex!.flat)} handles={handles}
+            onMove={(h, p) => setEntry(moveHandle(entry, current, handles, h, p))}
+            onAdd={(p) => setEntry(addHandle(entry, current, handles, p))}
+            onRemove={(h) => setEntry(removeHandle(entry, current, handles, h))} />
+          <div className="flex items-center gap-2">
+            <Check label="Both sides" tip="Its mirror image (the piece cut as its pair) redrawn the same" checked={entry?.mirror !== false} disabled={!entry} onChange={(v) => entry && setEntry({ ...entry, mirror: v ? undefined : false })} />
+            <button type="button" className={`${smallButtonCls} ml-auto`} disabled={!entry} onClick={() => setEntry(null)} title="Back to the piece as the garment's settings cut it">Reset</button>
+          </div>
+        </>
+      )}
+      {source && !source.startsWith('attached.') && (
+        <div className="flex flex-col gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+          <span>{current} is made from the garment&apos;s settings ({source.split('=')[0]}). Detached, it is a piece of its own, kept as it is now, and drawn here.</span>
+          <button type="button" className={smallButtonCls} onClick={() => detach(current)} title="Make it an ordinary piece sewn on: same shape, seams, fabric and place, freely editable">Detach to edit</button>
+        </div>
+      )}
+      {ai >= 0 && (
+        <>
+          <PatternPieceSvg outline={flex?.flat ? outlineOf(flex.flat) : attached[ai].outline} handles={attached[ai].outline}
+            sewn={[...(attached[ai].sewn && attached[ai].sewn![0] !== attached[ai].sewn![1] ? [attached[ai].sewn!] : []), ...(attached[ai].tacked ?? [])]}
+            onMove={(k, p) => setAttached(moveOutlinePoint(attached, ai, k, p))}
+            onAdd={(p) => setAttached(insertOutlinePoint(attached, ai, p))}
+            onRemove={(k) => setAttached(removeOutlinePoint(attached, ai, k))} />
+          <SewnOnFields node={node} index={ai} pieces={pieces} />
+        </>
+      )}
+      {problem && <span className="text-xs text-red-600 dark:text-red-400">{problem}</span>}
+    </div>
+  );
+}

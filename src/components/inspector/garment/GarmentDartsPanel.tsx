@@ -16,7 +16,11 @@ const dirId = (v?: number[]) => DIRECTIONS.find((d) => v && d.v.every((c, i) => 
  * waist darts as well. A point given another way (on a limb, a raw point) is
  * kept as it is and shown as such.
  */
-export function GarmentDartsPanel({ draft, setDraft }: { draft: GarmentDraft; setDraft: (d: GarmentDraft, settle?: boolean) => void }) {
+export function GarmentDartsPanel({ draft, setDraft, planDarts = [], onDetach, problem }: {
+  draft: GarmentDraft; setDraft: (d: GarmentDraft, settle?: boolean) => void;
+  /** The darts the plan gives itself, by name, and how to make them the draft's own. */
+  planDarts?: string[]; onDetach?: (which: string) => void; problem?: string | null;
+}) {
   const own = Array.isArray(draft.darts) ? draft.darts : [];
   const setOwn = (list: GarmentDart[], settle = false) => setDraft({ ...draft, darts: list.length ? list : undefined }, settle);
   const patch = (i: number, p: Partial<GarmentDart>, settle = true) => setOwn(own.map((d, j) => (j === i ? { ...d, ...p } : d)), settle);
@@ -33,6 +37,13 @@ export function GarmentDartsPanel({ draft, setDraft }: { draft: GarmentDraft; se
         checked={draft.darts !== false} disabled={own.length > 0} onChange={(v) => setDraft({ ...draft, darts: v ? undefined : false })} />
       {own.map((d, i) => <DartRow key={i} dart={d} onPatch={(p, settle) => patch(i, p, settle)} onRemove={() => setOwn(own.filter((_, j) => j !== i))} />)}
       <button type="button" className={smallButtonCls} onClick={add} title="A dart of your own: a pair at the waist pointing down to begin with; set where it is and which way it runs">Add dart</button>
+      {planDarts.length > 0 && onDetach && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+          <span title="The darts the garment gives itself where its fit and fabric need them">The garment&apos;s own: {planDarts.join(', ')}</span>
+          <button type="button" className={smallButtonCls} onClick={() => onDetach('darts')} title="List them here as darts of your own, each edited like any other; the garment then leaves its own out">Detach to edit</button>
+        </div>
+      )}
+      {problem && <span className="text-xs text-red-600 dark:text-red-400">{problem}</span>}
     </div>
   );
 }
@@ -76,6 +87,9 @@ function DartRow({ dart, onPatch, onRemove }: { dart: GarmentDart; onPatch: (p: 
       <FieldSlider title="Length" tip="How far it runs from its point; 0 runs on until it meets a seam or an edge (single-ended, open there)" value={dart.length ?? 0} min={0} max={0.4} step={0.005} onChange={(v) => onPatch({ length: v > 0 ? v : undefined })} />
       <FieldSlider title="Other end" tip="Double-ended (a fish-eye inside a panel): it also runs this far back the other way; 0 for single-ended" value={dart.back ?? 0} min={0} max={0.3} step={0.005} onChange={(v) => onPatch({ back: v > 0 ? v : undefined })} />
       <Check label="Pair, left and right" tip="Also its mirror image across the body's centre" checked={!!dart.mirror} onChange={(v) => onPatch({ mirror: v }, false)} />
+      {!Array.isArray(a) && 'limb' in a && (
+        <Check label="Round the limb" tip="From the seam under the limb round to its point (an elbow's dart), not straight; its length and other end are not used" checked={!!dart.round} onChange={(v) => onPatch({ round: v || undefined }, false)} />
+      )}
     </div>
   );
 }
