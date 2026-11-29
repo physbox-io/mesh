@@ -5,7 +5,7 @@
  * (garmentFlatten.ts).
  */
 
-import type { BodyFormMeasurements, ClothMaterialName, GarmentDraft, GarmentKind } from '../../types/cloth';
+import type { BodyFormMeasurements, FabricName, GarmentDraft, GarmentKind } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { pieceNamePicks } from './clothNames';
 
@@ -50,7 +50,7 @@ export function garmentSettings(draft: GarmentDraft): GarmentSettings & GarmentD
  * cloth's to set the weight, stretch and look while the draft's set the darts:
  * a fabric changed in the editor recut the garment but left it the old cloth.
  */
-export function garmentFabricName(spec: { material?: ClothMaterialName; garment?: GarmentDraft }): ClothMaterialName {
+export function garmentFabricName(spec: { material?: FabricName; garment?: GarmentDraft }): FabricName {
   const d = spec.garment;
   return d?.material ?? spec.material ?? (d ? GARMENT_DEFAULTS[d.garment]?.material : undefined) ?? 'jersey';
 }

@@ -1,7 +1,7 @@
 import { SettledColorInput } from '../../SettledInputs';
 import type { SceneNode } from '../../../types/scene';
-import type { ClothMaterialName, GarmentPieceFabric } from '../../../types/cloth';
-import { FABRICS } from '../garmentFields';
+import type { GarmentPieceFabric } from '../../../types/cloth';
+import { FabricSelect } from './FabricSelect';
 import { Heading } from './garmentUi';
 import { cardCls, hex, labelCls, removeCls, rgbaOf, selectCls } from './garmentStyle';
 import { useClothPieces, useGarmentWriters } from './useGarmentDraft';
@@ -40,10 +40,7 @@ export function GarmentPiecesCard({ node }: { node: SceneNode }) {
             <span className={`${labelCls} truncate`} title={w !== null ? `${w} × ${h} mm flat; stretched ${((p.flat?.strain95 ?? 0) * 100).toFixed(1)}% to lie flat` : p.piece}>
               {p.piece}{w !== null && <span className="text-slate-400"> · {w}×{h}</span>}
             </span>
-            <select className={`${selectCls} w-24`} value={own?.material ?? ''} title="Its fabric; the garment's unless set" onChange={(e) => write(p.piece, { material: (e.target.value || undefined) as ClothMaterialName | undefined })}>
-              <option value="">Garment's</option>
-              {FABRICS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-            </select>
+            <FabricSelect className={`${selectCls} w-24`} value={own?.material ?? ''} title="Its fabric; the garment's unless set" inherit="Garment's" onChange={(m) => write(p.piece, { material: m || undefined })} />
             <SettledColorInput value={hex(own?.rgba ?? p.rgba)} onChange={(c) => write(p.piece, { rgba: rgbaOf(c, (own?.rgba ?? p.rgba)[3] ?? 1) })} className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900" />
             <button type="button" className={removeCls} title="Back to the garment's fabric and colour" disabled={!own} style={{ visibility: own ? 'visible' : 'hidden' }} onClick={() => write(p.piece, null)}>×</button>
           </div>

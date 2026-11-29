@@ -6,8 +6,7 @@ import type { ModelMirror } from '../types/sceneLayer';
 import { layoutPattern, patternSvg } from '../utils/cloth/patternSvg';
 import { cutLayoutSvg, DEFAULT_PATTERN_OPTIONS, FABRIC_WIDTHS_MM, fabricLayouts, garmentPatternPieces, patternLayoutOptions, patternLines, patternTitle, printPattern, printWidth, stalePatternIds } from '../utils/cloth/patternExport';
 import { buildEtchHandoffUrl, openInEtch } from '../utils/etchHandoff';
-import { CLOTH_MATERIALS } from '../utils/cloth/clothMesh';
-import type { ClothMaterialName } from '../types/cloth';
+import { sceneFabricMaterial } from '../utils/cloth/clothFabrics';
 import { staleBodies } from '../utils/sceneSummary';
 import { modelBuiltFrom } from '../store/modelProvenance';
 import { downloadBlob } from '../utils/downloadBlob';
@@ -213,7 +212,7 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
           disabled={stale}
           onClick={async () => {
             setEtchError(null);
-            const thick = Math.max(...fabrics.map((f) => CLOTH_MATERIALS[f.fabric as ClothMaterialName]?.thickness ?? 0.001)) * 1000;
+            const thick = Math.max(...fabrics.map((f) => sceneFabricMaterial(f.fabric, sceneGraph.fabrics).thickness)) * 1000;
             try {
               await openInEtch(async () => {
                 const c = cutLayoutSvg(pieces, fabrics, title, opts);

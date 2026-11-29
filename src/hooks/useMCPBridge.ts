@@ -27,6 +27,7 @@ import { viewCommands } from './mcp/viewCommands';
 import { objectCommands } from './mcp/objectCommands';
 import { sceneCommands } from './mcp/sceneCommands';
 import { profileCommands } from './mcp/profileCommands';
+import { fabricCommands } from './mcp/fabricCommands';
 
 // Moved into ./mcp, and still imported from here.
 export { type LatticeOpSpec, runLatticeOps } from './mcp/latticeState';
@@ -125,6 +126,7 @@ const COMMANDS: McpCommands = {
   ...breakageCommands,
   ...latticeCommands,
   ...sculptCommands,
+  ...fabricCommands,
 };
 
 export function useMCPBridge() {

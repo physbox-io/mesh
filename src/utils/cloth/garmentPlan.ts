@@ -15,7 +15,7 @@ import { draftLines, mirrorSide } from './garmentCurves';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
 import { DRAFT_ELBOW, ELBOW_ROOM, formLimbs, type LimbName } from './formLimbs';
 import { garmentSettings } from './garments';
-import { CLOTH_MATERIALS } from './clothMesh';
+import { fabricMaterial } from './clothMesh';
 import { bodiceDarts, dartLines, dartNear, type DartLine } from './garmentDarts';
 import { lapelCuts } from './garmentCollars';
 import { edgeOf } from './edgeProfile';
@@ -115,7 +115,7 @@ export const restOff = (layer: number) => standOff(0, layer);
  */
 export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>): GarmentPlan {
   const d = garmentSettings(draft) as Required<GarmentDraft>;
-  const mat = fabric ?? CLOTH_MATERIALS[d.material];
+  const mat = fabric ?? fabricMaterial(d.material);
   const L = bodyLandmarks(form), s = form.height / 1.75, limbs = formLimbs(form);
   const off = standOff(d.ease, layer);
   const covers: PartCover[] = [], cuts: GarmentCut[] = [], seams: GarmentSeam[] = [];

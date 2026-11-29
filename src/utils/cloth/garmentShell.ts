@@ -21,7 +21,7 @@ import { ELBOW_ROOM, formLimbs, type FormLimb, type LimbName, type LimbSectionAt
 import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
 import { gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ } from './formSdf';
-import { CLOTH_MATERIALS } from './clothMesh';
+import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
 import { ontoField, surfaceNet } from './surfaceNets';
 import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
@@ -101,12 +101,13 @@ const COARSEN_FROM_M2 = 4;
 /**
  * `fabric` is the garment's fabric as it is cut, its overrides applied (what
  * gives and eases decides its darts, cap and elbow ease); unset, its draft's.
+ * `sceneFabrics` names the scene's own fabrics the draft may use.
  */
-export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>): GarmentShell {
+export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>, sceneFabrics: readonly string[] = []): GarmentShell {
   // An unknown kind modelled to nothing, and an unknown fabric read its numbers off undefined.
-  const problems = clothSpecProblems({ garment: draft });
+  const problems = clothSpecProblems({ garment: draft }, 'cloth', sceneFabrics);
   if (problems.length) throw new Error(problems.join(' '));
-  const fab = fabric ?? CLOTH_MATERIALS[garmentSettings(draft).material ?? 'jersey'];
+  const fab = fabric ?? fabricMaterial(garmentSettings(draft).material);
   const plan = garmentPlan(draft, form, layer, fab);
   const L = bodyLandmarks(form);
   const rawLimbs = formLimbs(form);

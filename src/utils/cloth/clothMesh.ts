@@ -8,7 +8,7 @@
 
 import { delaunay } from './delaunay';
 import type {
-  AlongPlacement, ClothEdge, ClothMaterial, ClothPiece, ClothPlacement, ClothSpec, GirthPlacement, PathPlacement, SeamSide, UV,
+  AlongPlacement, ClothEdge, ClothMaterial, ClothMaterialName, ClothPiece, ClothPlacement, ClothSpec, GirthPlacement, PathPlacement, SeamSide, UV,
 } from '../../types/cloth';
 
 export { CLOTH_MATERIALS } from './clothFabricData';
@@ -53,8 +53,21 @@ export function clothBendRigidity(mat: Pick<ClothMaterial, 'young' | 'thickness'
   return ((mat.bendFactor ?? 1) * mat.young * mat.thickness ** 3) / 12;
 }
 
+/**
+ * A fabric's numbers by name: one of the scene's own (`table`, a spec's
+ * resolved sceneFabrics) or a built-in one; `fallback`'s for no name. A name
+ * that is neither is refused where it comes in (clothValidate) and read as
+ * `fallback` here, never off undefined.
+ */
+export function fabricMaterial(name: string | undefined, table?: Record<string, ClothMaterial>, fallback: ClothMaterialName = 'jersey'): ClothMaterial {
+  const own = name != null && table && Object.hasOwn(table, name) ? table[name] : undefined;
+  const built = name != null && Object.hasOwn(CLOTH_MATERIALS, name) ? CLOTH_MATERIALS[name as ClothMaterialName] : undefined;
+  const { base: _base, ...m } = (own ?? built ?? CLOTH_MATERIALS[fallback]) as ClothMaterial & { base?: string };
+  return m;
+}
+
 export function clothMaterial(spec: ClothSpec): ClothMaterial {
-  return resolveClothMaterial(CLOTH_MATERIALS[spec.material ?? 'jersey'], spec.materialOverrides);
+  return resolveClothMaterial(fabricMaterial(spec.material, spec.sceneFabrics), spec.materialOverrides);
 }
 
 // ---------- 2D ----------

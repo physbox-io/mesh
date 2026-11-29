@@ -3,12 +3,12 @@ import { SliderValue } from '../SliderValue';
 import { SettledColorInput } from '../SettledInputs';
 import { useStore } from '../../store/useStore';
 import type { SceneNode } from '../../types/scene';
-import type { ClothMaterialName, ClothSpec } from '../../types/cloth';
-import { CLOTH_MATERIALS } from '../../utils/cloth/clothMesh';
+import type { ClothSpec } from '../../types/cloth';
+import { sceneFabricMaterial } from '../../utils/cloth/clothFabrics';
 import { cornerHold, holdCorner, pieceSize, resizePiece } from '../../utils/cloth/clothSheet';
 import { solveAeroAcousticVoice, solveClothSnapPulse } from '../../utils/aeroAcoustics';
 import { auditionClothSnap } from '../../utils/modalAudio';
-import { FABRICS } from './garmentFields';
+import { FabricSelect } from './garment/FabricSelect';
 import { ClothWarnings } from './ClothWarnings';
 
 const hex = (rgba: number[]) => `#${rgba.slice(0, 3).map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('')}`;
@@ -25,6 +25,7 @@ const DEFAULT_RGBA = [0.25, 0.5, 0.85, 1];
 export function ClothCard({ node }: { node: SceneNode }) {
   const updateNode = useStore((s) => s.updateNode);
   const nodes = useStore((s) => s.sceneGraph.nodes);
+  const fabrics = useStore((s) => s.sceneGraph.fabrics);
   const windX = useStore((s) => s.windX);
   const windY = useStore((s) => s.windY);
   const cloth = node.cloth;
@@ -32,8 +33,7 @@ export function ClothCard({ node }: { node: SceneNode }) {
   const set = (next: Partial<ClothSpec>, settle = false) => updateNode(node.id, { cloth: { ...cloth, ...next } } as Partial<SceneNode>, false, settle);
   const pieces = cloth.pieces;
   const rgba = pieces[0].rgba ?? DEFAULT_RGBA;
-  const matName = (cloth.material && cloth.material in CLOTH_MATERIALS ? cloth.material : 'woven') as ClothMaterialName;
-  const mat = { ...CLOTH_MATERIALS[matName], ...(cloth.materialOverrides ?? {}) };
+  const mat = { ...sceneFabricMaterial(cloth.material, fabrics, 'woven'), ...(cloth.materialOverrides ?? {}) };
   const arealGsm = Math.round(mat.arealDensity * 1000);
   const liveWindMps = Math.hypot(windX || 0, windY || 0);
   const refWindMps = liveWindMps >= 1 ? liveWindMps : 8.5;
@@ -73,9 +73,7 @@ export function ClothCard({ node }: { node: SceneNode }) {
       <div className="grid grid-cols-2 gap-2">
         <label className="flex flex-col gap-1" title="The cloth: how it stretches, bends, drapes and shines">
           <span className={label}>Fabric</span>
-          <select className={select} value={cloth.material ?? 'woven'} onChange={(e) => set({ material: e.target.value as ClothMaterialName })}>
-            {FABRICS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-          </select>
+          <FabricSelect className={select} value={cloth.material ?? 'woven'} onChange={(material) => set({ material })} />
         </label>
         <label className="flex items-center justify-between gap-2" title="Colour of the cloth">
           <span className={label}>Colour</span>

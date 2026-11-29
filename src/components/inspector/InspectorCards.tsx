@@ -43,6 +43,7 @@ import { ScriptEditorCard } from './ScriptEditorCard';
 import { TextureTabIntro } from './TextureTabIntro';
 import { GarmentShapeCard } from './garment/GarmentShapeCard';
 import { GarmentPiecesCard } from './garment/GarmentPiecesCard';
+import { FabricEditorCard } from './garment/FabricEditorCard';
 import { ClothPhysicsCard } from './garment/ClothPhysicsCard';
 
 const TABS: { id: InspectorTab; label: string }[] = [
@@ -68,7 +69,7 @@ export function InspectorCards({ node, threeSceneRef }: { node: SceneNode; three
   // Cloth bodies are simulated by the XPBD solver rather than MuJoCo rigid
   // bodies, so the rigid-body cards do not apply; fitted garments also follow
   // their form's pose rather than `node.pos`. Their own cards on the same tabs: what it is on Main, how it is shaped on
-  // Shape, each piece's fabric and colour on Texture, how it is arranged and
+  // Shape, its fabric and each piece's fabric and colour on Texture, how it is arranged and
   // fastened on Physics. No Script tab.
   if (node.cloth) {
     const clothTab = tab === 'script' ? 'main' : tab;
@@ -87,7 +88,12 @@ export function InspectorCards({ node, threeSceneRef }: { node: SceneNode; three
           </>
         )}
         {clothTab === 'shape' && <GarmentShapeCard node={node} />}
-        {clothTab === 'texture' && <GarmentPiecesCard node={node} />}
+        {clothTab === 'texture' && (
+          <>
+            <FabricEditorCard node={node} />
+            <GarmentPiecesCard node={node} />
+          </>
+        )}
         {clothTab === 'physics' && <ClothPhysicsCard node={node} />}
       </>
     );

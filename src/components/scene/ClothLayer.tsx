@@ -13,10 +13,10 @@ import * as THREE from 'three';
 import { useStore } from '../../store/useStore';
 import { useCapture } from '../../store/captureStore';
 import type { SceneGraph, SceneNode } from '../../types/scene';
-import type { ClothMaterialName } from '../../types/cloth';
+import type { ClothMaterialName, SceneFabric } from '../../types/cloth';
 import type { DataMirror, FrameFlagWindow, ModelMirror } from '../../types/sceneLayer';
 import type { FlexInfo } from '../../workers/physicsWorkerProtocol';
-import { CLOTH_MATERIALS } from '../../utils/cloth/clothMesh';
+import { fabricLook, sceneFabricMaterial } from '../../utils/cloth/clothFabrics';
 import { garmentPieceRgba, garmentSettings } from '../../utils/cloth/garments';
 import { acquirePrintTexture } from './clothPrintTexture';
 import { useClothSculpt } from './useClothSculpt';
@@ -27,7 +27,7 @@ import { useClothTrims } from './clothTrims';
 /** Stitched points further apart than this are still being sewn, and drawn where they are. */
 const MEET = 0.03;
 
-/** How each fabric catches the light. */
+/** How each fabric catches the light; a scene fabric looks like its base (fabricLook). */
 const FABRIC_LOOK: Record<ClothMaterialName, { roughness: number; clearcoat?: number; sheen?: number }> = {
   jersey: { roughness: 0.95, sheen: 0.3 },
   rib: { roughness: 0.95, sheen: 0.35 },
@@ -102,9 +102,9 @@ function livePieceRgba(node: SceneNode | undefined, flex: FlexInfo, pieceName: s
 
 /** Physical half-thickness (metres) of a cloth piece from its real fabric material (`0.1 mm` ripstop .. `0.8 mm` velvet). */
 // eslint-disable-next-line react-refresh/only-export-components
-export function clothPieceHalfThickness(flex: Pick<FlexInfo, 'material'>, node?: SceneNode): number {
+export function clothPieceHalfThickness(flex: Pick<FlexInfo, 'material'>, node?: SceneNode, fabrics?: readonly SceneFabric[]): number {
   const overrideT = node?.cloth?.materialOverrides?.thickness;
-  const matT = CLOTH_MATERIALS[flex.material ?? 'jersey']?.thickness ?? 0.0008;
+  const matT = sceneFabricMaterial(flex.material, fabrics).thickness;
   return Math.max(5e-5, (overrideT ?? matT) * 0.5);
 }
 
@@ -257,7 +257,7 @@ function applyMaterialAlpha(mat: THREE.MeshPhysicalMaterial, alpha: number): voi
   if (toggled) mat.needsUpdate = true;
 }
 
-const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partners }: { flex: FlexInfo; node: SceneNode | undefined; selected: boolean; data: DataMirror; partners: Map<number, number[]> }) {
+const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partners, fabrics }: { flex: FlexInfo; node: SceneNode | undefined; selected: boolean; data: DataMirror; partners: Map<number, number[]>; fabrics: readonly SceneFabric[] | undefined }) {
   const sep = flex.name.lastIndexOf('__');
   const pieceName = sep >= 0 ? flex.name.slice(sep + 2) : flex.name;
   // This piece's stitched vertices: local index, and every vertex it is sewn to.
@@ -356,7 +356,7 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
   // soft sheen; one matte shading for all made a leather jacket a sweater.
   // Memoized on [flex] alone so opacity edits update in place without shader teardown/recreation.
   const material = useMemo(() => {
-    const look = FABRIC_LOOK[flex.material ?? 'jersey'] ?? FABRIC_LOOK.jersey;
+    const lookName = fabricLook(flex.material, fabrics), look = FABRIC_LOOK[lookName];
     const initAlpha = flex.rgba[3] ?? 1;
     const translucent = initAlpha < 1;
     return new THREE.MeshPhysicalMaterial({
@@ -372,9 +372,9 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
       opacity: initAlpha,
       depthWrite: !translucent,
       // Its weave, where the piece has a flat pattern to lay it by.
-      ...(flex.flat?.uv ? { normalMap: weaveTexture(flex.material ?? 'jersey'), normalScale: new THREE.Vector2(0.6, 0.6) } : {}),
+      ...(flex.flat?.uv ? { normalMap: weaveTexture(lookName), normalScale: new THREE.Vector2(0.6, 0.6) } : {}),
     });
-  }, [flex]);
+  }, [flex, fabrics]);
   useEffect(() => () => material.dispose(), [material]);
   useEffect(() => {
     const mat = meshRef.current?.material as THREE.MeshPhysicalMaterial | undefined;
@@ -452,7 +452,7 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
     filled.current = true;
     if (scratch.current?.p.length !== 3 * N) scratch.current = { p: new Float32Array(3 * N), n: new Float32Array(3 * N) };
     const { p, n } = scratch.current;
-    const halfThickness = clothPieceHalfThickness(flex, node);
+    const halfThickness = clothPieceHalfThickness(flex, node, fabrics);
     const geomChanged = syncClothSlabGeometry(g, flex, src, sewn, scratch.current, halfThickness);
     const trimsChanged = trims.place(p, n, halfThickness, zips);
     lastSyncRef.current = {
@@ -564,7 +564,7 @@ export function ClothLayer({ model, data, sceneGraph }: Props) {
       {groupedEntries.map(([key, { node, items }]) => {
         const selected = !cleanCapture && !!node && selectedIds.has(node.id);
         const children = items.map((flex) => (
-          <ClothPiece key={flex.name} flex={flex} node={node} selected={selected} data={data} partners={partners} />
+          <ClothPiece key={flex.name} flex={flex} node={node} selected={selected} data={data} partners={partners} fabrics={sceneGraph?.fabrics} />
         ));
         return node ? (
           <group key={node.id} name={node.id} userData={{ bodyId: node.id }}>

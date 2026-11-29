@@ -8,8 +8,8 @@
  */
 
 import { BOARD_STIFFNESS } from './clothBoards';
-import type { ClothMaterialName, GarmentAttachment } from '../../types/cloth';
-import { CLOTH_MATERIALS, clothBendRigidity, meshOutline, resolveClothMaterial } from './clothMesh';
+import type { ClothMaterial, FabricName, GarmentAttachment } from '../../types/cloth';
+import { clothBendRigidity, fabricMaterial, meshOutline, resolveClothMaterial } from './clothMesh';
 import { heightsOver, nearestTack, SEWN_OFF, type AddOnPiece, type AddOnTack } from './garmentAddOns';
 
 type V3 = number[];
@@ -191,7 +191,7 @@ function hostSurface(x: number[][], tris: number[], normalOf: (p: number) => num
  * clear of (the body the garment is on), `turns` how far a piece (by name)
  * is turned about its line as it is arranged (ClothTurn), degrees.
  */
-export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string) => { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], below: AddOnPiece[] = [], clearOf: { x: number[][]; tris: number[]; normalOf: (p: number) => number[] }[] = [], turns: Map<string, number> = new Map(), hostMaterial: ClothMaterialName = 'jersey', warnings?: string[]): AddOnPiece[] {
+export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string) => { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], below: AddOnPiece[] = [], clearOf: { x: number[][]; tris: number[]; normalOf: (p: number) => number[] }[] = [], turns: Map<string, number> = new Map(), hostMaterial: FabricName = 'jersey', warnings?: string[], fabrics?: Record<string, ClothMaterial>): AddOnPiece[] {
   const out: AddOnPiece[] = [];
   // Each piece's stretches by point, for joins between pieces, made once both are.
   const built = new Map<string, { stretch: (i: number, j: number) => number[]; n: number }>();
@@ -238,7 +238,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     }
     const stretch = (i: number, j: number) => { const out: number[] = []; for (let k = i; k !== j; k = (k + 1) % n) out.push(...(out.length ? mesh.edgeVerts[`s${k}`].slice(1) : mesh.edgeVerts[`s${k}`])); return out; };
     const onSewn = new Set(stretch(i0, i1));
-    const pm = resolveClothMaterial(CLOTH_MATERIALS[a.material ?? hostMaterial] ?? CLOTH_MATERIALS.jersey, a.materialOverrides);
+    const pm = resolveClothMaterial(fabricMaterial(a.material ?? hostMaterial, fabrics), a.materialOverrides);
     const board = clothBendRigidity(pm) >= BOARD_STIFFNESS;
     // Its own stretches sewn together (a hood's crown, anything folded and sewn): paired by fraction along each.
     const selfStitches: [number, number][] = [];

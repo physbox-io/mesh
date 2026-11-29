@@ -56,7 +56,9 @@ function list(out: Problems, where: string, value: unknown, each: (item: Record<
   });
 }
 
-const material = (out: Problems, where: string, v: unknown) => oneOf(out, `${where}.material`, v, CLOTH_MATERIAL_NAMES);
+/** The fabrics a spec may name: the built-in ones and the scene's own (SceneGraph.fabrics), as the check is run. */
+let known: readonly string[] = CLOTH_MATERIAL_NAMES;
+const material = (out: Problems, where: string, v: unknown) => oneOf(out, `${where}.material`, v, known);
 
 const DRAFT_NUMBERS = ['ease', 'waistEase', 'length', 'flare', 'train', 'sleeve', 'sleeveL', 'sleeveR', 'cuff', 'armhole', 'neckline', 'from', 'to', 'gores'] as const;
 
@@ -98,10 +100,27 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   if (isObj(g.belt)) material(out, `${at}.belt`, g.belt.material);
 }
 
-/** Everything wrong with `cloth` that no build could get past, each in words with what would do instead; empty when there is nothing. A null is an unset field, as everywhere in a body. */
-export function clothSpecProblems(cloth: unknown, at = 'cloth'): string[] {
-  const out: Problems = [];
+/**
+ * Everything wrong with `cloth` that no build could get past, each in words
+ * with what would do instead; empty when there is nothing. A null is an unset
+ * field, as everywhere in a body. `sceneFabrics` are the names of the scene's
+ * own fabrics, good as any built-in one; a spec built with them filled in
+ * (ClothSpec.sceneFabrics) takes those too.
+ */
+export function clothSpecProblems(cloth: unknown, at = 'cloth', sceneFabrics: readonly string[] = []): string[] {
   if (!isObj(cloth)) return [`${at} must be an object.`];
+  const own = [...sceneFabrics, ...(isObj(cloth.sceneFabrics) ? Object.keys(cloth.sceneFabrics) : [])];
+  const was = known;
+  known = own.length ? [...CLOTH_MATERIAL_NAMES, ...own.filter((n) => !CLOTH_MATERIAL_NAMES.includes(n as ClothMaterialName))] : CLOTH_MATERIAL_NAMES;
+  try {
+    return specProblems(cloth, at);
+  } finally {
+    known = was;
+  }
+}
+
+function specProblems(cloth: Record<string, unknown>, at: string): string[] {
+  const out: Problems = [];
   material(out, at, cloth.material);
   oneOf(out, `${at}.layout`, cloth.layout, ['worn', 'pieces']);
   finite(out, `${at}.layer`, cloth.layer);
@@ -122,8 +141,8 @@ export function clothSpecProblems(cloth: unknown, at = 'cloth'): string[] {
   return out;
 }
 
-/** Throws one error naming every problem with `cloth` (of body `body`), or does nothing. */
-export function assertClothSpec(cloth: ClothSpec | unknown, body: string): void {
-  const problems = clothSpecProblems(cloth);
+/** Throws one error naming every problem with `cloth` (of body `body`), or does nothing; `sceneFabrics` as clothSpecProblems. */
+export function assertClothSpec(cloth: ClothSpec | unknown, body: string, sceneFabrics: readonly string[] = []): void {
+  const problems = clothSpecProblems(cloth, 'cloth', sceneFabrics);
   if (problems.length) throw new Error(`Body '${body}': ${problems.join(' ')}`);
 }

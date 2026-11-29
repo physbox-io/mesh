@@ -8,6 +8,7 @@
  */
 
 import type { SceneNode } from '../../types/scene';
+import type { SceneFabric } from '../../types/cloth';
 import type { ModelMirror } from '../../types/sceneLayer';
 import { modelForReadBack } from './clothReadBack';
 import { layoutPattern, layoutRects, patternSvg, type PatternLayout, type PatternLayoutOptions, type PatternPiece } from './patternSvg';
@@ -111,6 +112,8 @@ export function garmentPatternPieces(
     stale?: Set<string>;
     /** Build a piece the model lacks from the graph (slow: the whole garment is modelled). Default true. */
     build?: boolean;
+    /** The scene's own fabrics (SceneGraph.fabrics), for a garment built from the graph. */
+    fabrics?: readonly SceneFabric[];
   },
 ): { pieces: PatternPiece[]; warnings: string[]; built: string[] } {
   const pieces: PatternPiece[] = [];
@@ -129,7 +132,7 @@ export function garmentPatternPieces(
     }
     if (options?.build === false) continue;
     try {
-      const m = modelForReadBack(node, allSceneNodes);
+      const m = modelForReadBack(node, allSceneNodes, options?.fabrics);
       if (!m) { warnings.push(`${bodyName}: still being modelled; export again once its build is done`); continue; }
       if (m.warnings?.length) warnings.push(...m.warnings.map((w) => `${bodyName}: ${w}`));
       built.push(bodyName);
@@ -212,11 +215,11 @@ export function exportClothPatternUnfold(
   clothNodes: SceneNode[],
   allSceneNodes: SceneNode[],
   modelFlexes: ModelMirror['flexes'] | undefined,
-  options?: GarmentPatternOptions & { title?: string; stale?: Set<string>; paper?: PaperFormat },
+  options?: GarmentPatternOptions & { title?: string; stale?: Set<string>; paper?: PaperFormat; fabrics?: readonly SceneFabric[] },
 ): ClothPatternUnfoldResult | ClothPatternUnfoldError {
   const base = patternLayoutOptions(options);
   const seamAllowanceMm = base.seamAllowanceMm!;
-  const { pieces, warnings } = garmentPatternPieces(clothNodes, allSceneNodes, modelFlexes, { stale: options?.stale });
+  const { pieces, warnings } = garmentPatternPieces(clothNodes, allSceneNodes, modelFlexes, { stale: options?.stale, fabrics: options?.fabrics });
   if (pieces.length === 0) {
     return { ok: false, error: 'No flat 2D garment pattern pieces could be extracted from the selected cloth bodies.', warnings };
   }
@@ -285,11 +288,12 @@ export interface FabricLayout {
 export function fabricLayouts(pieces: PatternPiece[], options: PatternLayoutOptions, fabricWidthMm: number, byColour = false): FabricLayout[] {
   const groups = new Map<string, PatternPiece[]>();
   for (const p of pieces) {
-    const k = `${p.fabric ?? 'fabric'}${byColour ? `|${p.colour ?? ''}` : ''}`;
+    // As a pair, not joined: a scene fabric's name may hold any character.
+    const k = JSON.stringify([p.fabric ?? 'fabric', byColour ? p.colour ?? '' : '']);
     (groups.get(k) ?? groups.set(k, []).get(k)!).push(p);
   }
   return [...groups.entries()].map(([k, list]) => {
-    const [fabric, colour] = k.split('|');
+    const [fabric, colour] = JSON.parse(k) as [string, string];
     const layout = layoutPattern(list, { ...options, fold: false, titleBlock: undefined, widthMm: fabricWidthMm, marginMm: 10 });
     const lengthMm = Math.ceil(layout.height);
     return {

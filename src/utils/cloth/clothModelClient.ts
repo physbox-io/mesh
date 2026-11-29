@@ -103,7 +103,7 @@ function pump() {
  */
 export async function modelClothsForBuild(graph: SceneGraph): Promise<void> {
   if (typeof Worker === 'undefined') return;
-  const inputs = clothInputs(graph.nodes);
+  const inputs = clothInputs(graph.nodes, graph.fabrics);
   const wanted = new Set(inputs.map((c) => c.exact));
   for (let i = queue.length - 1; i >= 0; i--) {
     if (wanted.has(queue[i].exact)) continue;
@@ -136,7 +136,7 @@ export async function modelClothsForBuild(graph: SceneGraph): Promise<void> {
 export function clothModelsToSend(graph: SceneGraph, sent: Set<string>): [string, ClothModel][] {
   if (!cache.size) return [];
   const out: [string, ClothModel][] = [];
-  for (const { exact } of clothInputs(graph.nodes)) {
+  for (const { exact } of clothInputs(graph.nodes, graph.fabrics)) {
     const m = cache.get(exact);
     if (!m) continue;
     if (!sent.has(exact)) out.push([exact, m]);

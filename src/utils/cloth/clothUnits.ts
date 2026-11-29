@@ -11,14 +11,17 @@ import type {
   BodyFormMeasurements, ClothElastic, ClothFastening, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
   ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, GarmentAttachment, GarmentBelt, GarmentCollar,
   GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFullness, GarmentLapels, GarmentPieceFabric,
-  GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim,
+  GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim, SceneFabric,
 } from '../../types/cloth';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitTable } from '../unitTable';
 
-const MATERIAL: UnitTable<Partial<ClothMaterial>> = {
+export const MATERIAL_UNITS: UnitTable<Partial<ClothMaterial>> = {
   arealDensity: 'density', young: 'modulus', poisson: 'ratio', thickness: 'len', bending: 'flag', bendFactor: 'ratio',
   damping: 'ratio', friction: 'ratio', windCd: 'ratio', give: 'fraction', easeIn: 'fraction',
 };
+
+/** A scene's own fabric (SceneGraph.fabrics): its overrides as a cloth's, thickness in millimetres over MCP. */
+export const SCENE_FABRIC_UNITS: UnitTable<SceneFabric> = { name: 'text', base: 'text', overrides: sub(() => MATERIAL_UNITS) };
 
 const PATTERN: UnitTable<ClothPatternPrint> = {
   svg: 'markup',
@@ -64,7 +67,7 @@ const POCKET: UnitTable<GarmentPocket> = { panel: 'text', at: 'fraction', width:
 const BELT: UnitTable<GarmentBelt> = { width: 'len', ratio: 'ratio', at: 'len', material: 'text', rgba: 'rgba', buckle: 'flag' };
 const COLLAR: UnitTable<GarmentCollar> = {
   stand: 'len', standFront: 'len', fall: 'len', point: 'len', round: 'len', separateStand: 'flag',
-  material: 'text', materialOverrides: sub(() => MATERIAL), rgba: 'rgba',
+  material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), rgba: 'rgba',
 };
 const LAPELS: UnitTable<GarmentLapels> = { break: 'len', width: 'len', peak: 'len', rollAt: 'fraction', notch: 'len', shawl: 'flag' };
 const PLANE: UnitTable<GarmentPlane & GarmentPlaneSeam> = {
@@ -95,9 +98,9 @@ const SCULPT: UnitTable<GarmentSculpt> = { at: 'len', radius: 'len', amount: 'le
 const CURVE: UnitTable<GarmentCurve> = { name: 'text', kind: 'text', points: 'len', closed: 'flag', mirror: 'flag' };
 const ATTACHED: UnitTable<GarmentAttachment> = {
   name: 'text', outline: 'len', sewn: 'index', along: 'text', span: 'fraction', repeat: 'count', joins: 'index',
-  material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL), pattern: sub(() => PATTERN), bend: 'len',
+  material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL_UNITS), pattern: sub(() => PATTERN), bend: 'len',
 };
-const PIECE_FABRIC: UnitTable<GarmentPieceFabric> = { piece: 'text', material: 'text', materialOverrides: sub(() => MATERIAL), rgba: 'rgba' };
+const PIECE_FABRIC: UnitTable<GarmentPieceFabric> = { piece: 'text', material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), rgba: 'rgba' };
 
 export const BODY_FORM_UNITS: UnitTable<BodyFormMeasurements> = {
   figure: 'text', height: 'len', chest: 'len', underbust: 'len', waist: 'len', hip: 'len', neck: 'len',
@@ -125,8 +128,10 @@ export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
 export const CLOTH_UNITS: UnitTable<ClothSpec> = {
   garment: sub(() => GARMENT_DRAFT_UNITS), pieces: sub(() => PIECE), seams: 'refs', ties: sub(() => TIE),
   arrange: sub(() => ARRANGE), fasten: sub(() => FASTEN), elastics: sub(() => ELASTIC), pattern: sub(() => PATTERN),
-  material: 'text', materialOverrides: sub(() => MATERIAL), spacing: 'len', sewTime: 'seconds', selfCollide: 'flag',
+  material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), spacing: 'len', sewTime: 'seconds', selfCollide: 'flag',
   layer: 'count', draft: sub(() => GARMENT_DRAFT_UNITS), layout: 'text',
+  // Filled in where the cloth is built (clothInputs), never stored or sent.
+  sceneFabrics: 'stored',
 };
 
 /** A cloth spec given over MCP (millimetres), as stored (metres). */
