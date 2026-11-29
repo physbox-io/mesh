@@ -40,7 +40,7 @@ const boxBody = (size: unknown): SceneNode => ({
 
 describe('geomSizeProblem', () => {
   it.each([
-    ['negative', [-0.05, 0.05, 0.05], /size\[0\] is -0\.05/],
+    ['negative', [-0.05, 0.05, 0.05], /size\[0\] is -50;/],
     ['zero', [0.05, 0, 0.05], /size\[1\] is 0/],
     ['text', [0.05, 0.05, 'big'], /size\[2\] is "big"/],
     ['NaN', [NaN], /size\[0\] is NaN/],
@@ -64,7 +64,7 @@ describe('geomSizeProblem', () => {
 describe('the MCP boundary', () => {
   it('build_scene / add_object refuse a negative box', () => {
     expect(() => fillBodyDefaults({ name: 'crate', geoms: [{ type: 'box', size: [-50, 50, 50] }] } as never))
-      .toThrow(/crate_geom_0.*on body "crate".*size\[0\] is -0\.05/);
+      .toThrow(/crate_geom_0.*on body "crate".*size\[0\] is -50;/);
   });
 
   it('update_object refuses a text size', () => {
@@ -84,7 +84,7 @@ describe('the store', () => {
   it('updateNode refuses geoms with a negative size', () => {
     useStore.getState().updateScene({ nodes: [boxBody([0.05, 0.05, 0.05])] });
     expect(() => useStore.getState().updateNode('crate', { geoms: [{ name: 'crate_g', type: 'box', size: [-0.1, 0.05, 0.05] }] }))
-      .toThrow(/size\[0\] is -0\.1/);
+      .toThrow(/size\[0\] is -100;/);
     expect(useStore.getState().sceneGraph.nodes[0].geoms[0].size).toEqual([0.05, 0.05, 0.05]);
   });
 });
@@ -92,7 +92,7 @@ describe('the store', () => {
 describe('the compiler', () => {
   it('names the bad size instead of compiling it as 0.1 m (a negative box was 200 mm, 0.32 kg)', () => {
     expect(() => compileToMJCF({ nodes: [boxBody([-0.05, 0.05, 0.05])] }, -9.81, 1, 0, 0, 0))
-      .toThrow(/crate_g.*size\[0\] is -0\.05/);
+      .toThrow(/crate_g.*size\[0\] is -50;/);
     expect(compileToMJCF({ nodes: [boxBody([0.05, 0.05, 0.05])] }, -9.81, 1, 0, 0, 0)).toContain('size="0.05 0.05 0.05"');
   });
 });

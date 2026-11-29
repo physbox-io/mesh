@@ -568,35 +568,37 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
       // below this store definition, which is what calls this.
       // isPlaying is deliberately read later via get(), not destructured here: the
       // await below means the snapshot could be stale by the time it's used.
-      const { data, gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, waterLevel } = get();
-      const docGraph = get().sceneGraph;
-      const { graph: sceneGraph, sleep } = liveModelGraph(get());
-      if (!data) return;
-      if (lastHeapBytes <= RECYCLE_HEAP_BYTES) return;
-      // Never recycle on top of a request the worker hasn't answered yet: killing
-      // the worker mid-build fails a rebuild that was about to succeed (and an
-      // MCP command driving one would be told its scene didn't build). The
-      // recycle is purely housekeeping — 20s later is just as good.
-      if (recompilesInFlight > 0 || getPhysicsWorkerClient().hasPendingWork()) return;
-      // The cloth as it is now, read before the bodies are below, so the two
-      // are from (nearly) the same moment.
-      await refreshClothStateForRecycle();
-      if (recompilesInFlight > 0 || getPhysicsWorkerClient().hasPendingWork()) return;
-      console.warn(`Seamlessly recycling the physics worker mid-play: the WASM heap has reached ${(lastHeapBytes / 1048576).toFixed(0)} MB, past the ${(RECYCLE_HEAP_BYTES / 1048576).toFixed(0)} MB mark.`);
-      const seedState = {
-        qpos: Array.from(data.qpos as Float64Array),
-        qvel: Array.from(data.qvel as Float64Array),
-        ctrl: Array.from(data.ctrl as Float64Array),
-        time: data.time as number,
-        // A fresh worker is a fresh realm: without this every script's api.state
-        // (and, as ever, its globals) would be wiped mid-play.
-        scriptState: lastScriptState,
-        ...(lastClothState !== undefined ? { clothState: lastClothState } : {}),
-        // The set speeds that ctrl was running under; see applyEditedCtrl.
-        docCtrl: documentCtrlValues(modelBuiltFrom().graph?.nodes),
-      };
-      recycleWorker();
+      // Fire-and-forget from a timer, so it must never reject: a worker that
+      // cannot be reached or started is logged, not left as an unhandled rejection.
       try {
+        const { data, gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, waterLevel } = get();
+        const docGraph = get().sceneGraph;
+        const { graph: sceneGraph, sleep } = liveModelGraph(get());
+        if (!data) return;
+        if (lastHeapBytes <= RECYCLE_HEAP_BYTES) return;
+        // Never recycle on top of a request the worker hasn't answered yet: killing
+        // the worker mid-build fails a rebuild that was about to succeed (and an
+        // MCP command driving one would be told its scene didn't build). The
+        // recycle is purely housekeeping — 20s later is just as good.
+        if (recompilesInFlight > 0 || getPhysicsWorkerClient().hasPendingWork()) return;
+        // The cloth as it is now, read before the bodies are below, so the two
+        // are from (nearly) the same moment.
+        await refreshClothStateForRecycle();
+        if (recompilesInFlight > 0 || getPhysicsWorkerClient().hasPendingWork()) return;
+        console.warn(`Seamlessly recycling the physics worker mid-play: the WASM heap has reached ${(lastHeapBytes / 1048576).toFixed(0)} MB, past the ${(RECYCLE_HEAP_BYTES / 1048576).toFixed(0)} MB mark.`);
+        const seedState = {
+          qpos: Array.from(data.qpos as Float64Array),
+          qvel: Array.from(data.qvel as Float64Array),
+          ctrl: Array.from(data.ctrl as Float64Array),
+          time: data.time as number,
+          // A fresh worker is a fresh realm: without this every script's api.state
+          // (and, as ever, its globals) would be wiped mid-play.
+          scriptState: lastScriptState,
+          ...(lastClothState !== undefined ? { clothState: lastClothState } : {}),
+          // The set speeds that ctrl was running under; see applyEditedCtrl.
+          docCtrl: documentCtrlValues(modelBuiltFrom().graph?.nodes),
+        };
+        recycleWorker();
         const client = getPhysicsWorkerClient();
         const xml = compileToMJCF(sceneGraph, gravityZ, floorFriction, windX, windY, density, floorBounce, {
           sleep,
