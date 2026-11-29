@@ -171,6 +171,7 @@ export const cloneSceneGraph = (sg: SceneGraph): SceneGraph => ({
   ...(sg.brickwork ? { brickwork: clonePlain(sg.brickwork) } : {}),
   ...(sg.castPrep ? { castPrep: clonePlain(sg.castPrep) } : {}),
   ...(sg.referenceImages ? { referenceImages: clonePlain(sg.referenceImages) } : {}),
+  ...(sg.fabrics ? { fabrics: clonePlain(sg.fabrics) } : {}),
   nodes: (sg.nodes || []).map(cloneNode),
 });
 

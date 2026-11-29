@@ -14,7 +14,7 @@
  * stitched to). Pure and store-free.
  */
 
-import type { BodyFormMeasurements, GarmentAttachment, GarmentDart, GarmentDraft } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, GarmentAttachment, GarmentDart, GarmentDraft } from '../../types/cloth';
 import type { ClothModel, ClothRenderGroup } from './clothModel';
 import { garmentPlan, lapelDraftCuts } from './garmentPlan';
 import { garmentSettings } from './garments';
@@ -292,8 +292,8 @@ export function detachPieces(draft: GarmentDraft, model: Pick<ClothModel, 'group
  * `names` picks, or all. The plan then leaves its own out (one of the
  * draft's already shapes there).
  */
-export function detachDarts(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, names?: string[]): { draft: GarmentDraft; darts: string[] } {
-  const auto = garmentPlan(draft, form, layer).autoDarts ?? [];
+export function detachDarts(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, names?: string[], fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>): { draft: GarmentDraft; darts: string[] } {
+  const auto = garmentPlan(draft, form, layer, fabric).autoDarts ?? [];
   const picks = (d: GarmentDart) => !names || names.some((n) => d.name === n || (d.mirror && (n === `${d.name}L` || n === `${d.name}R`)));
   const take = auto.filter(picks);
   if (!take.length) throw new Error(names ? `No dart of the plan's is named ${names.join(', ')} (its darts: ${auto.map((d) => d.name).join(', ') || 'none'}).` : 'The plan gives this garment no darts of its own to detach.');

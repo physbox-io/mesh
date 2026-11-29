@@ -47,6 +47,30 @@ const plain = (n: number) => (x: number, y: number) => {
 /** Twill: diagonal ribs, `n` threads a tile, warp over three under one. */
 const twill = (n: number) => (x: number, y: number) => 0.75 * thread(x * n + y * n) + 0.25 * thread(y * n) + 0.15 * noise(x, y, 16);
 
+/** Satin: long floats of one yarn, each crossing once in five, offset two a row; nearly smooth, a faint diagonal. */
+const satinWeave = (n: number) => (x: number, y: number) => {
+  const j = Math.floor(y * n), u = x * n + 2 * j, k = ((Math.floor(u) % 5) + 5) % 5;
+  return 0.8 + 0.2 * (k === 0 ? 1 - thread(u) : thread(y * n));
+};
+/** Net: a hexagonal mesh of fine threads, `n` cells across a tile; mostly holes. */
+const net = (n: number) => (x: number, y: number) => {
+  const sx = x * n, sy = y * n * 1.1547;
+  const row = Math.floor(sy), off = row % 2 ? 0.5 : 0, cx = sx - off - Math.floor(sx - off) - 0.5, cy = sy - row - 0.5;
+  const d = Math.max(Math.abs(cx) * 1.1547 + Math.abs(cy) * 0.5, Math.abs(cy));
+  return d > 0.42 ? 1 : 0.1;
+};
+/** Wales: raised cut-pile ribs `n` a tile, soft on top. */
+const wales = (n: number) => (x: number, y: number) => Math.pow(thread(x * n), 0.6) * (0.85 + 0.15 * noise(x, y, 32));
+/** Brushed: fibres raised off the weave, a soft fuzz over it. */
+const brushed = (n: number, weave: (x: number, y: number) => number, fuzz: number) => (x: number, y: number) => (1 - fuzz) * weave(x, y) + fuzz * noise(x, y, n);
+/** Crepe: twisted yarns, a fine pebble. */
+const pebble = (x: number, y: number) => 0.55 * noise(x, y, 24) + 0.45 * noise(x, y, 64);
+/** Quilting: stitched diamond channels, puffed between. */
+const quilt = (x: number, y: number) => {
+  const a = x + y, b = x - y, da = Math.abs(a * 2 - Math.round(a * 2)), db = Math.abs(b * 2 - Math.round(b * 2));
+  return Math.min(1, Math.min(da, db) * 4);
+};
+
 const knit12 = knit(12, 12);
 const plain32 = plain(32);
 const plain48 = plain(48);
@@ -84,6 +108,29 @@ const WEAVES: Record<ClothMaterialName, Weave> = {
     },
   },
   velvet: { tile: 0.01, depth: 0.25, height: (x, y) => noise(x, y, 32) },
+  chiffon: { tile: 0.006, depth: 0.25, height: (x, y) => 0.7 * plain(24)(x, y) + 0.3 * pebble(x, y) },
+  organza: { tile: 0.005, depth: 0.2, height: plain(24) },
+  tulle: { tile: 0.012, depth: 0.9, height: net(6) },
+  cottonLawn: { tile: 0.005, depth: 0.3, height: plain(20) },
+  // Poplin: fine plain weave, the weft heavier, so faint ribs across.
+  cottonPoplin: { tile: 0.006, depth: 0.35, height: (x, y) => 0.75 * plain(24)(x, y) + 0.25 * thread(y * 12) },
+  chambray: { tile: 0.008, depth: 0.45, height: (x, y) => 0.85 * plain(16)(x, y) + 0.15 * noise(x, y, 32) },
+  // Linen: plain weave of uneven (slubbed) yarns.
+  linen: { tile: 0.012, depth: 0.6, height: (x, y) => 0.7 * plain(14)(x, y) + 0.3 * noise(x * 0.25, y, 8) },
+  silkCharmeuse: { tile: 0.006, depth: 0.12, height: satinWeave(30) },
+  satin: { tile: 0.008, depth: 0.15, height: satinWeave(30) },
+  crepe: { tile: 0.01, depth: 0.5, height: pebble },
+  twill: { tile: 0.01, depth: 0.6, height: twill(14) },
+  corduroy: { tile: 0.025, depth: 1, height: wales(7) },
+  woolSuiting: { tile: 0.008, depth: 0.35, height: twill(20) },
+  woolMelton: { tile: 0.02, depth: 0.35, height: (x, y) => 0.6 * noise(x, y, 32) + 0.4 * noise(x, y, 64) },
+  flannel: { tile: 0.012, depth: 0.4, height: brushed(32, twill(12), 0.6) },
+  fleece: { tile: 0.02, depth: 0.45, height: (x, y) => 0.5 * noise(x, y, 16) + 0.5 * noise(x, y, 48) },
+  frenchTerry: { tile: 0.012, depth: 0.6, height: knit(8, 10) },
+  ponte: { tile: 0.01, depth: 0.45, height: knit(10, 12) },
+  fusibleWoven: { tile: 0.008, depth: 0.35, height: plain(18) },
+  fusibleKnit: { tile: 0.012, depth: 0.45, height: knit(8, 10) },
+  quilted: { tile: 0.08, depth: 1, height: (x, y) => 0.85 * quilt(x, y) + 0.15 * plain48(x, y) },
 };
 
 const cache = new Map<ClothMaterialName, THREE.DataTexture>();

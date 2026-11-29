@@ -40,7 +40,7 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const ai = attached.findIndex((a) => a.name === current);
   const detach = (which: string) => {
     try {
-      const r = detachOnNode(node, useStore.getState().sceneGraph.nodes, which);
+      const r = detachOnNode(node, useStore.getState().sceneGraph.nodes, which, useStore.getState().sceneGraph.fabrics);
       setProblem(null);
       setDraft(r.draft);
       if (r.sources[0] !== 'darts') setPick(r.pieces.includes(current) ? current : r.pieces[0]);

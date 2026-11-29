@@ -5,6 +5,7 @@
 
 import { bodyFormSizeError } from '../../utils/cloth/bodyFormSize';
 import { clothNamesIn, clothWarningsFor } from '../../store/clothStatus';
+import { fabricNamesOf } from '../../utils/cloth/clothFabrics';
 import { scriptSyntaxError, scriptWarnings } from '../../utils/scriptCheck';
 import { useStore, getPhysicsWorkerClient } from '../../store/useStore';
 import { framingPatch } from '../../store/sceneFraming';
@@ -132,7 +133,7 @@ export const objectCommands: McpCommands = {
     const opsMap = new Map<string, PendingDeclarativeOps>();
     let node: SceneNode;
     try {
-      node = fillBodyDefaults(dedupedRaw, parent ? parent.moves : null, opsMap);
+      node = fillBodyDefaults(dedupedRaw, parent ? parent.moves : null, opsMap, fabricNamesOf(store.sceneGraph.fabrics));
     } catch (err) {
       opsMap.clear();
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -425,7 +426,7 @@ export const objectCommands: McpCommands = {
     // A geom type, coordinate or size MuJoCo would refuse with an XML line
     // number is refused here, by name, before the body is touched.
     try {
-      checkIncomingBody(next, (next.joints || []).length > 0);
+      checkIncomingBody(next, (next.joints || []).length > 0, fabricNamesOf(store.sceneGraph.fabrics));
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

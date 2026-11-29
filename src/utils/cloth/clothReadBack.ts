@@ -8,15 +8,16 @@
  */
 
 import type { SceneNode } from '../../types/scene';
+import type { SceneFabric } from '../../types/cloth';
 import { clothModel, type ClothModel } from './clothModel';
 import { clothInputs } from './clothInputs';
 import { cachedClothModel } from './clothModelClient';
 import { clothWorldMatrix } from './clothFrame';
 
-export function modelForReadBack(node: SceneNode, scene: SceneNode[]): ClothModel | null {
-  const input = clothInputs(scene).find((c) => c.node === node || (c.node.name || c.node.id) === (node.name || node.id));
+export function modelForReadBack(node: SceneNode, scene: SceneNode[], fabrics?: readonly SceneFabric[]): ClothModel | null {
+  const input = clothInputs(scene, fabrics).find((c) => c.node === node || (c.node.name || c.node.id) === (node.name || node.id));
   const made = input && cachedClothModel(input.exact);
   if (made) return made;
   if (typeof Worker !== 'undefined') return null;
-  return clothModel(node, input?.world ?? clothWorldMatrix(scene, node), scene);
+  return clothModel(input?.node ?? node, input?.world ?? clothWorldMatrix(scene, node), scene);
 }

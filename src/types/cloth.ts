@@ -103,7 +103,7 @@ export interface ClothPiece {
   start?: ClothPlacement;
   rgba?: number[];
   /** Fabric material for this piece (defaults to the cloth's material). */
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Printed SVG pattern on this piece (overrides the cloth's own). */
   pattern?: ClothPatternPrint;
   /** Trims along this piece's edges (`button`, `buckle`, `stud`, `bead`, `zipper`). */
@@ -188,7 +188,34 @@ export interface ClothTie {
   toCloth?: string;
 }
 
-export type ClothMaterialName = 'jersey' | 'rib' | 'spandex' | 'woven' | 'canvas' | 'ripstop' | 'shadeCloth' | 'denim' | 'leather' | 'taffeta' | 'velvet';
+/** The built-in fabrics (utils/cloth/clothFabricData: each with its numbers, look and sources). */
+export type ClothMaterialName =
+  | 'jersey' | 'rib' | 'spandex' | 'woven' | 'canvas' | 'ripstop' | 'shadeCloth' | 'denim' | 'leather' | 'taffeta' | 'velvet'
+  | 'chiffon' | 'organza' | 'tulle' | 'cottonLawn' | 'cottonPoplin' | 'chambray' | 'linen' | 'silkCharmeuse' | 'satin' | 'crepe'
+  | 'twill' | 'corduroy' | 'woolSuiting' | 'woolMelton' | 'flannel' | 'fleece' | 'frenchTerry' | 'ponte'
+  | 'fusibleWoven' | 'fusibleKnit' | 'quilted';
+
+/** A fabric by name: a built-in one, or one the scene defines (SceneGraph.fabrics). */
+export type FabricName = ClothMaterialName | (string & {});
+
+/**
+ * A fabric of the scene's own (SceneGraph.fabrics): a built-in one with its
+ * numbers changed, under a name of its own, for any cloth or piece of the
+ * scene to use by that name. Its look (weave, sheen) is its base's.
+ */
+export interface SceneFabric {
+  /** What cloth names it by: not a built-in fabric's name. */
+  name: string;
+  /** The built-in fabric it starts from: every number not overridden, and its look. */
+  base: ClothMaterialName;
+  /** Its numbers changed from `base`'s, as a cloth's own `materialOverrides` (thickness in metres). */
+  overrides?: Partial<ClothMaterial>;
+}
+
+/** A fabric's numbers in full, with the built-in fabric it looks like. */
+export interface ResolvedFabric extends ClothMaterial {
+  base: ClothMaterialName;
+}
 
 /**
  * An elastic band embedded along a chain of piece edges. Gathers the fabric edge
@@ -274,9 +301,15 @@ export interface ClothSpec {
   elastics?: ClothElastic[];
   /** Printed SVG pattern across the cloth's pieces. */
   pattern?: ClothPatternPrint;
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Overrides of the named material. */
   materialOverrides?: Partial<ClothMaterial>;
+  /**
+   * The scene's own fabrics this cloth names (SceneGraph.fabrics), resolved:
+   * filled in where the cloth is built (clothInputs), never stored or sent
+   * over MCP, so a fabric edited in the scene reaches every cloth using it.
+   */
+  sceneFabrics?: Record<string, ResolvedFabric>;
   /** Mesh edge length, metres. Finer drapes better and costs more. */
   spacing?: number;
   /**
@@ -413,7 +446,7 @@ export interface GarmentBelt {
   ratio?: number;
   /** Round the garment at this height above the floor, metres. */
   at?: number;
-  material?: ClothMaterialName;
+  material?: FabricName;
   rgba?: number[];
   /** Show a buckle at the centre front (default true). */
   buckle?: boolean;
@@ -444,7 +477,7 @@ export interface GarmentCollar {
   round?: number;
   /** The stand cut as a piece of its own, sewn to the fall along the roll line (a shirt's collar band). Default false: one piece, folded. */
   separateStand?: boolean;
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Its fabric changed from `material`'s: interfaced or padded, so it stands (a puffer's stand collar, a shirt collar's band). */
   materialOverrides?: Partial<ClothMaterial>;
   rgba?: number[];
@@ -714,7 +747,7 @@ export interface GarmentAttachment {
    * by fraction along each (`reversed`: the second's end to the first's start): a hood's crown folded and sewn, a tube, a pouch.
    */
   joins?: { a: [number, number]; b: [number, number]; reversed?: boolean; /** `b` is a stretch of this other piece sewn on (by its name): two halves of a hood sewn along their curved back seam. */ with?: string }[];
-  material?: ClothMaterialName;
+  material?: FabricName;
   rgba?: number[];
   /** Its fabric's properties changed from `material`'s (a cap's peak: a stiff board, thick and hard to bend), as a cloth's own `materialOverrides`. */
   materialOverrides?: Partial<ClothMaterial>;
@@ -776,7 +809,7 @@ export interface GarmentOutline {
  */
 export interface GarmentPieceFabric {
   piece: string;
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Its fabric's properties changed from `material`'s, as a cloth's own `materialOverrides`. */
   materialOverrides?: Partial<ClothMaterial>;
   rgba?: number[];
@@ -796,7 +829,7 @@ export interface GarmentFace {
   /** Printed on that face instead of the outside's print (none: plain). */
   pattern?: ClothPatternPrint;
   /** How that face catches the light, as this fabric's (its weight and stretch stay the cloth's). */
-  material?: ClothMaterialName;
+  material?: FabricName;
 }
 
 /**
@@ -807,7 +840,7 @@ export interface GarmentFace {
  */
 export interface GarmentLining {
   /** Its fabric (default taffeta). */
-  material?: ClothMaterialName;
+  material?: FabricName;
   /** Its colour (default the garment's, darker). */
   rgba?: number[];
   pattern?: ClothPatternPrint;
@@ -949,7 +982,7 @@ export interface GarmentDraft {
   inside?: GarmentFace;
   /** Lined: true for the default lining, or one of these. Unset or false: unlined. */
   lining?: boolean | GarmentLining;
-  material?: ClothMaterialName;
+  material?: FabricName;
   rgba?: number[];
 }
 
