@@ -20,6 +20,7 @@ import { bodyFormGeoms, bodyFormSection, bodyLandmarks, formSkin } from './bodyF
 import { ELBOW_ROOM, formLimbs, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
 import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
+import { clothMemoised } from './clothMemo';
 import { gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ } from './formSdf';
 import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
@@ -104,6 +105,11 @@ const COARSEN_FROM_M2 = 4;
  * `sceneFabrics` names the scene's own fabrics the draft may use.
  */
 export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>, sceneFabrics: readonly string[] = []): GarmentShell {
+  // Pure, so kept by the memo when one is set (clothMemo).
+  return clothMemoised('garmentShell', [draft, form, layer, fabric ?? null, sceneFabrics], () => modelShell(draft, form, layer, fabric, sceneFabrics));
+}
+
+function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: number, fabric: Pick<ClothMaterial, 'give' | 'easeIn'> | undefined, sceneFabrics: readonly string[]): GarmentShell {
   // An unknown kind modelled to nothing, and an unknown fabric read its numbers off undefined.
   const problems = clothSpecProblems({ garment: draft }, 'cloth', sceneFabrics);
   if (problems.length) throw new Error(problems.join(' '));

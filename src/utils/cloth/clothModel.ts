@@ -45,6 +45,7 @@ import { sculptWorn } from './wornShape';
 import { linesOnAttached } from './attachedCurves';
 import { draftLines } from './garmentCurves';
 import { liningPieces, liningRoom, liningStart } from './garmentLining';
+import { clothMemoised } from './clothMemo';
 
 /** A piece as it is cut: its points flat, metres, v up the body; its outline in order round it; how much it had to stretch to lie flat; its trims, by point. */
 export interface FlatPattern {
@@ -718,7 +719,17 @@ function paintlessShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: 
   return shell;
 }
 
+/**
+ * A cloth's model: everything the solver needs of it, from its node, where it
+ * stands, and the scene it is in (its form, the scene's fabrics). Pure: kept
+ * by the memo when one is set (clothMemo), checked first either way.
+ */
 export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): ClothModel {
+  assertClothSpec(node.cloth!, node.name || node.id);
+  return clothMemoised('clothModel', [node, Array.from(world.elements), scene], () => modelCloth(node, world, scene));
+}
+
+function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): ClothModel {
   const spec = node.cloth!;
   // A kind or fabric that is not one stops here in words: read off undefined, it hung the worker.
   assertClothSpec(spec, node.name || node.id);
