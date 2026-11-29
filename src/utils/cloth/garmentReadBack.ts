@@ -7,7 +7,7 @@
  */
 
 import type { ClothMaterial, GarmentDraft } from '../../types/cloth';
-import { garmentPieceInside, garmentSettings, liningSettings, type GarmentPieceRole } from './garments';
+import { garmentPieceInside, garmentSettings, liningSettings, sleevePieces, type GarmentPieceRole } from './garments';
 import { fabricMaterial } from './clothMesh';
 import { liningStart } from './garmentLining';
 import { COLLAR_DEFAULTS, LAPEL_DEFAULTS } from './garmentCollars';
@@ -15,11 +15,13 @@ import { panelHandles } from './pieceOutline';
 
 const given = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null)) as Partial<T>;
 
-/** The draft with every setting the builder reads filled in from its kind (and a collar's and lapels' from theirs); `fabrics` the scene's own, resolved. */
+/** The draft with every setting the builder reads filled in from its kind (and a collar's and lapels' from theirs, and how many pieces its sleeves are cut in); `fabrics` the scene's own, resolved. */
 export function resolvedGarmentDraft(draft: GarmentDraft, fabrics?: Record<string, ClothMaterial>): GarmentDraft {
   const s = garmentSettings(draft), lining = liningSettings(draft);
   return {
     ...s,
+    // How many pieces its set-in sleeves are cut in (one, unset).
+    ...(!s.over && s.top === 'neck' && Math.max(s.sleeveL ?? s.sleeve, s.sleeveR ?? s.sleeve) > 0.03 && s.armhole <= 0.05 ? { sleevePieces: sleevePieces(draft) } : {}),
     ...(s.collar ? { collar: { ...COLLAR_DEFAULTS, ...given(s.collar) } } : {}),
     ...(s.lapels ? { lapels: { ...LAPEL_DEFAULTS, ...given(s.lapels) } } : {}),
     ...(lining ? { lining: { ...lining, ease: lining.ease ?? +(2 * Math.PI * liningStart(fabricMaterial(s.material, fabrics).thickness)).toFixed(4) } } : {}),

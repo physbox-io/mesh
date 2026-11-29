@@ -879,6 +879,14 @@ export interface GarmentDraft {
   sleeveR?: number;
   /** Round the sleeve at its cuff, metres; 0 for as wide as the sleeve. */
   cuff?: number;
+  /**
+   * A set-in sleeve cut in one piece (1: an underarm seam, its elbow shaping
+   * eased in there and the rest an elbow dart) or two (2: a tailored top and
+   * under sleeve, seamed through the crook and down the back of the elbow,
+   * the elbow's shaping taken up in the curved hind-arm seam, no dart).
+   * Unset: one.
+   */
+  sleevePieces?: 1 | 2;
   /** Armhole cut this much deeper than a set-in sleeve's, metres: deep, a batwing. */
   armhole?: number;
   /** Front neckline below the neck point, metres. */

@@ -71,6 +71,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     out.push(`${at}.top is ${JSON.stringify(g.top)}: use 'neck', 'waist' or a height above the floor.`);
   }
   oneOf(out, `${at}.over`, g.over, FORM_LIMBS);
+  if (g.sleevePieces != null && g.sleevePieces !== 1 && g.sleevePieces !== 2) out.push(`${at}.sleevePieces is ${JSON.stringify(g.sleevePieces)}: use 1 (one piece, an underarm seam) or 2 (a top and under sleeve), or leave it unset.`);
   list(out, `${at}.trims`, g.trims, (t, w) => { oneOf(out, `${w}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${w}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); oneOf(out, `${w}.lap`, t.lap, ['left', 'right']); finite(out, `${w}.spacing`, t.spacing); finite(out, `${w}.size`, t.size); });
   list(out, `${at}.rods`, g.rods, (r, w) => oneOf(out, `${w}.kind`, r.kind, ROD_KINDS));
   list(out, `${at}.fullness`, g.fullness, (f, w) => {

@@ -328,6 +328,7 @@ export function mirrorShell(shell: GarmentShell): { shell: GarmentShell; report:
       reach: L.reach.map((set) => src.map((i, k) => (i >= n0 || set[i] === cut0[i] ? cutOut[k] : flip[k] ? [-set[i][0], set[i][1], set[i][2]] : set[i].slice()))),
       dir: src.map((i, k) => (i >= n0 ? [0, 0, 1] : flip[k] ? [-L.dir[i][0], L.dir[i][1], L.dir[i][2]] : L.dir[i].slice())),
       seam: L.seam,
+      ...(L.matched ? { matched: src.map((i) => (i < n0 ? L.matched![i] : NaN)) } : {}),
     };
   }
   if (!shell.cut) delete built.cut;
