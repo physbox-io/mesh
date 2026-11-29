@@ -23,7 +23,7 @@ import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../
 import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
 import { listRange, searchRange, SelfContacts, type SelfGroup, type SelfSearch, type SelfSplit } from './clothSelf';
 import { BoardShapes, type Board } from './clothBoards';
-import { contourStep, findCrossings, regionStep, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
+import { contourStep, edgeStep, findCrossings, regionStep, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
 import { ClothCcd, edgeCount, edgeFill, triCount, triFill, type CcdFillSplit, type CcdSplit, type Hit } from './clothCcd';
 import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
 import {
@@ -1445,14 +1445,17 @@ export class ClothSim {
     const until = performance.now() + budget;
     // Contours shrunk first; where that stalls, regions moved through
     // (regionStep): a strap through a sleeve meets it along lines ending at
-    // the strap's edges, which have no inside to shrink toward.
-    let byRegion = false;
+    // the strap's edges, which have no inside to shrink toward; then edges
+    // drawn out of what they went into (edgeStep): a strap's edge pushed
+    // through a sleeve's fold, at its crease.
+    const modes = [contourStep, regionStep, edgeStep];
+    let mode = 0;
     for (let it = 0; it < UNTANGLE_MAX && crossings.length && performance.now() < until; it++) {
       ccd.setTangled(crossings);
       x0.set(this.x);
-      if (!(byRegion ? regionStep : contourStep)(this.x, this.w, m, crossings, UNTANGLE_STEP, dx, count)) {
-        if (byRegion) break;
-        byRegion = true; sinceBest = 0;
+      if (!modes[mode](this.x, this.w, m, crossings, UNTANGLE_STEP, dx, count)) {
+        if (++mode >= modes.length) break;
+        sinceBest = 0;
         continue;
       }
       for (let k = 0; k < dx.length; k++) this.x[k] += dx[k];
@@ -1479,8 +1482,8 @@ export class ClothSim {
           sinceBest += UNTANGLE_CHECK;
           if (sinceBest >= UNTANGLE_STALL) {
             this.x.set(bestX);
-            if (byRegion) break;
-            byRegion = true; sinceBest = 0;
+            if (++mode >= modes.length) break;
+            sinceBest = 0;
             crossings = findCrossings(this.x, m);
             near = crossings.length ? trianglesNear(this.x, m, crossings, UNTANGLE_REACH) : null;
             markRegion();

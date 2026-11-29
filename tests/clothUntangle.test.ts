@@ -3,7 +3,7 @@
 // contour parts them, with nothing but contour steps.
 
 import { describe, it, expect } from 'vitest';
-import { contourStep, findCrossings, regionStep, untangleMesh } from '../src/utils/cloth/clothUntangle';
+import { contourStep, edgeStep, findCrossings, regionStep, untangleMesh } from '../src/utils/cloth/clothUntangle';
 
 /** n x n grids of spacing h, each offset so no edge lies exactly over another: z(i, j) per sheet. */
 function stack(n: number, h: number, zs: ((i: number, j: number) => number)[]) {
@@ -108,5 +108,31 @@ describe('untangling', () => {
     // The strap moved back up through, not the sheet carried down round it.
     for (let i = 0; i < base; i++) expect(X[3 * i + 2]).toBe(0);
     for (let i = base; i < N; i++) expect(X[3 * i + 2]).toBeGreaterThan(-0.001);
+  });
+
+  // A strap's edge pushed into a sleeve's fold, through its crease, as the
+  // settle left a handbag hung through an eased sleeve (points 0-14 the
+  // sleeve, 15-22 the strap, micrometres round where they cross): a short
+  // curve from the strap's edge round a crease point and back. Contours have
+  // no inside, and neither cloth a region cut off, to move; the strap's edge
+  // is drawn back out of the fold.
+  it('draws a strap\'s edge back out of the fold it was pushed into', () => {
+    const pts = [-1089, 24011, -32817, 16251, -11866, -19317, 16314, 15743, -35899, 12298, 14576, -24410, -4440, 13055, -20546, 411, 14791, 1270, -8825, 30346, -15118, -27761, 16224, -13801, 23464, -6201, 5058, -807, -7629, -2265, -32733, -9760, 17228, 22850, -11670, 7149, -16552, -17805, 36931, 695, 11273, 6181, 17918, 11236, 39171, -6823, -16322, -30348, -2445, -19714, -13835, 6248, -22888, 1328, 13000, -27124, 16698, 15206, -3369, 20417, 2902, 619, 8196, -4699, 4237, -8414, -13713, 7732, -26335];
+    const tris = Int32Array.from([0, 2, 3, 0, 3, 4, 0, 4, 6, 7, 6, 4, 7, 4, 5, 5, 1, 8, 5, 8, 9, 10, 5, 9, 10, 9, 12, 9, 13, 12, 9, 8, 13, 14, 13, 11, 5, 4, 3, 5, 3, 1, 19, 18, 20, 18, 17, 20, 16, 15, 22, 20, 17, 21, 17, 16, 21, 21, 16, 22]);
+    const n = pts.length / 3, m = untangleMesh(n, tris, []);
+    const w = new Float64Array(n).fill(1), dx = new Float64Array(3 * n), count = new Float64Array(n);
+    const run = (step: typeof contourStep) => {
+      const X = Float64Array.from(pts, (v) => v * 1e-6);
+      let left = findCrossings(X, m).length;
+      for (let s = 0; s < 100 && left; s++) { step(X, w, m, findCrossings(X, m), 0.0005, dx, count); for (let k = 0; k < dx.length; k++) X[k] += dx[k]; left = findCrossings(X, m).length; }
+      return { X, left };
+    };
+    expect(findCrossings(Float64Array.from(pts, (v) => v * 1e-6), m).length).toBeGreaterThan(2);
+    expect(run(contourStep).left).toBeGreaterThan(0);
+    expect(run(regionStep).left).toBeGreaterThan(0);
+    const { X, left } = run(edgeStep);
+    expect(left).toBe(0);
+    // Drawn apart, not flung: nothing moved further than a centimetre.
+    for (let i = 0; i < n; i++) expect(Math.hypot(X[3 * i] - pts[3 * i] * 1e-6, X[3 * i + 1] - pts[3 * i + 1] * 1e-6, X[3 * i + 2] - pts[3 * i + 2] * 1e-6)).toBeLessThan(0.01);
   });
 });
