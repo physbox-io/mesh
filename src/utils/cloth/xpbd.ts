@@ -36,6 +36,14 @@ import {
 } from './clothPool';
 import { clothBendRigidity } from './clothMesh';
 import { clothBackend, type ClothSolveBackend } from './clothBackend';
+import { getClothGpuDevice } from './gpu/clothGpuDevice';
+import { packAirData } from './gpu/clothGpuAir';
+import { packCcdData } from './gpu/clothGpuCcd';
+import { packColliders, packPoses } from './gpu/clothGpuColliders';
+import { packLayerGroups } from './gpu/clothGpuLayers';
+import { packConstraints } from './gpu/clothGpuPack';
+import { ClothGpuRunner } from './gpu/clothGpuRunner';
+import { packSelfData } from './gpu/clothGpuSelf';
 
 /** Each mesh grid's distances in shared memory, once, for the helper threads (clothPool). */
 const sharedGrids = new WeakMap<SdfGrid, Float32Array>();
@@ -306,6 +314,11 @@ export class ClothSim {
   /** Fewest points in contact worth splitting over the helpers (a share costs about a microsecond to hand out). */
   static splitFrom = 512;
   private poolTried = false;
+  /** Optional WebGPU solver runner (used during interactive playback when an adapter is available). */
+  private gpuRunner: ClothGpuRunner | null = null;
+  private gpuTried = false;
+  private gpuStepsPending = 0;
+  private gpuCcdPending = false;
 
   constructor(models: ClothModel[], colliders: Collider[]) {
     this.pieces = [];
@@ -783,6 +796,45 @@ export class ClothSim {
   private owedEnv: ClothEnv | null = null;
   private ccdOwed = false;
 
+  /** Releases GPU buffers held by this simulation, if any. */
+  disposeGpu() {
+    this.gpuRunner?.destroy();
+    this.gpuRunner = null;
+    this.gpuStepsPending = 0;
+    this.gpuCcdPending = false;
+  }
+
+  private getGpuRunner(gravity: number[]): ClothGpuRunner | null {
+    if (this.gpuTried) return this.gpuRunner;
+    this.gpuTried = true;
+    if (this.n === 0 || this.boards.active || this.zips.length > 0) return null;
+    const dev = getClothGpuDevice();
+    if (!dev) return null;
+    try {
+      const pack = packConstraints(this.ks, this.n, {
+        stitches: this.stitches, stitchGap: this.stitchGap, stitchSew: this.stitchSew,
+        stitchClose: this.stitchClose, stitchOn: this.stitchOn,
+        tackP: this.tackP, tackA: this.tackA, tackB: this.tackB, tackC: this.tackC,
+        tackW0: this.tackW0, tackW1: this.tackW1, tackW2: this.tackW2, tackOff: this.tackOff, tackLift: this.tackLift,
+      });
+      const cols = packColliders(this.colliders);
+      const sg = this.self.gpuInput();
+      const selfData = sg ? packSelfData(sg, this.n) : null;
+      const layersData = this.layers.active ? packLayerGroups(this.layers.arrays().groups) : null;
+      const ccdData = this.tris.length ? packCcdData(this.n, this.ccdOf().arrays().tris, this.ccdOf().arrays().root) : null;
+      const airData = this.tris.length ? packAirData(this.tris, this.triCd, this.triPiece, this.pieceChord) : null;
+      const ties = this.ties.map((t) => ({ p: t.p, from: t.from, anchorWorld: t.anchorWorld, sew: t.sew }));
+      this.gpuRunner = new ClothGpuRunner(dev, {
+        n: this.n, pack, colliders: cols, ties,
+        h: CLOTH_SUBSTEP, passes: STRETCH_PASSES, thickness: CLOTH_THICKNESS, gravity,
+        self: selfData, layers: layersData, ccd: ccdData, air: airData,
+      });
+      return this.gpuRunner;
+    } catch {
+      return null;
+    }
+  }
+
   /** Whether an advance stopped at its deadline with work left (`finish` runs it). */
   get busy() { return this.owedEnv !== null; }
 
@@ -804,6 +856,50 @@ export class ClothSim {
     while (total >= h) { steps++; total -= h; }
     this.substepMoveScale = 1 / steps;
     this.owedEnv = env;
+
+    // Interactive playback with WebGPU available: run the frame's substeps as one async GPU batch.
+    if (deadline !== Infinity && this.settled && this.grabbed < 0 && !env.gustAt && getClothGpuDevice() !== null) {
+      const runner = this.getGpuRunner(env.gravity);
+      if (runner && !runner.isFailed) {
+        const nc = this.colliders.length;
+        for (let ci = 0; ci < nc; ci++) {
+          this.ks.poseInv.set(this.inv[ci].elements, 16 * ci);
+          this.ks.poseWorld.set(this.world[ci].elements, 16 * ci);
+          this.ks.posePrev.set(this.prevWorld[ci].elements, 16 * ci);
+        }
+        const poses = packPoses(this.ks, nc, this.substepMoveScale);
+        const ties = this.ties.map((t) => ({ p: t.p, from: t.from, anchorWorld: t.anchorWorld, sew: t.sew }));
+        const wakes = this.wakeCylinders.map((w) => ({
+          ax: w.ax, ay: w.ay, az: w.az, bx: w.bx, by: w.by, bz: w.bz,
+          diam: w.diam, active: !!this.worldInit[w.ci],
+        }));
+        const doCcd = this.ccdSince + steps >= CCD_EVERY;
+        const ok = runner.startBatch({
+          steps, doCcd, poses, ties,
+          wind: env.wind, airDensity: env.airDensity, settled: this.settled, wakes,
+          stateIfUnsynced: () => ({
+            x: this.x, prev: this.prev, v: this.v, w: this.w,
+            floatUntil: this.floatUntil, extra: this.self.extra, time: this.time,
+          }),
+          xOut: this.x, vOut: this.v,
+          onCcdHit: (x0) => {
+            const stats = this.ccdOf().resolve(x0, this.x, this.w);
+            this.ccdTotals.calls++;
+            this.ccdTotals.met += stats.met;
+            this.ccdTotals.pushes += stats.pushes;
+            if (stats.zones) { this.ccdTotals.zoneCalls++; this.ccdTotals.zonePoints += stats.zonePoints; }
+            if (stats.frozen) this.ccdTotals.frozen++;
+          },
+        });
+        if (ok) {
+          this.gpuStepsPending = steps;
+          this.gpuCcdPending = doCcd;
+          return false;
+        }
+      }
+    } else if (this.gpuRunner) {
+      this.gpuRunner.invalidate();
+    }
     return this.finish(deadline);
   }
 
@@ -811,6 +907,30 @@ export class ClothSim {
   finish(deadline = Infinity): boolean {
     const env = this.owedEnv;
     if (!env) return true;
+    if (this.gpuRunner && this.gpuStepsPending > 0) {
+      if (!this.gpuRunner.pollDone()) {
+        if (deadline !== Infinity) return false;
+        // Synchronous caller (e.g. headless STEP): cancel in-flight GPU batch and finish on CPU.
+        this.gpuRunner.invalidate();
+        this.gpuStepsPending = 0;
+        this.gpuCcdPending = false;
+      } else if (this.gpuRunner.isFailed) {
+        this.disposeGpu();
+      } else {
+        this.time += this.gpuStepsPending * CLOTH_SUBSTEP;
+        this.accumulator -= this.gpuStepsPending * CLOTH_SUBSTEP;
+        if (this.gpuCcdPending) this.ccdSince = 0;
+        else this.ccdSince += this.gpuStepsPending;
+        this.gpuStepsPending = 0;
+        this.gpuCcdPending = false;
+        this.owedEnv = null;
+        this.substepMoveScale = 1;
+        for (let ci = 0; ci < this.colliders.length; ci++) {
+          if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
+        }
+        return true;
+      }
+    }
     const h = CLOTH_SUBSTEP, timed = deadline !== Infinity;
     let worked = false;
     for (;;) {

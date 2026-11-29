@@ -249,3 +249,15 @@ dispatches a pass.
   before `tick` + `predict`.
 - Next: Step 6 (wire `ClothGpuRunner` into `xpbd.ts` / `physicsWorker.ts` behind resumable `advance()`/`finish()`,
   auto-defaulting to WebGPU when an adapter is available, with CPU fallback, plus `GUIDE.md`).
+
+### Step 6: done (cloth/webgpu)
+- `clothGpuDevice.ts`: singleton lazy WebGPU device initializer (`initClothGpuDevice` / `getClothGpuDevice`),
+  handling `device.lost` cleanly and returning `null` in Node/headless.
+- `clothGpuRunner.ts`: async frame-batched GPU runner with pre-allocated staging buffers, generation-based
+  cancellation on `invalidate()`, piggybacked 4-byte CCD hit-count readback, and CPU Bridson impact-zone
+  fallback when a crossing is detected.
+- `xpbd.ts` + `physicsWorker.ts`: initialized at worker startup (`initClothGpuDevice()`), wired behind
+  resumable `advance()`/`finish()` for interactive playback (auto-defaulting to WebGPU when available,
+  falling back seamlessly to CPU for headless/sync steps, boards, zips, grabs, gusts, or device loss),
+  and disposed on cloth rebuild (`disposeGpu()`).
+- `GUIDE.md` § Cloth updated with the WebGPU backend note.

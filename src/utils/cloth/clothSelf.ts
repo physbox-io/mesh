@@ -46,6 +46,7 @@
 import type { ClothModel } from './clothModel';
 import { isLayeredPair } from './clothLayers';
 import { buildBoxHash, type BoxHashSplit } from './clothKernels';
+import type { SelfGroupInput } from './gpu/clothGpuSelf';
 
 const CELL = 0.03;
 const INV_CELL = 1 / CELL;
@@ -231,6 +232,8 @@ export class SelfContacts {
 
   /** The group a helper thread lists from and looks ahead in (one, or none), and how far each point has moved. */
   group(): (SelfGroup & SelfSearchGroup & { found: Float64Array }) | null { return this.groups[0] ?? null; }
+  /** Static group arrays for GPU self-contact packing (clothGpuSelf). */
+  gpuInput(): SelfGroupInput | null { return this.groups[0] ?? null; }
   get movedSince(): Float64Array { return this.moved; }
 
   /**
