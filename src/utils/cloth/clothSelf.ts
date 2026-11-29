@@ -282,6 +282,22 @@ export class SelfContacts {
 
   private scratch = new Float64Array(7);
 
+  private freePiece: Int32Array | null = null;
+  private freeCount = 0;
+  private freePairs: Set<number> | null = null;
+  /**
+   * Leaves whole pieces free of each other (none for null), as clothCcd's
+   * setFreePieces does, while cloth is being sewn into place before it is
+   * first drawn: a garment's pieces sewn up round its lining, through it.
+   */
+  setFreePieces(piece: Int32Array | null, pairs: [number, number][] = []) {
+    if (!piece || !pairs.length) { this.freePiece = null; this.freePairs = null; return; }
+    let count = 0;
+    for (let i = 0; i < piece.length; i++) count = Math.max(count, piece[i] + 1);
+    this.freePiece = piece; this.freeCount = count; this.freePairs = new Set();
+    for (const [a, b] of pairs) { this.freePairs.add(a * count + b); this.freePairs.add(b * count + a); }
+  }
+
   /**
    * Active point `ai` put back from the triangle found for it (`F` at `o`:
    * triangle, closest point, its barycentric b1 and b2, distance squared),
@@ -296,6 +312,7 @@ export class SelfContacts {
     const pi = g.active[ai], i = g.particles[pi], k = 3 * i;
     const px = x[k], py = x[k + 1], pz = x[k + 2];
     const ia = T[3 * bt], ib = T[3 * bt + 1], ic = T[3 * bt + 2];
+    if (this.freePairs && this.freePairs.has(this.freePiece![i] * this.freeCount + this.freePiece![ia])) return -1;
     const a = 3 * ia, bq = 3 * ib, c = 3 * ic;
     const ux = x[bq] - x[a], uy = x[bq + 1] - x[a + 1], uz = x[bq + 2] - x[a + 2];
     const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];

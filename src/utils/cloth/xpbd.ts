@@ -1189,10 +1189,20 @@ export class ClothSim {
     // out (a bow modelled through a gown's back).
     const piece = new Int32Array(this.n);
     let nPieces = 0;
-    for (const pc of this.pieces) for (const g of pc.model.groups) { for (const i of g.particles) piece[pc.base + i] = nPieces; nPieces++; }
+    // And pieces a builder asks to be sewn up through each other (ClothModel.sewFree: a garment laid out as pieces round its lining), till the sewing is done.
+    const forcedPairs: [number, number][] = [];
+    for (const pc of this.pieces) {
+      const first = nPieces;
+      for (const g of pc.model.groups) { for (const i of g.particles) piece[pc.base + i] = nPieces; nPieces++; }
+      for (const [a, b] of pc.model.sewFree ?? []) forcedPairs.push([first + a, first + b]);
+    }
+    const forced = new Set<number>();
+    for (const [a, b] of forcedPairs) { forced.add(a * nPieces + b); forced.add(b * nPieces + a); }
+    let sewingFree = forcedPairs.length > 0;
+    const setFree = (pairs: [number, number][]) => { this.ccdOf().setFreePieces(pairs.length ? piece : null, pairs); this.self.setFreePieces(pairs.length ? piece : null, pairs); };
     // Two pieces, not a piece and itself: a pleat folded through itself is held at its crossings, as running.
-    let freePairs = builtCrossed.map((c) => [piece[c.a], piece[this.tris[3 * c.t]]] as [number, number]).filter(([a, b]) => a !== b);
-    this.ccdOf().setFreePieces(piece, freePairs);
+    let freePairs = [...builtCrossed.map((c) => [piece[c.a], piece[this.tris[3 * c.t]]] as [number, number]).filter(([a, b]) => a !== b), ...forcedPairs];
+    setFree(freePairs);
     // Two pieces carried out of each other are held apart from then on, as
     // any other two: left free till the sewing was done, a handle carried out
     // of a sleeve fell back in through it, and the sleeve's folds held it there.
@@ -1207,10 +1217,10 @@ export class ClothSim {
       }
       const still = new Set<number>();
       for (const c of findCrossings(this.x, tangle, freeTris)) { const a = piece[c.a], b = piece[this.tris[3 * c.t]]; still.add(a * nPieces + b); still.add(b * nPieces + a); }
-      const kept = freePairs.filter(([a, b]) => still.has(a * nPieces + b));
+      const kept = freePairs.filter(([a, b]) => still.has(a * nPieces + b) || (sewingFree && forced.has(a * nPieces + b)));
       if (kept.length === freePairs.length) return;
       freePairs = kept; freeTris = null;
-      this.ccdOf().setFreePieces(kept.length ? piece : null, kept);
+      setFree(kept);
       // And what they crossed at is no longer left free either.
       this.ccdOf().setTangled(findCrossings(this.x, tangle));
     };
@@ -1324,6 +1334,8 @@ export class ClothSim {
         t += h;
       }
       if (span > 0) { this.collideAlong(span); if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev); }
+      // Sewn: what was sewn up through each other held apart from here on, but where it still crosses.
+      if (sewingFree) { sewingFree = false; holdApart(); }
       // Let go: what was held weighs again.
       this.w.set(held);
       this.time = 0; this.accumulator = 0;
@@ -1342,6 +1354,7 @@ export class ClothSim {
       this.v.fill(0); this.prev.set(this.x);
     }
     this.ccdOf().setFreePieces(null);
+    this.self.setFreePieces(null);
     // Then nothing through cloth before it is first drawn: whatever its
     // builders modelled crossed, untangled, and from here kept so.
     this.untangle();

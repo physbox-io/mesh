@@ -336,6 +336,12 @@ export interface ClothModel {
   tris: number[];
   /** Index in `tris` where tacked overlay triangles (pockets, belts, belt loops) begin. */
   overlayTrisStart?: number;
+  /**
+   * Pairs of its groups (by index) left free of each other's contact while
+   * it is sewn into place before it is first drawn, then held apart where
+   * they no longer cross: pieces sewn up through each other.
+   */
+  sewFree?: [number, number][];
   /** Pairs of particles and the length between them on the flat cloth. */
   edges: number[];
   edgeRest: number[];
