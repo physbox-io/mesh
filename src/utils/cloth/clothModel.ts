@@ -264,8 +264,6 @@ function placedTrim(pl: TrimPlace, localOf: (g: number) => number | undefined, k
 
 /** How far off the form a garment's pieces are laid out, metres. */
 const PIECE_STAND_OFF = 0.18;
-/** Laid out as pieces, how far inside its panel a facing is laid; a lining twice that. */
-const PIECE_LINING_IN = 0.012;
 
 export interface ClothRenderGroup {
   /** `<body>__<piece>`, as the viewport names a cloth piece. */
@@ -813,8 +811,6 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
 
   /** Where the triangles of what is sewn onto a garment begin (an outer layer is kept off them as off the garment). */
   let overlayTrisStart: number | undefined;
-  /** Groups sewn up through each other (ClothModel.sewFree). */
-  let sewFree: [number, number][] | undefined;
   let fitTo: string | undefined;
   let loose = false;
   let garmentParts: string[] | undefined;
@@ -1309,7 +1305,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // a facing either side of an opening is held to its own), the facings held to it all over and the lining
     // along its edges, its own seams sewn where its points are one.
     const lining = liningSettings(spec.garment);
-    if (lining) {
+    if (lining && asPieces) warnings.push('lining: modelled on the garment as worn; laid out as pieces it is left out (and from the pattern): set layout to worn.');
+    if (lining && !asPieces) {
       const lineNames = [...shell.edges, ...shell.seams].map((l) => l.name);
       for (const f of lining.faced ?? []) if (!lineNames.some((l) => linePicks(l, f))) warnings.push(`lining.faced '${f}' names no line of this garment (its lines: ${[...new Set(lineNames)].sort().join(', ')}).`);
       const t = material.thickness;
@@ -1333,40 +1330,20 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const nWorld = new THREE.Vector3();
       const particleOfKey = new Map<string, number>(), heldAt = new Map<number, ClothTack>();
       const liningGroupStart = groups.length;
-      const copiesOfKey = new Map<string, number[]>();
-      const frames = new Map<number, { n: number[]; right: number[]; along: number; zc: number; zMean: number }>();
-      const frameOf = (k: number) => {
-        let f = frames.get(k);
-        if (f) return f;
-        const panel = shell.panels[k], centre = [0, 0, 0];
-        for (const tt of panel.tris) for (let q = 0; q < 3; q++) { const a = shell.points[shell.tris[3 * tt + q]]; for (let c = 0; c < 3; c++) centre[c] += a[c] / (3 * panel.tris.length); }
-        const nl = Math.hypot(centre[0], centre[1]);
-        const n = nl > 0.02 ? [centre[0] / nl, centre[1] / nl, 0] : [0, -1, 0];
-        f = { n, right: [-n[1], n[0], 0], along: centre[0] * n[0] + centre[1] * n[1] + PIECE_STAND_OFF, zc: centre[2], zMean: flats[k].uv.reduce((acc, q) => acc + q[1], 0) / flats[k].uv.length };
-        frames.set(k, f);
-        return f;
-      };
       for (const piece of cut.pieces) {
         const panelName = shell.panels[piece.panel].name;
         const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
         const matName: FabricName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
         const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
         const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
-        const particles = piece.keys.map((key0, l) => {
-          const key = asPieces ? `${piece.name}|${key0}` : key0;
+        const particles = piece.keys.map((key, l) => {
           const have = particleOfKey.get(key);
           if (have !== undefined) return have;
           const p = x0.length;
           particleOfKey.set(key, p);
-          // One copy per piece of each key: the particle made for it, which its copies on the neighbours are sewn to.
-          if (asPieces) (copiesOfKey.get(key0) ?? copiesOfKey.set(key0, []).get(key0)!).push(p);
           const at = toWorld(piece.at[l]);
           nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
-          if (asPieces) {
-            // Laid flat with its panel, just inside it.
-            const f = frameOf(piece.panel), a = f.along - (piece.role === 'lining' ? 2 : 1) * PIECE_LINING_IN, [u, v] = piece.uv[l];
-            x0.push(toWorld([f.n[0] * a + f.right[0] * u, f.n[1] * a + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]));
-          } else if (piece.tacked[l]) {
+          if (piece.tacked[l]) {
             // Held inside the shell where it lies: the sheets' gap in from it.
             const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
             heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
@@ -1397,42 +1374,6 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         });
       }
       tacks.push(...heldAt.values());
-      // Laid out as pieces, each lining and facing piece is laid flat just
-      // inside its panel, as a tailor lays a lining on its shell, and each
-      // closes round the form with it: its points one by key are sewn to
-      // their copies on its neighbours, as the shell's are, and its edges on
-      // the shell (a facing's along its faced line, the lining's on a
-      // turn-up) to its panel's point there, all over the sew time. A panel
-      // keeps its own lining's contact (they close round as they lie: a
-      // sleeve round its lining's sleeve) but passes through the others'
-      // till the sewing is done (ClothModel.sewFree: a sleeve to the body
-      // under the arm, past the lining's body), then they are held apart.
-      // Laid out as worn instead, inside the shell's pieces, the lining
-      // caught them: a sleeve could not close round it under the arm. The
-      // facings are held by their seams, not tacked: tacked from the start,
-      // a piece laid out apart was snapped onto its panel at once.
-      if (asPieces) {
-        for (const list of copiesOfKey.values()) for (let q = 1; q < list.length; q++) addStitch(list[q - 1], list[q], sewTime);
-        const shellCopy = hostPanels.map((hp, k) => new Map(wornPanels[k].particles.map((g, l) => [g, hp.particles[l]] as [number, number]).filter(([g]) => g >= 0)));
-        const sewnToShell = new Set<number>();
-        cut.pieces.forEach((piece, pi) => {
-          const grp = groups[liningGroupStart + pi], m = piece.outline.length, panelName = shell.panels[piece.panel].name;
-          piece.edges.forEach((e, k) => {
-            if (!e.to?.includes(panelName)) return;
-            for (const l of [piece.outline[k], piece.outline[(k + 1) % m]]) {
-              const p = grp.particles[l];
-              if (sewnToShell.has(p)) continue;
-              const [ga, gb, tt] = piece.src[l], to = shellCopy[piece.panel].get(tt < 0.5 ? ga : gb) ?? shellCopy[piece.panel].get(tt < 0.5 ? gb : ga);
-              if (to === undefined) continue;
-              sewnToShell.add(p);
-              addStitch(p, to, sewTime);
-            }
-          });
-        });
-        cut.pieces.forEach((piece, pi) => {
-          for (let a = 0; a < liningGroupStart; a++) if (a !== cutPieces[piece.panel].group) (sewFree ??= []).push([a, liningGroupStart + pi]);
-        });
-      }
       // Where an opening is done up (a button through its hole), its two
       // fronts are sewn shut edge to edge: their facings' edges there too,
       // each held at the same place inside its own front, and else edge
@@ -1858,7 +1799,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     ...(fitTo ? { fitTo } : {}), ...(loose ? { loose: true } : {}), ...(garmentParts?.length ? { parts: garmentParts } : {}),
     outward: !!spec.garment, selfCollide: spec.selfCollide !== false, sewTime,
     x0: x, invMass: Float64Array.from(mass, (m) => (m > 0 ? 1 / m : 0)),
-    tris, overlayTrisStart, ...(sewFree ? { sewFree } : {}), edges: edgePairs, edgeRest, edgeMin, edgeStiffness: edges.scales(),
+    tris, overlayTrisStart, edges: edgePairs, edgeRest, edgeMin, edgeStiffness: edges.scales(),
     elastics, elasticRest, elasticFlat, elasticAlpha,
     bends: bends.quads, bendWeights: bends.weights, bendArea: bends.area, bendRest: bends.rest, bendSign: bends.sign, bendStiffness: bends.scale,
     limits: limitPairs, limitRest,

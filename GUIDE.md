@@ -1044,8 +1044,7 @@ What to know before changing it:
   `facing_<panel>` pieces with `role` set. Facings are tacked inside the shell all over (a negative
   tack offset is inside), the lining along its cut edges; a point two pieces share is one particle,
   so they are sewn and their notches match. A lined shell stands off the body by the lining's room
-  (`liningRoom`). Laid out as pieces, each lining and facing piece lies flat just inside its panel and
-  is sewn up with it, its panel free of the other panels' linings till the seams close (`sewFree`).
+  (`liningRoom`). Worn layout only.
 - **Fabrics.** The built-in ones are data in `clothFabricData.ts` (numbers from measured units,
   sources cited there; label and family); each needs a look in `clothFaceMaterial.ts` and a weave in
   `clothWeaveTexture.ts` (the compiler holds both to the list). A scene's own fabrics
