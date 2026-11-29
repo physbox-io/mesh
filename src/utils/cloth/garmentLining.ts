@@ -22,14 +22,18 @@
 import type { FlatPiece } from './garmentFlatten';
 import type { FlatEdge } from './patternEdges';
 import { linePicks } from './clothNames';
-import { clothLayerGap } from './clothSelf';
 
 /**
  * How far inside the shell a lining starts, metres, for a cloth `t` thick:
- * clear of the shell and of a facing held inside it, each keeping the
- * sheets' gap (clothSelf: their thickness and the sag of their mesh).
+ * clear of the shell and of a facing held inside it (tacked `t` in), past
+ * self-contact's gap (clothSelf clothLayerGap) from both: t + 2 mm beyond
+ * the facing is more than that gap for any fabric. No deeper: a lining is
+ * stood in along the shell's normals, and where the shell turns tightly (an
+ * underarm) a lining stood in further crosses it. Stood in at
+ * 2 clothLayerGap(t) + 2 mm (4 mm for a fabric under 1 mm), a done-up
+ * jacket's lining started with 100 crossings at the underarm.
  */
-export const liningStart = (t: number) => 2 * clothLayerGap(t) + 0.002;
+export const liningStart = (t: number) => 2 * t + 0.002;
 /** How much further off the body a lined shell stands, to leave the lining its room. */
 export const liningRoom = (t: number) => liningStart(t) + t / 2;
 
