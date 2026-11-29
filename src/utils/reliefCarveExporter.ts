@@ -419,7 +419,8 @@ export function generateReliefCarveGcode(
   const cutOutPerimeter =
     !opts.invertRelief &&
     cutThrough > 0 &&
-    backgroundMode === 'skip';
+    backgroundMode === 'skip' &&
+    (asModelled || modelH * zScale >= opts.stockThicknessMm - 1);
   const cutOutMoatMm = cutOutPerimeter
     ? Math.max(3, (opts.roughingEnabled ? opts.roughingToolDiaMm : opts.finishingToolDiaMm) * 1.5)
     : 0;
