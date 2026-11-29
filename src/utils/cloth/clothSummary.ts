@@ -139,7 +139,7 @@ export function clothNodeSummary(
     return {
       pieceCount: pieces.length,
       pieces,
-      pieceDetails: pieceDetails(flexes),
+      pieceDetails: pieceDetails(flexes, node.cloth.garment),
       ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment) } : {}),
       vertCount,
       triCount,
@@ -166,7 +166,7 @@ export function clothNodeSummary(
     return {
       pieceCount: pieces.length,
       pieces,
-      pieceDetails: pieceDetails(built.groups),
+      pieceDetails: pieceDetails(built.groups, node.cloth.garment),
       ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment) } : {}),
       vertCount,
       triCount,

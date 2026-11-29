@@ -104,7 +104,7 @@ const RING_BEND = 30;
 /** How much a knit gives: a bust it goes over as it is, with no dart. */
 const BUST_STRETCH = 0.08;
 /** A garment worn over another stands this much further off the body per layer. */
-const LAYER_GAP = 0.008;
+export const LAYER_GAP = 0.008;
 
 const standOff = (ease: number, layer: number) => Math.max(0, ease) / (2 * Math.PI) + 0.004 + LAYER_GAP * layer;
 /** The least a garment worn as `layer` stands off the body: what it rests at. */

@@ -1036,6 +1036,15 @@ What to know before changing it:
 - **Colour.** A piece whose colour follows the garment's carries a `tint` (a back 0.85, a pocket 0.86);
   `pieceFabrics` gives any piece (a panel or a piece sewn on) its own fabric and colour. A colour-only
   edit does not rebuild the cloth.
+- **Two-sided fabric and linings.** `inside` (on the draft, or a `pieceFabrics` entry) draws the
+  slab's inner face in its own colour, print and look (`ClothLayer.tsx` draws the slab in three
+  groups: outside, inside, walls). `lining` drafts a lining from the shell (`garmentLining.ts`): each
+  panel's flat piece cut along level lines of the distance over the shell from the faced lines (by
+  the facing width) and the other open edges (by the turn-up), into `lining_<panel>` and
+  `facing_<panel>` pieces with `role` set. Facings are tacked inside the shell all over (a negative
+  tack offset is inside), the lining along its cut edges; a point two pieces share is one particle,
+  so they are sewn and their notches match. A lined shell stands off the body by the lining's room
+  (`liningRoom`). Worn layout only.
 - **Reading it back.** `physics_get_object` gives `clothSummary.draftResolved` (every setting the kind
   fills in) and `pieceDetails` (each piece's fabric, colour, flat size and `strain95`); a form gives
   `bodyFormAsBuilt`.
@@ -1045,6 +1054,13 @@ What to know before changing it:
   `components/inspector/garment/`; every control writes the field MCP writes, with the same default.
 - **Sewing pattern.** The Pattern card on Main, or `physics_export_cut` with `sheet_mode: 'soft_goods'`,
   lays the flat pieces out as an SVG in mm (`patternSvg.ts`).
+- **Sizes and grading.** `bodyForm.size` ('UK 12', 'US 8', 'EU 38'; men by chest) is a label: picking
+  it (`mergeBodyForm` → `bodyFormSize.formAtSize`) fills the measurements from the charts in
+  `sizeCharts.ts` (data only, sources cited there), the pose kept, and they stay editable;
+  `bodyFormKey` ignores it, so the label alone never rebuilds the form. Grading (`patternGrading.ts`)
+  re-cuts the same draft on the form set to each size, on the modelling pool (`modelClothAside`, kept
+  out of the build's cache), then nests each piece's sizes at its notches and fold. The cutting lines
+  are the shell's outline on a 25 mm grid, so nested lines are only good to a few millimetres.
 - **Helper threads.** In a cross-origin isolated tab the physics worker starts up to four cloth helper
   threads (`clothPool.ts`, `workers/clothHelperWorker.ts`). The solver's arrays live in shared memory,
   and body contact (by point) and each stretch pass's constraints (by island: garments no constraint

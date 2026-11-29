@@ -90,7 +90,20 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     const pts = (v: unknown) => Array.isArray(v) && v.every((q) => Array.isArray(q) && q.length === 2 && q.every((c) => typeof c === 'number' && Number.isFinite(c)));
     if (!pts(o.from) || !pts(o.to) || (o.from as unknown[]).length !== (o.to as unknown[]).length || (o.from as unknown[]).length < 2) out.push(`${w}.from and .to must be as many [u, v] points as each other, at least 2.`);
   });
-  list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
+  const face = (v: unknown, w: string) => { if (v == null) return; if (!isObj(v)) out.push(`${w} must be an object.`); else material(out, w, v.material); };
+  face(g.inside, `${at}.inside`);
+  if (g.lining != null && typeof g.lining !== 'boolean') {
+    if (!isObj(g.lining)) out.push(`${at}.lining must be true, false or an object.`);
+    else {
+      material(out, `${at}.lining`, g.lining.material);
+      for (const k of ['ease', 'facing', 'turnUp', 'jump']) {
+        finite(out, `${at}.lining.${k}`, g.lining[k]);
+        if (k !== 'ease' && typeof g.lining[k] === 'number' && (g.lining[k] as number) < 0) out.push(`${at}.lining.${k} must be 0 or more.`);
+      }
+      if (g.lining.faced != null && (!Array.isArray(g.lining.faced) || g.lining.faced.some((l) => typeof l !== 'string'))) out.push(`${at}.lining.faced must be a list of line names.`);
+    }
+  }
+  list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); face(f.inside, `${w}.inside`); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pockets`, g.pockets, () => {});
   list(out, `${at}.elastics`, g.elastics, () => {});
   list(out, `${at}.sculpt`, g.sculpt, () => {});

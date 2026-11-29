@@ -36,7 +36,8 @@ import { tuneResonatorTubeToPitch } from '../../utils/resonatorAcoustics';
 import { geomSizeProblem } from '../../utils/geomSize';
 import { withoutNulls } from '../../utils/withoutNulls';
 import { applyFlexureToNode, validateFlexureInput, type FlexureDesignInput } from '../../utils/flexure';
-import { clampBodyForm } from '../../utils/cloth/bodyForm';
+import { mergeBodyForm } from '../../utils/cloth/bodyFormEdit';
+import { bodyFormSizeError } from '../../utils/cloth/bodyFormSize';
 import type { BodyFormMeasurements } from '../../types/cloth';
 
 export interface PendingDeclarativeOps {
@@ -559,6 +560,7 @@ export const fillBodyDefaults = (
   // (compileCsgNodes, in a worker) and it stands still, so it gets neither a
   // default box nor a free joint.
   const generated = (b as { bodyForm?: unknown }).bodyForm != null && typeof (b as { bodyForm?: unknown }).bodyForm === 'object';
+  if (generated) { const sizeError = bodyFormSizeError((b as { bodyForm?: unknown }).bodyForm); if (sizeError) throw new Error(`${name}: ${sizeError}`); }
   const logical = b.isPulleyRope === true || (b.cloth != null && typeof b.cloth === 'object') || generated;
   // A nested body with no joints given is fixed rigidly to its parent.
   const defaultJoints: RawJoint[] = (b.isCurve === true || isFixed || nested || logical) ? [] : [{ type: 'free' }];
@@ -893,7 +895,7 @@ export const fillBodyDefaults = (
 
   const node: SceneNode = {
     ...(rest as SceneNode),
-    ...(generated ? { bodyForm: clampBodyForm((b as { bodyForm: Partial<BodyFormMeasurements> }).bodyForm) } : {}),
+    ...(generated ? { bodyForm: mergeBodyForm(undefined, (b as { bodyForm: Partial<BodyFormMeasurements> }).bodyForm) } : {}),
     ...(latticeFields ?? {}),
     ...(sculptFields ?? {}),
     id,

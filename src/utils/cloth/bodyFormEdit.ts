@@ -8,6 +8,7 @@ import type { BodyFormMeasurements } from '../../types/cloth';
 import type { SceneGeom, SceneNode } from '../../types/scene';
 import { clampBodyForm, skinToneRgba } from './bodyForm';
 import { promoteMeshGeomsToDynamic } from '../../store/meshGeomTransforms';
+import { formAtSize } from './bodyFormSize';
 
 /**
  * A change merged into a form's measurements, clamped. Fields not given keep
@@ -17,6 +18,17 @@ import { promoteMeshGeomsToDynamic } from '../../store/meshGeomTransforms';
  * (preserving visual `skinTone` unless explicitly changed).
  */
 export function mergeBodyForm(prev: BodyFormMeasurements | undefined, patch: Partial<BodyFormMeasurements>): BodyFormMeasurements {
+  // A size given sets the measurements to that size's (its figure's), the pose and complexion kept; the rest of the patch over them.
+  // One not on the charts changes nothing of the form (MCP refuses it before it gets here).
+  if (typeof patch.size === 'string') {
+    const sized = formAtSize(prev, patch as Partial<BodyFormMeasurements> & { size: string });
+    if (sized) return clampBodyForm(sized);
+    const { size: _unknown, ...rest } = patch;
+    void _unknown;
+    patch = rest;
+  }
+  // A figure changed starts again from that figure, so the size goes with it.
+  if (prev?.size !== undefined && patch.figure !== undefined && patch.figure !== prev.figure && !('size' in patch)) patch = { ...patch, size: undefined };
   const refigured = !prev || (patch.figure !== undefined && patch.figure !== prev.figure);
   const keptTone = refigured && prev?.skinTone !== undefined && !('skinTone' in patch) ? { skinTone: prev.skinTone } : {};
   return clampBodyForm(refigured ? { ...keptTone, ...patch } : { ...prev, ...patch });
@@ -24,12 +36,12 @@ export function mergeBodyForm(prev: BodyFormMeasurements | undefined, patch: Par
 
 /**
  * What a form's 3D mesh geoms are built from: its anatomical measurements and
- * pose alone (renaming renames geom prefixes in-place, and changing `skinTone`
+ * pose alone (its size is a label) (renaming renames geom prefixes in-place, and changing `skinTone`
  * recolours `geoms` in O(1) without re-meshing or re-settling garments).
  */
 export function bodyFormKey(node: Pick<SceneNode, 'bodyForm'>): string {
   const m = (node.bodyForm ?? {}) as unknown as Record<string, unknown>;
-  return JSON.stringify(Object.keys(m).filter((k) => k !== 'skinTone').sort().map((k) => [k, m[k]]));
+  return JSON.stringify(Object.keys(m).filter((k) => k !== 'skinTone' && k !== 'size').sort().map((k) => [k, m[k]]));
 }
 
 /** Whether a form's geoms were built from something other than its measurements as they now are. */

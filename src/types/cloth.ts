@@ -767,6 +767,47 @@ export interface GarmentPieceFabric {
   /** Its fabric's properties changed from `material`'s, as a cloth's own `materialOverrides`. */
   materialOverrides?: Partial<ClothMaterial>;
   rgba?: number[];
+  /** Its face toward the body drawn otherwise than its outside (a two-sided fabric), over the garment's `inside`. */
+  inside?: GarmentFace;
+}
+
+/**
+ * How the face of a fabric toward the body looks, where it is not as the
+ * outside: a two-sided fabric (a bonded double-face wool, a suede-backed
+ * leather, a reversible print). Only how it is drawn; the cloth is one sheet.
+ * Shows wherever that face is seen: inside the neck and cuffs, an open front,
+ * a lapel or cuff turned back.
+ */
+export interface GarmentFace {
+  rgba?: number[];
+  /** Printed on that face instead of the outside's print (none: plain). */
+  pattern?: ClothPatternPrint;
+  /** How that face catches the light, as this fabric's (its weight and stretch stay the cloth's). */
+  material?: ClothMaterialName;
+}
+
+/**
+ * A lining drafted from the garment: its body pieces again, less the facings
+ * and a little less ease, sewn inside it to the facings at its openings and
+ * neckline and to the turn-up of its hem and cuffs, so it shows at none of
+ * them. Its pieces are named `lining_<panel>`, the facings `facing_<panel>`.
+ */
+export interface GarmentLining {
+  /** Its fabric (default taffeta). */
+  material?: ClothMaterialName;
+  /** Its colour (default the garment's, darker). */
+  rgba?: number[];
+  pattern?: ClothPatternPrint;
+  /** Round the body less than the shell, metres of circumference (default what lying inside it takes: it rests just inside). */
+  ease?: number;
+  /** Facing width along the faced lines, metres (default 0.06; 0: no facings, the lining sewn right at the edge). */
+  facing?: number;
+  /** The lines faced (default every opening and the top: the neckline or a band); the other open edges are turned up. */
+  faced?: GarmentLine[];
+  /** How far up the hem, cuffs and other open edges are turned, the lining sewn to the turn-up's edge, metres (default 0.04). */
+  turnUp?: number;
+  /** The jump pleat at a turn-up: lining cut this much longer than where it is sewn, a fold that lets the shell move, metres (default 0.015; pattern only). */
+  jump?: number;
 }
 
 export interface GarmentDraft {
@@ -891,6 +932,10 @@ export interface GarmentDraft {
   outlines?: GarmentOutline[];
   /** Pieces in a fabric or colour of their own, over the garment's; later entries win. */
   pieceFabrics?: GarmentPieceFabric[];
+  /** Its fabric's face toward the body, where that is not as its outside (two-sided fabric). Unset: the same both sides. */
+  inside?: GarmentFace;
+  /** Lined: true for the default lining, or one of these. Unset or false: unlined. */
+  lining?: boolean | GarmentLining;
   material?: ClothMaterialName;
   rgba?: number[];
 }
@@ -961,4 +1006,11 @@ export interface BodyFormMeasurements {
    * only — does not alter form geometry or garment fitting.
    */
   skinTone?: number;
+  /**
+   * The standard size the measurements were started from ('UK 12', 'US 8',
+   * 'EU 38'; utils/cloth/sizeCharts.ts). Given in a change, it sets them to
+   * that size's; any measurement can then be changed. A label, not a
+   * measurement: the form is built from the measurements alone.
+   */
+  size?: string;
 }
