@@ -11,7 +11,7 @@
  */
 
 import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentCurve, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
-import { draftLines, mirrorSide } from './garmentCurves';
+import { mirrorSide, shellLines } from './garmentCurves';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
 import { DRAFT_ELBOW, ELBOW_ROOM, formLimbs, type LimbName } from './formLimbs';
 import { garmentSettings, sleevePieces } from './garments';
@@ -417,7 +417,7 @@ function roundDarts(draft: GarmentDraft, form: BodyFormMeasurements): GarmentSea
 
 /** The lines drawn on the garment that are sewn or left open, after everything else. */
 function addDrawnLines(draft: GarmentDraft, seams: GarmentSeam[]) {
-  for (const line of draftLines(draft.curves)) if (line.kind !== 'cut') seams.push({ kind: 'curve', line });
+  for (const line of shellLines(draft.curves)) if (line.kind !== 'cut') seams.push({ kind: 'curve', line });
 }
 
 /** The draft's own darts, placed on the form. */

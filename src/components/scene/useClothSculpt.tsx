@@ -172,7 +172,10 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
     const pts = s.points.map((p) => p.clone().applyMatrix4(inv).toArray());
     let next: typeof draft;
     if (tool === 'draw') {
-      const curve = penCurve(pts, curveKind, mirror, (draft.curves ?? []).map((c) => c.name));
+      // Drawn on a piece sewn on, it is that piece's line, not the garment's under it.
+      const sep = flex.name.lastIndexOf('__');
+      const on = flex.flat?.source ? flex.name.slice(sep + 2) : undefined;
+      const curve = penCurve(pts, curveKind, mirror, (draft.curves ?? []).map((c) => c.name), on);
       if (!curve) return;
       next = { ...draft, curves: [...(draft.curves ?? []), curve] };
     } else {

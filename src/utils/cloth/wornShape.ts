@@ -48,14 +48,19 @@ export function wornInterpolator(samples: number[][]): ((q: number[]) => number[
  * of its points, its outline's always): [u, v, x, y, z], `toFrame` taking a
  * 3D point to the frame they are kept in. Rounded to 0.1 mm.
  */
-export function wornSamples(uv: number[][], at: number[][], outline: number[], toFrame: (p: number[]) => number[], max = 400): number[][] {
+export function wornSamples(uv: number[][], at: number[][], outline: number[], toFrame: (p: number[]) => number[], max = 400, tris?: number[], whole = 1500): { samples: number[][]; tris?: number[] } {
   const r = (v: number) => Math.round(v * 1e4) / 1e4;
   const onOutline = new Set(outline);
   const inner = uv.map((_, i) => i).filter((i) => !onOutline.has(i));
-  const room = Math.max(0, max - outline.length);
+  // All of it, with its triangles, when it is small enough to keep as it is.
+  const all = tris && uv.length <= whole;
+  const room = Math.max(0, (all ? uv.length : max) - outline.length);
   const every = inner.length > room ? Math.ceil(inner.length / Math.max(1, room)) : 1;
   const pick = [...outline, ...inner.filter((_, k) => k % every === 0)];
-  return pick.map((i) => { const p = toFrame(at[i]); return [r(uv[i][0]), r(uv[i][1]), r(p[0]), r(p[1]), r(p[2])]; });
+  const samples = pick.map((i) => { const p = toFrame(at[i]); return [r(uv[i][0]), r(uv[i][1]), r(p[0]), r(p[1]), r(p[2])]; });
+  if (!all || pick.length !== uv.length) return { samples };
+  const at2 = new Map(pick.map((i, k) => [i, k]));
+  return { samples, tris: tris!.map((i) => at2.get(i)!) };
 }
 
 /**

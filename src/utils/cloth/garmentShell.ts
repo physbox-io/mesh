@@ -32,7 +32,7 @@ import { CAP_NEED, capEase } from './garmentFullness';
 import { profileAt, turnRound } from './edgeProfile';
 import { sculptDabs, sculptField } from './garmentSculpt';
 import { sculptDarts } from './sculptDarts';
-import { curveSlit, draftLines, surfaceCurve, trimOvershoot } from './garmentCurves';
+import { curveSlit, shellLines, surfaceCurve, trimOvershoot } from './garmentCurves';
 import type { GarmentCurve } from '../../types/cloth';
 import type { EdgeProfile } from '../../types/cloth';
 
@@ -565,7 +565,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
   // Drawn cuts, with the openings: the smaller part each cuts off taken away,
   // its edge named for it. One that cuts nothing off is left as a slit.
   const slits: { name: string; path: [number, number] }[] = [];
-  for (const line of draftLines(draft.curves)) {
+  for (const line of shellLines(draft.curves)) {
     if (line.kind !== 'cut') continue;
     const curve = surfaceCurve(liftCurve(line), points, tris);
     if (!curve) {
@@ -837,7 +837,7 @@ export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, la
     edges = remapped(edges);
   }
   // Lines drawn only to mark (GarmentCurve kind 'line'): kept by name, not seams to part the panels at.
-  const markNames = new Set(draftLines(draft.curves).filter((l) => l.kind === 'line').map((l) => l.name));
+  const markNames = new Set(shellLines(draft.curves).filter((l) => l.kind === 'line').map((l) => l.name));
   const marks = seams.filter((sm) => markNames.has(sm.name)).map(({ name, path }) => ({ name, path }));
   seams = seams.filter((sm) => !markNames.has(sm.name));
 

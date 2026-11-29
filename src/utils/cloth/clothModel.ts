@@ -40,7 +40,7 @@ import { cutEdges, type FlatEdge } from './patternEdges';
 import { outlineEditsFor, warpPiece } from './pieceOutline';
 import { sculptField } from './garmentSculpt';
 import { sculptWorn } from './wornShape';
-import { cutAttached } from './attachedCurves';
+import { linesOnAttached } from './attachedCurves';
 import { draftLines } from './garmentCurves';
 import { liningPieces, liningRoom, liningStart } from './garmentLining';
 
@@ -905,6 +905,28 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       // Its own mirror image, eased the same either side: exactly so flat.
       flats.push(j === k && easedAlike(k, k) ? symmetricFlat(flat, panel.tris, shell.tris, shell.mirror!) : flat);
     });
+    // Its pattern piece redrawn (outlines): the garment rests at, is cut to and
+    // is lined as the piece so drawn; gathered or pleated, it is spread from it.
+    /** Panels redrawn on one side only: no longer their mate's mirror image. */
+    const unmirrored = new Set<number>();
+    /** Each shell edge's cut length over its length as modelled, where a redrawn piece changed it. */
+    const redrawnStretch = new Map<string, number>();
+    shell.panels.forEach((panel, k) => {
+      const was = flats[k];
+      const mate = mates?.[k] !== undefined && mates[k] !== k ? shell.panels[mates[k]!].name : undefined;
+      const redrawn = outlineEditsFor(settings.outlines, panel.name, mate);
+      if (redrawn.length) {
+        flats[k] = { ...was, uv: warpPiece(was.uv, was.outline, redrawn) };
+        const now = flats[k];
+        for (let t = 0; t < now.tris.length; t += 3) for (let e = 0; e < 3; e++) {
+          const i = now.tris[t + e], j = now.tris[t + ((e + 1) % 3)], a = now.points[i], b = now.points[j];
+          const l0 = Math.hypot(was.uv[i][0] - was.uv[j][0], was.uv[i][1] - was.uv[j][1]);
+          if (a < 0 || b < 0 || l0 < 1e-9) continue;
+          redrawnStretch.set(a < b ? `${a},${b}` : `${b},${a}`, Math.hypot(now.uv[i][0] - now.uv[j][0], now.uv[i][1] - now.uv[j][1]) / l0);
+        }
+      }
+      if (settings.outlines?.some((o) => (o.piece === panel.name || o.piece === mate) && o.mirror === false)) unmirrored.add(k);
+    });
     // Gathered or pleated: spread along its seam and meshed afresh (garmentSpread), its new points new particles.
     // Where both sides of a seam are spread, the side laid over the other
     // (spreadOver) after it, clear of its layers along the seam (a gathered
@@ -925,8 +947,6 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       };
       spreads[k] = spreadPanel(shell, k, flats[k], sides, material.thickness, under);
     });
-    /** Panels redrawn on one side only: no longer their mate's mirror image. */
-    const unmirrored = new Set<number>();
     shell.panels.forEach((panel, k) => {
       const flat = flats[k], spread = spreads[k];
       let piece: FlatPiece = flat;
@@ -942,11 +962,6 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         // Its ease and darts as carried onto its own mesh: the flat piece's are by the flat piece's corners and points.
         piece = { ...flat, points: ids, uv: spread.uv, tris: spread.tris, outline: spread.outline, edgeEase: spread.edgeEase, darts: spread.darts };
       }
-      // Its pattern piece redrawn (outlines): the garment rests at, and is cut to, the piece as drawn.
-      const mate = mates?.[k] !== undefined && mates[k] !== k ? shell.panels[mates[k]!].name : undefined;
-      const redrawn = outlineEditsFor(settings.outlines, panel.name, mate);
-      if (redrawn.length) piece = { ...piece, uv: warpPiece(piece.uv, piece.outline, redrawn) };
-      if (settings.outlines?.some((o) => (o.piece === panel.name || o.piece === mate) && o.mirror === false)) unmirrored.add(k);
       let particleOf = (local: number) => piece.points[local];
       let facing = [0, -1, 0];
       if (!asPieces && openPoints.size) {
@@ -1113,7 +1128,9 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         const g = flats[k].points[local];
         return openPoints.has(g) ? `${g}w${(panelWedges[k] ??= pieceWedges(wedges, shell.tris, flats[k], k))[local]}` : `${g}`;
       };
-      const cut = liningPieces(shell, flats, keyOf, {
+      // Measured on the cloth as cut, where a piece was redrawn: its turn-ups and facings from its edges as drawn.
+      const stretchOf = redrawnStretch.size ? (a: number, b: number) => redrawnStretch.get(a < b ? `${a},${b}` : `${b},${a}`) ?? 1 : undefined;
+      const cut = liningPieces(stretchOf ? { ...shell, stretchOf } : shell, flats, keyOf, {
         facing: lining.facing, faced: lining.faced, turnUp: lining.turnUp, jump: lining.jump,
         ease: lining.ease ?? 2 * Math.PI * liningDepth,
       }, mirroredOf);
@@ -1453,17 +1470,9 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       // Sculpting reaches a piece placed as worn too: its free cloth stood off the body as the garment's is.
       const field = sculptField(settings.sculpt);
       let attachedList = field.most ? settings.attached.map((a) => (a.worn ? { ...a, worn: sculptWorn(a.worn, field.at) } : a)) : settings.attached;
-      // And lines cut across one cut it, as they cut the garment.
-      const cutLines = draftLines(settings.curves).filter((c) => c.kind === 'cut');
-      if (cutLines.length) for (let i = 0; i < attachedList.length; i++) {
-        if (!attachedList[i].worn) continue;
-        const others = attachedList.filter((_, j) => j !== i);
-        const r = cutAttached(attachedList[i], cutLines, others);
-        if (!r.cutBy.length) continue;
-        const next = r.others.slice();
-        next.splice(i, 0, r.piece);
-        attachedList = next;
-      }
+      // And lines drawn on one (GarmentCurve.on) cut, seam or open it, as they do the garment's cloth.
+      const onPieces = draftLines(settings.curves).filter((c) => c.on);
+      if (onPieces.length) attachedList = linesOnAttached(attachedList, onPieces).list;
       addOns.push(...attachedPieces(attachedList, (along) => chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along), x0, shell.tris, (i) => shellNormals[i], spacing, colour, addOns,
         [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics));
       if (attachWarnings.length) warnings.push(...attachWarnings);
