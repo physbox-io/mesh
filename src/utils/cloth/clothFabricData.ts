@@ -3,8 +3,8 @@
  * (ClothMaterial), its name in the editor, and the family it is listed in.
  * Pure data, imported by the solver, the editor and the pattern alike.
  *
- * The first eleven were tuned by hand on the presets and are kept as they
- * were. The rest are written in the units fabric is measured in (g/m², mm,
+ * Shade cloth (a membrane) is given as the solver takes it. Every other is
+ * written in the units fabric is measured in (g/m², mm,
  * tensile stiffness N/m, flexural rigidity µN·m per metre width, friction,
  * stretch and ease as fractions) and converted below, each a value chosen
  * inside the range the sources report for that cloth:
@@ -83,36 +83,51 @@ function fromMeasured(m: Measured): ClothMaterial {
  * it gets there. Cloth is heavily damped in life too: it does not ring.
  */
 const TUNED = {
-  // 160 g/m2 cotton jersey, a t-shirt: 0.8 mm, as jersey is. Modelled 2 mm
-  // thick (the same stretch at 2.5x less modulus), it was 15x stiffer to
-  // bend, could not follow the form into the armpit, and chattered there.
-  // Its yarn loops slide when bent, so flexural rigidity is ~0.1x the solid
-  // plate E t^3 / 12 (~1.1e-5 N m, Peirce bending length ~1.9 cm); at 1x, a
-  // folded hoodie hood sprang back up against gravity like neoprene.
-  jersey: { arealDensity: 0.16, young: 2.5e6, poisson: 0.2, thickness: 0.0008, bending: true, bendFactor: 0.1, damping: 0.2, friction: 0.6, windCd: 1.2, give: 0.15, easeIn: 0 },
-  // 2x2 rib knit: heavier and softer to stretch across the wales, for cuffs,
-  // waistbands, socks and close-fitting tops.
-  rib: { arealDensity: 0.22, young: 1.5e6, poisson: 0.25, thickness: 0.0012, bending: true, damping: 0.2, friction: 0.65, windCd: 1.2, give: 0.35, easeIn: 0 },
-  // Elastane (spandex, Lycra) jersey: soft to stretch, and gives up to 60%.
-  spandex: { arealDensity: 0.19, young: 8e5, poisson: 0.35, thickness: 0.0007, bending: true, damping: 0.2, friction: 0.65, windCd: 1.2, give: 0.6, easeIn: 0 },
-  // Shirting or poplin: about twice as heavy for its stretch, and stiffer.
-  woven: { arealDensity: 0.12, young: 4e6, poisson: 0.2, thickness: 0.0015, bending: true, damping: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.06 },
-  // Heavy cotton duck.
-  canvas: { arealDensity: 0.4, young: 1e7, poisson: 0.25, thickness: 0.001, bending: true, damping: 0.2, friction: 0.7, windCd: 1.2, give: 0.01, easeIn: 0.03 },
-  // 55 g/m2 marine ripstop nylon: ultralight, tight plain weave with a reinforcing grid, crisp in the wind.
-  ripstop: { arealDensity: 0.055, young: 8e6, poisson: 0.22, thickness: 0.0002, bending: true, damping: 0.16, friction: 0.30, windCd: 1.25, give: 0.01, easeIn: 0.01 },
-  // 12 oz denim: heavy, stiff, barely gives.
-  denim: { arealDensity: 0.4, young: 1.2e7, poisson: 0.25, thickness: 0.0009, bending: true, damping: 0.2, friction: 0.7, windCd: 1.2, give: 0.02, easeIn: 0.04 },
-  // Garment leather, about 1 mm: heavy and stiff to bend, no give to speak of.
-  leather: { arealDensity: 0.7, young: 2e7, poisson: 0.35, thickness: 0.0012, bending: true, damping: 0.25, friction: 0.8, windCd: 1.2, give: 0.01, easeIn: 0 },
-  // Silk taffeta: light and crisp, so a full skirt of it stands out in folds.
-  taffeta: { arealDensity: 0.09, young: 6e6, poisson: 0.2, thickness: 0.001, bending: true, damping: 0.2, friction: 0.35, windCd: 1.2, give: 0.01, easeIn: 0.02 },
-  // Velvet: heavy and soft, its pile thick.
-  velvet: { arealDensity: 0.3, young: 2.5e6, poisson: 0.25, thickness: 0.0016, bending: true, damping: 0.25, friction: 0.8, windCd: 1.2, give: 0.03, easeIn: 0.02 },
   // Knitted HDPE shade cloth. Open, so it takes less of the wind; a membrane
   // with no bending stiffness worth paying for.
   shadeCloth: { arealDensity: 0.185, young: 1e7, poisson: 0.3, thickness: 0.0008, bending: false, damping: 0.2, friction: 0.6, windCd: 0.8, give: 0.05, easeIn: 0 },
 } satisfies Record<string, ClothMaterial>;
+
+/*
+ * The first garment fabrics, once tuned by hand on the presets, now as
+ * measured. Their stretch and weight were about right; their bending was the
+ * solid-plate E t^3 / 12 of a sheet modelled up to 1.5 mm thick, 30 to 140
+ * times what cloth measures (woven 1125 uN.m against shirting's ~8; taffeta
+ * 500, denim 730, velvet 850, leather 2900), so a shirt hung like card and
+ * a collar stood up on its own. Each bending figure here is the KES-F or
+ * FAST rigidity for that cloth, checked against its Peirce bending length
+ * c = (D / w)^(1/3) (F. T. Peirce, "The handle of cloth as a measurable
+ * quantity", J. Text. Inst. 21, 1930; the cantilever test of BS 3356):
+ * shirting ~1.6 cm, taffeta ~2.6, velvet ~2.2, denim ~3.4, duck ~4.2,
+ * garment leather ~3.9. Thicknesses are the cloth's caliper (shirting 0.28
+ * mm, not 1.5), with the stretch E t kept as it was.
+ */
+const RECALIBRATED = {
+  // 160 g/m2 cotton jersey, a t-shirt: 0.8 mm. Its yarn loops slide when
+  // bent: ~11 uN.m (Peirce bending length ~1.9 cm), a tenth of a solid plate
+  // of its stretch and thickness; as a solid plate, a folded hood sprang back
+  // up like neoprene, and modelled 2 mm thick it could not follow the form
+  // into the armpit. Unchanged.
+  jersey: { gsm: 160, mm: 0.8, tensile: 2000, bending: 10.67, poisson: 0.2, friction: 0.6, windCd: 1.2, give: 0.15, easeIn: 0 },
+  // 2x2 rib knit: heavier and softer to stretch across the wales, for cuffs, waistbands, socks and close-fitting tops.
+  rib: { gsm: 220, mm: 1.2, tensile: 1800, bending: 15, poisson: 0.25, friction: 0.65, windCd: 1.2, give: 0.35, easeIn: 0 },
+  // Elastane (spandex, Lycra) jersey: soft to stretch, and gives up to 60%.
+  spandex: { gsm: 190, mm: 0.7, tensile: 560, bending: 6, poisson: 0.35, friction: 0.65, windCd: 1.2, give: 0.6, easeIn: 0 },
+  // Shirting or poplin.
+  woven: { gsm: 120, mm: 0.28, tensile: 6000, bending: 8, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.06 },
+  // 12 oz cotton duck.
+  canvas: { gsm: 400, mm: 0.8, tensile: 10000, bending: 300, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.01, easeIn: 0.03 },
+  // 55 g/m2 marine ripstop nylon: ultralight, tight plain weave with a reinforcing grid, crisp in the wind. Its bending was right; unchanged.
+  ripstop: { gsm: 55, mm: 0.2, tensile: 1600, bending: 5.333, poisson: 0.22, friction: 0.30, windCd: 1.25, give: 0.01, easeIn: 0.01, damping: 0.16 },
+  // 12 oz denim: heavy, stiff, barely gives.
+  denim: { gsm: 400, mm: 0.9, tensile: 10800, bending: 150, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.02, easeIn: 0.04 },
+  // Garment leather, about 1 mm: heavy and stiff to bend, no give to speak of.
+  leather: { gsm: 700, mm: 1.2, tensile: 24000, bending: 400, poisson: 0.35, friction: 0.8, windCd: 1.2, give: 0.01, easeIn: 0, damping: 0.25 },
+  // Silk taffeta: light and crisp, so a full skirt of it stands out in folds.
+  taffeta: { gsm: 90, mm: 0.2, tensile: 6000, bending: 15, poisson: 0.2, friction: 0.35, windCd: 1.2, give: 0.01, easeIn: 0.02 },
+  // Velvet: heavy and soft, its pile thick.
+  velvet: { gsm: 300, mm: 1.2, tensile: 4000, bending: 30, poisson: 0.25, friction: 0.8, windCd: 1.2, give: 0.03, easeIn: 0.02, damping: 0.25 },
+} satisfies Record<string, Measured>;
 
 /** Garment fabrics as measured (see the sources above). */
 const MEASURED = {
@@ -166,6 +181,7 @@ const MEASURED = {
 } satisfies Record<string, Measured>;
 
 export const CLOTH_MATERIALS: Record<ClothMaterialName, ClothMaterial> = {
+  ...(Object.fromEntries(Object.entries(RECALIBRATED).map(([k, m]) => [k, fromMeasured(m)])) as Record<keyof typeof RECALIBRATED, ClothMaterial>),
   ...TUNED,
   ...(Object.fromEntries(Object.entries(MEASURED).map(([k, m]) => [k, fromMeasured(m)])) as Record<keyof typeof MEASURED, ClothMaterial>),
 };
