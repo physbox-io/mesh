@@ -119,3 +119,145 @@ Generic only (no per-preset tuning); never loosen a bound without a measurement;
 step; nothing long on the UI thread; other agents commit to main — stage explicit paths, push
 only your own commits (cherry-pick onto origin in a worktree if interleaved), lint before push,
 watch CI and Cloud Build after a push to main.
+
+## Progress
+
+### Step 1: done (branch `cloth/webgpu`, 9d393101)
+`clothBackend.ts`: `ClothSolveBackend` with `resetLambdas`, `pass(h2, time)` and `settlePass(h2)`;
+the CPU backend is the old code, pool included. Bit-identical (position hashes, tshirt/menswear/flag).
+`clothCrossings` fails five presets (urban_collection, menswear, tailored_outfit, ballgown,
+boned_gown) identically on main: pre-existing, being fixed separately.
+
+### Step 2: started
+- `clothColour.ts`: greedy constraint colouring. Real garments: distances ~10 colours, limits
+  18-20, bends 21-22 (about 50 per pass).
+- `clothColoured.ts`: the GPU schedule on the CPU (`setClothBackend('coloured' | 'coloured-f32', iterations)`),
+  the reference for the WGSL. Multipliers and bend curvatures are scattered back for telemetry.
+- Accuracy, 1.5 s, reference = CPU at 20 iterations per pass (10 is still 1-9 mm from it):
+
+  | preset | variant | strain p95 / p99 % | mean dist to ref | crossings |
+  | --- | --- | --- | --- | --- |
+  | skirt | cpu ×1 | 0.580 / 1.325 | 6.1 mm | 0 |
+  | skirt | coloured-f32 ×2 | 0.419 / 1.019 | 3.8 mm | 0 |
+  | tshirt | cpu ×1 | 0.819 / 2.052 | 5.4 mm | 0 |
+  | tshirt | coloured-f32 ×2 | 0.553 / 1.521 | 4.1 mm | 0 |
+  | menswear | cpu ×1 | 1.063 / 3.357 | 21.3 mm | 4 |
+  | menswear | coloured-f32 ×2 | 1.051 / 3.295 | 20.4 mm | 8 |
+  | menswear | cpu ×10 / ×20 | 0.598 / 2.763, 0.474 / 2.216 | 8.8 / 0 mm | 14 / 14 |
+
+  f32 alone changes nothing measurable. Coloured ×1 is slightly worse than CPU ×1; ×2 beats it
+  on strain and distance everywhere. **Crossings on menswear rise with iterations on the CPU too**
+  (4 → 14): stiffer constraints against today's contacts, not the schedule. Compare GPU crossings
+  against CPU at the same iteration count, and look at the contact side for the rest.
+- Microbench (`scripts/clothGpuBench/`, synthetic sheets, constraints only, 2080 Ti, Chrome 158),
+  ms per simulated second, 3 passes, 14 colours a pass:
+
+  | particles (sheets) | CPU JS f32 | per-colour dispatch | 1 workgroup/sheet ×256 | ×1024 |
+  | --- | --- | --- | --- | --- |
+  | 1.6k (1) | 2,225 | 94 | 100 | 48 |
+  | 10k (1) | 7,443 | 89 | 327 | 234 |
+  | 19.6k (4) | 14,961 | 85 | 170 | 139 |
+  | 80k (8) | 56,386 | 170 | 430 | 259 |
+
+  GPU matches the CPU f32 reference to ≤0.02 mm. Per-colour dispatch has a ~3.3 µs/dispatch
+  floor and scales best: chosen. At ~50 colours a pass that floor is ~300 ms/sim s (×2 iterations
+  ~600): fewer colours is the first optimisation (balanced colouring, merging kinds). Readback
+  every 10 substeps costs ~100 ms/sim s.
+
+### Architecture note: readback is async
+`mapAsync` cannot be waited on inside the synchronous substep, so a GPU stretch pass with CPU
+contacts (the round trip step 2 described) can only run on a bench, never in the worker. In the
+app the GPU backend arrives with step 3 (the whole substep on the GPU) and uses the existing
+resumable advance: `advance()` returns false while the GPU works, `finish(deadline)` resolves
+it on a later tick (physicsWorker `stepTail`). The interface also needs: upload `w` when it
+changes (grabs, settle holds), and `edgeLambda`/`bendCurC` on demand for aero telemetry.
+
+### Step 2: kernels for every kind (a0e89b29), measured on real garments
+Colouring cannot shrink much: greedy is at or within 2 of the most constraints any particle has,
+per kind; colouring kinds jointly saves 2-13 colours. Instead `clothGpuPack` groups a pass:
+colours over `batchMax` constraints get a dispatch each, runs of smaller ones (any kinds) one
+single-workgroup dispatch behind barriers. `clothPassWgsl` = clothKernels in WGSL, all six kinds;
+`clothGpuPass` holds buffers and encodes a pass. Parity with the coloured-f32 CPU schedule:
+≤0.02 mm over 3 passes on every preset. boned_gown drifts 9.7 mm over 30 passes, but the CPU's own
+f64 schedule drifts 1.1 mm from a 1e-7 m nudge (near-straight bends/boning whose correction
+direction comes from a near-zero vector: noise picks it; the CPU has it too). Physical criteria decide.
+
+Stretch pass only, ms per simulated second, 3 passes a substep, 2080 Ti:
+
+| preset | CPU 1 thread | GPU per colour | GPU batch ≤1024 ×1024 (×1 / ×2 iterations) |
+| --- | --- | --- | --- |
+| flag | 370 | 359 | 83 / 171 |
+| tshirt | 1,216 | 351 | 187 / 373 |
+| boned_gown | 4,454 | 486 | 346 / 683 |
+| menswear | 6,048 | 358 | 302 / 614 |
+| urban_collection | 9,913 | 528 | 385 / 768 |
+
+Default `GPU_PASS_DEFAULTS = { batchMax: 1024, batchWorkgroup: 1024 }` (best or within 15% on each
+preset; batching everything was up to 2.5x slower on urban). Large garments still take 33-45
+dispatches a pass.
+
+### Step 3: done (084fe16c, 4edf15d7, 07219c87)
+- `clothGpuColliders.ts` + `clothContactWgsl.ts` + `clothGpuContact.ts`: body contact and friction in
+  WGSL (primitives + trilinear SDF grids); matches CPU to ≤0.0005 mm.
+- `clothKernels.ts` / `clothBackend.ts`: tacks moved onto `ClothSolveBackend` so the coloured CPU
+  reference matches GPU tack order.
+- `clothGpuSubstep.ts` + `clothSubstepWgsl.ts`: whole substep against bodies on GPU (tick, predict,
+  stretch passes + stitches + ties + tacks + body contact + friction, velocities). Particle state
+  stays on the GPU.
+- Plan order updated: GPU solver goes into the app once it covers a whole preset (with cloth-cloth
+  contact, CCD, air); spatial hash moved to Step 4; stitches get tested with Step 4.
+- Whole-substep bench (`scripts/clothGpuBench/substep.html`, self contact off, no air, 2080 Ti,
+  Chrome 158):
+
+  | preset | particles | after 1 substep | after 10 substeps (max / mean) | ms / simulated s |
+  | --- | ---: | ---: | ---: | ---: |
+  | flag_in_wind | 455 | 0.0005 mm | 0.0023 / 0.0006 mm | 177.5 |
+  | shade_sail | 600 | 0.0012 mm | 0.0213 / 0.0041 mm | 97.4 |
+  | tshirt_on_form | 2,017 | 0.0006 mm | 0.0118 / 0.0006 mm | 217.9 |
+  | gathers_and_pleats_on_form | 9,243 | 0.0116 mm | 1.1085 / 0.0047 mm | 399.0 |
+
+  All four presets run well under real time.
+
+### Step 4: done (cloth/webgpu)
+- `clothHashWgsl.ts` + `clothGpuHash.ts`: GPU counting-sort AABB spatial hash with a 2-level Blelloch
+  exclusive scan (zero CPU readback, reused for static and swept boxes).
+- `clothSelfWgsl.ts` + `clothGpuSelf.ts`: GPU self contact and static-CSR sagitta (writes `GpuPass.extra`,
+  hash-backed nearest-triangle search, fixed-point atomic Jacobi push + relative Coulomb friction).
+- `clothLayerWgsl.ts` + `clothGpuLayers.ts`: GPU layer contact (forward zero-atomic pass + reciprocal
+  `pushTris` atomic pass, writing directly into `GpuContact.contactN` / `contactDisp` for friction).
+- `clothCcdWgsl.ts` + `clothGpuCcd.ts`: GPU swept PT + EE cubic coplanar CCD detector with a 4-byte hit
+  counter (0-hit fast path stays on GPU; >0 falls back to CPU Bridson impact-zone resolution).
+- Wired into `GpuSubstep` (`clothGpuSubstep.ts`) in `xpbd.ts`'s order.
+- Full cloth-cloth + CCD bench (`scripts/clothGpuBench/cloth.html`, no air, 2080 Ti, Chrome 158):
+
+  | preset | particles | layers | stitches | after 10 (mean) | CCD hits (GPU/CPU) | ms / sim s (no CCD) | ms / sim s (+ CCD) | vs CPU (4-thread) |
+  | --- | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: |
+  | tshirt_on_form | 2,017 | 0 | 0 | 0.011 mm | 0 / 0 | 415.5 | 506.0 | ~4.7× |
+  | gathers_and_pleats_on_form | 9,243 | 0 | 0 | 0.073 mm | 30 / 23 | 633.5 | 1,017.0 | — |
+  | shirt_and_jacket_on_form | 7,279 | 3 | 112 | 0.229 mm | 3 / 18 | 1,293.5 | 1,769.0 | ~8.3× |
+  | menswear_on_form | 7,645 | 5 | 47 | 0.075 mm | 22 / 9 | 1,255.0 | 1,696.5 | ~9.3× |
+
+  Note: `ms / sim s (+ CCD)` includes a synchronous `mapAsync` stall every 8 substeps in the bench harness;
+  in the app, CCD readback piggybacks on the frame readback.
+
+### Step 5: done (cloth/webgpu)
+- `clothAirWgsl.ts` + `clothGpuAir.ts`: per-triangle aerodynamic drag & wind forces in WGSL (Hoerner/Rayleigh
+  normal + skin-friction drag, Kaimal + spatial-eddy turbulence, slender-cylinder vortex wakes), reading
+  live `simTime = clock[0]` on the GPU.
+- `clothSubstepWgsl.ts` + `clothGpuSubstep.ts`: added `holdMirrored` kernel and `encodeSettle(enc, passes)`
+  (with `settleList`, stitches, tacks, body/layer/self contact, and mirror pairing) and wired `GpuAir`
+  before `tick` + `predict`.
+- Next: Step 6 (wire `ClothGpuRunner` into `xpbd.ts` / `physicsWorker.ts` behind resumable `advance()`/`finish()`,
+  auto-defaulting to WebGPU when an adapter is available, with CPU fallback, plus `GUIDE.md`).
+
+### Step 6: done (cloth/webgpu)
+- `clothGpuDevice.ts`: singleton lazy WebGPU device initializer (`initClothGpuDevice` / `getClothGpuDevice`),
+  handling `device.lost` cleanly and returning `null` in Node/headless.
+- `clothGpuRunner.ts`: async frame-batched GPU runner with pre-allocated staging buffers, generation-based
+  cancellation on `invalidate()`, piggybacked 4-byte CCD hit-count readback, and CPU Bridson impact-zone
+  fallback when a crossing is detected.
+- `xpbd.ts` + `physicsWorker.ts`: initialized at worker startup (`initClothGpuDevice()`), wired behind
+  resumable `advance()`/`finish()` for interactive playback (auto-defaulting to WebGPU when available,
+  falling back seamlessly to CPU for headless/sync steps, boards, zips, grabs, gusts, or device loss),
+  and disposed on cloth rebuild (`disposeGpu()`).
+- `GUIDE.md` § Cloth updated with the WebGPU backend note.

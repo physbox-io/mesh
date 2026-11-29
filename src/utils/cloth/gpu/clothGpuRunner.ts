@@ -1,0 +1,191 @@
+/**
+ * Async frame-batched GPU runner bridging ClothSim (xpbd.ts) and GpuSubstep.
+ *
+ * Keeps particle state resident on the GPU across substeps and issues a single
+ * batched submission + readback per rendered frame (piggybacking the 4-byte
+ * CCD hit counter on the same readback). If CCD detects a crossing, falls back
+ * to CPU Bridson impact-zone resolution and re-uploads the resolved positions.
+ */
+
+import { type GpuAirData, type GpuWakeCylinder } from './clothGpuAir';
+import { type GpuCcdData } from './clothGpuCcd';
+import { type GpuColliders } from './clothGpuColliders';
+import { type GpuLayerGroupData } from './clothGpuLayers';
+import { type GpuPack } from './clothGpuPack';
+import { type GpuSelfData } from './clothGpuSelf';
+import { GpuSubstep, type GpuTie, type SubstepState } from './clothGpuSubstep';
+
+const USAGE = { MAP_READ: 0x1, COPY_DST: 0x8 } as const;
+const MAP_READ = 0x1;
+
+export interface GpuBatchInput {
+  steps: number;
+  doCcd: boolean;
+  poses: Float32Array;
+  ties: GpuTie[];
+  wind: readonly [number, number, number];
+  airDensity: number;
+  settled: boolean;
+  wakes: readonly GpuWakeCylinder[];
+  stateIfUnsynced: () => SubstepState;
+  xOut: Float64Array;
+  vOut: Float64Array;
+  onCcdHit?: (x0: Float64Array) => void;
+  onComplete?: () => void;
+}
+
+export class ClothGpuRunner {
+  readonly substep: GpuSubstep;
+  private device: GPUDevice;
+  private n: number;
+  private posRead: GPUBuffer;
+  private velRead: GPUBuffer;
+  private hitRead: GPUBuffer;
+  private pos0Read: GPUBuffer | null;
+  private synced = false;
+  private needCcdSnapshot = true;
+  private status: 'idle' | 'pending' | 'ready' | 'failed' = 'idle';
+  private gen = 0;
+  private lastError: unknown = null;
+  private ccdX0Scratch: Float64Array | null = null;
+  private destroyed = false;
+
+  constructor(device: GPUDevice, o: {
+    n: number;
+    pack: GpuPack;
+    colliders: GpuColliders;
+    ties: GpuTie[];
+    h: number;
+    passes: number;
+    thickness: number;
+    gravity: number[];
+    self?: GpuSelfData | null;
+    layers?: GpuLayerGroupData[] | null;
+    ccd?: GpuCcdData | null;
+    air?: GpuAirData | null;
+    mirrorPairs?: Uint32Array | null;
+  }) {
+    this.device = device;
+    this.n = o.n;
+    this.substep = new GpuSubstep(device, { ...o, windSpeed: 0 });
+    const vb = Math.max(16, 16 * o.n);
+    const rb = (size: number) => device.createBuffer({ size, usage: USAGE.COPY_DST | USAGE.MAP_READ });
+    this.posRead = rb(vb);
+    this.velRead = rb(vb);
+    this.hitRead = rb(16);
+    this.pos0Read = o.ccd ? rb(vb) : null;
+  }
+
+  get isPending(): boolean { return this.status === 'pending'; }
+  get isFailed(): boolean { return this.status === 'failed'; }
+  get error(): unknown { return this.lastError; }
+
+  /** Marks GPU state stale (and cancels any in-flight batch result) so the next batch re-uploads from CPU arrays. */
+  invalidate() {
+    this.gen++;
+    this.synced = false;
+    this.needCcdSnapshot = true;
+    if (this.status === 'pending' || this.status === 'ready') this.status = 'idle';
+  }
+
+  /** Submits a batch of substeps (and optional CCD check) asynchronously. */
+  startBatch(input: GpuBatchInput): boolean {
+    if (this.destroyed || this.status === 'failed' || this.status === 'pending') return false;
+    const g = this.substep;
+    if (!this.synced) {
+      g.writeState(input.stateIfUnsynced());
+      this.synced = true;
+      this.needCcdSnapshot = true;
+    }
+    g.contact.setPoses(input.poses);
+    g.setTies(input.ties);
+    g.setAirEnv(input.wind, input.airDensity, input.settled, input.wakes);
+
+    const enc = this.device.createCommandEncoder();
+    const doCcd = input.doCcd && g.ccd !== null;
+    if (g.ccd && this.needCcdSnapshot) {
+      g.ccd.encodeSnapshot(enc);
+      this.needCcdSnapshot = false;
+    }
+    for (let s = 0; s < input.steps; s++) g.encodeSubstep(enc);
+    if (doCcd && g.ccd) {
+      g.ccd.encodeDetect(enc);
+      enc.copyBufferToBuffer(g.ccd.hitCount, 0, this.hitRead, 0, 16);
+    }
+    const vb = 16 * this.n;
+    enc.copyBufferToBuffer(g.pos, 0, this.posRead, 0, vb);
+    enc.copyBufferToBuffer(g.vel, 0, this.velRead, 0, vb);
+    this.device.queue.submit([enc.finish()]);
+
+    this.status = 'pending';
+    const myGen = this.gen;
+    const maps: Promise<void>[] = [this.posRead.mapAsync(MAP_READ), this.velRead.mapAsync(MAP_READ)];
+    if (doCcd) maps.push(this.hitRead.mapAsync(MAP_READ));
+
+    Promise.all(maps).then(async () => {
+      if (this.destroyed || this.gen !== myGen) {
+        this.posRead.unmap(); this.velRead.unmap(); if (doCcd) this.hitRead.unmap();
+        return;
+      }
+      const p4 = new Float32Array(this.posRead.getMappedRange());
+      const v4 = new Float32Array(this.velRead.getMappedRange());
+      const xOut = input.xOut, vOut = input.vOut;
+      for (let i = 0; i < this.n; i++) {
+        const k = 3 * i, o = 4 * i;
+        xOut[k] = p4[o]; xOut[k + 1] = p4[o + 1]; xOut[k + 2] = p4[o + 2];
+        vOut[k] = v4[o]; vOut[k + 1] = v4[o + 1]; vOut[k + 2] = v4[o + 2];
+      }
+      this.posRead.unmap();
+      this.velRead.unmap();
+
+      let hits = 0;
+      if (doCcd) {
+        hits = new Uint32Array(this.hitRead.getMappedRange())[0];
+        this.hitRead.unmap();
+      }
+      if (doCcd && hits > 0 && g.ccd && this.pos0Read && input.onCcdHit) {
+        // Rare crossing: read back window-start positions and resolve on CPU.
+        const e2 = this.device.createCommandEncoder();
+        e2.copyBufferToBuffer(g.ccd.pos0, 0, this.pos0Read, 0, vb);
+        this.device.queue.submit([e2.finish()]);
+        await this.pos0Read.mapAsync(MAP_READ);
+        if (this.destroyed || this.gen !== myGen) { this.pos0Read.unmap(); return; }
+        const p04 = new Float32Array(this.pos0Read.getMappedRange());
+        const x0 = (this.ccdX0Scratch ??= new Float64Array(3 * this.n));
+        for (let i = 0; i < this.n; i++) {
+          const k = 3 * i, o = 4 * i;
+          x0[k] = p04[o]; x0[k + 1] = p04[o + 1]; x0[k + 2] = p04[o + 2];
+        }
+        this.pos0Read.unmap();
+        input.onCcdHit(x0);
+        this.synced = false;
+        this.needCcdSnapshot = true;
+      } else if (doCcd) {
+        this.needCcdSnapshot = true;
+      }
+
+      this.status = 'ready';
+      input.onComplete?.();
+    }).catch((err) => {
+      if (this.destroyed || this.gen !== myGen) return;
+      this.lastError = err;
+      this.status = 'failed';
+      this.synced = false;
+      input.onComplete?.();
+    });
+    return true;
+  }
+
+  /** Returns true once the in-flight batch has finished and written back to CPU arrays. */
+  pollDone(): boolean {
+    if (this.status === 'pending') return false;
+    if (this.status === 'ready') this.status = 'idle';
+    return true;
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.substep.destroy();
+    for (const b of [this.posRead, this.velRead, this.hitRead, this.pos0Read]) b?.destroy();
+  }
+}

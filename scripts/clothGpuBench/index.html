@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloth GPU Bench</title>
+<style>
+  :root { --bg: #fff; --fg: #1a1a1a; --mute: #666; --line: #ddd; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #16181c; --fg: #e8e8e8; --mute: #999; --line: #333; } }
+  body { background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; margin: 24px 16px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { color: var(--mute); margin: 0 0 16px; max-width: 70ch; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { border-bottom: 1px solid var(--line); padding: 4px 10px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  #status { margin: 12px 0; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Cloth GPU bench</h1>
+<p>Synthetic draped sheets, XPBD distance + strain-limit + bend constraints, graph-coloured,
+600 substeps × 3 passes per simulated second. Compares one dispatch per colour against one
+persistent workgroup per sheet. Results post back to the server automatically; leave the tab
+open until it says done.</p>
+<div id="status">starting…</div>
+<table><thead><tr><th>method</th><th>grid</th><th>sheets</th><th>particles</th><th>ms / sim s</th><th>vs CPU f32 (mm, 0.1 s)</th></tr></thead><tbody id="rows"></tbody></table>
+<script type="module">
+const H = 1 / 600, PASSES = 3, SPACING = 0.01, G = -9.81;
+const status = (s) => { document.getElementById('status').textContent = s; };
+const post = (o) => fetch('/__bench', { method: 'POST', body: JSON.stringify({ at: new Date().toISOString(), ...o }) }).catch(() => {});
+const addRow = (r) => {
+  const tr = document.createElement('tr');
+  for (const v of [r.method, r.grid, r.sheets, r.particles, r.msPerSimS?.toFixed(1) ?? '–', r.parityMm?.toFixed(3) ?? '–']) { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); }
+  document.getElementById('rows').appendChild(tr);
+};
+
+// ---- cloth: g x g sheets, horizontal, two corners pinned; K of them side by side ----
+function colour(P, stride, n) {
+  const count = P.length / stride, col = new Int32Array(count), used = new Uint32Array(n * 4);
+  let most = 0;
+  for (let k = 0; k < count; k++) {
+    let c = -1;
+    for (let wd = 0; wd < 4 && c < 0; wd++) {
+      let t = 0; for (let q = 0; q < stride; q++) t |= used[P[stride * k + q] * 4 + wd];
+      const f = ~t >>> 0; if (f) c = 32 * wd + (31 - Math.clz32(f & -f));
+    }
+    if (c < 0) throw new Error('colours');
+    col[k] = c; for (let q = 0; q < stride; q++) used[P[stride * k + q] * 4 + (c >> 5)] |= 1 << (c & 31);
+    most = Math.max(most, c + 1);
+  }
+  const start = new Int32Array(most + 1); for (let k = 0; k < count; k++) start[col[k] + 1]++;
+  for (let c = 0; c < most; c++) start[c + 1] += start[c];
+  const cur = start.slice(0, most), order = new Int32Array(count); for (let k = 0; k < count; k++) order[cur[col[k]]++] = k;
+  return { order, start };
+}
+
+function sheet(g) {
+  const id = (i, j) => i * g + j, n = g * g;
+  const D = [], L = [], B = [];
+  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+    if (j + 1 < g) D.push(id(i, j), id(i, j + 1));
+    if (i + 1 < g) D.push(id(i, j), id(i + 1, j));
+    if (i + 1 < g && j + 1 < g) { D.push(id(i, j), id(i + 1, j + 1)); B.push(id(i, j), id(i + 1, j + 1), id(i, j + 1), id(i + 1, j)); }
+    if (j + 2 < g) L.push(id(i, j), id(i, j + 2));
+    if (i + 2 < g) L.push(id(i, j), id(i + 2, j));
+  }
+  const x0 = new Float32Array(4 * n);
+  for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) { const p = 4 * id(i, j); x0[p] = j * SPACING; x0[p + 1] = i * SPACING; x0[p + 2] = 1; x0[p + 3] = (i === 0 && (j === 0 || j === g - 1)) ? 0 : 1; }
+  const dc = colour(D, 2, n), lc = colour(L, 2, n), bc = colour(B, 4, n);
+  return { n, D, L, B, x0, dc, lc, bc };
+}
+
+/** K sheets' constraint records, ordered by (colour, sheet) for per-colour dispatch, or by (sheet, colour) for one workgroup a sheet. */
+function build(g, K, bySheet) {
+  const s = sheet(g), n = s.n;
+  const X = new Float32Array(4 * n * K);
+  for (let q = 0; q < K; q++) { X.set(s.x0, 4 * n * q); for (let p = 0; p < n; p++) X[4 * (n * q + p)] += q * (g + 5) * SPACING; }
+  const rec = (P, stride, c, rest) => {
+    const per = P.length / stride, out = [];
+    const emit = (q, k) => { const r = []; for (let t = 0; t < stride; t++) r.push(P[stride * k + t] + q * n); out.push(r.concat(rest(k))); };
+    if (bySheet) { for (let q = 0; q < K; q++) for (let r = 0; r < per; r++) emit(q, c.order[r]); }
+    else { for (let col = 0; col + 1 < c.start.length; col++) for (let q = 0; q < K; q++) for (let r = c.start[col]; r < c.start[col + 1]; r++) emit(q, c.order[r]); }
+    const starts = bySheet ? Array.from(c.start) : Array.from(c.start, (v) => v * K);
+    return { out, starts, per };
+  };
+  const dist = (P, a, b) => { const ia = 4 * P[a], ib = 4 * P[b]; return Math.hypot(s.x0[ia] - s.x0[ib], s.x0[ia + 1] - s.x0[ib + 1]); };
+  const d = rec(s.D, 2, s.dc, (k) => [dist(s.D, 2 * k, 2 * k + 1), 1e-7]);
+  const l = rec(s.L, 2, s.lc, (k) => [dist(s.L, 2 * k, 2 * k + 1)]);
+  const b = rec(s.B, 4, s.bc, () => [1, 1, -1, -1, 0, 1e-4]);
+  return { X, n, K, d, l, b };
+}
+
+// ---- CPU f32 reference, same schedule ----
+function cpuRun(m, substeps) {
+  const x = m.X.slice(), prev = new Float32Array(x.length), v = new Float32Array(x.length);
+  const dl = new Float32Array(m.d.out.length), bl = new Float32Array(m.b.out.length);
+  const h2 = H * H;
+  for (let s = 0; s < substeps; s++) {
+    dl.fill(0); bl.fill(0);
+    for (let p = 0; p < x.length; p += 4) { prev[p] = x[p]; prev[p + 1] = x[p + 1]; prev[p + 2] = x[p + 2]; if (x[p + 3] > 0) { v[p + 2] += H * G; x[p] += H * v[p]; x[p + 1] += H * v[p + 1]; x[p + 2] += H * v[p + 2]; } }
+    for (let pass = 0; pass < PASSES; pass++) {
+      for (let k = 0; k < m.d.out.length; k++) {
+        const [a, b, rest, alpha] = m.d.out[k], ia = 4 * a, ib = 4 * b, wa = x[ia + 3], wb = x[ib + 3];
+        if (wa + wb <= 0) continue;
+        const dx = x[ia] - x[ib], dy = x[ia + 1] - x[ib + 1], dz = x[ia + 2] - x[ib + 2], len = Math.hypot(dx, dy, dz);
+        if (len < 1e-9) continue;
+        const at = alpha / h2, d = (-(len - rest) - at * dl[k]) / (wa + wb + at); dl[k] += d;
+        const sc = d / len;
+        x[ia] += wa * sc * dx; x[ia + 1] += wa * sc * dy; x[ia + 2] += wa * sc * dz; x[ib] -= wb * sc * dx; x[ib + 1] -= wb * sc * dy; x[ib + 2] -= wb * sc * dz;
+      }
+      for (let k = 0; k < m.l.out.length; k++) {
+        const [a, b, r] = m.l.out[k], ia = 4 * a, ib = 4 * b, wa = x[ia + 3], wb = x[ib + 3];
+        const dx = x[ia] - x[ib], dy = x[ia + 1] - x[ib + 1], dz = x[ia + 2] - x[ib + 2], len2 = dx * dx + dy * dy + dz * dz;
+        if (len2 <= r * r || wa + wb <= 0) continue;
+        const len = Math.sqrt(len2), c = (len - r) / ((wa + wb) * len);
+        x[ia] -= wa * c * dx; x[ia + 1] -= wa * c * dy; x[ia + 2] -= wa * c * dz; x[ib] += wb * c * dx; x[ib + 1] += wb * c * dy; x[ib + 2] += wb * c * dz;
+      }
+      for (let k = 0; k < m.b.out.length; k++) {
+        const [q0, q1, q2, q3, k0, k1, k2, k3, rest, alpha] = m.b.out[k], Q = [q0, q1, q2, q3].map((q) => 4 * q), K4 = [k0, k1, k2, k3];
+        let den = 0, vx = 0, vy = 0, vz = 0;
+        for (let t = 0; t < 4; t++) { den += x[Q[t] + 3] * K4[t] * K4[t]; vx += K4[t] * x[Q[t]]; vy += K4[t] * x[Q[t] + 1]; vz += K4[t] * x[Q[t] + 2]; }
+        const c = Math.hypot(vx, vy, vz);
+        if (den <= 0 || c < 1e-9) continue;
+        const at = alpha / h2, d = (-(c - rest) - at * bl[k]) / (den + at); bl[k] += d;
+        for (let t = 0; t < 4; t++) { const f = x[Q[t] + 3] * K4[t] * d / c; x[Q[t]] += f * vx; x[Q[t] + 1] += f * vy; x[Q[t] + 2] += f * vz; }
+      }
+    }
+    const damp = Math.exp(-H) / H;
+    for (let p = 0; p < x.length; p += 4) { v[p] = (x[p] - prev[p]) * damp; v[p + 1] = (x[p + 1] - prev[p + 1]) * damp; v[p + 2] = (x[p + 2] - prev[p + 2]) * damp; }
+  }
+  return x;
+}
+
+// ---- WGSL ----
+const common = /* wgsl */`
+struct Dist { a: u32, b: u32, rest: f32, alpha: f32 }
+struct Lim { a: u32, b: u32, rest: f32, pad: f32 }
+struct Bend { q: vec4u, k: vec4f, rest: f32, alpha: f32, p0: f32, p1: f32 }
+@group(0) @binding(0) var<storage, read_write> pos: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> prv: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> vel: array<vec4f>;
+@group(0) @binding(3) var<storage, read> dist: array<Dist>;
+@group(0) @binding(4) var<storage, read> lim: array<Lim>;
+@group(0) @binding(5) var<storage, read> bend: array<Bend>;
+@group(0) @binding(6) var<storage, read_write> dlam: array<f32>;
+@group(0) @binding(7) var<storage, read_write> blam: array<f32>;
+const H: f32 = ${H};
+const H2: f32 = ${H * H};
+fn predict(p: u32) {
+  var x = pos[p];
+  prv[p] = x;
+  if (x.w > 0.0) { var v = vel[p]; v.z += H * ${G}; vel[p] = v; x = vec4f(x.xyz + H * v.xyz, x.w); pos[p] = x; }
+}
+fn finishV(p: u32) { let x = pos[p]; vel[p] = vec4f((x.xyz - prv[p].xyz) * (exp(-H) / H), 0.0); }
+fn solveDist(k: u32) {
+  let c = dist[k]; let pa = pos[c.a]; let pb = pos[c.b];
+  let ws = pa.w + pb.w; if (ws <= 0.0) { return; }
+  let d = pa.xyz - pb.xyz; let len = length(d); if (len < 1e-9) { return; }
+  let at = c.alpha / H2; let lam = dlam[k];
+  let dl = (-(len - c.rest) - at * lam) / (ws + at);
+  dlam[k] = lam + dl;
+  let s = d * (dl / len);
+  pos[c.a] = vec4f(pa.xyz + pa.w * s, pa.w); pos[c.b] = vec4f(pb.xyz - pb.w * s, pb.w);
+}
+fn solveLim(k: u32) {
+  let c = lim[k]; let pa = pos[c.a]; let pb = pos[c.b];
+  let d = pa.xyz - pb.xyz; let len2 = dot(d, d); let ws = pa.w + pb.w;
+  if (len2 <= c.rest * c.rest || ws <= 0.0) { return; }
+  let len = sqrt(len2); let s = d * ((len - c.rest) / (ws * len));
+  pos[c.a] = vec4f(pa.xyz - pa.w * s, pa.w); pos[c.b] = vec4f(pb.xyz + pb.w * s, pb.w);
+}
+fn solveBend(k: u32) {
+  let c = bend[k];
+  let p0 = pos[c.q.x]; let p1 = pos[c.q.y]; let p2 = pos[c.q.z]; let p3 = pos[c.q.w];
+  let den = p0.w * c.k.x * c.k.x + p1.w * c.k.y * c.k.y + p2.w * c.k.z * c.k.z + p3.w * c.k.w * c.k.w;
+  let v = c.k.x * p0.xyz + c.k.y * p1.xyz + c.k.z * p2.xyz + c.k.w * p3.xyz;
+  let cm = length(v); if (den <= 0.0 || cm < 1e-9) { return; }
+  let at = c.alpha / H2; let lam = blam[k];
+  let dl = (-(cm - c.rest) - at * lam) / (den + at);
+  blam[k] = lam + dl;
+  let n = v / cm;
+  pos[c.q.x] = vec4f(p0.xyz + p0.w * c.k.x * dl * n, p0.w);
+  pos[c.q.y] = vec4f(p1.xyz + p1.w * c.k.y * dl * n, p1.w);
+  pos[c.q.z] = vec4f(p2.xyz + p2.w * c.k.z * dl * n, p2.w);
+  pos[c.q.w] = vec4f(p3.xyz + p3.w * c.k.w * dl * n, p3.w);
+}
+`;
+
+// (a) one dispatch per colour; the range of each in a dynamic-offset uniform.
+const perColour = common + /* wgsl */`
+struct R { start: u32, count: u32, np: u32, nl: u32 }
+@group(1) @binding(0) var<uniform> r: R;
+@compute @workgroup_size(64) fn pre(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i < r.np) { predict(i); }
+  if (i < arrayLength(&dlam)) { dlam[i] = 0.0; }
+  if (i < arrayLength(&blam)) { blam[i] = 0.0; }
+}
+@compute @workgroup_size(64) fn fin(@builtin(global_invocation_id) id: vec3u) { if (id.x < r.np) { finishV(id.x); } }
+@compute @workgroup_size(64) fn d(@builtin(global_invocation_id) id: vec3u) { if (id.x < r.count) { solveDist(r.start + id.x); } }
+@compute @workgroup_size(64) fn l(@builtin(global_invocation_id) id: vec3u) { if (id.x < r.count) { solveLim(r.start + id.x); } }
+@compute @workgroup_size(64) fn b(@builtin(global_invocation_id) id: vec3u) { if (id.x < r.count) { solveBend(r.start + id.x); } }
+`;
+
+// (b) one workgroup per sheet, every colour behind a barrier, several substeps a dispatch.
+const persistent = (WG, nd, nl, nb) => common + /* wgsl */`
+struct P { np: u32, nd: u32, nl: u32, nb: u32, substeps: u32, dc: u32, lc: u32, bc: u32, starts: array<vec4u, 64> }
+@group(1) @binding(0) var<uniform> P_: P;
+fn st(i: u32) -> u32 { return P_.starts[i / 4u][i % 4u]; }
+@compute @workgroup_size(${WG}) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lid: u32) {
+  let g = wg.x;
+  for (var s = 0u; s < P_.substeps; s++) {
+    for (var i = lid; i < P_.np; i += ${WG}u) { predict(g * P_.np + i); }
+    for (var i = lid; i < P_.nd; i += ${WG}u) { dlam[g * P_.nd + i] = 0.0; }
+    for (var i = lid; i < P_.nb; i += ${WG}u) { blam[g * P_.nb + i] = 0.0; }
+    storageBarrier(); workgroupBarrier();
+    for (var ps = 0u; ps < ${PASSES}u; ps++) {
+      for (var c = 0u; c < P_.dc; c++) {
+        for (var k = st(c) + lid; k < st(c + 1u); k += ${WG}u) { solveDist(g * P_.nd + k); }
+        storageBarrier(); workgroupBarrier();
+      }
+      for (var c = 0u; c < P_.lc; c++) {
+        for (var k = st(64u + c) + lid; k < st(64u + c + 1u); k += ${WG}u) { solveLim(g * P_.nl + k); }
+        storageBarrier(); workgroupBarrier();
+      }
+      for (var c = 0u; c < P_.bc; c++) {
+        for (var k = st(128u + c) + lid; k < st(128u + c + 1u); k += ${WG}u) { solveBend(g * P_.nb + k); }
+        storageBarrier(); workgroupBarrier();
+      }
+    }
+    for (var i = lid; i < P_.np; i += ${WG}u) { finishV(g * P_.np + i); }
+    storageBarrier(); workgroupBarrier();
+  }
+}
+`;
+
+function buffers(dev, m) {
+  const S = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+  const mk = (data) => { const b = dev.createBuffer({ size: Math.max(16, data.byteLength), usage: S }); dev.queue.writeBuffer(b, 0, data); return b; };
+  const dRaw = new ArrayBuffer(16 * m.d.out.length), dU = new Uint32Array(dRaw), dF = new Float32Array(dRaw);
+  m.d.out.forEach(([a, b, rest, alpha], k) => { dU[4 * k] = a; dU[4 * k + 1] = b; dF[4 * k + 2] = rest; dF[4 * k + 3] = alpha; });
+  const lRaw = new ArrayBuffer(16 * m.l.out.length), lU = new Uint32Array(lRaw), lF = new Float32Array(lRaw);
+  m.l.out.forEach(([a, b, rest], k) => { lU[4 * k] = a; lU[4 * k + 1] = b; lF[4 * k + 2] = rest; });
+  const bRaw = new ArrayBuffer(48 * m.b.out.length), bU = new Uint32Array(bRaw), bF = new Float32Array(bRaw);
+  m.b.out.forEach((r, k) => { for (let t = 0; t < 4; t++) { bU[12 * k + t] = r[t]; bF[12 * k + 4 + t] = r[4 + t]; } bF[12 * k + 8] = r[8]; bF[12 * k + 9] = r[9]; });
+  return {
+    pos: mk(m.X), prv: mk(new Float32Array(m.X.length)), vel: mk(new Float32Array(m.X.length)),
+    dist: mk(new Uint8Array(dRaw)), lim: mk(new Uint8Array(lRaw)), bend: mk(new Uint8Array(bRaw)),
+    dlam: mk(new Float32Array(m.d.out.length)), blam: mk(new Float32Array(m.b.out.length)),
+  };
+}
+
+function group0(dev, layout, B) {
+  return dev.createBindGroup({ layout, entries: ['pos', 'prv', 'vel', 'dist', 'lim', 'bend', 'dlam', 'blam'].map((k, i) => ({ binding: i, resource: { buffer: B[k] } })) });
+}
+
+async function readPos(dev, B, len) {
+  const rb = dev.createBuffer({ size: 4 * len, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const enc = dev.createCommandEncoder(); enc.copyBufferToBuffer(B.pos, 0, rb, 0, 4 * len); dev.queue.submit([enc.finish()]);
+  await rb.mapAsync(GPUMapMode.READ); const out = new Float32Array(rb.getMappedRange()).slice(); rb.unmap(); rb.destroy(); return out;
+}
+
+/** (a): returns a function that runs `substeps` substeps and resolves when the GPU is done. */
+function makePerColour(dev, m) {
+  const mod = dev.createShaderModule({ code: perColour });
+  const B = buffers(dev, m);
+  const bgl1 = dev.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } }] });
+  const bgl0 = dev.createBindGroupLayout({ entries: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ binding: i, visibility: GPUShaderStage.COMPUTE, buffer: { type: (i >= 3 && i <= 5) ? 'read-only-storage' : 'storage' } })) });
+  const layout = dev.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] });
+  const pipe = (e) => dev.createComputePipeline({ layout, compute: { module: mod, entryPoint: e } });
+  const P = { pre: pipe('pre'), fin: pipe('fin'), d: pipe('d'), l: pipe('l'), b: pipe('b') };
+  const np = m.X.length / 4;
+  // Ranges: [whole], then each colour of d, l, b.
+  const ranges = [[0, Math.max(np, m.d.out.length, m.b.out.length)]];
+  const kinds = [];
+  for (const [kind, c] of [['d', m.d], ['l', m.l], ['b', m.b]]) for (let i = 0; i + 1 < c.starts.length; i++) { kinds.push([kind, ranges.length, c.starts[i + 1] - c.starts[i]]); ranges.push([c.starts[i], c.starts[i + 1] - c.starts[i]]); }
+  const ub = dev.createBuffer({ size: 256 * ranges.length, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const u = new Uint32Array(64 * ranges.length);
+  ranges.forEach(([s, c], i) => { u[64 * i] = s; u[64 * i + 1] = c; u[64 * i + 2] = np; });
+  dev.queue.writeBuffer(ub, 0, u);
+  const g0 = group0(dev, bgl0, B), g1 = dev.createBindGroup({ layout: bgl1, entries: [{ binding: 0, resource: { buffer: ub, size: 16 } }] });
+  const run = async (substeps) => {
+    for (let done = 0; done < substeps;) {
+      const chunk = Math.min(10, substeps - done);
+      const enc = dev.createCommandEncoder(), cp = enc.beginComputePass();
+      cp.setBindGroup(0, g0);
+      for (let s = 0; s < chunk; s++) {
+        cp.setPipeline(P.pre); cp.setBindGroup(1, g1, [0]); cp.dispatchWorkgroups(Math.ceil(ranges[0][1] / 64));
+        for (let pass = 0; pass < PASSES; pass++) for (const [kind, ri, count] of kinds) { cp.setPipeline(P[kind]); cp.setBindGroup(1, g1, [256 * ri]); cp.dispatchWorkgroups(Math.ceil(count / 64)); }
+        cp.setPipeline(P.fin); cp.setBindGroup(1, g1, [0]); cp.dispatchWorkgroups(Math.ceil(np / 64));
+      }
+      cp.end(); dev.queue.submit([enc.finish()]); done += chunk;
+    }
+    await dev.queue.onSubmittedWorkDone();
+  };
+  return { run, read: () => readPos(dev, B, m.X.length), dispatchesPerSubstep: 2 + PASSES * kinds.length };
+}
+
+/** (b): one workgroup a sheet; `chunk` substeps a dispatch. */
+function makePersistent(dev, m, WG, chunk = 10) {
+  const np = m.n, nd = m.d.per, nl = m.l.per, nb = m.b.per;
+  const mod = dev.createShaderModule({ code: persistent(WG, nd, nl, nb) });
+  const B = buffers(dev, m);
+  const bgl0 = dev.createBindGroupLayout({ entries: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ binding: i, visibility: GPUShaderStage.COMPUTE, buffer: { type: (i >= 3 && i <= 5) ? 'read-only-storage' : 'storage' } })) });
+  const bgl1 = dev.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } }] });
+  const pipe = dev.createComputePipeline({ layout: dev.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] }), compute: { module: mod, entryPoint: 'main' } });
+  const u = new Uint32Array(8 + 256);
+  u.set([np, nd, nl, nb, chunk, m.d.starts.length - 1, m.l.starts.length - 1, m.b.starts.length - 1]);
+  m.d.starts.forEach((v, i) => { u[8 + i] = v; }); m.l.starts.forEach((v, i) => { u[8 + 64 + i] = v; }); m.b.starts.forEach((v, i) => { u[8 + 128 + i] = v; });
+  const ub = dev.createBuffer({ size: u.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }); dev.queue.writeBuffer(ub, 0, u);
+  const g0 = group0(dev, bgl0, B), g1 = dev.createBindGroup({ layout: bgl1, entries: [{ binding: 0, resource: { buffer: ub } }] });
+  const run = async (substeps, readEvery = 0) => {
+    for (let done = 0; done < substeps; done += chunk) {
+      const enc = dev.createCommandEncoder(), cp = enc.beginComputePass();
+      cp.setPipeline(pipe); cp.setBindGroup(0, g0); cp.setBindGroup(1, g1); cp.dispatchWorkgroups(m.K); cp.end();
+      dev.queue.submit([enc.finish()]);
+      if (readEvery) await readPos(dev, B, m.X.length);
+    }
+    await dev.queue.onSubmittedWorkDone();
+  };
+  return { run, read: () => readPos(dev, B, m.X.length) };
+}
+
+async function main() {
+  if (!navigator.gpu) { status('No WebGPU in this browser.'); post({ error: 'no navigator.gpu' }); return; }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) { status('No WebGPU adapter.'); post({ error: 'no adapter' }); return; }
+  const info = adapter.info ?? {};
+  const maxWG = adapter.limits.maxComputeInvocationsPerWorkgroup;
+  const dev = await adapter.requestDevice({ requiredLimits: { maxComputeInvocationsPerWorkgroup: maxWG, maxComputeWorkgroupSizeX: Math.min(maxWG, adapter.limits.maxComputeWorkgroupSizeX), maxStorageBuffersPerShaderStage: Math.max(8, adapter.limits.maxStorageBuffersPerShaderStage >= 8 ? 8 : 8) } });
+  dev.lost.then((l) => { status('device lost: ' + l.message); post({ error: 'device lost', message: l.message }); });
+  let gpuErrors = 0;
+  dev.addEventListener?.('uncapturederror', (e) => { if (gpuErrors++ < 3) post({ error: 'gpu', message: e.error?.message }); });
+  post({ adapter: { vendor: info.vendor, architecture: info.architecture, device: info.device, description: info.description }, maxWG, ua: navigator.userAgent });
+
+  const SIM = new URLSearchParams(location.search).has('quick') ? 60 : 600; // one simulated second
+  const quick = new URLSearchParams(location.search).has('quick');
+  const configs = quick ? [[12, 2]] : [[40, 1], [70, 1], [100, 1], [70, 4], [70, 8], [100, 8], [70, 16]];
+  const methods = [['per-colour', (m) => makePerColour(dev, m)], ['wg256', (m) => makePersistent(dev, m, 256)]];
+  if (maxWG >= 1024) methods.push(['wg1024', (m) => makePersistent(dev, m, 1024)]);
+  for (const [g, K] of configs) {
+    // CPU f32 reference for parity (0.1 s), and its speed on one sheet.
+    const parity = build(g, K, false);
+    status(`grid ${g} × ${K}: CPU reference…`);
+    await new Promise((r) => setTimeout(r, 0));
+    const tc = performance.now(); const ref = cpuRun(parity, 60); const cpuMs = (performance.now() - tc) * 10;
+    const cpuRow = { method: 'cpu-js-f32', grid: g, sheets: K, particles: g * g * K, msPerSimS: cpuMs };
+    addRow(cpuRow); post(cpuRow);
+    for (const [name, make] of methods) {
+      status(`grid ${g} × ${K}: ${name}…`);
+      try {
+        const m = build(g, K, name !== 'per-colour');
+        dev.pushErrorScope('validation');
+        const r = make(m);
+        await r.run(60);
+        const bad = await dev.popErrorScope();
+        if (bad) throw new Error(bad.message);
+        const x = await r.read();
+        let worst = 0; for (let i = 0; i < x.length; i += 4) worst = Math.max(worst, Math.hypot(x[i] - ref[i], x[i + 1] - ref[i + 1], x[i + 2] - ref[i + 2]));
+        const r2 = make(m); await r2.run(30);
+        const t0 = performance.now(); await r2.run(SIM); const ms = performance.now() - t0;
+        const row = { method: name, grid: g, sheets: K, particles: g * g * K, msPerSimS: ms, parityMm: 1000 * worst, dispatchesPerSubstep: r.dispatchesPerSubstep, colours: [m.d.starts.length - 1, m.l.starts.length - 1, m.b.starts.length - 1] };
+        addRow(row); post(row);
+        if (name === 'wg256') {
+          const r3 = make(m); await r3.run(30);
+          const t1 = performance.now(); await r3.run(SIM, 1); const ms3 = performance.now() - t1;
+          const row3 = { method: 'wg256+readback/10', grid: g, sheets: K, particles: g * g * K, msPerSimS: ms3 };
+          addRow(row3); post(row3);
+        }
+      } catch (e) { post({ method: name, grid: g, sheets: K, error: String(e) }); }
+    }
+  }
+  status('done — you can close this tab.');
+  post({ done: true });
+}
+main().catch((e) => { status('error: ' + e); post({ error: String(e), stack: e.stack }); });
+</script>
+</body>
+</html>

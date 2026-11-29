@@ -1,0 +1,227 @@
+/**
+ * The stretch pass's kernels in WGSL: every constraint kind of clothKernels,
+ * line for line in single precision, over the records of clothGpuPack.
+ * Positions are vec4 (xyz, inverse mass in w). `clock[0]` is the sim's time
+ * (elastics wind in over their first 0.35 s), `clock[1]` the substep squared.
+ *
+ * Entry points: `wide`, a thread a record of one segment (its range in a
+ * dynamic-offset uniform); `batched`, one workgroup solving a run of
+ * segments in turn, behind a barrier after each.
+ */
+
+import { BATCH_SEGMENTS, STITCH, TACK } from './clothGpuPack';
+import { BEND, DIST, ELASTIC, LIMIT, ROD_BEND, ROD_LINK } from '../clothKernels';
+
+export const WIDE_WORKGROUP = 64;
+
+export function passWgsl(batchWorkgroup: number): string {
+  return /* wgsl */ `
+struct Rec { p: vec4u, k: vec4f, rest: f32, alt: f32, alpha: f32, sgn: f32 }
+@group(0) @binding(0) var<storage, read_write> pos: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> recs: array<Rec>;
+@group(0) @binding(2) var<storage, read_write> lam: array<f32>;
+/** Each bend's curvature after its last solve (telemetry). */
+@group(0) @binding(3) var<storage, read_write> curC: array<f32>;
+@group(0) @binding(4) var<storage, read> clock: array<f32>;
+/** Each particle's extra gap from self contact (its half thickness and more), which tacks hold off by too. */
+@group(0) @binding(5) var<storage, read> extra: array<f32>;
+
+fn sDist(r: u32, h2: f32) {
+  let c = recs[r];
+  let pa = pos[c.p.x]; let pb = pos[c.p.y];
+  let ws = pa.w + pb.w;
+  if (ws <= 0.0) { return; }
+  let d = pa.xyz - pb.xyz; let len = length(d);
+  if (len < 1e-12) { return; }
+  let tgt = select(select(len, c.alt, len < c.alt), c.rest, len > c.rest);
+  let l0 = lam[r];
+  if (tgt == len && l0 == 0.0) { return; }
+  let at = c.alpha / h2;
+  var dl = (-(len - tgt) - at * l0) / (ws + at);
+  // The slack band: a multiplier cannot change sign there.
+  if (c.alt < c.rest && len >= c.alt && len <= c.rest && l0 * (l0 + dl) <= 0.0) { dl = -l0; }
+  lam[r] = l0 + dl;
+  let s = d * (dl / len);
+  pos[c.p.x] = vec4f(pa.xyz + pa.w * s, pa.w); pos[c.p.y] = vec4f(pb.xyz - pb.w * s, pb.w);
+}
+
+fn sElastic(r: u32, h2: f32) {
+  let c = recs[r];
+  let pa = pos[c.p.x]; let pb = pos[c.p.y];
+  let ws = pa.w + pb.w;
+  if (ws <= 0.0) { return; }
+  let d = pa.xyz - pb.xyz; let len = length(d);
+  if (len < 1e-12) { return; }
+  let rest = c.alt + (c.rest - c.alt) * min(1.0, clock[0] / 0.35);
+  let l0 = lam[r];
+  if (len <= rest && l0 == 0.0) { return; }
+  let at = c.alpha / h2;
+  var dl = (-(len - rest) - at * l0) / (ws + at);
+  if (l0 + dl > 0.0) { dl = -l0; }
+  if (dl == 0.0) { return; }
+  lam[r] = l0 + dl;
+  let s = d * (dl / len);
+  pos[c.p.x] = vec4f(pa.xyz + pa.w * s, pa.w); pos[c.p.y] = vec4f(pb.xyz - pb.w * s, pb.w);
+}
+
+fn sLimit(r: u32) {
+  let c = recs[r];
+  let pa = pos[c.p.x]; let pb = pos[c.p.y];
+  let d = pa.xyz - pb.xyz; let len2 = dot(d, d);
+  if (len2 <= c.rest * c.rest) { return; }
+  let ws = pa.w + pb.w;
+  if (ws <= 0.0) { return; }
+  let len = sqrt(len2);
+  let s = d * ((len - c.rest) / (ws * len));
+  pos[c.p.x] = vec4f(pa.xyz - pa.w * s, pa.w); pos[c.p.y] = vec4f(pb.xyz + pb.w * s, pb.w);
+}
+
+fn sRodLink(r: u32) {
+  let c = recs[r];
+  let pa = pos[c.p.x]; let pb = pos[c.p.y];
+  let ws = pa.w + pb.w;
+  if (ws <= 0.0) { return; }
+  let d = pa.xyz - pb.xyz; let len = length(d);
+  if (len < 1e-12) { return; }
+  let s = d * ((len - c.rest) / (ws * len));
+  pos[c.p.x] = vec4f(pa.xyz - pa.w * s, pa.w); pos[c.p.y] = vec4f(pb.xyz + pb.w * s, pb.w);
+}
+
+fn sRodBend(r: u32, h2: f32) {
+  let c = recs[r];
+  let pa = pos[c.p.x]; let pb = pos[c.p.y]; let pc = pos[c.p.z];
+  let wSum = pa.w + pc.w + 4.0 * pb.w;
+  if (wSum <= 0.0) { return; }
+  let v = pa.xyz + pc.xyz - 2.0 * pb.xyz; let len = length(v);
+  var n: vec3f; var cv: f32;
+  if (c.rest > 1e-9) {
+    // The rest bend's direction carried into the plane across the chord.
+    let ch = pc.xyz - pa.xyz; let ch2 = dot(ch, ch);
+    var dir = c.k.xyz;
+    if (ch2 > 1e-12) { dir = dir - (dot(dir, ch) / ch2) * ch; }
+    let dlDir = length(dir);
+    if (dlDir > 1e-9) {
+      dir = dir / dlDir;
+      if (len > 0.25 * c.rest && dot(v, dir) > 0.0) { recs[r].k = vec4f(v / len, 0.0); }
+      if (len > 1e-9 && dot(v, dir) >= 0.0) { n = v / len; cv = len; }
+      else { n = dir; cv = dot(v, dir); }
+    } else {
+      if (len < 1e-12) { return; }
+      n = v / len; cv = len;
+    }
+  } else {
+    if (len < 1e-12) { return; }
+    n = v / len; cv = len;
+  }
+  let at = c.alpha / h2; let l0 = lam[r];
+  let dl = (-(cv - c.rest) - at * l0) / (wSum + at);
+  lam[r] = l0 + dl;
+  pos[c.p.x] = vec4f(pa.xyz + pa.w * dl * n, pa.w);
+  pos[c.p.z] = vec4f(pc.xyz + pc.w * dl * n, pc.w);
+  pos[c.p.y] = vec4f(pb.xyz - 2.0 * pb.w * dl * n, pb.w);
+}
+
+fn sBend(r: u32, h2: f32) {
+  let c = recs[r];
+  let p0 = pos[c.p.x]; let p1 = pos[c.p.y]; let p2 = pos[c.p.z]; let p3 = pos[c.p.w];
+  let K = c.k;
+  let den = p0.w * K.x * K.x + p1.w * K.y * K.y + p2.w * K.z * K.z + p3.w * K.w * K.w;
+  if (den <= 0.0) { return; }
+  let v = K.x * p0.xyz + K.y * p1.xyz + K.z * p2.xyz + K.w * p3.xyz;
+  let cm = length(v);
+  var n: vec3f; var cv: f32;
+  var plain = true;
+  if (c.sgn != 0.0) {
+    // The hinge's own normal, from its two triangles (0,1,2) and (0,3,1).
+    var h = cross(p1.xyz - p0.xyz, p2.xyz - p3.xyz) * c.sgn;
+    let hl = length(h);
+    if (hl > 1e-12) {
+      plain = false;
+      h = h / hl;
+      let dt = dot(v, h);
+      // Flat or folded the wrong way: unfold along +h, back through flat.
+      if (cm > 1e-9 && dt >= 0.0) { n = v / cm; cv = cm; } else { n = h; cv = dt; }
+    }
+  }
+  if (plain) {
+    if (cm < 1e-12) { return; }
+    n = v / cm; cv = cm;
+  }
+  let at = c.alpha / h2; let l0 = lam[r];
+  let dl = (-(cv - c.rest) - at * l0) / (den + at);
+  curC[r] = cv;
+  lam[r] = l0 + dl;
+  pos[c.p.x] = vec4f(p0.xyz + p0.w * K.x * dl * n, p0.w);
+  pos[c.p.y] = vec4f(p1.xyz + p1.w * K.y * dl * n, p1.w);
+  pos[c.p.z] = vec4f(p2.xyz + p2.w * K.z * dl * n, p2.w);
+  pos[c.p.w] = vec4f(p3.xyz + p3.w * K.w * dl * n, p3.w);
+}
+
+// A stitch closing from its starting gap to nothing over its sew time (a zip's pair from where its slider ran it together).
+fn sStitch(r: u32) {
+  let c = recs[r];
+  if (c.sgn == 0.0) { return; }
+  let rest = select(c.rest * (1.0 - min(1.0, clock[0] / c.alpha)), c.alt, c.alpha <= 0.0);
+  let pa = pos[c.p.x]; let pb = pos[c.p.y];
+  let ws = pa.w + pb.w;
+  if (ws <= 0.0) { return; }
+  let d = pa.xyz - pb.xyz; let len = length(d);
+  if (len < 1e-12) { return; }
+  let s = d * ((len - rest) / (ws * len));
+  pos[c.p.x] = vec4f(pa.xyz - pa.w * s, pa.w); pos[c.p.y] = vec4f(pb.xyz + pb.w * s, pb.w);
+}
+
+// A tack: its point held at the offset out along the normal of the triangle under it, both ways by inverse mass.
+fn sTack(r: u32) {
+  let c = recs[r];
+  let pp = pos[c.p.x]; let pa = pos[c.p.y]; let pb = pos[c.p.z]; let pc = pos[c.p.w];
+  var n = cross(pb.xyz - pa.xyz, pc.xyz - pa.xyz);
+  let nl = length(n);
+  if (nl < 1e-12) { return; }
+  n = n / nl;
+  let W = c.k.xyz;
+  let ex = extra[c.p.x] + W.x * extra[c.p.y] + W.y * extra[c.p.z] + W.z * extra[c.p.w];
+  let off = select(c.k.w + ex, c.k.w - ex, c.k.w < 0.0);
+  let tgt = W.x * pa.xyz + W.y * pb.xyz + W.z * pc.xyz + n * off;
+  var e = pp.xyz - tgt;
+  if (c.sgn != 0.0) { let o = dot(e, n); if (o > 0.0) { e = e - o * n; } }
+  let ws = pp.w + W.x * W.x * pa.w + W.y * W.y * pb.w + W.z * W.z * pc.w;
+  if (ws <= 0.0) { return; }
+  pos[c.p.x] = vec4f(pp.xyz - (pp.w / ws) * e, pp.w);
+  pos[c.p.y] = vec4f(pa.xyz + (W.x * pa.w / ws) * e, pa.w);
+  pos[c.p.z] = vec4f(pb.xyz + (W.y * pb.w / ws) * e, pb.w);
+  pos[c.p.w] = vec4f(pc.xyz + (W.z * pc.w / ws) * e, pc.w);
+}
+
+fn solve(kind: u32, r: u32) {
+  let h2 = clock[1];
+  switch kind {
+    case ${DIST}u: { sDist(r, h2); }
+    case ${ELASTIC}u: { sElastic(r, h2); }
+    case ${LIMIT}u: { sLimit(r); }
+    case ${ROD_LINK}u: { sRodLink(r); }
+    case ${ROD_BEND}u: { sRodBend(r, h2); }
+    case ${BEND}u: { sBend(r, h2); }
+    case ${STITCH}u: { sStitch(r); }
+    case ${TACK}u: { sTack(r); }
+    default: {}
+  }
+}
+
+struct Wide { kind: u32, start: u32, count: u32, pad: u32 }
+@group(1) @binding(0) var<uniform> wideSeg: Wide;
+@compute @workgroup_size(${WIDE_WORKGROUP}) fn wide(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < wideSeg.count) { solve(wideSeg.kind, wideSeg.start + id.x); }
+}
+
+struct Batch { n: u32, p0: u32, p1: u32, p2: u32, seg: array<vec4u, ${BATCH_SEGMENTS}> }
+@group(1) @binding(1) var<uniform> batch: Batch;
+@compute @workgroup_size(${batchWorkgroup}) fn batched(@builtin(local_invocation_index) lid: u32) {
+  for (var i = 0u; i < batch.n; i++) {
+    let s = batch.seg[i];
+    for (var r = s.y + lid; r < s.z; r += ${batchWorkgroup}u) { solve(s.x, r); }
+    storageBarrier(); workgroupBarrier();
+  }
+}
+`;
+}

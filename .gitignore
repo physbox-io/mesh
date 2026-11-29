@@ -31,3 +31,9 @@ enclosures/**
 scripts/.cache/
 .mcp.json
 .agents/skills/physbox-mcp-wsl
+scripts/clothGpuBench/results.jsonl
+scripts/clothGpuBench/garments.js
+scripts/clothGpuBench/dumps/
+scripts/clothGpuBench/contact.js
+scripts/clothGpuBench/substep.js
+scripts/clothGpuBench/cloth.js

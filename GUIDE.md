@@ -1077,8 +1077,15 @@ What to know before changing it:
   joins) are split over them. A share touches no particle another touches, so the cloth is bit-identical
   to one thread (`tests/clothPool.test.ts`). A loop that splits lives in `clothKernels.ts`, which both
   sides run, and the helpers import only `clothShapes.ts` of the colliders, not the scene code.
-- **It is slow.** A cloth scene runs well below real time; give it 2 to 3 simulated seconds to settle
-  before judging the drape.
+- **WebGPU solver.** During interactive playback, when `navigator.gpu` provides an adapter in the
+  physics worker (`utils/cloth/gpu/clothGpuDevice.ts`, `clothGpuRunner.ts`, `clothGpuSubstep.ts`),
+  cloth substeps (graph-coloured constraints, stitches, tacks, ties, body/layer/self contact,
+  aerodynamic drag/wind, and swept CCD detection) run on WebGPU in one batched submission per frame
+  behind the resumable `advance()`/`finish()` seam. When WebGPU is unavailable, during synchronous
+  headless/test steps, or for features still on CPU (boards, zips, grabs, gusts, and CCD impact-zone
+  resolution when a crossing is detected), the solver falls back transparently to the CPU path.
+- **It is slow on CPU.** Without WebGPU a cloth scene runs well below real time; give it 2 to 3
+  simulated seconds to settle before judging the drape.
 
 ---
 

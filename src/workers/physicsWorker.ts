@@ -99,7 +99,10 @@ import { bodyAngularVelocity, bodyPointVelocity, syncKinematics, worldToBodyFram
 import { actuatorsByJoint, clutchDrive, contactsOfBody, jointViews, raycast, readJoint, type JointInfo, type SensorNames } from './scriptSensors';
 import { buildClothWorld, clothBuildFailures, seedClothModels, type ClothWorld } from '../utils/cloth/clothWorld';
 import { ClothPool, clothPool, setClothPool, type HelperPort } from '../utils/cloth/clothPool';
+import { initClothGpuDevice } from '../utils/cloth/gpu/clothGpuDevice';
 import { contactBody } from '../utils/contactBodies';
+
+void initClothGpuDevice();
 
 type Mujoco = Awaited<ReturnType<typeof load_mujoco>>;
 type MjModel = InstanceType<Mujoco['MjModel']>;
@@ -248,8 +251,13 @@ const noteClothLayout = (): number => {
 
 /** Builds the scene's cloth (utils/cloth/clothWorld); `carry` keeps it where it is if it is the same cloth. */
 const buildCloth = (carry: boolean, seedClothState?: ClothStateSnapshot) => {
-  if (model && data && hasCloth(sceneGraph.nodes)) ensureClothPool();
+  if (model && data && hasCloth(sceneGraph.nodes)) {
+    ensureClothPool();
+    void initClothGpuDevice();
+  }
+  const prev = cloth;
   cloth = model && data ? buildClothWorld(mujoco, model, data, sceneGraph, cloth, carry, seedClothState) : null;
+  if (prev && prev !== cloth) prev.sim.disposeGpu();
 };
 
 let sharedBuffers: {

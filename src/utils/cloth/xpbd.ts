@@ -28,14 +28,23 @@ import { contourStep, edgeStep, findCrossings, regionStep, trianglesNear, untang
 import { ClothCcd, edgeCount, edgeFill, triCount, triFill, type CcdFillSplit, type CcdSplit, type Hit } from './clothCcd';
 import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
 import {
-  airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans, solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan,
-  solveRodBendsRange, solveRodLinksRange, wholePlan, type AirArrays, type BoxHash, type BoxHashSplit, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
+  airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans,
+  wholePlan, type AirArrays, type BoxHash, type BoxHashSplit, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
 } from './clothKernels';
 import {
-  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
-  HIT_CAP, HIT_SIZE, PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_REACH2, PAR_REACH_HAIR, PAR_THICK, PAR_TIME, type ClothPool, type HelperLists, type HelperState,
+  clothPool, clothPoolWanted, shareArray, CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_LAYER, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_HITS, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6,
+  HIT_CAP, HIT_SIZE, PAR_AIR, PAR_INV_CELL, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_REACH2, PAR_REACH_HAIR, PAR_THICK, type ClothPool, type HelperLists, type HelperState,
 } from './clothPool';
 import { clothBendRigidity } from './clothMesh';
+import { clothBackend, type ClothSolveBackend } from './clothBackend';
+import { getClothGpuDevice } from './gpu/clothGpuDevice';
+import { packAirData } from './gpu/clothGpuAir';
+import { packCcdData } from './gpu/clothGpuCcd';
+import { packColliders, packPoses } from './gpu/clothGpuColliders';
+import { packLayerGroups } from './gpu/clothGpuLayers';
+import { packConstraints } from './gpu/clothGpuPack';
+import { ClothGpuRunner } from './gpu/clothGpuRunner';
+import { packSelfData } from './gpu/clothGpuSelf';
 
 /** Each mesh grid's distances in shared memory, once, for the helper threads (clothPool). */
 const sharedGrids = new WeakMap<SdfGrid, Float32Array>();
@@ -299,11 +308,18 @@ export class ClothSim {
   /** A stretch pass's constraints: all of them, or one share per thread (null: one island, nothing to share). */
   private passPlan: PassPlan;
   private islandShares: PassPlan[] | null = null;
+  /** Where the constraint passes run (clothBackend). */
+  private backend: ClothSolveBackend;
   /** The helper threads, once they hold this cloth (clothPool). */
   private pool: ClothPool | null = null;
   /** Fewest points in contact worth splitting over the helpers (a share costs about a microsecond to hand out). */
   static splitFrom = 512;
   private poolTried = false;
+  /** Optional WebGPU solver runner (used during interactive playback when an adapter is available). */
+  private gpuRunner: ClothGpuRunner | null = null;
+  private gpuTried = false;
+  private gpuStepsPending = 0;
+  private gpuCcdPending = false;
 
   constructor(models: ClothModel[], colliders: Collider[]) {
     this.pieces = [];
@@ -613,6 +629,14 @@ export class ClothSim {
       pieceAccAreaSum: this.pieceAccAreaSum, pieceAccTipMax: this.pieceAccTipMax,
     };
     this.passPlan = wholePlan(this.ks);
+    this.backend = clothBackend(this.ks, this.n, this.passPlan, {
+      x: this.x, w: this.w, extra: this.self.extra,
+      tackP: this.tackP, tackA: this.tackA, tackB: this.tackB, tackC: this.tackC,
+      tackW0: this.tackW0, tackW1: this.tackW1, tackW2: this.tackW2, tackOff: this.tackOff, tackLift: this.tackLift,
+    }, () => {
+      const pool = this.islandShares ? this.helpers() : null;
+      return pool ? { pool, mine: this.islandShares![0] } : null;
+    });
     if (share) this.joinPool();
   }
 
@@ -773,6 +797,45 @@ export class ClothSim {
   private owedEnv: ClothEnv | null = null;
   private ccdOwed = false;
 
+  /** Releases GPU buffers held by this simulation, if any. */
+  disposeGpu() {
+    this.gpuRunner?.destroy();
+    this.gpuRunner = null;
+    this.gpuStepsPending = 0;
+    this.gpuCcdPending = false;
+  }
+
+  private getGpuRunner(gravity: number[]): ClothGpuRunner | null {
+    if (this.gpuTried) return this.gpuRunner;
+    this.gpuTried = true;
+    if (this.n === 0 || this.boards.active || this.zips.length > 0) return null;
+    const dev = getClothGpuDevice();
+    if (!dev) return null;
+    try {
+      const pack = packConstraints(this.ks, this.n, {
+        stitches: this.stitches, stitchGap: this.stitchGap, stitchSew: this.stitchSew,
+        stitchClose: this.stitchClose, stitchOn: this.stitchOn,
+        tackP: this.tackP, tackA: this.tackA, tackB: this.tackB, tackC: this.tackC,
+        tackW0: this.tackW0, tackW1: this.tackW1, tackW2: this.tackW2, tackOff: this.tackOff, tackLift: this.tackLift,
+      });
+      const cols = packColliders(this.colliders);
+      const sg = this.self.gpuInput();
+      const selfData = sg ? packSelfData(sg, this.n) : null;
+      const layersData = this.layers.active ? packLayerGroups(this.layers.arrays().groups) : null;
+      const ccdData = this.tris.length ? packCcdData(this.n, this.ccdOf().arrays().tris, this.ccdOf().arrays().root) : null;
+      const airData = this.tris.length ? packAirData(this.tris, this.triCd, this.triPiece, this.pieceChord) : null;
+      const ties = this.ties.map((t) => ({ p: t.p, from: t.from, anchorWorld: t.anchorWorld, sew: t.sew }));
+      this.gpuRunner = new ClothGpuRunner(dev, {
+        n: this.n, pack, colliders: cols, ties,
+        h: CLOTH_SUBSTEP, passes: STRETCH_PASSES, thickness: CLOTH_THICKNESS, gravity,
+        self: selfData, layers: layersData, ccd: ccdData, air: airData,
+      });
+      return this.gpuRunner;
+    } catch {
+      return null;
+    }
+  }
+
   /** Whether an advance stopped at its deadline with work left (`finish` runs it). */
   get busy() { return this.owedEnv !== null; }
 
@@ -794,6 +857,50 @@ export class ClothSim {
     while (total >= h) { steps++; total -= h; }
     this.substepMoveScale = 1 / steps;
     this.owedEnv = env;
+
+    // Interactive playback with WebGPU available: run the frame's substeps as one async GPU batch.
+    if (deadline !== Infinity && this.settled && this.grabbed < 0 && !env.gustAt && getClothGpuDevice() !== null) {
+      const runner = this.getGpuRunner(env.gravity);
+      if (runner && !runner.isFailed) {
+        const nc = this.colliders.length;
+        for (let ci = 0; ci < nc; ci++) {
+          this.ks.poseInv.set(this.inv[ci].elements, 16 * ci);
+          this.ks.poseWorld.set(this.world[ci].elements, 16 * ci);
+          this.ks.posePrev.set(this.prevWorld[ci].elements, 16 * ci);
+        }
+        const poses = packPoses(this.ks, nc, this.substepMoveScale);
+        const ties = this.ties.map((t) => ({ p: t.p, from: t.from, anchorWorld: t.anchorWorld, sew: t.sew }));
+        const wakes = this.wakeCylinders.map((w) => ({
+          ax: w.ax, ay: w.ay, az: w.az, bx: w.bx, by: w.by, bz: w.bz,
+          diam: w.diam, active: !!this.worldInit[w.ci],
+        }));
+        const doCcd = this.ccdSince + steps >= CCD_EVERY;
+        const ok = runner.startBatch({
+          steps, doCcd, poses, ties,
+          wind: env.wind, airDensity: env.airDensity, settled: this.settled, wakes,
+          stateIfUnsynced: () => ({
+            x: this.x, prev: this.prev, v: this.v, w: this.w,
+            floatUntil: this.floatUntil, extra: this.self.extra, time: this.time,
+          }),
+          xOut: this.x, vOut: this.v,
+          onCcdHit: (x0) => {
+            const stats = this.ccdOf().resolve(x0, this.x, this.w);
+            this.ccdTotals.calls++;
+            this.ccdTotals.met += stats.met;
+            this.ccdTotals.pushes += stats.pushes;
+            if (stats.zones) { this.ccdTotals.zoneCalls++; this.ccdTotals.zonePoints += stats.zonePoints; }
+            if (stats.frozen) this.ccdTotals.frozen++;
+          },
+        });
+        if (ok) {
+          this.gpuStepsPending = steps;
+          this.gpuCcdPending = doCcd;
+          return false;
+        }
+      }
+    } else if (this.gpuRunner) {
+      this.gpuRunner.invalidate();
+    }
     return this.finish(deadline);
   }
 
@@ -801,6 +908,30 @@ export class ClothSim {
   finish(deadline = Infinity): boolean {
     const env = this.owedEnv;
     if (!env) return true;
+    if (this.gpuRunner && this.gpuStepsPending > 0) {
+      if (!this.gpuRunner.pollDone()) {
+        if (deadline !== Infinity) return false;
+        // Synchronous caller (e.g. headless STEP): cancel in-flight GPU batch and finish on CPU.
+        this.gpuRunner.invalidate();
+        this.gpuStepsPending = 0;
+        this.gpuCcdPending = false;
+      } else if (this.gpuRunner.isFailed) {
+        this.disposeGpu();
+      } else {
+        this.time += this.gpuStepsPending * CLOTH_SUBSTEP;
+        this.accumulator -= this.gpuStepsPending * CLOTH_SUBSTEP;
+        if (this.gpuCcdPending) this.ccdSince = 0;
+        else this.ccdSince += this.gpuStepsPending;
+        this.gpuStepsPending = 0;
+        this.gpuCcdPending = false;
+        this.owedEnv = null;
+        this.substepMoveScale = 1;
+        for (let ci = 0; ci < this.colliders.length; ci++) {
+          if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
+        }
+        return true;
+      }
+    }
     const h = CLOTH_SUBSTEP, timed = deadline !== Infinity;
     let worked = false;
     for (;;) {
@@ -1518,10 +1649,7 @@ export class ClothSim {
     const doLayers = this.layers.active;
     for (let pass = 0; pass < SETTLE_PASSES; pass++) {
       this.prev.set(this.x);
-      this.edgeLambda.fill(0);
-      this.elasticLambda.fill(0);
-      this.rodBendLambda.fill(0);
-      this.bendLambda.fill(0);
+      this.backend.resetLambdas();
       this.contactPush.fill(0);
       this.contactMu.fill(0);
       this.contactN.fill(0);
@@ -1529,10 +1657,7 @@ export class ClothSim {
       this.contactHeld.fill(0);
       for (let i = 0; i < this.n; i++) this.skip[i] = !this.w[i] ? 1 : 0;
       for (let sp = 0; sp < STRETCH_PASSES; sp++) {
-        this.solveDistances(h2);
-        this.solveLimits(h2);
-        this.solveRods(h2);
-        this.solveBends(h2);
+        this.backend.settlePass(h2);
         this.boards.solve(this.x, this.w);
         for (let k = 0; k < this.stitchGap.length; k++) {
           if (this.stitchOn[k] && this.stitchSew[k] <= 0) this.project(this.stitches[2 * k], this.stitches[2 * k + 1], 0, 0);
@@ -1627,16 +1752,13 @@ export class ClothSim {
     // contact and Coulomb friction each pass so points held by friction pull
     // their neighbours in subsequent passes rather than stretching the edges
     // between them at the end of the substep.
-    this.edgeLambda.fill(0);
-    this.elasticLambda.fill(0);
-    this.rodBendLambda.fill(0);
-    this.bendLambda.fill(0);
+    this.backend.resetLambdas();
     for (let ti = 0; ti < this.ties.length; ti++) this.ties[ti].lambda = 0;
     for (let pass = 0; pass < STRETCH_PASSES; pass++) {
       // Distances, elastics, limits, boning, then bends. Bends every pass:
       // once a substep, a stiff piece (a board, heavy leather) bent however
       // stiff its material, held to what one pass could do.
-      this.solvePass(h2);
+      this.backend.pass(h2, this.time);
       // Boards held to their shape in their plane, once a substep (a few
       // passes of the rest hold a cloth, not a board; every pass cost a cap
       // a sixth of a second a simulated second and held it no better).
@@ -1732,36 +1854,6 @@ export class ClothSim {
     this.maxFloatUntil = m;
   }
 
-  /** Distance constraints over the edges (clothKernels). */
-  private solveDistances(h2: number) {
-    solveDistancesRange(this.ks, 0, this.edgeRest.length, h2);
-  }
-
-  /**
-   * One stretch pass's constraints, kind by kind: distances, elastics,
-   * limits, boning, bends. Split by island over the helper threads when
-   * there are (two islands share no particle, so the order within each is all
-   * there is to keep).
-   */
-  private solvePass(h2: number) {
-    const pool = this.islandShares ? this.helpers() : null;
-    if (!pool) { solvePassPlan(this.ks, this.passPlan, h2, this.time); return; }
-    pool.params[PAR_H2] = h2; pool.params[PAR_TIME] = this.time;
-    pool.start(CMD_PASS);
-    solvePassPlan(this.ks, this.islandShares![0], h2, this.time);
-    pool.join();
-  }
-
-  /**
-   * Boning (clothRods): its links held to length, and its curvature vector
-   * a + c - 2b at each point driven toward its modelled shape with XPBD
-   * compliance h^3 / (E I) and signed curvature preservation.
-   */
-  private solveRods(h2: number) {
-    solveRodLinksRange(this.ks, 0, this.rodLinkRest.length);
-    solveRodBendsRange(this.ks, 0, this.rodBendRest.length, h2);
-  }
-
   /**
    * Tacks: what is sewn onto a garment (pockets, loops, a belt) held at
    * `offset` out along the normal of the garment's triangle under it, at its
@@ -1769,69 +1861,11 @@ export class ClothSim {
    * tight takes the garment in, a pocket's weight hangs on it. A `lift` tack
    * holds only from sliding and from sinking under its offset.
    */
-  /** Each tack drawn to its place (only those whose point is in `only`, if given). */
+  /** Each tack drawn to its place (only those whose point is in `only`, if given): clothKernels.solveTacksRange, on the backend. */
   private solveTacks(only: Uint8Array | null = null) {
-    const nTacks = this.tackP.length;
-    if (nTacks === 0) return;
-    const { x, w, tackP, tackA, tackB, tackC, tackW0, tackW1, tackW2, tackOff, tackLift } = this;
-    const X = this.self.extra;
-    for (let i = 0; i < nTacks; i++) {
-      const p = tackP[i];
-      if (only && !only[p]) continue;
-      const a = tackA[i], b = tackB[i], c = tackC[i];
-      const ia = 3 * a, ib = 3 * b, ic = 3 * c, ip = 3 * p;
-      const ux = x[ib] - x[ia], uy = x[ib + 1] - x[ia + 1], uz = x[ib + 2] - x[ia + 2];
-      const vx = x[ic] - x[ia], vy = x[ic + 1] - x[ia + 1], vz = x[ic + 2] - x[ia + 2];
-      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (nl < 1e-12) continue;
-      const invNl = 1 / nl;
-      nx *= invNl; ny *= invNl; nz *= invNl;
-      const w0 = tackW0[i], w1 = tackW1[i], w2 = tackW2[i];
-      // Off by the gap both sheets keep (clothSelf's extra), on the side it is tacked: inside for a negative offset (a facing, a lining's edge).
-      const ex = X[p] + w0 * X[a] + w1 * X[b] + w2 * X[c], off = tackOff[i] < 0 ? tackOff[i] - ex : tackOff[i] + ex;
-      const tx = w0 * x[ia] + w1 * x[ib] + w2 * x[ic] + nx * off;
-      const ty = w0 * x[ia + 1] + w1 * x[ib + 1] + w2 * x[ic + 1] + ny * off;
-      const tz = w0 * x[ia + 2] + w1 * x[ib + 2] + w2 * x[ic + 2] + nz * off;
-      let cx = x[ip] - tx, cy = x[ip + 1] - ty, cz = x[ip + 2] - tz;
-      if (tackLift[i]) {
-        const out = cx * nx + cy * ny + cz * nz;
-        if (out > 0) { cx -= out * nx; cy -= out * ny; cz -= out * nz; }
-      }
-      const wp = w[p], wa = w[a], wb = w[b], wc = w[c];
-      const ws = wp + w0 * w0 * wa + w1 * w1 * wb + w2 * w2 * wc;
-      if (ws <= 0) continue;
-      const invWs = 1 / ws, sp = wp * invWs;
-      x[ip] -= sp * cx; x[ip + 1] -= sp * cy; x[ip + 2] -= sp * cz;
-      const s0 = w0 * wa * invWs, s1 = w1 * wb * invWs, s2 = w2 * wc * invWs;
-      x[ia] += s0 * cx; x[ia + 1] += s0 * cy; x[ia + 2] += s0 * cz;
-      x[ib] += s1 * cx; x[ib + 1] += s1 * cy; x[ib + 2] += s1 * cz;
-      x[ic] += s2 * cx; x[ic + 1] += s2 * cy; x[ic + 2] += s2 * cz;
-    }
+    if (this.tackP.length) this.backend.tacks(only);
   }
 
-  /**
-   * Strain limits: pairs two edges apart held to at most their flat
-   * distance, so stretch cannot spread over a region as the edges alone,
-   * each a little over, let it. One-sided: they do nothing when slack.
-   * (Compliant up to the fabric's give instead, a shade sail no longer held
-   * still in wind, and nothing passed that failed hard: measured 2026-11-07.)
-   */
-  private solveLimits(h2: number) {
-    void h2;
-    solveLimitsRange(this.ks, 0, this.limitRest.length);
-  }
-
-  /**
-   * Isometric bending: each stencil's curvature, sum K_i x_i, driven to the
-   * size (and dihedral sign, when non-zero) it rests at. Unlike a distance
-   * across the hinge, which barely changes for a small fold, this resists a
-   * fold in proportion to its angle: with the distance, a draped shirt
-   * crumpled into facets a triangle across.
-   */
-  private solveBends(h2: number) {
-    solveBendsRange(this.ks, 0, this.bendAlpha.length, h2);
-  }
 
   /** One distance constraint, |xa - xb| = rest, with compliance alphaTilde (XPBD, one pass). */
   private project(a: number, b: number, rest: number, alphaTilde: number) {

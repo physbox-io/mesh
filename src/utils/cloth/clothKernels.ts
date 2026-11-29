@@ -242,6 +242,58 @@ export function solveBendsRange(S: ConstraintArrays, s0: number, s1: number, h2:
   }
 }
 
+/**
+ * What is sewn onto a garment (pockets, loops, a belt), as tacks: each
+ * point held `offset` out along the normal of the garment's triangle under
+ * it (and by the particles' extra gap from self contact), at its barycentric
+ * point (w0, w1, w2). Both ways, by inverse mass. A `lift` tack holds only
+ * from sliding and from sinking under its offset.
+ */
+export interface TackArrays {
+  x: Float64Array; w: Float64Array; extra: Float64Array;
+  tackP: Int32Array; tackA: Int32Array; tackB: Int32Array; tackC: Int32Array;
+  tackW0: Float64Array; tackW1: Float64Array; tackW2: Float64Array; tackOff: Float64Array; tackLift: Uint8Array;
+}
+
+/** Tacks i0..i1 drawn to their places, in order (only those whose point is in `only`, if given). */
+export function solveTacksRange(T: TackArrays, i0: number, i1: number, only: Uint8Array | null) {
+  const { x, w, tackP, tackA, tackB, tackC, tackW0, tackW1, tackW2, tackOff, tackLift } = T;
+  const X = T.extra;
+  for (let i = i0; i < i1; i++) {
+    const p = tackP[i];
+    if (only && !only[p]) continue;
+    const a = tackA[i], b = tackB[i], c = tackC[i];
+    const ia = 3 * a, ib = 3 * b, ic = 3 * c, ip = 3 * p;
+    const ux = x[ib] - x[ia], uy = x[ib + 1] - x[ia + 1], uz = x[ib + 2] - x[ia + 2];
+    const vx = x[ic] - x[ia], vy = x[ic + 1] - x[ia + 1], vz = x[ic + 2] - x[ia + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl < 1e-12) continue;
+    const invNl = 1 / nl;
+    nx *= invNl; ny *= invNl; nz *= invNl;
+    const w0 = tackW0[i], w1 = tackW1[i], w2 = tackW2[i];
+    // Off by the gap both sheets keep (clothSelf's extra), on the side it is tacked: inside for a negative offset (a facing, a lining's edge).
+    const ex = X[p] + w0 * X[a] + w1 * X[b] + w2 * X[c], off = tackOff[i] < 0 ? tackOff[i] - ex : tackOff[i] + ex;
+    const tx = w0 * x[ia] + w1 * x[ib] + w2 * x[ic] + nx * off;
+    const ty = w0 * x[ia + 1] + w1 * x[ib + 1] + w2 * x[ic + 1] + ny * off;
+    const tz = w0 * x[ia + 2] + w1 * x[ib + 2] + w2 * x[ic + 2] + nz * off;
+    let cx = x[ip] - tx, cy = x[ip + 1] - ty, cz = x[ip + 2] - tz;
+    if (tackLift[i]) {
+      const out = cx * nx + cy * ny + cz * nz;
+      if (out > 0) { cx -= out * nx; cy -= out * ny; cz -= out * nz; }
+    }
+    const wp = w[p], wa = w[a], wb = w[b], wc = w[c];
+    const ws = wp + w0 * w0 * wa + w1 * w1 * wb + w2 * w2 * wc;
+    if (ws <= 0) continue;
+    const invWs = 1 / ws, sp = wp * invWs;
+    x[ip] -= sp * cx; x[ip + 1] -= sp * cy; x[ip + 2] -= sp * cz;
+    const s0 = w0 * wa * invWs, s1 = w1 * wb * invWs, s2 = w2 * wc * invWs;
+    x[ia] += s0 * cx; x[ia + 1] += s0 * cy; x[ia + 2] += s0 * cz;
+    x[ib] += s1 * cx; x[ib + 1] += s1 * cy; x[ib + 2] += s1 * cz;
+    x[ic] += s2 * cx; x[ic + 1] += s2 * cy; x[ic + 2] += s2 * cz;
+  }
+}
+
 /** Constraint kinds in the order a pass solves them. */
 export const DIST = 0, ELASTIC = 1, LIMIT = 2, ROD_LINK = 3, ROD_BEND = 4, BEND = 5;
 export const CONSTRAINT_KINDS = 6;
