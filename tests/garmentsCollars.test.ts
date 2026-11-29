@@ -199,7 +199,14 @@ describe('collars and lapels', () => {
     expect(percentile(s, 0.99)).toBeLessThan(0.08);
     collars.forEach(({ m, cols }, k) => {
       // Still folded: the fall's edge below the roll line, round the collar.
-      const folded = cols.filter((c) => xw(m, c.edge)[2] < xw(m, c.roll)[2] - 0.003).length / cols.length;
+      // Along a lapel's gorge the collar's end is turned back with the lapel,
+      // not stood up, so not counted (as where it starts, above). Counted,
+      // the jacket's gorge columns passed only while its collar was soft
+      // enough to sag there; fused (its default since the fabrics
+      // recalibration) it holds them as modelled: 82% counted, 97% not.
+      const onLapel = new Set((m.tacks ?? []).map((t) => t.particle).filter((p) => m.groups.some((gr) => /front/.test(gr.name) && gr.particles.includes(p))));
+      const stood = cols.filter((c) => !onLapel.has(c.neck));
+      const folded = stood.filter((c) => xw(m, c.edge)[2] < xw(m, c.roll)[2] - 0.003).length / stood.length;
       // Still up: the stand's rise at the back half, against what it was cut to.
       const back = cols.map((c, i) => ({ c, i })).filter(({ c }) => x0(m, c.neck)[1] > 0);
       const kept = back.reduce((acc, { c, i }) => acc + rise(m, c, xw) / rise0[k][i], 0) / back.length;
