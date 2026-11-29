@@ -1,8 +1,8 @@
 import { SettledColorInput } from '../../SettledInputs';
 import type { SceneNode } from '../../../types/scene';
-import type { ClothMaterialName, GarmentAttachment } from '../../../types/cloth';
+import type { GarmentAttachment } from '../../../types/cloth';
 import type { useClothPieces } from './useGarmentDraft';
-import { FABRICS } from '../garmentFields';
+import { FabricSelect } from './FabricSelect';
 import { Check, FieldSlider } from './garmentUi';
 import { hex, labelCls, removeCls, rgbaOf, selectCls } from './garmentStyle';
 import { useGarmentWriters } from './useGarmentDraft';
@@ -43,10 +43,7 @@ export function SewnOnFields({ node, index, pieces }: { node: SceneNode; index: 
         </select>
         <span className={labelCls}>Fabric</span>
         <div className="flex items-center gap-1.5">
-          <select className={`${selectCls} flex-1`} value={a.material ?? ''} onChange={(e) => (e.target.value ? patch({ material: e.target.value as ClothMaterialName }) : unset('material'))} title="Its fabric; the garment's unless set">
-            <option value="">Garment&apos;s</option>
-            {FABRICS.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-          </select>
+          <FabricSelect className={`${selectCls} flex-1`} value={a.material ?? ''} inherit="Garment's" title="Its fabric; the garment's unless set" onChange={(m) => (m ? patch({ material: m }) : unset('material'))} />
           <SettledColorInput value={hex(a.rgba ?? draft.rgba ?? [0.5, 0.5, 0.5, 1])} onChange={(c) => patch({ rgba: rgbaOf(c, a.rgba?.[3] ?? 1) }, true)} className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900" />
           <button type="button" className={removeCls} title="Take this piece off the garment" onClick={() => setDraft({ ...draft, attached: list.length > 1 ? list.filter((_, i) => i !== index) : undefined })}>×</button>
         </div>

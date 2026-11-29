@@ -24,6 +24,7 @@ import { rememberCloudOnlyPreset } from '../src/utils/userPresets';
 import { cloneSceneGraph } from '../src/store/sceneClone';
 import { exportGradedPattern } from '../src/utils/cloth/patternGrading';
 import { gradeSizes } from '../src/utils/cloth/bodyFormSize';
+import { detachOnNode, planDarts } from '../src/utils/cloth/garmentDetachNode';
 import { hang, hungSheet } from './fabricHang';
 
 const LINEN: SceneFabric = { name: 'heavy linen', base: 'linen', overrides: { arealDensity: 0.3, thickness: 0.0006 } };
@@ -106,6 +107,14 @@ describe('a cloth naming one', () => {
     const mass = (n: SceneNode) => clothModel(withSceneFabrics(n, [LINEN]), new THREE.Matrix4(), [form, n]).invMass.reduce((s, w) => s + (w > 0 ? 1 / w : 0), 0);
     expect(mass(all) / mass(bare)).toBeCloseTo(0.3 / 0.185, 1);
   }, 240_000);
+
+  it("its give and ease decide the plan's darts the editor and MCP detach", () => {
+    const jacket = garmentNode('j', 'j', { garment: 'jacket', material: 'heavy linen', trims: [] }, form);
+    const stretchy: SceneFabric = { ...LINEN, overrides: { ...LINEN.overrides, give: 0.3 } };
+    expect(planDarts(jacket, [form, jacket], [LINEN]).some((n) => /^cap/.test(n))).toBe(true);
+    expect(planDarts(jacket, [form, jacket], [stretchy]).some((n) => /^cap/.test(n))).toBe(false);
+    expect(detachOnNode(jacket, [form, jacket], 'darts', [LINEN]).pieces.some((n) => /^cap/.test(n))).toBe(true);
+  });
 
   it('is graded across sizes in it, its name on every size', async () => {
     const tee = garmentNode('tee', 'tee', { garment: 'tshirt', material: 'heavy linen' }, form);

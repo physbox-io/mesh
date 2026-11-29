@@ -20,12 +20,12 @@ export function GarmentShapeCard({ node }: { node: SceneNode }) {
   const scene = useStore((st) => st.sceneGraph.nodes);
   const [dartProblem, setDartProblem] = useState<string | null>(null);
   // The plan's own darts, to detach: from the draft and the form alone.
-  const auto = useMemo(() => planDarts(node, scene), [node, scene]);
+  const auto = useMemo(() => planDarts(node, scene, fabrics), [node, scene, fabrics]);
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const s = garmentSettings(draft);
   const detachDart = (which: string) => {
-    try { setDraft(detachOnNode(node, scene, which).draft); setDartProblem(null); } catch (e) { setDartProblem(e instanceof Error ? e.message : String(e)); }
+    try { setDraft(detachOnNode(node, scene, which, fabrics).draft); setDartProblem(null); } catch (e) { setDartProblem(e instanceof Error ? e.message : String(e)); }
   };
   return (
     <>
