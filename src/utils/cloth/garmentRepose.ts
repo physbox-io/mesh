@@ -111,6 +111,8 @@ export function reposeDraft(draft: GarmentDraft, from: BodyFormMeasurements, to:
   if (draft.curves) out.curves = draft.curves.map((c) => ({ ...c, points: c.points.map(P) }));
   if (draft.sculpt) out.sculpt = draft.sculpt.map((d) => ({ ...d, at: P(d.at) }));
   if (draft.trims) out.trims = draft.trims.map((t) => (t.at ? { ...t, at: P(t.at) } : t));
+  // A piece's shape as worn goes with the body it lies on.
+  if (draft.attached?.some((a) => a.worn)) out.attached = draft.attached.map((a) => (a.worn ? { ...a, worn: a.worn.map((q) => [q[0], q[1], ...P([q[2], q[3], q[4]])]) } : a));
   if (draft.cuts) out.cuts = draft.cuts.map(plane);
   if (draft.seams) out.seams = draft.seams.map(plane);
   if (Array.isArray(draft.darts)) {

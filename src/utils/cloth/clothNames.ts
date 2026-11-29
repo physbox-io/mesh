@@ -30,7 +30,7 @@ const listed = (names: Iterable<string>) => [...new Set(names)].sort().join(', '
  * panels, `panels` its panels and `pieces` every piece it was cut into, add-ons
  * included.
  */
-export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'>, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
+export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'outlines'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'>, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
   const out: string[] = [];
   const line = (where: string, along: string | undefined) => {
     if (along === undefined || lines.some((l) => linePicks(l, along))) return;
@@ -47,6 +47,7 @@ export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' |
       : `fullness[${i}].along '${f.along}' names no seam of this garment (its seams: ${listed(seams) || 'none'}).`);
     for (const p of f.panels ?? []) if (!panels.some((q) => piecePicks(q, p))) out.push(`fullness[${i}].panels '${p}' names no panel (its panels: ${listed(panels)}).`);
   });
+  (draft.outlines ?? []).forEach((o, i) => { if (!panels.includes(o.piece)) out.push(`outlines[${i}].piece '${o.piece}' names no panel (its panels: ${listed(panels)}); a piece sewn on is redrawn by its own outline.`); });
   (draft.pockets ?? []).forEach((p, i) => { if (!panels.some((q) => piecePicks(q, p.panel))) out.push(`pockets[${i}].panel '${p.panel}' names no panel (its panels: ${listed(panels)}).`); });
   // A point on a piece (a pull, a fastening) is found on that piece by its exact name; a turn takes a numbered copy's base name too.
   const piece = (where: string, name: string, exact: boolean) => {
