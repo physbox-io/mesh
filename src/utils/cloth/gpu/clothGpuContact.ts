@@ -1,0 +1,62 @@
+/**
+ * Body contact and friction on WebGPU (clothContactWgsl), over the
+ * positions a GpuPass holds: the colliders' shapes and grids uploaded once,
+ * their poses each step. Browser and worker only.
+ */
+
+import { POSE_WORDS, SHAPE_WORDS, type GpuColliders } from './clothGpuColliders';
+import { CONTACT_WORKGROUP, contactWgsl } from './clothContactWgsl';
+
+const USAGE = { COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
+const COMPUTE = 0x4;
+
+export class GpuContact {
+  readonly prev: GPUBuffer;
+  readonly contactN: GPUBuffer; readonly contactDisp: GPUBuffer; readonly held: GPUBuffer;
+  private device: GPUDevice; private n: number;
+  private shapes: GPUBuffer; private poses: GPUBuffer; private grids: GPUBuffer; private params: GPUBuffer;
+  private collidePipe: GPUComputePipeline; private frictionPipe: GPUComputePipeline;
+  private g0: GPUBindGroup; private gClear: GPUBindGroup; private gKeep: GPUBindGroup;
+
+  /** `pos`: the positions buffer (vec4 a particle) the stretch pass works on. */
+  constructor(device: GPUDevice, pos: GPUBuffer, n: number, cols: GpuColliders, margin: number) {
+    this.device = device; this.n = n;
+    const S = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
+    const buf = (size: number, usage = S) => device.createBuffer({ size: Math.max(16, size), usage });
+    this.prev = buf(16 * n); this.contactN = buf(16 * n); this.contactDisp = buf(16 * n); this.held = buf(4 * n);
+    this.shapes = buf(4 * SHAPE_WORDS * Math.max(1, cols.count)); device.queue.writeBuffer(this.shapes, 0, cols.shapes);
+    this.grids = buf(cols.grids.byteLength); device.queue.writeBuffer(this.grids, 0, cols.grids);
+    this.poses = buf(4 * POSE_WORDS * Math.max(1, cols.count));
+    this.params = device.createBuffer({ size: 512, usage: USAGE.UNIFORM | USAGE.COPY_DST });
+    const p = (clear: number) => { const a = new ArrayBuffer(32); new Uint32Array(a).set([n, cols.count, clear, 0]); new Float32Array(a)[4] = margin; return a; };
+    device.queue.writeBuffer(this.params, 0, p(1)); device.queue.writeBuffer(this.params, 256, p(0));
+
+    const module = device.createShaderModule({ code: contactWgsl() });
+    const types: GPUBufferBindingType[] = ['storage', 'read-only-storage', 'storage', 'storage', 'storage', 'read-only-storage', 'read-only-storage', 'read-only-storage'];
+    const l0 = device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
+    const l1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [l0, l1] });
+    this.collidePipe = device.createComputePipeline({ layout, compute: { module, entryPoint: 'collide' } });
+    this.frictionPipe = device.createComputePipeline({ layout, compute: { module, entryPoint: 'friction' } });
+    this.g0 = device.createBindGroup({ layout: l0, entries: [pos, this.prev, this.contactN, this.contactDisp, this.held, this.shapes, this.poses, this.grids].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+    this.gClear = device.createBindGroup({ layout: l1, entries: [{ binding: 0, resource: { buffer: this.params, offset: 0, size: 32 } }] });
+    this.gKeep = device.createBindGroup({ layout: l1, entries: [{ binding: 0, resource: { buffer: this.params, offset: 256, size: 32 } }] });
+  }
+
+  /** This step's poses (clothGpuColliders.packPoses). */
+  setPoses(poses: Float32Array) { this.device.queue.writeBuffer(this.poses, 0, poses); }
+
+  /** Every particle kept the margin clear of every collider; `clear` first zeroes what contact has recorded (a substep's first). */
+  encodeCollide(cp: GPUComputePassEncoder, clear = false) {
+    cp.setPipeline(this.collidePipe); cp.setBindGroup(0, this.g0); cp.setBindGroup(1, clear ? this.gClear : this.gKeep);
+    cp.dispatchWorkgroups(Math.ceil(this.n / CONTACT_WORKGROUP));
+  }
+
+  /** Coulomb friction against what contact recorded, from where each particle was (`prev`). */
+  encodeFriction(cp: GPUComputePassEncoder) {
+    cp.setPipeline(this.frictionPipe); cp.setBindGroup(0, this.g0); cp.setBindGroup(1, this.gKeep);
+    cp.dispatchWorkgroups(Math.ceil(this.n / CONTACT_WORKGROUP));
+  }
+
+  destroy() { for (const b of [this.prev, this.contactN, this.contactDisp, this.held, this.shapes, this.poses, this.grids, this.params]) b.destroy(); }
+}

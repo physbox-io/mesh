@@ -13,4 +13,7 @@ folder from WSL and open it in the Windows browser; every result is POSTed back 
       npx rolldown scripts/clothGpuBench/garments.ts -o scripts/clothGpuBench/garments.js -f esm
       DUMP_DIR=scripts/clothGpuBench/dumps PRESETS=tshirt_on_form,menswear_on_form npx vitest run tests/clothGpuDump.test.ts
 
+- `contact.html` — body contact and friction (`clothGpuContact`) against the CPU's, from the same dumps
+  (`<preset>.contact.{json,bin}`); bundle `contact.ts` to `contact.js` the same way.
+
 `?quick` runs a short version; `garments.html?presets=a,b` picks presets.

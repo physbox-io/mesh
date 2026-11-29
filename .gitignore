@@ -34,3 +34,4 @@ scripts/.cache/
 scripts/clothGpuBench/results.jsonl
 scripts/clothGpuBench/garments.js
 scripts/clothGpuBench/dumps/
+scripts/clothGpuBench/contact.js
