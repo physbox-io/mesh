@@ -23,7 +23,7 @@ import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../
 import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
 import { listRange, searchRange, SelfContacts, type SelfGroup, type SelfSearch, type SelfSplit } from './clothSelf';
 import { BoardShapes, type Board } from './clothBoards';
-import { contourStep, findCrossings, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
+import { contourStep, findCrossings, regionStep, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
 import { ClothCcd, edgeCount, edgeFill, triCount, triFill, type CcdFillSplit, type CcdSplit, type Hit } from './clothCcd';
 import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
 import {
@@ -1443,10 +1443,18 @@ export class ClothSim {
     const markRegion = () => { region.fill(0); if (near) for (const t of near) for (let q = 0; q < 3; q++) region[this.tris[3 * t + q]] = 1; };
     markRegion();
     const until = performance.now() + budget;
+    // Contours shrunk first; where that stalls, regions moved through
+    // (regionStep): a strap through a sleeve meets it along lines ending at
+    // the strap's edges, which have no inside to shrink toward.
+    let byRegion = false;
     for (let it = 0; it < UNTANGLE_MAX && crossings.length && performance.now() < until; it++) {
       ccd.setTangled(crossings);
       x0.set(this.x);
-      if (!contourStep(this.x, this.w, m, crossings, UNTANGLE_STEP, dx, count)) break;
+      if (!(byRegion ? regionStep : contourStep)(this.x, this.w, m, crossings, UNTANGLE_STEP, dx, count)) {
+        if (byRegion) break;
+        byRegion = true; sinceBest = 0;
+        continue;
+      }
       for (let k = 0; k < dx.length; k++) this.x[k] += dx[k];
       // Held where it is untangling only: held everywhere, tacks not quite at
       // their places pulled thousands of points each step, all of which then
@@ -1471,7 +1479,12 @@ export class ClothSim {
           sinceBest += UNTANGLE_CHECK;
           if (sinceBest >= UNTANGLE_STALL) {
             this.x.set(bestX);
-            break;
+            if (byRegion) break;
+            byRegion = true; sinceBest = 0;
+            crossings = findCrossings(this.x, m);
+            near = crossings.length ? trianglesNear(this.x, m, crossings, UNTANGLE_REACH) : null;
+            markRegion();
+            continue;
           }
         }
         near = crossings.length ? trianglesNear(this.x, m, crossings, UNTANGLE_REACH) : null;

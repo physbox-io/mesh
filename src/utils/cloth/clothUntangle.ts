@@ -47,6 +47,8 @@ export interface UntangleMesh {
   triEdges?: Int32Array;
   /** Reusable spatial-hash scratch buffers (allocated lazily and reused across calls). */
   _hash?: UntangleHash;
+  /** Each particle's edges, by particle (regionStep), made when first needed. */
+  _adj?: { start: Int32Array; edge: Int32Array };
 }
 
 const nextPow2 = (v: number) => {
@@ -426,6 +428,77 @@ export function contourStep(x: ArrayLike<number>, w: ArrayLike<number>, m: Untan
   }
   let moved = 0;
   for (let v = 0; v < count.length; v++) if (count[v] > 0) { dx[3 * v] /= count[v]; dx[3 * v + 1] /= count[v]; dx[3 * v + 2] /= count[v]; moved++; }
+  return moved;
+}
+
+/**
+ * One step of parting cloth by region, where shrinking contours cannot: a
+ * strap through a sheet meets it along a line across the strap, ending at
+ * its edges, with no inside to shrink toward. The edges through other
+ * cloth cut each surface into regions (its
+ * points joined by the edges that do not cross); of the two each crossing
+ * edge joins, the smaller one has gone through (the length of strap inside a
+ * sleeve, between where it goes in and where it comes out), and is moved as a
+ * whole along the other surface's normal toward the side the larger is on
+ * (Baraff, Witkin and Kass, "Untangling cloth", 2003). A cut that leaves one
+ * region (the slit in the sheet the strap passes through) moves nothing.
+ * Writes displacements of `step` into `dx` as contourStep does; returns how
+ * many particles move.
+ */
+export function regionStep(x: ArrayLike<number>, w: ArrayLike<number>, m: UntangleMesh, crossings: ClothCrossing[], step: number, dx: Float64Array, count: Float64Array): number {
+  const n = count.length, E = m.edges, ne = E.length / 2;
+  if (!m._adj) {
+    const start = new Int32Array(n + 1), edge = new Int32Array(2 * ne);
+    for (let e = 0; e < ne; e++) { start[E[2 * e] + 1]++; start[E[2 * e + 1] + 1]++; }
+    for (let i = 0; i < n; i++) start[i + 1] += start[i];
+    const at = start.slice(0, n);
+    for (let e = 0; e < ne; e++) { edge[at[E[2 * e]]++] = e; edge[at[E[2 * e + 1]]++] = e; }
+    m._adj = { start, edge };
+  }
+  const { start, edge } = m._adj;
+  dx.fill(0); count.fill(0);
+  const cut = new Uint8Array(ne);
+  for (const c of crossings) cut[c.e] = 1;
+  // Regions, found from the crossing edges' ends only (and of the size they are).
+  const region = new Int32Array(n).fill(-1), size: number[] = [], members: number[][] = [];
+  const fill = (from: number) => {
+    const id = size.length, q = [from];
+    region[from] = id;
+    for (let h = 0; h < q.length; h++) {
+      const v = q[h];
+      for (let k = start[v]; k < start[v + 1]; k++) {
+        const e = edge[k];
+        if (cut[e]) continue;
+        const u = E[2 * e] === v ? E[2 * e + 1] : E[2 * e];
+        if (region[u] < 0) { region[u] = id; q.push(u); }
+      }
+    }
+    size.push(q.length); members.push(q);
+  };
+  const dir = new Map<number, number[]>(), nB = [0, 0, 0];
+  for (const c of crossings) {
+    if (region[c.a] < 0) fill(c.a);
+    if (region[c.b] < 0) fill(c.b);
+    const ra = region[c.a], rb = region[c.b];
+    if (ra === rb) continue;
+    const small = size[ra] < size[rb] || (size[ra] === size[rb] && ra < rb) ? ra : rb;
+    const inner = small === ra ? c.a : c.b, outer = small === ra ? c.b : c.a;
+    triNormal(x, m.tris, c.t, nB);
+    const side = nB[0] * (x[3 * outer] - x[3 * inner]) + nB[1] * (x[3 * outer + 1] - x[3 * inner + 1]) + nB[2] * (x[3 * outer + 2] - x[3 * inner + 2]) >= 0 ? 1 : -1;
+    const d = dir.get(small) ?? [0, 0, 0];
+    d[0] += side * nB[0]; d[1] += side * nB[1]; d[2] += side * nB[2];
+    dir.set(small, d);
+  }
+  let moved = 0;
+  for (const [r, d] of dir) {
+    const l = Math.hypot(d[0], d[1], d[2]);
+    if (l < 1e-9) continue;
+    for (const v of members[r]) {
+      if (!(w[v] > 0)) continue;
+      dx[3 * v] = (d[0] / l) * step; dx[3 * v + 1] = (d[1] / l) * step; dx[3 * v + 2] = (d[2] / l) * step;
+      count[v] = 1; moved++;
+    }
+  }
   return moved;
 }
 
