@@ -5,15 +5,13 @@ import { useStore } from '../../../store/useStore';
 import { useFabricEditor } from '../../../store/fabricEditorStore';
 import { SliderValue } from '../../SliderValue';
 import { clothBendRigidity, CLOTH_MATERIALS, resolveClothMaterial } from '../../../utils/cloth/clothMesh';
-import { fabricLabel, fabricNames, fabricUsers, garmentFabricName, isBuiltInFabric, normalizeSceneFabric, resolveSceneFabric } from '../../../utils/cloth/clothFabrics';
+import { clothFabricName, fabricLabel, fabricNames, fabricUsers, isBuiltInFabric, normalizeSceneFabric, resolveSceneFabric } from '../../../utils/cloth/clothFabrics';
 import { capEase } from '../../../utils/cloth/garmentFullness';
 import { FabricSelect } from './FabricSelect';
 import { FABRIC_FIELDS } from './fabricFields';
 import { Check, Heading } from './garmentUi';
 import { cardCls, labelCls, selectCls, smallButtonCls } from './garmentStyle';
 
-/** The cloth's own fabric by name: a garment's (its draft's), or a sheet's. */
-const ownFabric = (cloth: ClothSpec) => (cloth.garment ? garmentFabricName(cloth) : cloth.material ?? 'jersey');
 
 /**
  * A fabric's numbers, and the scene's own fabrics made from them: pick any
@@ -33,7 +31,7 @@ export function FabricEditorCard({ node }: { node: SceneNode }) {
   const [error, setError] = useState<string | null>(null);
   const cloth = node.cloth;
   if (!cloth) return null;
-  const own = ownFabric(cloth);
+  const own = clothFabricName(cloth);
   const name = shown && fabricNames(fabrics).includes(shown) ? shown : own;
   const scene = fabrics?.find((f) => f.name === name);
   const builtIn = isBuiltInFabric(name) ? name : null;

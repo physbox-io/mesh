@@ -66,3 +66,20 @@ describe("a garment's fabric", () => {
     expect(soft.material.young).toBeLessThan(firm.material.young);
   });
 });
+
+// A sheet with no fabric named is modelled in jersey; the Cloth card, the
+// object reply's acoustics and the scene summary said woven.
+describe("a sheet's fabric when none is named", () => {
+  it('is said to be the one it is modelled in', async () => {
+    const { objectReply } = await import('../src/utils/objectReply');
+    const { clothFabricName } = await import('../src/utils/cloth/clothFabrics');
+    const sheet = {
+      id: 's', name: 's', pos: [0, 0, 1], geoms: [], joints: [], children: [],
+      cloth: { pieces: [{ name: 'p', edges: [{ id: 'a', pts: [[0, 0], [0.3, 0], [0.3, 0.3], [0, 0.3], [0, 0]] }] }], spacing: 0.05 },
+    } as unknown as SceneNode;
+    expect(clothModel(sheet, new THREE.Matrix4(), []).material.arealDensity).toBe(CLOTH_MATERIALS.jersey.arealDensity);
+    expect(clothFabricName(sheet.cloth!)).toBe('jersey');
+    const acoustics = objectReply(sheet).acoustics as { material?: string; arealDensityKgM2?: number } | undefined;
+    expect(acoustics?.arealDensityKgM2).toBeCloseTo(CLOTH_MATERIALS.jersey.arealDensity, 6);
+  });
+});

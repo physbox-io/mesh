@@ -22,7 +22,7 @@ import { extractTubeAirColumn } from './resonatorAcoustics';
 import { isNonlinearPlateCandidate } from './nonlinearPlateAcoustics';
 import type { SceneFabric } from '../types/cloth';
 import type { ModelMirror } from '../types/sceneLayer';
-import { garmentFabricName, sceneFabricMaterial } from './cloth/clothFabrics';
+import { clothFabricName, sceneFabricMaterial } from './cloth/clothFabrics';
 import { bodyFormLandmarksSummary, clothNodeSummary } from './cloth/clothSummary';
 import { formMeasurementsShown } from './cloth/formMeasurements';
 import { draftToMcp, formAsBuiltToMcp } from './cloth/clothUnits';
@@ -144,8 +144,8 @@ function acousticsOf(node: SceneNode, scene?: SceneNode[], fabrics?: readonly Sc
   if (!hasAcousticFields(node)) return null;
   try {
     if (node.cloth) {
-      const material = (node.cloth.garment ? garmentFabricName(node.cloth) : node.cloth.material ?? node.cloth.pieces?.[0]?.material) ?? 'woven';
-      const mat = { ...sceneFabricMaterial(material, fabrics, 'woven'), ...(node.cloth.materialOverrides ?? {}) };
+      const material = node.cloth.garment || node.cloth.material ? clothFabricName(node.cloth) : node.cloth.pieces?.[0]?.material ?? clothFabricName(node.cloth);
+      const mat = { ...sceneFabricMaterial(material, fabrics), ...(node.cloth.materialOverrides ?? {}) };
       const snap = solveClothSnapPulse({
         nodeId: node.id,
         impulseNs: 0.08,

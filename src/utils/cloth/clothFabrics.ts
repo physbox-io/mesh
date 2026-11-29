@@ -90,6 +90,9 @@ export function withSceneFabrics(node: SceneNode, fabrics: readonly SceneFabric[
   return { ...node, cloth: { ...node.cloth, sceneFabrics: used } };
 }
 
+/** A cloth's own fabric by name: a garment's (garmentFabricName), else the cloth's, jersey when unset as the model takes it. */
+export const clothFabricName = (spec: ClothSpec): string => (spec.garment ? garmentFabricName(spec) : spec.material ?? 'jersey');
+
 /** A cloth's own fabric (a garment's by garmentFabricName), its overrides applied. */
 export function specFabric(spec: ClothSpec): ClothMaterial {
   const name = spec.garment ? garmentFabricName(spec) : spec.material;
