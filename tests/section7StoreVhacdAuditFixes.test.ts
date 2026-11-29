@@ -1203,6 +1203,7 @@ describe('Section 7 Store & V-HACD Audit Fixes', () => {
         throw new Error('IR boom');
       });
       const recycleSpy = vi.spyOn(physicsEngine, 'recycleWorker').mockImplementation(() => {});
+      const origHeap = physicsEngine.lastHeapBytes;
       const paintSpy = vi.spyOn(physicsEngine, 'onNextPaint').mockImplementation((cb) => cb());
 
       try {
@@ -1226,7 +1227,6 @@ describe('Section 7 Store & V-HACD Audit Fixes', () => {
         irSpy.mockImplementation(() => {});
         let resolveRecycleBuild!: (v: unknown) => void;
         buildSpy.mockImplementationOnce(() => new Promise((r) => { resolveRecycleBuild = r; }));
-        const origHeap = physicsEngine.lastHeapBytes;
         physicsEngine.setLastHeapBytes(physicsEngine.RECYCLE_HEAP_BYTES + 10_000_000);
         const startGraph: SceneGraph = { nodes: [boxNode('before_recycle')] };
         const newerGraph: SceneGraph = { nodes: [boxNode('after_recycle')] };
@@ -1235,8 +1235,11 @@ describe('Section 7 Store & V-HACD Audit Fixes', () => {
           recompileId: 12345,
           data: { qpos: new Float64Array(0), qvel: new Float64Array(0), ctrl: new Float64Array(0), time: 1.5 } as never,
         });
+        const buildsBefore = buildSpy.mock.calls.length;
         const pRecycle = useStore.getState().recycleWorkerSeamlessly();
-        // Change sceneGraph while recycle build is in flight
+        // The recycle awaits the cloth state before it builds; wait until its
+        // build is really in flight, then change sceneGraph under it.
+        await vi.waitFor(() => expect(buildSpy.mock.calls.length).toBe(buildsBefore + 1));
         useStore.setState({ sceneGraph: newerGraph });
         resolveRecycleBuild({
           ok: true, isShared: false, ngeom: 0, nbody: 1, nq: 0, nv: 0, nu: 0,
@@ -1251,8 +1254,8 @@ describe('Section 7 Store & V-HACD Audit Fixes', () => {
         // Must have aborted without overwriting recompileId or model!
         expect(useStore.getState().recompileId).toBe(12345);
         expect(useStore.getState().sceneGraph).toBe(newerGraph);
-        physicsEngine.setLastHeapBytes(origHeap);
       } finally {
+        physicsEngine.setLastHeapBytes(origHeap);
         clientSpy.mockRestore();
         irSpy.mockRestore();
         recycleSpy.mockRestore();
