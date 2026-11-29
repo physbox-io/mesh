@@ -23,7 +23,7 @@ import { isNonlinearPlateCandidate } from './nonlinearPlateAcoustics';
 import type { ClothMaterialName } from '../types/cloth';
 import type { ModelMirror } from '../types/sceneLayer';
 import { CLOTH_MATERIALS } from './cloth/clothMesh';
-import { garmentSettings } from './cloth/garments';
+import { garmentFabricName } from './cloth/garments';
 import { bodyFormLandmarksSummary, clothNodeSummary } from './cloth/clothSummary';
 import { formMeasurementsShown } from './cloth/formMeasurements';
 import { draftToMcp, formAsBuiltToMcp } from './cloth/clothUnits';
@@ -143,9 +143,7 @@ function acousticsOf(node: SceneNode, scene?: SceneNode[]): Record<string, unkno
   if (!hasAcousticFields(node)) return null;
   try {
     if (node.cloth) {
-      const rawMat = node.cloth.material
-        ?? (node.cloth.garment ? garmentSettings(node.cloth.garment).material : node.cloth.pieces?.[0]?.material)
-        ?? 'woven';
+      const rawMat = (node.cloth.garment ? garmentFabricName(node.cloth) : node.cloth.material ?? node.cloth.pieces?.[0]?.material) ?? 'woven';
       const material = (rawMat in CLOTH_MATERIALS ? rawMat : 'woven') as ClothMaterialName;
       const mat = { ...CLOTH_MATERIALS[material], ...(node.cloth.materialOverrides ?? {}) };
       const snap = solveClothSnapPulse({

@@ -17,7 +17,7 @@ import { collidersAreStale, intrusionSentence, solidMeshGeoms, uncoveredSentence
 import { measurePart } from './solidMachiningExporter';
 import { collidingGeomBoxes } from './collisionCheck';
 import type { BodyWorldPos } from './bodyWorld';
-import { garmentSettings } from './cloth/garments';
+import { garmentFabricName } from './cloth/garments';
 import { needsBodyFormBuild } from './cloth/bodyFormEdit';
 
 export const bboxOf = (flatVerts: number[] | undefined) => {
@@ -617,10 +617,9 @@ function summarizeCloth(node: SceneNode, model: ModelMirror | null, stale: boole
   const name = node.name || node.id;
   const matched = (model?.flexes ?? []).filter((f) => f.name.slice(0, f.name.lastIndexOf('__')) === name);
   const draft = cloth.garment;
-  const settings = draft ? garmentSettings(draft) : null;
   return {
     kind: draft ? draft.garment : 'sheet',
-    material: settings ? settings.material : (cloth.material ?? 'woven'),
+    material: draft ? garmentFabricName(cloth) : (cloth.material ?? 'woven'),
     ...(draft?.fitTo ? { fitTo: draft.fitTo } : {}),
     ...(cloth.layer !== undefined ? { layer: cloth.layer } : {}),
     ...(cloth.ties?.length ? { ties: cloth.ties.length } : {}),

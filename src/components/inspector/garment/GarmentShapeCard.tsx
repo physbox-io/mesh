@@ -1,5 +1,6 @@
 import type { SceneNode } from '../../../types/scene';
-import { garmentSettings } from '../../../utils/cloth/garments';
+import { garmentFabricName, garmentSettings } from '../../../utils/cloth/garments';
+import { CLOTH_MATERIALS, resolveClothMaterial } from '../../../utils/cloth/clothMesh';
 import { GarmentDetails } from '../GarmentDetails';
 import { GarmentSculptPanel } from '../GarmentSculptPanel';
 import { GarmentCurvesPanel } from '../GarmentCurvesPanel';
@@ -18,7 +19,7 @@ export function GarmentShapeCard({ node }: { node: SceneNode }) {
     <div className={cardCls}>
       <GarmentDetails draft={draft} s={s} setDraft={setDraft} />
       {!s.over && <GarmentDartsPanel draft={draft} setDraft={setDraft} />}
-      <GarmentFullnessPanel draft={draft} setDraft={setDraft} />
+      <GarmentFullnessPanel draft={draft} setDraft={setDraft} fabric={resolveClothMaterial(CLOTH_MATERIALS[garmentFabricName(node.cloth!)], node.cloth!.materialOverrides)} />
       <GarmentSculptPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
       <GarmentCurvesPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
     </div>

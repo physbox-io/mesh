@@ -28,7 +28,7 @@ import { mirrorPanels } from './shellMirror';
 import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
 import { BOARD_STIFFNESS, type Board } from './clothBoards';
-import { garmentForm, garmentSettings } from './garments';
+import { garmentFabricName, garmentForm, garmentSettings } from './garments';
 import { bodyFormGeoms, bodyLandmarks } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces } from './garmentAttached';
@@ -609,11 +609,11 @@ const shellCache = new Map<string, GarmentShell>();
  * it, is modelled again from the same shell (urban_collection's recolour
  * was 2 s of clothModel). Copied out, so nothing done to one changes another.
  */
-function paintlessShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: number): GarmentShell {
-  const key = JSON.stringify([paintless(draft), form, layer]);
+function paintlessShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: number, fabric: Pick<ClothMaterial, 'give' | 'easeIn'>): GarmentShell {
+  const key = JSON.stringify([paintless(draft), form, layer, fabric.give, fabric.easeIn]);
   const hit = shellCache.get(key);
   if (hit) { shellCache.delete(key); shellCache.set(key, hit); return structuredClone(hit); }
-  const shell = garmentShell(draft, form, layer);
+  const shell = garmentShell(draft, form, layer, fabric);
   shellCache.set(key, structuredClone(shell));
   while (shellCache.size > 16) shellCache.delete(shellCache.keys().next().value!);
   return shell;
@@ -623,7 +623,9 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
   const spec = node.cloth!;
   // A kind or fabric that is not one stops here in words: read off undefined, it hung the worker.
   assertClothSpec(spec, node.name || node.id);
-  const material = clothMaterial(spec), materialName: ClothMaterialName = spec.material ?? 'jersey';
+  // A garment's fabric is its draft's (garmentFabricName), cut as its overrides make it: what it weighs and stretches and what it is darted for are the same cloth.
+  const materialName: ClothMaterialName = spec.garment ? garmentFabricName(spec) : spec.material ?? 'jersey';
+  const material = spec.garment ? resolveClothMaterial(CLOTH_MATERIALS[materialName], spec.materialOverrides) : clothMaterial(spec);
   const sewTime = spec.sewTime ?? DEFAULT_SEW_TIME;
   const name = node.name || node.id;
   const v = new THREE.Vector3();
@@ -711,7 +713,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     if (!form.bodyForm) throw new Error(`the garment '${name}' is fitted to '${spec.garment.fitTo}', which is not a body form here`);
     fitTo = spec.garment.fitTo;
     loose = !spec.garment.fitTo;
-    const shell = paintlessShell(spec.garment, form.bodyForm, spec.layer ?? 0);
+    const shell = paintlessShell({ ...spec.garment, material: materialName }, form.bodyForm, spec.layer ?? 0, material);
     if (shell.warnings?.length) warnings.push(...shell.warnings);
     if (shell.part?.length) garmentParts = [...new Set(shell.part)];
     x0 = shell.points.map(toWorld);
@@ -723,7 +725,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     const colour = settings.rgba;
     const seamPaths = shell.seams.map((sm) => sm.path);
     // Fullness sewn into its seams: ease flattened into a piece, gathers and pleats spread into it.
-    const sides = fullSides(shell, settings.fullness, settings.material);
+    const sides = fullSides(shell, settings.fullness, material);
     const panelOf: number[] = [];
     // As pieces: each panel its own particles, laid flat a little off its
     // place on the form, in the plane it faces; a shell point two panels
@@ -1438,7 +1440,8 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       const m = mesh.pieces[p.name];
       base[p.name] = x0.length;
       const off = base[p.name], particleOf = (local: number) => off + local;
-      const pm = CLOTH_MATERIALS[p.material ?? materialName] ?? material, k = p.stiffnessScale ?? 1;
+      // Its own fabric, else the cloth's as overridden: the bare named one undid the cloth's overrides here.
+      const pm = (p.material ? CLOTH_MATERIALS[p.material] : undefined) ?? material, k = p.stiffnessScale ?? 1;
       const stretch = (k * pm.young * pm.thickness) / (material.young * material.thickness), bend = (k * clothBendRigidity(pm)) / Math.max(1e-12, clothBendRigidity(material));
       for (const q of m.start) { x0.push(toWorld(q)); mass.push(0); }
       for (let t = 0; t < m.tris.length; t += 3) {

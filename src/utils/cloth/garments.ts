@@ -5,7 +5,7 @@
  * (garmentFlatten.ts).
  */
 
-import type { BodyFormMeasurements, GarmentDraft, GarmentKind } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterialName, GarmentDraft, GarmentKind } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { pieceNamePicks } from './clothNames';
 
@@ -41,6 +41,18 @@ export function garmentSettings(draft: GarmentDraft): GarmentSettings & GarmentD
   // A null is an unset field (utils/withoutNulls), and leaves the kind's default.
   const given = Object.fromEntries(Object.entries(draft).filter(([, v]) => v != null));
   return { ...GARMENT_DEFAULTS[draft.garment], ...given } as GarmentSettings & GarmentDraft;
+}
+
+/**
+ * A garment's fabric by name: its draft's, else the cloth's, else its kind's.
+ * The draft's is the one the editor and MCP write; the cloth's is the one a
+ * garment was made with, kept for older scenes. The draft's alone left the
+ * cloth's to set the weight, stretch and look while the draft's set the darts:
+ * a fabric changed in the editor recut the garment but left it the old cloth.
+ */
+export function garmentFabricName(spec: { material?: ClothMaterialName; garment?: GarmentDraft }): ClothMaterialName {
+  const d = spec.garment;
+  return d?.material ?? spec.material ?? (d ? GARMENT_DEFAULTS[d.garment]?.material : undefined) ?? 'jersey';
 }
 
 /**
