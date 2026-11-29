@@ -177,6 +177,24 @@ describe('a lined garment', () => {
     expect(lined).toMatch(/Turn-up/);
   });
 
+  it('laid out as pieces, is sewn up with the garment: every seam closed, nothing crossed', async () => {
+    const laid = garmentNode('jacket', 'jacket', { garment: 'jacket', lining: true }, form);
+    laid.cloth!.layout = 'pieces';
+    const r = await clothRun([form, laid]);
+    const m = r.models[0], x = r.sim.x;
+    expect(m.warnings ?? []).toEqual([]);
+    expect(m.groups.some((g) => g.role === 'lining')).toBe(true);
+    // Every seam closed to less than an unlined jacket's pieces leave open (4 cm).
+    const st = (r.sim as unknown as { stitches: Int32Array }).stitches;
+    let gap = 0;
+    for (let k = 0; k < st.length; k += 2) gap = Math.max(gap, Math.hypot(x[3 * st[k]] - x[3 * st[k + 1]], x[3 * st[k] + 1] - x[3 * st[k + 1] + 1], x[3 * st[k] + 2] - x[3 * st[k + 1] + 2]));
+    expect(gap).toBeLessThan(0.04);
+    expect(r.crossings().length).toBe(0);
+    r.run(1);
+    expect(r.crossings().length).toBe(0);
+    expect(outsideShell(m, x)).toBe(0);
+  }, 900_000);
+
   it('settles with the lining inside the shell, crossing nothing, showing at no opening', async () => {
     const r = await clothRun([form, jacket]);
     r.run(1.5);
