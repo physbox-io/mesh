@@ -49,6 +49,8 @@ export interface UntangleMesh {
   _hash?: UntangleHash;
   /** Each particle's edges, by particle (regionStep), made when first needed. */
   _adj?: { start: Int32Array; edge: Int32Array };
+  /** Each particle's cloth, by triangles (edgeStep), made when first needed. */
+  _piece?: Int32Array;
 }
 
 const nextPow2 = (v: number) => {
@@ -317,14 +319,11 @@ function triNormal(x: ArrayLike<number>, T: Int32Array, t: number, out: number[]
 }
 
 /**
- * One step of contour shrinking: the crossings joined into contours (two
- * crossings sharing a pair of triangles are the two ends of one segment), each
- * point's inward direction from its contour (toward the contour's middle,
- * square to it), and that move made by moving the two surfaces along their
- * normals. Writes displacements of at most `step` into `dx` (per particle,
- * averaged over the contour points that move it); returns how many particles move.
+ * The crossings joined into contours (two crossings sharing a pair of
+ * triangles are the two ends of one segment, as contourStep): each
+ * crossing's contour, and each contour's middle.
  */
-export function contourStep(x: ArrayLike<number>, w: ArrayLike<number>, m: UntangleMesh, crossings: ClothCrossing[], step: number, dx: Float64Array, count: Float64Array): number {
+function contoursOf(m: UntangleMesh, crossings: ClothCrossing[]): { comp: Int32Array; middles: number[][] } {
   const T = m.tris, nt = T.length / 3, nc = crossings.length;
   // Contours: crossings linked by the triangle pair they share.
   const byPair = new Map<number, number[]>();
@@ -371,6 +370,20 @@ export function contourStep(x: ArrayLike<number>, w: ArrayLike<number>, m: Untan
     }
     middles.push(mid.map((v) => v / q.length));
   }
+  return { comp, middles };
+}
+
+/**
+ * One step of contour shrinking: the crossings joined into contours (two
+ * crossings sharing a pair of triangles are the two ends of one segment), each
+ * point's inward direction from its contour (toward the contour's middle,
+ * square to it), and that move made by moving the two surfaces along their
+ * normals. Writes displacements of at most `step` into `dx` (per particle,
+ * averaged over the contour points that move it); returns how many particles move.
+ */
+export function contourStep(x: ArrayLike<number>, w: ArrayLike<number>, m: UntangleMesh, crossings: ClothCrossing[], step: number, dx: Float64Array, count: Float64Array): number {
+  const T = m.tris, nc = crossings.length;
+  const { comp, middles } = contoursOf(m, crossings);
   dx.fill(0); count.fill(0);
   const nA = [0, 0, 0], nA2 = [0, 0, 0], nB = [0, 0, 0];
   for (let i = 0; i < nc; i++) {
@@ -500,6 +513,72 @@ export function regionStep(x: ArrayLike<number>, w: ArrayLike<number>, m: Untang
     }
   }
   return moved;
+}
+
+/**
+ * One step of drawing a cloth's edge out of cloth it has gone into, where
+ * neither shrinking contours nor moving regions can: a strap's edge pushed
+ * into a sleeve's fold, through the crease, meets it along a short curve
+ * from the strap's edge round a point of the crease and back to the edge;
+ * it encloses no point of the strap, and on the sleeve none it can move
+ * across (the crease point has the fold's walls either side). Each contour
+ * that ends on an edge of one cloth (a crossing by an edge with one
+ * triangle) is undone along that cloth's own plane: its edge drawn in,
+ * square to the edge, toward the rest of it, and the other cloth there
+ * pushed out past it, the way the edge went in (Baraff, Witkin and Kass's
+ * boundary crossings, 2003). Writes displacements of `step` into `dx` as
+ * contourStep does; returns how many particles move.
+ */
+export function edgeStep(x: ArrayLike<number>, w: ArrayLike<number>, m: UntangleMesh, crossings: ClothCrossing[], step: number, dx: Float64Array, count: Float64Array): number {
+  const T = m.tris, n = count.length;
+  const piece = piecesOf(m, n);
+  dx.fill(0); count.fill(0);
+  const { comp } = contoursOf(m, crossings);
+  // Each contour ending on a cloth's edge: that cloth, and the way in from its edge.
+  const inward = new Map<number, { piece: number; d: number[] }>();
+  crossings.forEach((c, i) => {
+    const e = c.e;
+    if (m.edgeTris[2 * e + 1] >= 0) return;
+    const t = m.edgeTris[2 * e], a = c.a, b = c.b;
+    let o = T[3 * t];
+    for (let k = 0; k < 3; k++) if (T[3 * t + k] !== a && T[3 * t + k] !== b) o = T[3 * t + k];
+    const ex = x[3 * b] - x[3 * a], ey = x[3 * b + 1] - x[3 * a + 1], ez = x[3 * b + 2] - x[3 * a + 2], el2 = ex * ex + ey * ey + ez * ez || 1e-18;
+    let ux = x[3 * o] - x[3 * a], uy = x[3 * o + 1] - x[3 * a + 1], uz = x[3 * o + 2] - x[3 * a + 2];
+    const f = (ux * ex + uy * ey + uz * ez) / el2;
+    ux -= f * ex; uy -= f * ey; uz -= f * ez;
+    const ul = Math.hypot(ux, uy, uz);
+    if (ul < 1e-12) return;
+    const k = comp[i], cur = inward.get(k);
+    if (cur && cur.piece !== piece[a]) return;
+    const d = cur?.d ?? [0, 0, 0];
+    d[0] += ux / ul; d[1] += uy / ul; d[2] += uz / ul;
+    inward.set(k, { piece: piece[a], d });
+  });
+  const put = (v: number, d: number[], s: number) => {
+    if (!(w[v] > 0)) return;
+    dx[3 * v] += s * d[0]; dx[3 * v + 1] += s * d[1]; dx[3 * v + 2] += s * d[2]; count[v]++;
+  };
+  crossings.forEach((c, i) => {
+    const io = inward.get(comp[i]);
+    if (!io) return;
+    const l = Math.hypot(io.d[0], io.d[1], io.d[2]);
+    if (l < 1e-9) return;
+    // Every point of the crossing: the edge's and the triangle's, each cloth its way.
+    for (const v of [c.a, c.b, T[3 * c.t], T[3 * c.t + 1], T[3 * c.t + 2]]) put(v, io.d, (piece[v] === io.piece ? step : -step) / l);
+  });
+  let moved = 0;
+  for (let v = 0; v < n; v++) if (count[v] > 0) { dx[3 * v] /= count[v]; dx[3 * v + 1] /= count[v]; dx[3 * v + 2] /= count[v]; moved++; }
+  return moved;
+}
+
+/** Each particle's cloth: the particles joined to it by triangles (not by stitches), made when first needed. */
+function piecesOf(m: UntangleMesh, n: number): Int32Array {
+  if (m._piece) return m._piece;
+  const T = m.tris, piece = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => { while (piece[i] !== i) { piece[i] = piece[piece[i]]; i = piece[i]; } return i; };
+  for (let t = 0; t < T.length; t += 3) { const r = find(T[t]); piece[find(T[t + 1])] = r; piece[find(T[t + 2])] = r; }
+  for (let i = 0; i < n; i++) piece[i] = find(i);
+  return (m._piece = piece);
 }
 
 /** The triangles within `reach` of any crossing (by box), for re-testing only near them. */
