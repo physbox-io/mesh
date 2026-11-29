@@ -102,6 +102,13 @@ describe('carry per garment', () => {
       for (let i = 0; i < was.length; i += 3) most = Math.max(most, Math.hypot(w.sim.x[i] - was[i], w.sim.x[i + 1] - was[i + 1], w.sim.x[i + 2] - was[i + 2]));
       return most;
     };
-    expect(moved(carried)).toBeLessThanOrEqual(moved(fresh));
+    // ...nor than the same scene going on unedited: carried 0.2 s into the
+    // run, a soft woven skirt is still swinging as it settles (51.5 mm in
+    // these steps unedited, 51.6 carried, 39.8 built afresh). The old woven
+    // bent like card and was all but still by then, so fresh alone was the
+    // bound.
+    const going = build([form, skirt, shirt], null, false);
+    for (let k = 0; k < 100; k++) going.advance(0.002, ENV);
+    expect(moved(carried)).toBeLessThanOrEqual(Math.max(moved(fresh), moved(going)) + 0.001);
   }, 300_000);
 });

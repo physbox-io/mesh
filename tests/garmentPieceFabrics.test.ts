@@ -22,8 +22,9 @@ const massOf = (m: ReturnType<typeof build>, piece: string) => {
 
 describe('pieceFabrics', () => {
   it('cuts a panel pair and a sewn-on piece in their own fabric and colour; the rest follow the garment', () => {
-    const base = build({ garment: 'jacket', material: 'woven', trims: [], collar: { stand: 0.03, fall: 0.045 } });
-    const m = build({ garment: 'jacket', material: 'woven', trims: [], collar: { stand: 0.03, fall: 0.045 },
+    // Unfused (interfacing: []), so each piece weighs what its fabric does.
+    const base = build({ garment: 'jacket', material: 'woven', trims: [], collar: { stand: 0.03, fall: 0.045 }, interfacing: [] });
+    const m = build({ garment: 'jacket', material: 'woven', trims: [], collar: { stand: 0.03, fall: 0.045 }, interfacing: [],
       pieceFabrics: [{ piece: 'front', material: 'leather', rgba: [0.8, 0.1, 0.1, 1] }, { piece: 'collar', rgba: [0, 0, 0, 1] }] });
     expect(m.warnings).toBeUndefined();
     for (const side of ['frontL', 'frontR']) {

@@ -36,6 +36,8 @@ export interface PatternPiece {
   fabric?: string;
   /** What it is cut as, where not the garment itself: its lining (bought and laid out apart). */
   use?: 'lining';
+  /** Fused to this interfacing: cut in it too, and fused before it is sewn. */
+  interfacing?: 'woven' | 'knit';
   /** Its colour, #rrggbb. */
   colour?: string;
   /** The piece it is the exact mirror image of (a garment the same either side), by name: the two cut as a pair. */
@@ -96,6 +98,7 @@ export interface PatternLayout {
     garment?: string;
     fabric?: string;
     use?: 'lining';
+    interfacing?: 'woven' | 'knit';
   }[];
   /** The title block, when asked for. */
   title?: { x: number; y: number; w: number; h: number; lines: string[] };
@@ -135,6 +138,7 @@ export interface Drawn {
   garment?: string;
   fabric?: string;
   use?: 'lining';
+  interfacing?: 'woven' | 'knit';
   /** What it covers, cutting line and all. */
   x0: number; y0: number; x1: number; y1: number;
 }
@@ -311,7 +315,7 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   return {
     name: o.names.join(' + '), names: o.names, cut: o.cut, strain95: p.strain95,
     cutLines, sew, marks, channels, darts: keptDarts, notches, seamLabels, label, grain, fold, info,
-    garment: p.garment, fabric: p.fabric, ...(p.use ? { use: p.use } : {}), ...b,
+    garment: p.garment, fabric: p.fabric, ...(p.use ? { use: p.use } : {}), ...(p.interfacing ? { interfacing: p.interfacing } : {}), ...b,
   };
 }
 
@@ -339,6 +343,7 @@ function place(d: Drawn, x: number, y: number): PatternLayout['pieces'][number] 
     ...(d.garment ? { garment: d.garment } : {}),
     ...(d.fabric ? { fabric: d.fabric } : {}),
     ...(d.use ? { use: d.use } : {}),
+    ...(d.interfacing ? { interfacing: d.interfacing } : {}),
   };
 }
 
@@ -510,7 +515,7 @@ export function patternSvg(pieces: PatternPiece[], title = 'pattern', options?: 
   const L = layoutPattern(pieces, options);
   const body = L.pieces.map((p) => {
     const lx = p.label.x, ly = p.label.y;
-    const sub = [p.cut, ...(p.fabric ? [`${fabricLabel(p.fabric)}${p.use ? ` ${p.use}` : ''}`] : [])].join(' \u00b7 ');
+    const sub = [p.cut, ...(p.fabric ? [`${fabricLabel(p.fabric)}${p.use ? ` ${p.use}` : ''}`] : []), ...(p.interfacing ? [`fuse ${p.interfacing} interfacing`] : [])].join(' \u00b7 ');
     return [
       `<path d="${p.path}" data-operation="cut" fill="none" stroke="#000" stroke-width="0.5"/>`,
       ...(p.sewPath ? [`<path d="${p.sewPath}" data-operation="etch" fill="none" stroke="#64748b" stroke-width="0.35" stroke-dasharray="2.5 1.5"><title>stitching line</title></path>`] : []),

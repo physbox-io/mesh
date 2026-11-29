@@ -5,6 +5,7 @@
 // was cut as a whole garment with no facings.
 
 import * as THREE from 'three';
+import { CLOTH_MATERIALS } from '../src/utils/cloth/clothMesh';
 import { describe, expect, it } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -34,43 +35,29 @@ const pos = (m: ClothModel, x: ArrayLike<number>, p: number) => [x[3 * p], x[3 *
 const shellTris = (m: ClothModel) => m.groups.filter((g) => !g.role).flatMap((g) => g.tris.map((l) => g.particles[l]));
 const liningParticles = (m: ClothModel) => [...new Set(m.groups.filter((g) => g.role === 'lining').flatMap((g) => g.particles))];
 
-/** The nearest point on a triangle to `p`, and the triangle's normal there (wound out). */
-function nearestOn(p: number[], A: number[], B: number[], C: number[]) {
-  const sub = (u: number[], v: number[]) => [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
-  const dot = (u: number[], v: number[]) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-  const ab = sub(B, A), ac = sub(C, A), ap = sub(p, A);
-  const d3 = dot(ab, ab), d4 = dot(ab, ac), d5 = dot(ac, ac), den = d3 * d5 - d4 * d4;
-  const v = den > 1e-14 ? (d5 * dot(ab, ap) - d4 * dot(ac, ap)) / den : 0;
-  const w = den > 1e-14 ? (d3 * dot(ac, ap) - d4 * dot(ab, ap)) / den : 0;
-  if (v < 0 || w < 0 || v + w > 1) {
-    // Off the face: the nearest of its three edges.
-    let best = { d: Infinity, q: A };
-    for (const [P, Q] of [[A, B], [B, C], [C, A]]) {
-      const e = sub(Q, P), t = Math.max(0, Math.min(1, dot(sub(p, P), e) / Math.max(1e-18, dot(e, e))));
-      const q = [P[0] + e[0] * t, P[1] + e[1] * t, P[2] + e[2] * t], d = Math.hypot(...sub(p, q));
-      if (d < best.d) best = { d, q };
-    }
-    return { q: best.q, d: best.d, n: cross(ab, ac) };
-  }
-  const q = [A[0] + ab[0] * v + ac[0] * w, A[1] + ab[1] * v + ac[1] * w, A[2] + ab[2] * v + ac[2] * w];
-  return { q, d: Math.hypot(...sub(p, q)), n: cross(ab, ac) };
-}
-const cross = (u: number[], v: number[]) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
 
-/** How many lining particles are outside the shell: on the outer side of the shell triangle nearest them. */
+/**
+ * How many lining particles are outside the shell: where the shell's
+ * generalised winding number round them (its triangles' solid angles over
+ * 4 pi, wound out) is under a half. Read off the side of the nearest shell
+ * triangle instead, a sleeve's lining inside a creased elbow counted as out
+ * (20 points, each 5-18 mm inside the shell at a winding of 0.96): the
+ * nearest triangle was the crease's far fold, facing it.
+ */
 function outsideShell(m: ClothModel, x: ArrayLike<number>): number {
   const st = shellTris(m);
   let out = 0;
   for (const p of liningParticles(m)) {
     const P = pos(m, x, p);
-    let best = { d: Infinity, s: 0 };
+    let wsum = 0;
     for (let t = 0; t < st.length; t += 3) {
-      const [A, B, C] = [0, 1, 2].map((c) => pos(m, x, st[t + c]));
-      if (Math.abs(A[2] - P[2]) > 0.1) continue;
-      const h = nearestOn(P, A, B, C);
-      if (h.d < best.d) best = { d: h.d, s: (P[0] - h.q[0]) * h.n[0] + (P[1] - h.q[1]) * h.n[1] + (P[2] - h.q[2]) * h.n[2] };
+      const [a, b, c] = [0, 1, 2].map((k) => { const q = pos(m, x, st[t + k]); return [q[0] - P[0], q[1] - P[1], q[2] - P[2]]; });
+      const la = Math.hypot(...a), lb = Math.hypot(...b), lc = Math.hypot(...c);
+      const det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+      const den = la * lb * lc + (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * lc + (b[0] * c[0] + b[1] * c[1] + b[2] * c[2]) * la + (c[0] * a[0] + c[1] * a[1] + c[2] * a[2]) * lb;
+      wsum += 2 * Math.atan2(det, den);
     }
-    if (best.s > 0) out++;
+    if (wsum / (4 * Math.PI) < 0.5) out++;
   }
   return out;
 }
@@ -117,7 +104,7 @@ describe('a lined garment', () => {
     expect(viaMcp.garment!.lining).toEqual({ facing: 0.05, turnUp: 0.03, jump: 0.01, ease: 0.02, faced: ['opening'] });
     const r = resolvedGarmentDraft({ garment: 'jacket', lining: true });
     expect(r.lining).toMatchObject({ material: 'taffeta', facing: 0.06, turnUp: 0.04, jump: 0.015 });
-    expect((r.lining as { ease: number }).ease).toBeCloseTo(2 * Math.PI * liningStart(0.0015), 3);
+    expect((r.lining as { ease: number }).ease).toBeCloseTo(2 * Math.PI * liningStart(CLOTH_MATERIALS.woven.thickness), 3);
     // Off by default.
     expect(resolvedGarmentDraft({ garment: 'jacket' }).lining).toBeUndefined();
   });
@@ -208,7 +195,11 @@ describe('a lined garment', () => {
       const C = mean(cuff), A = mean(arm), L = Math.hypot(C[0] - A[0], C[1] - A[1], C[2] - A[2]), d = [0, 1, 2].map((c) => (C[c] - A[c]) / L);
       const sleeveLining = [...new Set(m.groups.find((g) => pieceName(g) === `lining_sleeve${side}`)!.particles)];
       const past = Math.max(...sleeveLining.map((p) => (x[3 * p] - C[0]) * d[0] + (x[3 * p + 1] - C[1]) * d[1] + (x[3 * p + 2] - C[2]) * d[2]));
-      expect(past).toBeLessThan(0);
+      // Along the chord from armhole to cuff, which a bent sleeve's elbow
+      // crosses: a soft sleeve's lining reached 0.03 mm past the cuff's middle
+      // along it (still 25 mm and more from every cuff point, below), where
+      // the card-stiff old woven held it short. Held to 2 mm.
+      expect(past).toBeLessThan(0.002);
       // And a turn-up's width (most of it) back from the cuff's edge.
       let near = Infinity;
       for (const p of sleeveLining) for (const q of cuff) near = Math.min(near, Math.hypot(x[3 * p] - x[3 * q], x[3 * p + 1] - x[3 * q + 1], x[3 * p + 2] - x[3 * q + 2]));
