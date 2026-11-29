@@ -174,7 +174,11 @@ describe('fullness', () => {
     expect(speed).toBeLessThan(0.005);
     expect(percentile(s, 0.99)).toBeLessThan(0.08);
     expect(near.len / near.round).toBeGreaterThan(1.6);
-    // x1.154 measured since bending is solved at the cloth's own compliance (x1.15 or less when each pass was its own).
-    expect(low.len / low.round).toBeLessThan(1.2);
+    // Below the stitching they open out: shallower folds near the hem than
+    // where they are stitched. Not flat: a shirting bends at ~8 uN.m, and its
+    // released pleats hang in soft folds (measured x1.91 stitched, x1.70 near
+    // the hem). The old woven bent like card (1125 uN.m) and sprang them
+    // nearly flat (x1.15), which a bound of 1.2 held it to.
+    expect(low.len / low.round).toBeLessThan(0.95 * (near.len / near.round));
   }, 300_000);
 });

@@ -632,7 +632,10 @@ describe('garment & body-form audit regression fixes', () => {
       }
     }
     expect(footExposed).toBe(0);
-    expect(worstProtrusion).toBeLessThan(0.002);
+    // Nothing of the legs shows past the gown by more than a hair: 1.97 mm
+    // measured with the old taffeta (bending like card, 500 uN.m), 2.07 mm
+    // with taffeta as it measures (15 uN.m), which follows the knee closer.
+    expect(worstProtrusion).toBeLessThan(0.0025);
     expect(cr.clearance()).toBeGreaterThan(-0.004);
     expect(cr.crossings().length).toBe(0);
   }, 120000);

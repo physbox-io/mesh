@@ -17,10 +17,11 @@
 import { assertClothSpec } from './clothValidate';
 import { garmentNameWarnings, linePicks, pieceNamePicks } from './clothNames';
 import * as THREE from 'three';
-import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, FabricName, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, FabricName, InterfacingKind, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { chain, clothBendRigidity, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, fabricMaterial, meshCloth, resolveClothMaterial } from './clothMesh';
 import { specFabric } from './clothFabrics';
+import { clothLayerGap } from './clothSelf';
 import { LAYER_GAP, restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
@@ -29,7 +30,8 @@ import { mirrorPanels } from './shellMirror';
 import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
 import { BOARD_STIFFNESS, type Board } from './clothBoards';
-import { garmentFabricName, garmentForm, garmentSettings, liningSettings, type GarmentPieceRole } from './garments';
+import { garmentFabricName, garmentForm, garmentInterfacing, garmentSettings, interfacingOf, liningSettings, type GarmentPieceRole } from './garments';
+import { fused } from './clothFabricData';
 import { bodyFormGeoms, bodyLandmarks } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces } from './garmentAttached';
@@ -276,6 +278,8 @@ export interface ClothRenderGroup {
   material: FabricName;
   /** A piece of its lining, or a facing (garmentLining). */
   role?: GarmentPieceRole;
+  /** Fused to this interfacing (GarmentDraft.interfacing): cut in it too. */
+  interfacing?: InterfacingKind;
   /** The piece flat, for a garment cut from a modelled shell. */
   flat?: FlatPattern;
   /** Studs, buttons, buttonholes, beads, zipper teeth on its points. */
@@ -808,6 +812,8 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     x0 = shell.points.map(toWorld);
     mass = new Array(x0.length).fill(0);
     const settings = garmentSettings(spec.garment);
+    // What it fuses to interfacing, by piece (a jacket's fronts and collar, if a woven): firmer, heavier, giving no more.
+    const interfacing = garmentInterfacing(spec.garment, material);
     /** What pieceFabrics says of a piece, its entries merged in order. */
     const fabricOf = (piece: string): GarmentPieceFabric => Object.assign({}, ...(settings.pieceFabrics ?? []).filter((f) => pieceNamePicks(piece, f.piece)));
     const L = bodyLandmarks(form.bodyForm);
@@ -933,7 +939,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     // skirt over the release tucks of its bodice).
     const spreads: (ReturnType<typeof spreadPanel>)[] = new Array(shell.panels.length).fill(null);
     const overs = shell.panels.map((_, k) => spreadOver(sides, k));
-    shell.panels.forEach((_, k) => { if (!overs[k]) spreads[k] = spreadPanel(shell, k, flats[k], sides, material.thickness); });
+    shell.panels.forEach((_, k) => { if (!overs[k]) spreads[k] = spreadPanel(shell, k, flats[k], sides, clothLayerGap(material.thickness)); });
     shell.panels.forEach((_, k) => {
       if (!overs[k]) return;
       const across = new Set(sides.find((sd) => sd.panel === k && sd.kind !== 'ease')!.across.values());
@@ -945,7 +951,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         for (const l of layers) if (l.y > y && Math.hypot(l.at[0] - q[0], l.at[1] - q[1], l.at[2] - q[2]) < reach) y = l.y;
         return y;
       };
-      spreads[k] = spreadPanel(shell, k, flats[k], sides, material.thickness, under);
+      spreads[k] = spreadPanel(shell, k, flats[k], sides, clothLayerGap(material.thickness), under);
     });
     shell.panels.forEach((panel, k) => {
       const flat = flats[k], spread = spreads[k];
@@ -1002,8 +1008,9 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       hostPanels.push({ name: panel.name, uv: piece.uv, tris: piece.tris, particles: piece.points.map((_, i) => particleOf(i)), normal: asPieces ? () => facing : (l) => shellNormals[piece.points[l]] });
       wornPanels.push({ name: panel.name, uv: piece.uv, tris: piece.tris, particles: piece.points, normal: (l) => shellNormals[piece.points[l]] });
       // A panel in a fabric of its own (pieceFabrics): its stretch, bending and weight that fabric's, against the garment's.
-      const fab = fabricOf(panel.name);
-      const pm = fab.material || fab.materialOverrides ? resolveClothMaterial(fabricMaterial(fab.material ?? materialName, fabrics), { ...spec.materialOverrides, ...fab.materialOverrides }) : material;
+      const fab = fabricOf(panel.name), fusedTo = interfacingOf(interfacing, panel.name);
+      const own = fab.material || fab.materialOverrides ? resolveClothMaterial(fabricMaterial(fab.material ?? materialName, fabrics), { ...spec.materialOverrides, ...fab.materialOverrides }) : material;
+      const pm = fusedTo ? fused(own, fusedTo) : own;
       const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
       for (let t = 0; t < piece.tris.length; t += 3) {
         const [i, j, l] = [piece.tris[t], piece.tris[t + 1], piece.tris[t + 2]];
@@ -1095,7 +1102,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       if (spread) { near = ids.slice(); for (const st of spread.seamStitches) if (near[st.local] < 0) near[st.local] = st.point; }
       cutPieces.push({ group: groups.length, name: panel.name, ids, outline: piece.outline, ...(near ? { near } : {}) });
       groups.push({
-        name: `${name}__${panel.name}`, rgba: fab.rgba ?? shade(colour, tint), ...(fab.rgba ? {} : { tint }), material: fab.material ?? materialName,
+        name: `${name}__${panel.name}`, rgba: fab.rgba ?? shade(colour, tint), ...(fab.rgba ? {} : { tint }), material: fab.material ?? materialName, ...(fusedTo ? { interfacing: fusedTo } : {}),
         particles: piece.points.map((_, i) => particleOf(i)), tris: piece.tris.slice(),
         flat: {
           uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, marks: trims, ...(piece.darts ? { darts: piece.darts.map((l) => l.slice()) } : {}),
@@ -1526,7 +1533,9 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       if (fab.material) piece.material = fab.material;
       if (fab.materialOverrides) piece.materialOverrides = { ...piece.materialOverrides, ...fab.materialOverrides };
       if (fab.rgba) { piece.rgba = fab.rgba; delete piece.tint; }
-      const pm = resolveClothMaterial(fabricMaterial(piece.material ?? materialName, fabrics), piece.materialOverrides);
+      const pieceFused = interfacingOf(interfacing, piece.name);
+      const pieceOwn = resolveClothMaterial(fabricMaterial(piece.material ?? materialName, fabrics), piece.materialOverrides);
+      const pm = pieceFused ? fused(pieceOwn, pieceFused) : pieceOwn;
       const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bend = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
       if (clothBendRigidity(pm) >= BOARD_STIFFNESS) boards.push({ particles: piece.uv.map((_, i) => particleOf(i)), rest: piece.rest3 ?? piece.uv.map(([u, vv]) => [u * (piece.shrink ?? 1), vv]), tris: piece.tris, held: [...piece.tacks.map((tk) => tk.local), ...(piece.shared ?? []).map((sh) => sh.local)] });
       // Cut short of where it starts, if drawn in: its flat length is its rest.
@@ -1640,7 +1649,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       if (host && joinGroup(host, { ...piece, tris: wound }, particleOf)) { placedOn.push({ piece, particleOf, group: null, onPiece }); continue; }
       placedOn.push({ piece, particleOf, group: groups.length, onPiece });
       groups.push({
-        name: `${name}__${piece.name}`, rgba: piece.rgba, ...(piece.tint !== undefined ? { tint: piece.tint } : {}), material: piece.material ?? materialName,
+        name: `${name}__${piece.name}`, rgba: piece.rgba, ...(piece.tint !== undefined ? { tint: piece.tint } : {}), material: piece.material ?? materialName, ...(pieceFused ? { interfacing: pieceFused } : {}),
         particles: piece.uv.map((_, i) => particleOf(i)), tris: wound,
         flat: { uv: uv.map(([u, vv]) => [u, vv]), outline: piece.outline.slice(), strain95: piece.strain95 ?? 0, marks: trims, ...(piece.source ? { source: piece.source } : {}) },
         ...(trims.length ? { trims } : {}),

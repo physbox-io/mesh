@@ -10,7 +10,7 @@
 import type {
   BodyFormMeasurements, ClothElastic, ClothFastening, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
   ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, GarmentAttachment, GarmentBelt, GarmentCollar,
-  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentLapels, GarmentLining, GarmentOutline, GarmentPieceFabric,
+  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentInterfacing, GarmentLapels, GarmentLining, GarmentOutline, GarmentPieceFabric,
   GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim, SceneFabric,
 } from '../../types/cloth';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitTable } from '../unitTable';
@@ -104,6 +104,7 @@ const ATTACHED: UnitTable<GarmentAttachment> = {
 const ATTACHED_TRIM: UnitTable<NonNullable<GarmentAttachment['trims']>[number]> = { kind: 'text', at: 'len', size: 'len', rgba: 'rgba' };
 const OUTLINE: UnitTable<GarmentOutline> = { piece: 'text', from: 'len', to: 'len', mirror: 'flag' };
 const FACE: UnitTable<GarmentFace> = { rgba: 'rgba', pattern: sub(() => PATTERN), material: 'text' };
+const INTERFACING: UnitTable<GarmentInterfacing> = { piece: 'text', kind: 'text' };
 const PIECE_FABRIC: UnitTable<GarmentPieceFabric> = { piece: 'text', material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), rgba: 'rgba', inside: sub(() => FACE) };
 const LINING: UnitTable<GarmentLining> = {
   material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), ease: 'len', facing: 'len', faced: 'text', turnUp: 'len', jump: 'len',
@@ -129,7 +130,7 @@ export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
   beltLoops: 'count', belt: sub(() => BELT), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),
   over: 'text', from: 'fraction', to: 'fraction', cap: 'flag', gores: 'count', fitted: 'flag', pressed: 'flag',
   darts: sub(() => DART), edges: sub(() => GARMENT_EDGE), sculpt: sub(() => SCULPT), curves: sub(() => CURVE),
-  attached: sub(() => ATTACHED), pieceFabrics: sub(() => PIECE_FABRIC), inside: sub(() => FACE), lining: sub(() => LINING), outlines: sub(() => OUTLINE),
+  attached: sub(() => ATTACHED), pieceFabrics: sub(() => PIECE_FABRIC), interfacing: sub(() => INTERFACING), inside: sub(() => FACE), lining: sub(() => LINING), outlines: sub(() => OUTLINE),
   material: 'text', rgba: 'rgba',
 };
 

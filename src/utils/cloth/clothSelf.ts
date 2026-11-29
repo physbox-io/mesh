@@ -61,6 +61,13 @@ const REBUILD = 4;
 const MOVE_MARGIN = 0.007;
 /** Least separation between two sheets' middles, metres: thinner fabrics still keep this much. */
 const MIN_SEP = 0.001;
+/**
+ * How far apart self-contact holds two layers of a fabric, metres: its
+ * thickness, or MIN_SEP for one thinner. Layers a builder lays one on another
+ * (a pleat's folds) are laid this far apart: laid closer, they start inside
+ * each other's contact and the first settle pushes them through.
+ */
+export const clothLayerGap = (thickness: number) => Math.max(MIN_SEP, thickness);
 /** How far through a triangle a point may be found and still be put back, past the separation. */
 const MAX_DEPTH = 0.006;
 /** Most a sheet's middle keeps off another's, counting its sagitta: half the slab cloth is drawn as. */
@@ -521,7 +528,7 @@ function buildGroup(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<numbe
   // Global indices of the particles, and a local numbering for the walk.
   const local = new Map<number, number>(), glob: number[] = [], halfOf: number[] = [], muOf: number[] = [], pieceOf: number[] = [];
   pieces.forEach(({ model, base }, pIdx) => {
-    const half = Math.max(MIN_SEP, model.material.thickness) / 2;
+    const half = clothLayerGap(model.material.thickness) / 2;
     for (let i = 0; i < model.invMass.length; i++) {
       local.set(base + i, glob.length); glob.push(base + i); halfOf.push(half); muOf.push(model.material.friction); pieceOf.push(pIdx);
     }
@@ -543,7 +550,7 @@ function buildGroup(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<numbe
     // A zip's two sides at each tooth, done up or not: they meet where it is shut, and the slider runs them together.
     for (const z of model.zips ?? []) for (let s = 0; s < z.pairs.length; s += 2) join(base + z.pairs[s], base + z.pairs[s + 1], 0);
     for (const tk of model.tacks ?? []) for (const q of tk.tri) join(base + tk.particle, base + q, 0);
-    const half = Math.max(MIN_SEP, model.material.thickness) / 2;
+    const half = clothLayerGap(model.material.thickness) / 2;
     for (let t = 0; t < model.tris.length; t += 3) {
       tris.push(base + model.tris[t], base + model.tris[t + 1], base + model.tris[t + 2]);
       triHalf.push(half);

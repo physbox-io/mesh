@@ -135,18 +135,27 @@ describe('elastics, negative ease, pockets, and belts on garments', () => {
       for (const p of grp.particles) {
         const px = x[3 * (jb + p)], py = x[3 * (jb + p) + 1], pz = x[3 * (jb + p) + 2];
         if (pz < 0.76) continue; // below the cardigan hem
+        // The nearest point of the cardigan's surface (not of its nearest
+        // triangle's middle, whose plane a soft knit bent round the belt
+        // leaves well off the cloth), and which side of it the jeans are.
         let bestD = Infinity, bestSd = Infinity;
         for (let t = 0; t < card.tris.length; t += 3) {
           const [a, b, c] = [0, 1, 2].map((q) => 3 * (cb + card.tris[t + q]));
-          const cx = (x[a] + x[b] + x[c]) / 3, cy = (x[a + 1] + x[b + 1] + x[c + 1]) / 3, cz = (x[a + 2] + x[b + 2] + x[c + 2]) / 3;
+          const ux = x[b] - x[a], uy = x[b + 1] - x[a + 1], uz = x[b + 2] - x[a + 2];
+          const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
+          const wx = px - x[a], wy = py - x[a + 1], wz = pz - x[a + 2];
+          const d1 = ux * wx + uy * wy + uz * wz, d2 = vx * wx + vy * wy + vz * wz, d3 = ux * ux + uy * uy + uz * uz, d4 = ux * vx + uy * vy + uz * vz, d5 = vx * vx + vy * vy + vz * vz, den = d3 * d5 - d4 * d4;
+          let s1 = den > 1e-14 ? (d5 * d1 - d4 * d2) / den : 0, s2 = den > 1e-14 ? (d3 * d2 - d4 * d1) / den : 0;
+          const inside = s1 >= 0 && s2 >= 0 && s1 + s2 <= 1;
+          s1 = Math.max(0, Math.min(1, s1)); s2 = Math.max(0, Math.min(1 - s1, s2));
+          const cx = x[a] + ux * s1 + vx * s2, cy = x[a + 1] + uy * s1 + vy * s2, cz = x[a + 2] + uz * s1 + vz * s2;
           const d = Math.hypot(px - cx, py - cy, pz - cz);
           if (d >= bestD) continue;
           bestD = d;
-          const ux = x[b] - x[a], uy = x[b + 1] - x[a + 1], uz = x[b + 2] - x[a + 2];
-          const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
           const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-          const nl = Math.hypot(nx, ny, nz) || 1;
-          bestSd = ((cx - px) * nx + (cy - py) * ny + (cz - pz) * nz) / nl;
+          // Which side, where the nearest point is on its face; off it (at an
+          // edge: the open front, the hem) a side is not defined, only how far.
+          bestSd = inside ? Math.sign(((cx - px) * nx + (cy - py) * ny + (cz - pz) * nz) || 1) * d : d;
         }
         expect(bestSd, grp.name).toBeGreaterThan(CLOTH_THICKNESS);
       }

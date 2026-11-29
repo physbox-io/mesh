@@ -6,7 +6,7 @@
 import type { OverloadCause } from '../utils/breakThresholds';
 import type { SceneGraph } from '../types/scene';
 import type { HydroBodyModel, WaterBasinWorld } from '../utils/hydrostatics';
-import type { ClothPatternPrint, FabricName } from '../types/cloth';
+import type { ClothPatternPrint, FabricName, InterfacingKind } from '../types/cloth';
 import type { ClothModel } from '../utils/cloth/clothModel';
 import type { FlatEdge } from '../utils/cloth/patternEdges';
 import type { CoSimChannel } from '../utils/coSimLink';
@@ -98,6 +98,8 @@ export interface FlexInfo {
   tint?: number;
   /** A piece of the garment's lining, or a facing. */
   role?: 'lining' | 'facing';
+  /** Fused to this interfacing: cut in it too. */
+  interfacing?: InterfacingKind;
   /** The fabric, for how it is drawn. */
   material?: FabricName;
   /** The piece as it is cut, flat, for a garment modelled on a form (utils/cloth/clothModel FlatPattern). */

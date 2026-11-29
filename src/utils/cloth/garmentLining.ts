@@ -22,13 +22,14 @@
 import type { FlatPiece } from './garmentFlatten';
 import type { FlatEdge } from './patternEdges';
 import { linePicks } from './clothNames';
+import { clothLayerGap } from './clothSelf';
 
 /**
  * How far inside the shell a lining starts, metres, for a cloth `t` thick:
  * clear of the shell and of a facing held inside it, each keeping the
  * sheets' gap (clothSelf: their thickness and the sag of their mesh).
  */
-export const liningStart = (t: number) => 2 * t + 0.002;
+export const liningStart = (t: number) => 2 * clothLayerGap(t) + 0.002;
 /** How much further off the body a lined shell stands, to leave the lining its room. */
 export const liningRoom = (t: number) => liningStart(t) + t / 2;
 

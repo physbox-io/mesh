@@ -386,7 +386,8 @@ describe('PathTracedView + ClothLayer stability', () => {
 
     // Ripstop ensign (`0.2 mm` fabric -> `0.1 mm` half-thickness) is 20x thinner than the old 4 mm solver margin!
     expect(pieces[0].halfH).toBeCloseTo(0.0001, 6);
-    expect(pieces[1].halfH).toBeCloseTo(0.0005, 6);
+    // The burgee's canvas, 0.8 mm (12 oz duck's caliper).
+    expect(pieces[1].halfH).toBeCloseTo(0.0004, 6);
 
     live.updateMatrixWorld(true);
     const sig0 = sceneSignature(collectBodies(live));
