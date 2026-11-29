@@ -57,6 +57,7 @@ export class ClothGpuRunner {
     ties: GpuTie[];
     h: number;
     passes: number;
+    iterations?: number;
     thickness: number;
     gravity: number[];
     self?: GpuSelfData | null;
@@ -86,6 +87,45 @@ export class ClothGpuRunner {
     this.synced = false;
     this.needCcdSnapshot = true;
     if (this.status === 'pending' || this.status === 'ready') this.status = 'idle';
+  }
+
+  /** Runs `passes` settle passes on the GPU and writes relaxed positions back to CPU arrays. */
+  async settleAsync(
+    passes: number,
+    poses: Float32Array,
+    state: SubstepState,
+    xOut: Float64Array,
+    prevOut: Float64Array,
+    vOut: Float64Array,
+  ): Promise<boolean> {
+    if (this.destroyed || this.status === 'failed') return false;
+    try {
+      const g = this.substep;
+      g.writeState(state);
+      g.contact.setPoses(poses);
+      const enc = this.device.createCommandEncoder();
+      g.encodeSettle(enc, passes);
+      enc.copyBufferToBuffer(g.pos, 0, this.posRead, 0, 16 * this.n);
+      this.device.queue.submit([enc.finish()]);
+      await this.posRead.mapAsync(MAP_READ);
+      if (this.destroyed) { this.posRead.unmap(); return false; }
+      const p4 = new Float32Array(this.posRead.getMappedRange());
+      for (let i = 0; i < this.n; i++) {
+        const k = 3 * i, o = 4 * i;
+        xOut[k] = p4[o]; xOut[k + 1] = p4[o + 1]; xOut[k + 2] = p4[o + 2];
+        prevOut[k] = p4[o]; prevOut[k + 1] = p4[o + 1]; prevOut[k + 2] = p4[o + 2];
+      }
+      vOut.fill(0);
+      this.posRead.unmap();
+      this.synced = true;
+      this.needCcdSnapshot = true;
+      return true;
+    } catch (err) {
+      this.lastError = err;
+      this.status = 'failed';
+      this.synced = false;
+      return false;
+    }
   }
 
   /** Submits a batch of substeps (and optional CCD check) asynchronously. */

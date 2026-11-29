@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloth 13-Preset GPU Acceptance</title>
+<style>
+  :root { --bg: #fff; --fg: #1a1a1a; --mute: #666; --line: #ddd; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #16181c; --fg: #e8e8e8; --mute: #999; --line: #333; } }
+  body { background: var(--bg); color: var(--fg); font: 13px/1.45 system-ui, sans-serif; margin: 20px 14px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { color: var(--mute); margin: 0 0 14px; max-width: 78ch; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  td, th { border-bottom: 1px solid var(--line); padding: 4px 8px; text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  #status { margin: 10px 0; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Cloth 13-preset WebGPU acceptance (2× iterations, air, settle, CCD)</h1>
+<p>Runs 0.25 s (150 substeps) on WebGPU with 2× coloured constraint iterations, air/wind, self + layer contact,
+and swept CCD (with CPU Bridson fallback on hits), plus 15-pass GPU settle timing. Leave open until done.</p>
+<div id="status">starting…</div>
+<table><thead><tr>
+  <th>preset</th><th>particles</th><th>p95 % (GPU/CPU)</th><th>p99 % (GPU/CPU)</th><th>crossings (GPU/CPU)</th><th>mean dist (mm)</th><th>settle ms (GPU/CPU)</th><th>ms/sim-s (GPU/CPU)</th>
+</tr></thead><tbody id="rows"></tbody></table>
+<script type="module" src="accept.js"></script>
+</body>
+</html>

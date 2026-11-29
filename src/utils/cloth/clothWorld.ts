@@ -153,6 +153,7 @@ export function buildClothWorld(
   previous: ClothWorld | null,
   carry: boolean,
   seedClothState?: Parameters<ClothSim['restore']>[0],
+  deferSettle = false,
 ): ClothWorld | null {
   const graphWorlds = new Map<string, THREE.Matrix4>();
   walkBodiesWorld(scene.nodes, (n, world) => { graphWorlds.set(n.name || n.id, world); });
@@ -300,7 +301,7 @@ export function buildClothWorld(
     if (!carried || (!seedClothState && previous && previous.zipsAsked?.get(k) !== f)) sim.setZip(name, Number(k.slice(cut + 1)), f);
   }
   // Settled before it is first drawn: a paused scene shows the cloth at rest, not as modelled.
-  sim.settleNow();
+  if (!deferSettle) sim.settleNow();
   const pose = () => sim.setPoses(bodyPose, geomPose);
   const warnings = [...failed, ...models.flatMap((m) => (m.warnings ?? []).map((w) => `${m.name}: ${w}`))];
   if (sim.settleCut) warnings.push(sim.settleCut);

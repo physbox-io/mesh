@@ -805,7 +805,7 @@ export class ClothSim {
     this.gpuCcdPending = false;
   }
 
-  private getGpuRunner(gravity: number[]): ClothGpuRunner | null {
+  private getGpuRunner(gravity: number[], mirrorPairs: Uint32Array | null = null): ClothGpuRunner | null {
     if (this.gpuTried) return this.gpuRunner;
     this.gpuTried = true;
     if (this.n === 0 || this.boards.active || this.zips.length > 0) return null;
@@ -827,8 +827,8 @@ export class ClothSim {
       const ties = this.ties.map((t) => ({ p: t.p, from: t.from, anchorWorld: t.anchorWorld, sew: t.sew }));
       this.gpuRunner = new ClothGpuRunner(dev, {
         n: this.n, pack, colliders: cols, ties,
-        h: CLOTH_SUBSTEP, passes: STRETCH_PASSES, thickness: CLOTH_THICKNESS, gravity,
-        self: selfData, layers: layersData, ccd: ccdData, air: airData,
+        h: CLOTH_SUBSTEP, passes: STRETCH_PASSES, iterations: 2, thickness: CLOTH_THICKNESS, gravity,
+        self: selfData, layers: layersData, ccd: ccdData, air: airData, mirrorPairs,
       });
       return this.gpuRunner;
     } catch {
@@ -1282,11 +1282,63 @@ export class ClothSim {
   /** Set when the settle before the first frame ran out of time (SETTLE_BUDGET_MS): why, for the cloth's warnings. */
   settleCut: string | null = null;
   /**
+   * Async settle for interactive scene load: runs the 15-pass initial relaxation
+   * on WebGPU when available, then finishes crossing/sewing checks via `settleNow`.
+   */
+  async settleNowAsync() {
+    if (this.settled) return;
+    if (this.time !== 0 || this.carryHeld || this.carryInvolved || this.boards.active || this.zips.length > 0 || !getClothGpuDevice()) {
+      this.settleNow();
+      return;
+    }
+    const built = Float64Array.from(this.x);
+    const mir = mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches);
+    let mirrorPairs: Uint32Array | null = null;
+    if (mir) {
+      mirrorPairs = new Uint32Array(2 * mir.list.length);
+      for (let k = 0; k < mir.list.length; k++) {
+        const i = mir.list[k];
+        mirrorPairs[2 * k] = i;
+        mirrorPairs[2 * k + 1] = mir.mirror[i];
+      }
+    }
+    const runner = this.getGpuRunner([0, 0, -9.81], mirrorPairs);
+    if (!runner) {
+      this.settleNow();
+      return;
+    }
+    const nc = this.colliders.length;
+    for (let ci = 0; ci < nc; ci++) {
+      this.ks.poseInv.set(this.inv[ci].elements, 16 * ci);
+      this.ks.poseWorld.set(this.world[ci].elements, 16 * ci);
+      this.ks.posePrev.set(this.world[ci].elements, 16 * ci);
+    }
+    const poses = packPoses(this.ks, nc, 1);
+    const ok = await runner.settleAsync(
+      SETTLE_PASSES,
+      poses,
+      { x: this.x, prev: this.prev, v: this.v, w: this.w, floatUntil: this.floatUntil, extra: this.self.extra, time: this.time },
+      this.x, this.prev, this.v,
+    );
+    if (!ok) {
+      this.x.set(built);
+      this.settleNow();
+      return;
+    }
+    for (let ci = 0; ci < nc; ci++) {
+      if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
+    }
+    this.aim();
+    this.settleNow(built);
+    this.gpuRunner?.invalidate();
+  }
+
+  /**
    * The settle, now: once the colliders are posed, so the cloth is first drawn
    * where it rests rather than where it was modelled (a bow's tails started
    * inside the gown and were drawn there until it played).
    */
-  settleNow() {
+  settleNow(preRelaxedBuilt?: Float64Array) {
     if (this.settled) return;
     if (this.time !== 0) {
       this.settled = true;
@@ -1345,8 +1397,8 @@ export class ClothSim {
       // And what they crossed at is no longer left free either.
       this.ccdOf().setTangled(findCrossings(this.x, tangle));
     };
-    const built = Float64Array.from(this.x);
-    this.settle(CLOTH_SUBSTEP);
+    const built = preRelaxedBuilt ?? Float64Array.from(this.x);
+    if (!preRelaxedBuilt) this.settle(CLOTH_SUBSTEP);
     this.ccdOf().resolve(built, this.x, this.w);
     holdApart();
     // Held the same either side after collision too (the order it resolves contacts in is not).

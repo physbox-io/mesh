@@ -116,7 +116,7 @@ async function main() {
         pack: { words, count: meta.count, segments: meta.segments, kindBase: meta.kindBase, order: [] },
         colliders: { count: meta.colliders, shapes, grids },
         ties,
-        h: meta.h, passes: 3, thickness: meta.thickness, gravity: meta.gravity, windSpeed: 0,
+        h: meta.h, passes: 3, iterations: 1, thickness: meta.thickness, gravity: meta.gravity, windSpeed: 0,
         self: selfData, layers: layersData, ccd: ccdData,
       });
       g.contact.setPoses(poses);

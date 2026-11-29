@@ -261,3 +261,29 @@ dispatches a pass.
   falling back seamlessly to CPU for headless/sync steps, boards, zips, grabs, gusts, or device loss),
   and disposed on cloth rebuild (`disposeGpu()`).
 - `GUIDE.md` § Cloth updated with the WebGPU backend note.
+
+### Acceptance sweep (all 13 presets, 2× iterations, air, settle, CCD — 2080 Ti, Chrome 158)
+`scripts/clothGpuBench/accept.html` (0.25 s = 150 substeps, 15-pass GPU settle, 2× coloured iterations):
+
+| preset | particles | p95 % (GPU / CPU) | p99 % (GPU / CPU) | crossings (GPU / CPU) | GPU settle | ms / sim-s (GPU / CPU) |
+| --- | ---: | :---: | :---: | :---: | ---: | ---: |
+| tshirt_on_form | 2,017 | 1.10 / 1.47 | 2.71 / 2.92 | 0 / 0 | 76 ms | 1,025 / 4,855 |
+| skirt_on_form | 1,606 | 1.08 / 1.27 | 2.40 / 3.13 | 0 / 0 | 23 ms | 677 / 6,754 |
+| dress_on_form | 2,465 | 3.26 / 3.28 | 6.06 / 6.84 | 0 / 0 | 29 ms | 936 / 9,432 |
+| darted_sheath_on_form | 4,528 | 5.80 / 6.58 | 9.97 / 11.58 | 0 / 0 | 43 ms | 1,524 / 11,636 |
+| knitwear_on_form | 4,195 | 5.09 / 5.63 | 12.67 / 13.28 | 0 / 0 | 64 ms | 2,891 / 18,478 |
+| menswear_on_form | 7,649 | 3.67 / 4.43 | 8.84 / 10.83 | 0 / 0 | 52 ms | 6,444 / 21,506 |
+| shirt_and_jacket_on_form | 7,257 | 8.13 / 9.37 | 15.90 / 16.77 | 0 / 0 | 69 ms | 7,037 / 24,106 |
+| tailored_outfit_on_form | 6,537 | 6.58 / 6.78 | 16.70 / 17.69 | 0 / 0 | 59 ms | 5,988 / 19,793 |
+| ballgown_on_form | 6,276 | 7.79 / 9.07 | 17.00 / 18.69 | 0 / 0 | 48 ms | 5,482 / 15,878 |
+| boned_gown_on_form | 6,160 | 4.71 / 5.69 | 11.93 / 13.80 | 0 / 0 | 64 ms | 4,041 / 14,256 |
+| urban_collection | 13,264 | 7.87 / 8.46 | 20.00 / 21.67 | 0 / 0 | 87 ms | 11,781 / 43,076 |
+| shade_sail | 600 | 0.25 / 0.46 | 0.55 / 0.87 | 0 / 0 | 10 ms | 995 / 1,097 |
+| flag_in_wind | 455 | 0.36 / 1.37 | 2.32 / 4.43 | 0 / 0 | 9 ms | 452 / 636 |
+
+- **13/13 zero crossings** and **13/13 lower strain (p95 & p99)** than CPU.
+- **GPU settle**: 9–87 ms across all 13 presets (including `urban_collection` in 87 ms).
+- Note: on the 6 multi-garment presets (`menswear`..`urban_collection`), GPU CCD triggered CPU fallback
+  on every 8-substep window (`19/19`), accounting for most of the 4–11 s/sim-s wall time (without
+  CPU fallback round-trips, `menswear` runs in 1,697 ms/sim-s). Future optimisation: GPU CCD push
+  rounds to eliminate the CPU round-trip when a contact only needs simple pushback.

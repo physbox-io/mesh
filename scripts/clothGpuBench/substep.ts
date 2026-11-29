@@ -57,7 +57,7 @@ async function main() {
 
       dev.pushErrorScope('validation');
       const make = () => {
-        const g = new GpuSubstep(dev, { n, pack: { words, count: meta.count, segments: meta.segments, kindBase: meta.kindBase, order: [] }, colliders: { count: meta.colliders, shapes, grids }, ties, h: meta.h, passes: 3, thickness: meta.thickness, gravity: meta.gravity, windSpeed: 0 });
+        const g = new GpuSubstep(dev, { n, pack: { words, count: meta.count, segments: meta.segments, kindBase: meta.kindBase, order: [] }, colliders: { count: meta.colliders, shapes, grids }, ties, h: meta.h, passes: 3, iterations: 1, thickness: meta.thickness, gravity: meta.gravity, windSpeed: 0 });
         g.contact.setPoses(poses);
         g.writeState({ x: unv4(x0), prev: unv4(p0), v: unv4(v0), w: wOf(x0), floatUntil, extra, time: meta.time });
         return g;

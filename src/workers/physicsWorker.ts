@@ -260,6 +260,21 @@ const buildCloth = (carry: boolean, seedClothState?: ClothStateSnapshot) => {
   if (prev && prev !== cloth) prev.sim.disposeGpu();
 };
 
+/** Async variant for interactive loads/resets: uses WebGPU settle when an adapter is available. */
+const buildClothAsync = async (carry: boolean, seedClothState?: ClothStateSnapshot) => {
+  if (model && data && hasCloth(sceneGraph.nodes)) {
+    ensureClothPool();
+    await initClothGpuDevice();
+  }
+  const prev = cloth;
+  cloth = model && data ? buildClothWorld(mujoco, model, data, sceneGraph, cloth, carry, seedClothState, true) : null;
+  if (prev && prev !== cloth) prev.sim.disposeGpu();
+  if (cloth) {
+    await cloth.sim.settleNowAsync();
+    if (cloth.sim.settleCut && !cloth.warnings.includes(cloth.sim.settleCut)) cloth.warnings.push(cloth.sim.settleCut);
+  }
+};
+
 let sharedBuffers: {
   qpos?: Float64Array;
   qvel?: Float64Array;
@@ -4568,7 +4583,7 @@ const scriptsByBody = (nodes: SceneNode[], into = new Map<string, string>()): Ma
   return into;
 };
 
-const doBuild = (
+const doBuild = async (
   xml: string,
   newSceneGraph: SceneGraph,
   preserveState: boolean,
@@ -4736,7 +4751,7 @@ const doBuild = (
 
   // The cloth, built after the model so it can read where the bodies are; a
   // rebuild that carried the scene over carries the cloth with it.
-  buildCloth(!freshRun, !freshRun ? seedState?.clothState : undefined);
+  await buildClothAsync(!freshRun, !freshRun ? seedState?.clothState : undefined);
   post({ type: 'CLOTH_STATUS', warnings: cloth?.warnings ?? clothBuildFailures() });
 
   // Last, so nothing above can put a broken weld back together. A rebuild is
@@ -4969,7 +4984,7 @@ const runHeadless = async (
 
     seedActuatorCtrl(sceneGraph.nodes, data);
     mujoco.mj_forward(model, data);
-    buildCloth(false);
+    await buildClothAsync(false);
 
     const initVelJoints: { name: string; vel: number[] }[] = [];
     const traverseVel = (nodes: SceneNode[]) => {
@@ -5283,7 +5298,7 @@ const handleMessage = async (evt: MessageEvent) => {
           if (msg.hydroModels) {
             cachedHydroByNodeId = new Map(msg.hydroModels.map((h: HydroBodyModel) => [h.nodeId, h]));
           }
-          const result = doBuild(msg.xml, msg.sceneGraph, msg.preserveState, msg.seedState, msg.brokenConstraints);
+          const result = await doBuild(msg.xml, msg.sceneGraph, msg.preserveState, msg.seedState, msg.brokenConstraints);
           // The cloth layout, only if the client does not hold it already (a 2.4 MB clone on urban_collection every build).
           const layoutHeld = result.clothLayoutId === msg.haveClothLayout;
           if (msg.holdForInstall) holdUntil = performance.now() + HOLD_FOR_INSTALL_MS;

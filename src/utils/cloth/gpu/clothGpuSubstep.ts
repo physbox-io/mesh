@@ -39,6 +39,8 @@ export class GpuSubstep {
   readonly air: GpuAir | null;
   /** Stretch passes a substep (xpbd's STRETCH_PASSES). */
   readonly passes: number;
+  /** Coloured constraint iterations per stretch pass (2 beats CPU 1-pass on strain/convergence). */
+  readonly iterations: number;
   private device: GPUDevice;
   private floatUntil: GPUBuffer; private clock: GPUBuffer; private ties: GPUBuffer; private mirrorPairs: GPUBuffer; private params: GPUBuffer;
   private tieCount: number;
@@ -51,11 +53,11 @@ export class GpuSubstep {
 
   constructor(device: GPUDevice, o: {
     n: number; pack: GpuPack; colliders: GpuColliders; ties: GpuTie[];
-    h: number; passes: number; thickness: number; gravity: number[]; windSpeed: number; opts?: GpuPassOptions;
+    h: number; passes: number; iterations?: number; thickness: number; gravity: number[]; windSpeed: number; opts?: GpuPassOptions;
     self?: GpuSelfData | null; layers?: GpuLayerGroupData[] | null; ccd?: GpuCcdData | null;
     air?: GpuAirData | null; mirrorPairs?: Uint32Array | null;
   }) {
-    this.device = device; this.n = o.n; this.passes = o.passes; this.h = o.h; this.tieCount = o.ties.length;
+    this.device = device; this.n = o.n; this.passes = o.passes; this.iterations = Math.max(1, o.iterations ?? 2); this.h = o.h; this.tieCount = o.ties.length;
     this.mirrorCount = o.mirrorPairs ? o.mirrorPairs.length / 2 : 0;
     this.gravity = o.gravity.slice(0, 3);
     const n = o.n, S = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
@@ -144,7 +146,7 @@ export class GpuSubstep {
     own(); cp.setPipeline(this.tick); cp.dispatchWorkgroups(1);
     cp.setPipeline(this.predict); cp.dispatchWorkgroups(wide);
     for (let p = 0; p < this.passes; p++) {
-      this.pass.encodePass(cp);
+      for (let it = 0; it < this.iterations; it++) this.pass.encodePass(cp);
       this.pass.encodeStitches(cp);
       if (this.tieCount) { own(); cp.setPipeline(this.tiesIn); cp.dispatchWorkgroups(1); }
       this.pass.encodeTacks(cp);
@@ -175,7 +177,7 @@ export class GpuSubstep {
       this.contact.encodeClear(enc);
       const cp = enc.beginComputePass();
       for (let sp = 0; sp < this.passes; sp++) {
-        this.pass.encodePass(cp, true);
+        for (let it = 0; it < this.iterations; it++) this.pass.encodePass(cp, true);
         this.pass.encodeStitches(cp);
         this.pass.encodeTacks(cp);
         this.contact.encodeCollide(cp);

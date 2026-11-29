@@ -37,3 +37,4 @@ scripts/clothGpuBench/dumps/
 scripts/clothGpuBench/contact.js
 scripts/clothGpuBench/substep.js
 scripts/clothGpuBench/cloth.js
+scripts/clothGpuBench/accept.js
