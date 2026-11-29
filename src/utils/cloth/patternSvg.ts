@@ -33,6 +33,8 @@ export interface PatternPiece {
   garment?: string;
   /** Its fabric (a ClothMaterialName). */
   fabric?: string;
+  /** What it is cut as, where not the garment itself: its lining (bought and laid out apart). */
+  use?: 'lining';
   /** Its colour, #rrggbb. */
   colour?: string;
   /** The piece it is the exact mirror image of (a garment the same either side), by name: the two cut as a pair. */
@@ -92,6 +94,7 @@ export interface PatternLayout {
     info: string;
     garment?: string;
     fabric?: string;
+    use?: 'lining';
   }[];
   /** The title block, when asked for. */
   title?: { x: number; y: number; w: number; h: number; lines: string[] };
@@ -130,6 +133,7 @@ export interface Drawn {
   info: string;
   garment?: string;
   fabric?: string;
+  use?: 'lining';
   /** What it covers, cutting line and all. */
   x0: number; y0: number; x1: number; y1: number;
 }
@@ -175,7 +179,10 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   const m = p.outline.length;
   const net = netOf(p);
   const edge = (k: number): FlatEdge => p.edges?.[((k % m) + m) % m] ?? {};
-  const allowance = (e: FlatEdge) => Math.max(0, (e.line !== undefined ? o.byLine[e.line] : undefined) ?? (isHemLine(e.line) ? o.hem : o.sa));
+  // A lining's edge sewn to a turn-up is seamed (with its jump pleat past it), not hemmed.
+  const allowance = (e: FlatEdge) => e.extra !== undefined
+    ? Math.max(0, o.sa + e.extra * MM)
+    : Math.max(0, (e.line !== undefined ? o.byLine[e.line] : undefined) ?? (isHemLine(e.line) || e.turnUp ? o.hem : o.sa));
   // Outward from the outline (it runs either way round).
   const ccw = signedArea2(net) > 0;
   const outward = (k: number) => {
@@ -271,8 +278,10 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
     if (angle > 90) angle -= 180;
     if (angle <= -90) angle += 180;
     const others = (e.to ?? []).filter((x) => x !== p.name);
-    const text = e.sewn
-      ? `${e.line} \u2192 sews to ${others.length ? others.join(', ') : 'itself'}`
+    const text = e.sewn && e.turnUp
+      ? `${e.line}: turn up ${Math.round(allowance(e))} mm; ${others.join(', ')} sews to it`
+      : e.sewn
+      ? `${e.line} \u2192 sews to ${others.length ? others.join(', ') : 'itself'}${e.extra ? ` (${Math.round(e.extra * MM)} mm jump pleat)` : ''}`
       : e.open ? `${e.line} (opening)`
         : isHemLine(e.line) ? `${e.line}: turn up ${Math.round(allowance(e))} mm`
           : e.line;
@@ -300,7 +309,7 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   return {
     name: o.names.join(' + '), names: o.names, cut: o.cut, strain95: p.strain95,
     cutLines, sew, marks, channels, darts: keptDarts, notches, seamLabels, label, grain, fold, info,
-    garment: p.garment, fabric: p.fabric, ...b,
+    garment: p.garment, fabric: p.fabric, ...(p.use ? { use: p.use } : {}), ...b,
   };
 }
 
@@ -327,6 +336,7 @@ function place(d: Drawn, x: number, y: number): PatternLayout['pieces'][number] 
     info: d.info,
     ...(d.garment ? { garment: d.garment } : {}),
     ...(d.fabric ? { fabric: d.fabric } : {}),
+    ...(d.use ? { use: d.use } : {}),
   };
 }
 
@@ -394,7 +404,7 @@ function cutPlan(pieces: PatternPiece[], fold: boolean): { piece: PatternPiece; 
     // buttonholes on the other, are two patterns). Pieces only alike are not.
     let mate = -1;
     const j = pieces[i].mirror === undefined ? -1 : pieces.findIndex((q, k) => k !== i && !used.has(k) && q.name === pieces[i].mirror && q.mirror === pieces[i].name);
-    if (j >= 0 && pieces[j].garment === pieces[i].garment && (pieces[j].fabric ?? '') === (pieces[i].fabric ?? '')) {
+    if (j >= 0 && pieces[j].garment === pieces[i].garment && (pieces[j].fabric ?? '') === (pieces[i].fabric ?? '') && pieces[j].use === pieces[i].use) {
       const bj = boxes[j], mi = marksOf(i, bi, false), mj = marksOf(j, bj, true);
       const marksMatch = mi.length === mj.length && mi.every((mk) => mj.some((q) => q.kind === mk.kind && Math.hypot(q.x - mk.x, q.y - mk.y) <= PAIR_TOL));
       if (marksMatch && sameShape(norm(nets[i], bi, false), norm(nets[j], bj, true), PAIR_TOL)) mate = j;
@@ -498,7 +508,7 @@ export function patternSvg(pieces: PatternPiece[], title = 'pattern', options?: 
   const L = layoutPattern(pieces, options);
   const body = L.pieces.map((p) => {
     const lx = p.label.x, ly = p.label.y;
-    const sub = [p.cut, ...(p.fabric ? [p.fabric] : [])].join(' \u00b7 ');
+    const sub = [p.cut, ...(p.fabric ? [`${p.fabric}${p.use ? ` ${p.use}` : ''}`] : [])].join(' \u00b7 ');
     return [
       `<path d="${p.path}" data-operation="cut" fill="none" stroke="#000" stroke-width="0.5"/>`,
       ...(p.sewPath ? [`<path d="${p.sewPath}" data-operation="etch" fill="none" stroke="#64748b" stroke-width="0.35" stroke-dasharray="2.5 1.5"><title>stitching line</title></path>`] : []),

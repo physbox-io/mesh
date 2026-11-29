@@ -353,7 +353,7 @@ export const cutCommands: McpCommands = {
         if (splitSheets && clothRes.cut.layouts.length > 1) {
           for (const l of clothRes.cut.layouts) {
             const one = cutLayoutSvg(clothRes.pieces, [l], subject.label, clothRes.options).svg;
-            files.push({ name: `${stem}_cut_${fileSafe(l.fabric + (l.colour ? `_${l.colour.slice(1)}` : ''))}.svg`, bytes: enc(one) });
+            files.push({ name: `${stem}_cut_${fileSafe(l.fabric + (l.use ? `_${l.use}` : '') + (l.colour ? `_${l.colour.slice(1)}` : ''))}.svg`, bytes: enc(one) });
           }
         } else {
           files.push({ name: `${stem}_cut_layout.svg`, bytes: enc(clothRes.cut.svg) });
@@ -397,7 +397,7 @@ export const cutCommands: McpCommands = {
             ...(clothRes.options.edgeAllowanceMm ? { edgeAllowanceMm: clothRes.options.edgeAllowanceMm } : {}),
             lines: patternLines(clothRes.pieces),
             fabricWidthMm: clothRes.cut.fabricWidthMm,
-            yardage: clothRes.cut.layouts.map((l) => ({ fabric: l.fabric, ...(l.colour ? { colour: l.colour } : {}), widthMm: l.widthMm, lengthMm: l.lengthMm, metres: l.metres, yards: l.yards, pieces: l.pieces })),
+            yardage: clothRes.cut.layouts.map((l) => ({ fabric: l.fabric, ...(l.use ? { use: l.use } : {}), ...(l.colour ? { colour: l.colour } : {}), widthMm: l.widthMm, lengthMm: l.lengthMm, metres: l.metres, yards: l.yards, pieces: l.pieces })),
             sheets: clothRes.cut.layouts.length,
             widthMm: sheetW,
             heightMm: sheetH,

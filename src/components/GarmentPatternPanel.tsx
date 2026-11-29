@@ -195,8 +195,8 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
       </label>
       <ul className="text-[11px] text-slate-600 dark:text-slate-300">
         {fabrics.map((f) => (
-          <li key={`${f.fabric}${f.colour ?? ''}`} title={`${f.pieces.join(', ')}, single layer, grain along the selvedge`}>
-            <span className="font-semibold">{f.fabric}{f.colour ? ` ${f.colour}` : ''}</span>: buy {f.metres.toFixed(1)} m ({f.yards} yd) of {Math.round(f.widthMm / 10)} cm
+          <li key={`${f.fabric}${f.use ?? ''}${f.colour ?? ''}`} title={`${f.pieces.join(', ')}, single layer, grain along the selvedge`}>
+            <span className="font-semibold">{f.fabric}{f.use ? ` ${f.use}` : ''}{f.colour ? ` ${f.colour}` : ''}</span>: buy {f.metres.toFixed(1)} m ({f.yards} yd) of {Math.round(f.widthMm / 10)} cm
             {f.tooWide.length > 0 && <span className="text-amber-700 dark:text-amber-300"> · {f.tooWide.join(', ')} wider than the fabric</span>}
           </li>
         ))}

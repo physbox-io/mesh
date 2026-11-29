@@ -19,6 +19,7 @@ import { holdMirrored, mirrorCloth, type MirrorCloth } from './clothMirrorSim';
 import * as THREE from 'three';
 import type { ClothModel, ClothTrim, FlatPattern } from './clothModel';
 import type { ClothMaterialName, ClothPatternPrint } from '../../types/cloth';
+import type { GarmentPieceRole } from './garments';
 import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../../workers/physicsWorkerProtocol';
 import { LayerContacts, layerRange, type LayerLook } from './clothLayers';
 import { listRange, searchRange, SelfContacts, type SelfGroup, type SelfSearch, type SelfSplit } from './clothSelf';
@@ -1782,7 +1783,8 @@ export class ClothSim {
       const invNl = 1 / nl;
       nx *= invNl; ny *= invNl; nz *= invNl;
       const w0 = tackW0[i], w1 = tackW1[i], w2 = tackW2[i];
-      const off = tackOff[i] + X[p] + w0 * X[a] + w1 * X[b] + w2 * X[c];
+      // Off by the gap both sheets keep (clothSelf's extra), on the side it is tacked: inside for a negative offset (a facing, a lining's edge).
+      const ex = X[p] + w0 * X[a] + w1 * X[b] + w2 * X[c], off = tackOff[i] < 0 ? tackOff[i] - ex : tackOff[i] + ex;
       const tx = w0 * x[ia] + w1 * x[ib] + w2 * x[ic] + nx * off;
       const ty = w0 * x[ia + 1] + w1 * x[ib + 1] + w2 * x[ic + 1] + ny * off;
       const tz = w0 * x[ia + 2] + w1 * x[ib + 2] + w2 * x[ic + 2] + nz * off;
@@ -1907,11 +1909,11 @@ export class ClothSim {
   }
 
   /** The render groups, with where each starts in the render buffer. */
-  renderLayout(): { name: string; vertadr: number; vertnum: number; elems: number[]; rgba: number[]; tint?: number; material: ClothMaterialName; flat?: FlatPattern; trims?: ClothTrim[]; pattern?: ClothPatternPrint }[] {
+  renderLayout(): { name: string; vertadr: number; vertnum: number; elems: number[]; rgba: number[]; tint?: number; role?: GarmentPieceRole; material: ClothMaterialName; flat?: FlatPattern; trims?: ClothTrim[]; pattern?: ClothPatternPrint }[] {
     const out: ReturnType<ClothSim['renderLayout']> = [];
     let adr = 0;
     for (const { model } of this.pieces) for (const g of model.groups) {
-      out.push({ name: g.name, vertadr: adr, vertnum: g.particles.length, elems: g.tris.slice(), rgba: g.rgba, ...(g.tint !== undefined ? { tint: g.tint } : {}), material: g.material, flat: g.flat, trims: g.trims, pattern: g.pattern });
+      out.push({ name: g.name, vertadr: adr, vertnum: g.particles.length, elems: g.tris.slice(), rgba: g.rgba, ...(g.tint !== undefined ? { tint: g.tint } : {}), ...(g.role ? { role: g.role } : {}), material: g.material, flat: g.flat, trims: g.trims, pattern: g.pattern });
       adr += g.particles.length;
     }
     return out;

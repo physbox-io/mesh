@@ -20,7 +20,7 @@ import * as THREE from 'three';
 import type { BodyFormMeasurements, ClothMaterial, ClothMaterialName, ClothPatternPrint, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { chain, CLOTH_MATERIALS, clothBendRigidity, clothMaterial, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, meshCloth, resolveClothMaterial } from './clothMesh';
-import { restOff } from './garmentPlan';
+import { LAYER_GAP, restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
 import { flattenPanel, mirrorFlat, symmetricFlat, type FlatPiece } from './garmentFlatten';
@@ -28,14 +28,15 @@ import { mirrorPanels } from './shellMirror';
 import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
 import { BOARD_STIFFNESS, type Board } from './clothBoards';
-import { garmentForm, garmentSettings } from './garments';
+import { garmentForm, garmentSettings, liningSettings, type GarmentPieceRole } from './garments';
 import { bodyFormGeoms, bodyLandmarks } from './bodyForm';
-import { beltPaths, beltPieces, LAP_OFF, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
+import { beltPaths, beltPieces, LAP_OFF, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces } from './garmentAttached';
 import { collarPieces, lapelPieces } from './garmentCollars';
 import { fullSides, panelEdgeEase } from './garmentFullness';
 import { openWedges, pieceWedges } from './openWedges';
 import { cutEdges, type FlatEdge } from './patternEdges';
+import { liningPieces, liningRoom, liningStart } from './garmentLining';
 
 /** A piece as it is cut: its points flat, metres, v up the body; its outline in order round it; how much it had to stretch to lie flat; its trims, by point. */
 export interface FlatPattern {
@@ -263,6 +264,8 @@ export interface ClothRenderGroup {
   tint?: number;
   /** The fabric, for how it is drawn. */
   material: ClothMaterialName;
+  /** A piece of its lining, or a facing (garmentLining). */
+  role?: GarmentPieceRole;
   /** The piece flat, for a garment cut from a modelled shell. */
   flat?: FlatPattern;
   /** Studs, buttons, buttonholes, beads, zipper teeth on its points. */
@@ -711,7 +714,9 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
     if (!form.bodyForm) throw new Error(`the garment '${name}' is fitted to '${spec.garment.fitTo}', which is not a body form here`);
     fitTo = spec.garment.fitTo;
     loose = !spec.garment.fitTo;
-    const shell = paintlessShell(spec.garment, form.bodyForm, spec.layer ?? 0);
+    // Lined, it stands off the body further by the lining's room, as if worn a little further out.
+    const standLayer = (spec.layer ?? 0) + (spec.garment.lining ? liningRoom(material.thickness) / LAYER_GAP : 0);
+    const shell = paintlessShell(spec.garment, form.bodyForm, standLayer);
     if (shell.warnings?.length) warnings.push(...shell.warnings);
     if (shell.part?.length) garmentParts = [...new Set(shell.part)];
     x0 = shell.points.map(toWorld);
@@ -1000,6 +1005,89 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       const classified = cutEdges(cutPieces, lines);
       cutPieces.forEach((c, i) => { const f = groups[c.group].flat; if (f) { f.ids = c.ids; f.edges = classified[i]; } });
     }
+    // Lined: the lining and facings cut from the panels (garmentLining), each a
+    // little inside the shell, the facings held to it all over and the lining
+    // along its edges, its own seams sewn where its points are one.
+    const lining = liningSettings(spec.garment);
+    if (lining && asPieces) warnings.push('lining: modelled on the garment as worn; laid out as pieces it is left out (and from the pattern): set layout to worn.');
+    if (lining && !asPieces) {
+      const lineNames = [...shell.edges, ...shell.seams].map((l) => l.name);
+      for (const f of lining.faced ?? []) if (!lineNames.some((l) => linePicks(l, f))) warnings.push(`lining.faced '${f}' names no line of this garment (its lines: ${[...new Set(lineNames)].sort().join(', ')}).`);
+      const t = material.thickness;
+      const liningDepth = liningStart(t);
+      const panelWedges: number[][] = [];
+      const keyOf = (k: number, local: number) => {
+        const g = flats[k].points[local];
+        return openPoints.has(g) ? `${g}w${(panelWedges[k] ??= pieceWedges(wedges, shell.tris, flats[k], k))[local]}` : `${g}`;
+      };
+      const cut = liningPieces(shell, flats, keyOf, {
+        facing: lining.facing, faced: lining.faced, turnUp: lining.turnUp, jump: lining.jump,
+        ease: lining.ease ?? 2 * Math.PI * liningDepth,
+      }, mirroredOf);
+      // The shell's triangles, by panel, as particles: what each point is held to.
+      const hostTris = hostPanels.map((hp) => hp.tris.map((l) => hp.particles[l]));
+      const normalOfParticle = new Map<number, number[]>();
+      hostPanels.forEach((hp) => hp.particles.forEach((p, l) => { if (!normalOfParticle.has(p)) normalOfParticle.set(p, hp.normal(l)); }));
+      const normalOf = (p: number) => normalOfParticle.get(p) ?? [0, 0, 1];
+      const nWorld = new THREE.Vector3();
+      const particleOfKey = new Map<string, number>(), heldAt = new Map<number, ClothTack>();
+      for (const piece of cut.pieces) {
+        const panelName = shell.panels[piece.panel].name;
+        const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
+        const matName: ClothMaterialName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
+        const pm = resolveClothMaterial(CLOTH_MATERIALS[matName] ?? material, { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
+        const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
+        const particles = piece.keys.map((key, l) => {
+          const have = particleOfKey.get(key);
+          if (have !== undefined) return have;
+          const p = x0.length;
+          particleOfKey.set(key, p);
+          const at = toWorld(piece.at[l]);
+          nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
+          if (piece.tacked[l]) {
+            // Held inside the shell where it lies: the sheets' gap in from it.
+            const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
+            heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
+            x0.push(held);
+          } else x0.push([at[0] - nWorld.x * liningDepth, at[1] - nWorld.y * liningDepth, at[2] - nWorld.z * liningDepth]);
+          mass.push(0);
+          shellNormals.push(nWorld.toArray());
+          return p;
+        });
+        const particleOf = (l: number) => particles[l];
+        for (let q = 0; q < piece.tris.length; q += 3) {
+          const [i, j, l] = [piece.tris[q], piece.tris[q + 1], piece.tris[q + 2]];
+          tris.push(particleOf(i), particleOf(j), particleOf(l));
+          panelOf.push(piece.panel);
+          for (const [a, b] of [[i, j], [j, l], [l, i]]) edges.add(particleOf(a), particleOf(b), Math.hypot(piece.uv[a][0] - piece.uv[b][0], piece.uv[a][1] - piece.uv[b][1]), stretch);
+          addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(piece.uv[i], piece.uv[j], piece.uv[l]), pm.arealDensity);
+        }
+        if (material.bending) addBends(piece.tris, piece.uv, particleOf, bends, bendScale);
+        addLimits(piece.tris, piece.uv, particleOf, limits);
+        const own = fab.rgba;
+        groups.push({
+          name: `${name}__${piece.name}`, role: piece.role,
+          rgba: own ?? (piece.role === 'lining' ? lining.rgba : shade(colour, 1)), ...(own || piece.role === 'lining' ? {} : { tint: 1 }),
+          material: matName, particles, tris: piece.tris.slice(),
+          flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, ids: piece.ids.slice(), edges: piece.edges.map((e) => ({ ...e })), ...(piece.mirror ? { mirror: piece.mirror } : {}) },
+          ...(piece.role === 'lining' && lining.pattern ? { pattern: lining.pattern } : {}),
+          trims: [],
+        });
+      }
+      tacks.push(...heldAt.values());
+      // The shell's edges the lining and facings are sewn to: along a faced line by its points, at a turn-up the whole line on that panel.
+      for (const j of cut.joins) {
+        const f = groups[cutPieces[j.panel].group].flat;
+        if (!f?.edges || !f.ids) continue;
+        const m = f.outline.length;
+        f.edges = f.edges.map((e, k) => {
+          const a = f.ids![f.outline[k]], b = f.ids![f.outline[(k + 1) % m]];
+          const hit = j.pair ? (a === j.pair[0] && b === j.pair[1]) || (a === j.pair[1] && b === j.pair[0]) : !e.sewn && e.line === j.line;
+          if (!hit && !(j.line && e.turnUp && e.line === j.line)) return e;
+          return { ...e, sewn: true, to: [...new Set([...(e.to ?? []), j.to])], ...(j.line ? { turnUp: true } : {}) };
+        });
+      }
+    }
     // A spread piece hangs from the seam it is tacked to, whose points no
     // longer share its triangles' mass: half of each tacked point's mass is
     // carried on the seam, as a shared point's would be. Without, the slivers
@@ -1240,7 +1328,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         const ctx = {
           points: shellUp, tris: shell.tris, normals: vertexNormals(shellUp, shell.tris, new THREE.Matrix4()), form: form.bodyForm!,
           toWorld, fromWorld: (p: number[]) => { w.set(p[0], p[1], p[2]).applyMatrix4(inverse); return [w.x, w.y, w.z]; },
-          x: xUp, worldNormal: (i: number) => shellNormals[i], spacing, lapels, colour, room: restOff(spec.layer ?? 0),
+          x: xUp, worldNormal: (i: number) => shellNormals[i], spacing, lapels, colour, room: restOff(standLayer),
           panelPoints: (nm: string) => new Set(wornPanels.find((pn) => pn.name === nm)?.particles ?? []),
           panelUv: (nm: string, g: number) => { const pn = wornPanels.find((q) => q.name === nm), l = pn ? pn.particles.indexOf(g) : -1; return l >= 0 ? pn!.uv[l] : undefined; },
         };
