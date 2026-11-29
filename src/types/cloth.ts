@@ -555,6 +555,12 @@ export interface GarmentDart {
   back?: number;
   /** Also its mirror image across the body's centre (x to -x): a pair, left and right. */
   mirror?: boolean;
+  /**
+   * Round the limb its apex is on (a point on a limb), not straight: from the
+   * seam under the limb round to the apex, at the apex's place along it (an
+   * elbow's dart). `direction`, `to`, `length` and `back` are not read.
+   */
+  round?: boolean;
 }
 
 /**
@@ -684,8 +690,11 @@ export interface GarmentAttachment {
   outline: [number, number][];
   /** The stretch of the outline sewn on: from point `sewn[0]` round the way the outline runs to point `sewn[1]`. Default [0, 1], its first side. */
   sewn?: [number, number];
-  /** The garment line it is sewn along, by name: an edge (`hem`, `neckline`, `cuff`), a seam (`side`, `armholeL`), a drawn curve. A name with L and R takes both. */
-  along: string;
+  /**
+   * The garment line it is sewn along, by name: an edge (`hem`, `neckline`, `cuff`), a seam (`side`, `armholeL`), a drawn curve. A name with L and R takes both.
+   * Unset (with `worn`): sewn on where it lies, onto the garment under its sewn side (a patch pocket on a panel).
+   */
+  along?: string;
   /**
    * From where to where along the line, as fractions of its length. Default the whole of it.
    * Round a closed line (a hem, a neckline, a cuff) 0 is the point of it furthest to the front, and it runs toward
@@ -705,6 +714,22 @@ export interface GarmentAttachment {
   materialOverrides?: Partial<ClothMaterial>;
   /** Printed on it (a bandana's paisley, a scarf's check). */
   pattern?: ClothPatternPrint;
+  /** More stretches of its outline sewn down onto the garment where they lie as worn (`worn`), each from one point round to another: a pocket's sides, a loop's two ends. */
+  tacked?: [number, number][];
+  /**
+   * Where it lies as worn: points [u, v, x, y, z], a place on its flat outline
+   * (u, v) and where that is on the form (x, y, z, the form's frame), metres.
+   * It starts so, the cloth between following (a piece detached from a collar
+   * or a pocket keeps its shape and place), instead of hung from its line; its
+   * sewn side still goes onto `along` when that is set.
+   */
+  worn?: number[][];
+  /** Held on the garment where it starts lying over it: free to lift off, not to slide (a patch pocket's body, a belt through its loops). */
+  lies?: boolean;
+  /** Rests in the shape it starts in (`worn`), not flat: pressed, or interfaced (a collar's roll). */
+  pressed?: boolean;
+  /** Trims on it, each at a point of its flat outline (u, v): a buckle, buttons on a stand. */
+  trims?: { kind: GarmentTrim['kind']; at: [number, number]; size?: number; rgba?: number[] }[];
   /**
    * Set in a curve, metres: bent round an axis running out from the middle
    * of its sewn side, this radius, its sides turned down toward the garment

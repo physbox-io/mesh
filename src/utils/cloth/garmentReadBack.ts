@@ -30,10 +30,12 @@ export interface PieceDetail {
   flatMm?: [number, number];
   /** How far the 95th-percentile triangle stretched to lie flat, as a fraction. */
   strain95?: number;
+  /** What in the draft made it, for a piece sewn on (`collar`, `pockets.0`, `attached.2`): physics_detach_piece takes it. */
+  source?: string;
 }
 
 /** Each piece of a cloth as last built, from the model's flexes named `<body>__<piece>`. */
-export function pieceDetails(flexes: { name: string; rgba: number[]; material?: string; flat?: { uv: number[][]; strain95: number } }[]): PieceDetail[] {
+export function pieceDetails(flexes: { name: string; rgba: number[]; material?: string; flat?: { uv: number[][]; outline?: number[]; strain95: number; source?: string } }[]): PieceDetail[] {
   return flexes.map((f) => {
     const name = f.name.slice(f.name.lastIndexOf('__') + 2);
     let flatMm: [number, number] | undefined;
@@ -48,6 +50,7 @@ export function pieceDetails(flexes: { name: string; rgba: number[]; material?: 
       rgba: f.rgba.map((c) => +c.toFixed(3)),
       ...(flatMm ? { flatMm } : {}),
       ...(f.flat ? { strain95: +f.flat.strain95.toFixed(4) } : {}),
+      ...(f.flat?.source ? { source: f.flat.source } : {}),
     };
   });
 }

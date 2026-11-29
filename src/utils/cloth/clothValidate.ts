@@ -79,7 +79,12 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   });
   list(out, `${at}.edges`, g.edges, (e, w) => { oneOf(out, `${w}.along`, e.along, EDGE_ALONG); oneOf(out, `${w}.side`, e.side, ['front', 'back']); });
   list(out, `${at}.curves`, g.curves, (c, w) => oneOf(out, `${w}.kind`, c.kind, CURVE_KINDS));
-  list(out, `${at}.attached`, g.attached, (a, w) => material(out, w, a.material));
+  list(out, `${at}.attached`, g.attached, (a, w) => {
+    material(out, w, a.material);
+    if (a.along == null && a.worn == null) out.push(`${w} needs \`along\` (the line it is sewn along) or \`worn\` (where it lies, sewn on there).`);
+    if (a.worn != null && (!Array.isArray(a.worn) || a.worn.some((q) => !Array.isArray(q) || q.length !== 5 || q.some((v) => typeof v !== 'number' || !Number.isFinite(v))))) out.push(`${w}.worn must be points [u, v, x, y, z].`);
+    list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); });
+  });
   list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pockets`, g.pockets, () => {});
   list(out, `${at}.elastics`, g.elastics, () => {});

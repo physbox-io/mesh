@@ -77,7 +77,7 @@ const GARMENT_POINT: UnitTable<Exclude<GarmentPoint, number[]>> = {
 };
 const DART: UnitTable<GarmentDart> = {
   name: 'text', apex: sub(() => GARMENT_POINT, 'len'), direction: 'dir', to: sub(() => GARMENT_POINT, 'len'),
-  length: 'len', back: 'len', mirror: 'flag',
+  length: 'len', back: 'len', mirror: 'flag', round: 'flag',
 };
 const FULLNESS: UnitTable<GarmentFullness> = {
   along: 'text', kind: 'text', ratio: 'ratio', count: 'count', at: 'fraction', from: 'fraction', to: 'fraction',
@@ -96,7 +96,9 @@ const CURVE: UnitTable<GarmentCurve> = { name: 'text', kind: 'text', points: 'le
 const ATTACHED: UnitTable<GarmentAttachment> = {
   name: 'text', outline: 'len', sewn: 'index', along: 'text', span: 'fraction', repeat: 'count', joins: 'index',
   material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL), pattern: sub(() => PATTERN), bend: 'len',
+  tacked: 'index', worn: 'len', lies: 'flag', pressed: 'flag', trims: sub(() => ATTACHED_TRIM),
 };
+const ATTACHED_TRIM: UnitTable<NonNullable<GarmentAttachment['trims']>[number]> = { kind: 'text', at: 'len', size: 'len', rgba: 'rgba' };
 const PIECE_FABRIC: UnitTable<GarmentPieceFabric> = { piece: 'text', material: 'text', materialOverrides: sub(() => MATERIAL), rgba: 'rgba' };
 
 export const BODY_FORM_UNITS: UnitTable<BodyFormMeasurements> = {

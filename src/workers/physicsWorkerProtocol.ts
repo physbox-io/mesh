@@ -99,7 +99,7 @@ export interface FlexInfo {
   /** The fabric, for how it is drawn. */
   material?: ClothMaterialName;
   /** The piece as it is cut, flat, for a garment modelled on a form (utils/cloth/clothModel FlatPattern). */
-  flat?: { uv: [number, number][]; outline: number[]; strain95: number; marks?: ClothTrimInfo[]; lines?: number[][]; darts?: number[][]; ids?: number[]; edges?: FlatEdge[]; mirror?: string };
+  flat?: { uv: [number, number][]; outline: number[]; strain95: number; marks?: ClothTrimInfo[]; lines?: number[][]; darts?: number[][]; ids?: number[]; edges?: FlatEdge[]; mirror?: string; source?: string; parts?: { name: string; source: string; points: number[]; outline: number[]; from: number }[] };
   /** Studs, buttons, buttonholes, beads, zipper teeth riding on its vertices. */
   trims?: ClothTrimInfo[];
   /** Printed SVG pattern on this piece. */
