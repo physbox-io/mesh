@@ -270,16 +270,20 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // only as much as a short sleeve's cap needs (a woven, CAP_NEED) gets one too:
   // a long sleeve's upper cap on a roomy body needs more, and a woven jacket's
   // and long-sleeved shirt's came out at 6.1-7.4% to lie flat, 4.2-4.5% with it.
-  // A short woven sleeve's drops from 4.8% to 3.0%.
+  // A short woven sleeve's drops from 4.8% to 3.0%. Its point 0.18 of the way
+  // down the arm, not 0.12: the dome runs on below where it ended, and the
+  // sleeves lay flat 0.1-0.5 points better (a short woven one 2.7% -> 2.35%,
+  // a dress's short sleeve 3.0% -> 2.5%, a jacket's 3.4% -> 3.2%).
   const mat = CLOTH_MATERIALS[d.material];
   if (d.darts !== false && sleeved && !batwing && mat.give < CAP_NEED && mat.easeIn <= CAP_NEED) {
     const capSpecs = sleevedL && sleevedR
-      ? [{ name: 'cap', apex: { limb: 'armL' as const, along: 0.12, face: [0, 0, 1] }, direction: [-1, 0, 1], mirror: true }]
+      ? [{ name: 'cap', apex: { limb: 'armL' as const, along: 0.18, face: [0, 0, 1] }, direction: [-1, 0, 1], mirror: true }]
       : sleevedL
-        ? [{ name: 'capL', apex: { limb: 'armL' as const, along: 0.12, face: [0, 0, 1] }, direction: [-1, 0, 1] }]
-        : [{ name: 'capR', apex: { limb: 'armR' as const, along: 0.12, face: [0, 0, 1] }, direction: [1, 0, 1] }];
+        ? [{ name: 'capL', apex: { limb: 'armL' as const, along: 0.18, face: [0, 0, 1] }, direction: [-1, 0, 1] }]
+        : [{ name: 'capR', apex: { limb: 'armR' as const, along: 0.18, face: [0, 0, 1] }, direction: [1, 0, 1] }];
     for (const line of dartLines(capSpecs, form)) {
-      if (!dartNear(own, line.apex.point, 0.04 * s)) seams.push({ kind: 'dart', ...line });
+      // A draft's own dart on the cap stands for it (its point anywhere down the dome).
+      if (!dartNear(own, line.apex.point, 0.08 * s)) seams.push({ kind: 'dart', ...line });
     }
   }
   // A sleeve over the elbow is cut longer at the back there (elbow ease,
