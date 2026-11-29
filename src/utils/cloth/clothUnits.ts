@@ -10,7 +10,7 @@
 import type {
   BodyFormMeasurements, ClothElastic, ClothFastening, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
   ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, GarmentAttachment, GarmentBelt, GarmentCollar,
-  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFullness, GarmentLapels, GarmentPieceFabric,
+  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFullness, GarmentLapels, GarmentOutline, GarmentPieceFabric,
   GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim,
 } from '../../types/cloth';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitTable } from '../unitTable';
@@ -99,6 +99,7 @@ const ATTACHED: UnitTable<GarmentAttachment> = {
   tacked: 'index', worn: 'len', lies: 'flag', pressed: 'flag', trims: sub(() => ATTACHED_TRIM),
 };
 const ATTACHED_TRIM: UnitTable<NonNullable<GarmentAttachment['trims']>[number]> = { kind: 'text', at: 'len', size: 'len', rgba: 'rgba' };
+const OUTLINE: UnitTable<GarmentOutline> = { piece: 'text', from: 'len', to: 'len', mirror: 'flag' };
 const PIECE_FABRIC: UnitTable<GarmentPieceFabric> = { piece: 'text', material: 'text', materialOverrides: sub(() => MATERIAL), rgba: 'rgba' };
 
 export const BODY_FORM_UNITS: UnitTable<BodyFormMeasurements> = {
@@ -121,7 +122,7 @@ export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
   beltLoops: 'count', belt: sub(() => BELT), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),
   over: 'text', from: 'fraction', to: 'fraction', cap: 'flag', gores: 'count', fitted: 'flag', pressed: 'flag',
   darts: sub(() => DART), edges: sub(() => GARMENT_EDGE), sculpt: sub(() => SCULPT), curves: sub(() => CURVE),
-  attached: sub(() => ATTACHED), pieceFabrics: sub(() => PIECE_FABRIC), material: 'text', rgba: 'rgba',
+  attached: sub(() => ATTACHED), pieceFabrics: sub(() => PIECE_FABRIC), outlines: sub(() => OUTLINE), material: 'text', rgba: 'rgba',
 };
 
 export const CLOTH_UNITS: UnitTable<ClothSpec> = {

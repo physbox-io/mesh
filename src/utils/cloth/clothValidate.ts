@@ -85,6 +85,11 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     if (a.worn != null && (!Array.isArray(a.worn) || a.worn.some((q) => !Array.isArray(q) || q.length !== 5 || q.some((v) => typeof v !== 'number' || !Number.isFinite(v))))) out.push(`${w}.worn must be points [u, v, x, y, z].`);
     list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); });
   });
+  list(out, `${at}.outlines`, g.outlines, (o, w) => {
+    if (typeof o.piece !== 'string' || !o.piece) out.push(`${w}.piece must name a piece of the garment.`);
+    const pts = (v: unknown) => Array.isArray(v) && v.every((q) => Array.isArray(q) && q.length === 2 && q.every((c) => typeof c === 'number' && Number.isFinite(c)));
+    if (!pts(o.from) || !pts(o.to) || (o.from as unknown[]).length !== (o.to as unknown[]).length || (o.from as unknown[]).length < 2) out.push(`${w}.from and .to must be as many [u, v] points as each other, at least 2.`);
+  });
   list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pockets`, g.pockets, () => {});
   list(out, `${at}.elastics`, g.elastics, () => {});

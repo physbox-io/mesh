@@ -740,6 +740,22 @@ export interface GarmentAttachment {
 }
 
 /**
+ * A pattern piece redrawn: points on its outline as cut (`from`, in order
+ * round it, in the piece's flat frame as the pattern draws it, metres) moved
+ * to `to`. The outline between two of them follows the pair (turned and
+ * stretched with it), the cloth inside with the outline, and the garment is
+ * sewn from the piece so drawn: one source for the pattern and the drape.
+ */
+export interface GarmentOutline {
+  /** The piece, by its exact name: a panel of the garment (`frontL`, `back`, `sleeveR`). */
+  piece: string;
+  from: [number, number][];
+  to: [number, number][];
+  /** Also on the piece cut as its mirror image (frontR of frontL), mirrored. Default true. */
+  mirror?: boolean;
+}
+
+/**
  * A piece of a garment in a fabric or colour of its own: one of its panels
  * (`front` takes frontL and frontR, as a pocket's panel does) or a piece sewn
  * on (`collar`, a pocket, an attachment by its name). A yoke in a contrast
@@ -871,6 +887,8 @@ export interface GarmentDraft {
   curves?: GarmentCurve[];
   /** Cloth of any shape sewn on along its lines: ruffles, ribbons, capes, flounces. */
   attached?: GarmentAttachment[];
+  /** Its panels' pattern pieces redrawn (GarmentOutline): the garment is cut and sewn to them. */
+  outlines?: GarmentOutline[];
   /** Pieces in a fabric or colour of their own, over the garment's; later entries win. */
   pieceFabrics?: GarmentPieceFabric[];
   material?: ClothMaterialName;

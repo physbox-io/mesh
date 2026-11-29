@@ -36,6 +36,7 @@ import { collarPieces, lapelPieces } from './garmentCollars';
 import { fullSides, panelEdgeEase } from './garmentFullness';
 import { openWedges, pieceWedges } from './openWedges';
 import { cutEdges, type FlatEdge } from './patternEdges';
+import { outlineEditsFor, warpPiece } from './pieceOutline';
 
 /** A piece as it is cut: its points flat, metres, v up the body; its outline in order round it; how much it had to stretch to lie flat; its trims, by point. */
 export interface FlatPattern {
@@ -912,6 +913,8 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
       };
       spreads[k] = spreadPanel(shell, k, flats[k], sides, material.thickness, under);
     });
+    /** Panels redrawn on one side only: no longer their mate's mirror image. */
+    const unmirrored = new Set<number>();
     shell.panels.forEach((panel, k) => {
       const flat = flats[k], spread = spreads[k];
       let piece: FlatPiece = flat;
@@ -927,6 +930,11 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         // Its ease and darts as carried onto its own mesh: the flat piece's are by the flat piece's corners and points.
         piece = { ...flat, points: ids, uv: spread.uv, tris: spread.tris, outline: spread.outline, edgeEase: spread.edgeEase, darts: spread.darts };
       }
+      // Its pattern piece redrawn (outlines): the garment rests at, and is cut to, the piece as drawn.
+      const mate = mates?.[k] !== undefined && mates[k] !== k ? shell.panels[mates[k]!].name : undefined;
+      const redrawn = outlineEditsFor(settings.outlines, panel.name, mate);
+      if (redrawn.length) piece = { ...piece, uv: warpPiece(piece.uv, piece.outline, redrawn) };
+      if (settings.outlines?.some((o) => (o.piece === panel.name || o.piece === mate) && o.mirror === false)) unmirrored.add(k);
       let particleOf = (local: number) => piece.points[local];
       let facing = [0, -1, 0];
       if (!asPieces && openPoints.size) {
@@ -1065,7 +1073,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
         flat: {
           uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, marks: trims, ...(piece.darts ? { darts: piece.darts.map((l) => l.slice()) } : {}),
           // Still each other's mirror image: neither gathered or pleated (meshed afresh, each its own way).
-          ...(mirroredOf.has(k) && !spread && !spreads[mirroredOf.get(k)!] ? { mirror: shell.panels[mirroredOf.get(k)!].name } : {}),
+          ...(mirroredOf.has(k) && !spread && !spreads[mirroredOf.get(k)!] && !unmirrored.has(k) ? { mirror: shell.panels[mirroredOf.get(k)!].name } : {}),
         },
         trims,
       });
