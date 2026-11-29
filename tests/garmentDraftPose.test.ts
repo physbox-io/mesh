@@ -37,12 +37,10 @@ describe('the pattern is cut on the form as drafted, whatever its pose', () => {
           // Measured against the pattern at the draft pose itself: area and
           // outline within 1.1% at 0, 80 and 130 degrees (the shell over a
           // sharply bent elbow is modelled a little short in the crook). In two
-          // pieces the top sleeve's outline within 2.4%: its cap dart ends a
-          // triangle sooner or later (6 mm at 80 degrees; in one piece its
-          // elbow dart's legs happen to make up for it) and its forearm seam
-          // runs near the crook (9 mm shorter at 80).
+          // pieces the under sleeve's outline at 130 within 1.64%: its forearm
+          // seam runs nearer the crook than an underarm seam does.
           expect(Math.abs(b.area - a.area) / a.area, `${nm} area at ${elbowBend}`).toBeLessThan(0.015);
-          expect(Math.abs(b.rim - a.rim) / a.rim, `${nm} outline at ${elbowBend}`).toBeLessThan(sleevePieces === 2 ? 0.025 : 0.015);
+          expect(Math.abs(b.rim - a.rim) / a.rim, `${nm} outline at ${elbowBend}`).toBeLessThan(sleevePieces === 2 && elbowBend > 90 ? 0.02 : 0.015);
           expect(b.strain, `${nm} strain at ${elbowBend}`).toBeLessThan(0.05);
         }
       }
@@ -68,15 +66,12 @@ describe('the pattern is cut on the form as drafted, whatever its pose', () => {
         // Measured: area and outline within 0.7% at 0 and 80 degrees; at 130,
         // 2.3-2.7% and 0.9-1.4% (the shell over so sharp a bend is modelled
         // short in the crook, and the ease is measured from where it is cut).
-        // In two pieces the top sleeve's outline within 1.6% at 80 (its cap
-        // dart and forearm seam, as above); at 130 the under sleeve, narrow and
-        // seamed near the crook, its area within 4.2%.
+        // In two pieces the under sleeve's area at 130 within 4.2%, as above.
         const within = elbowBend > 90 ? (sleevePieces === 2 ? 0.045 : 0.03) : 0.015;
-        const rimWithin = sleevePieces === 2 ? Math.max(within, 0.02) : within;
         for (const nm of sleeves) {
           const a = straight.get(nm)!, b = bent.get(nm)!;
           expect(Math.abs(b.area - a.area) / a.area, `${nm} area at ${elbowBend}`).toBeLessThan(within);
-          expect(Math.abs(b.rim - a.rim) / a.rim, `${nm} outline at ${elbowBend}`).toBeLessThan(rimWithin);
+          expect(Math.abs(b.rim - a.rim) / a.rim, `${nm} outline at ${elbowBend}`).toBeLessThan(within);
         }
       }
     }

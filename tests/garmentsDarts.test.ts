@@ -111,7 +111,7 @@ describe('darts', () => {
   // Double-ended back waist darts on a fitted dress, in place of the plan's
   // own (their apexes near): drawn in the pattern as fish-eyes, sewn shut when
   // cut as pieces. Skirt waist darts from the waistband: measured, the back
-  // flattened at 1.74% plain, 1.31% darted.
+  // flattened at 1.68% plain, 1.28% darted (each dart ending at its point exactly).
   it('back waist darts and skirt waist darts: in the pattern as darts, legs alike, sewn shut', async () => {
     const form = bodyFormNode('form', 'form', FEMALE);
     const back = { name: 'backWaist', apex: { z: 'waist' as const, x: 0.075, back: true }, direction: [0, 0, 1], length: 0.15, back: 0.12, mirror: true };
