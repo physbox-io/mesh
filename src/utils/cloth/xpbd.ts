@@ -1218,6 +1218,8 @@ export class ClothSim {
     this.settle(CLOTH_SUBSTEP);
     this.ccdOf().resolve(built, this.x, this.w);
     holdApart();
+    // Held the same either side after collision too (the order it resolves contacts in is not).
+    if (this.mirrored) holdMirrored(this.mirrored, this.x);
     this.ccdFrom = Float64Array.from(this.x);
     this.ccdSince = 0;
     // Cloth that starts apart and is sewn together (a piece sewn on, plain
@@ -1315,10 +1317,13 @@ export class ClothSim {
         // Over several of these long steps at a time (CCD_EVERY of them, in
         // the fine ones as long a while): the guarantee is the same at any.
         span += h;
-        if (span >= CCD_EVERY * PRESEW_STEP - 1e-9) { this.collideAlong(span); span = 0; holdApart(); }
+        // Collision too is held the same either side (the order it resolves
+        // contacts in is not): cloth sewn into a crease (an armpit) touched
+        // there, and one side settled a micron off the other's mirror image.
+        if (span >= CCD_EVERY * PRESEW_STEP - 1e-9) { this.collideAlong(span); span = 0; holdApart(); if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev); }
         t += h;
       }
-      if (span > 0) this.collideAlong(span);
+      if (span > 0) { this.collideAlong(span); if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev); }
       // Let go: what was held weighs again.
       this.w.set(held);
       this.time = 0; this.accumulator = 0;
