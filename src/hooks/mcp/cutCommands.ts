@@ -378,6 +378,7 @@ export const cutCommands: McpCommands = {
             ...(rawByLine ? { edgeAllowanceMm: rawByLine as Record<string, number> } : {}),
             ...(typeof rawFold === 'boolean' ? { fold: rawFold } : {}),
             title: subject.label,
+            fabrics: store.sceneGraph.fabrics,
           });
           if (!g.ok) return { ok: false, error: `grading: ${g.error}`, warnings: g.warnings };
           warnings.push(...g.warnings);

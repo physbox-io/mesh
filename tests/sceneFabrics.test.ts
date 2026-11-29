@@ -22,6 +22,8 @@ import { fabricCommands } from '../src/hooks/mcp/fabricCommands';
 import { useStore } from '../src/store/useStore';
 import { rememberCloudOnlyPreset } from '../src/utils/userPresets';
 import { cloneSceneGraph } from '../src/store/sceneClone';
+import { exportGradedPattern } from '../src/utils/cloth/patternGrading';
+import { gradeSizes } from '../src/utils/cloth/bodyFormSize';
 import { hang, hungSheet } from './fabricHang';
 
 const LINEN: SceneFabric = { name: 'heavy linen', base: 'linen', overrides: { arealDensity: 0.3, thickness: 0.0006 } };
@@ -103,6 +105,15 @@ describe('a cloth naming one', () => {
     const bare = garmentNode('t3', 't3', { garment: 'tshirt', material: 'linen' }, form);
     const mass = (n: SceneNode) => clothModel(withSceneFabrics(n, [LINEN]), new THREE.Matrix4(), [form, n]).invMass.reduce((s, w) => s + (w > 0 ? 1 / w : 0), 0);
     expect(mass(all) / mass(bare)).toBeCloseTo(0.3 / 0.185, 1);
+  }, 240_000);
+
+  it('is graded across sizes in it, its name on every size', async () => {
+    const tee = garmentNode('tee', 'tee', { garment: 'tshirt', material: 'heavy linen' }, form);
+    const { sizes } = gradeSizes('UK 10-12');
+    const res = await exportGradedPattern([tee], [form, tee], sizes, { seamAllowanceMm: 10, fabrics: [LINEN] });
+    if (!res.ok) throw new Error(`${res.error} ${res.warnings.join('; ')}`);
+    expect(res.sizes).toEqual(['UK 10', 'UK 12']);
+    for (const f of res.perSize) expect(f.svg).toContain('heavy linen');
   }, 240_000);
 
   it('hangs and settles, even at the far ends of what may be set', async () => {
