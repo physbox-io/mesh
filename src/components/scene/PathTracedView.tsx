@@ -1014,19 +1014,25 @@ export function buildTracedScene(
   };
 
   for (const mesh of bodies) {
-    let material = tracedMaterial(outsideMaterial(mesh), instanceMaterials);
+    const liveMaterial = outsideMaterial(mesh);
+    let material = tracedMaterial(liveMaterial, instanceMaterials);
+    const ensureOwnedMaterial = (): THREE.MeshStandardMaterial => {
+      if (material === liveMaterial) {
+        material = material.clone();
+        instanceMaterials.push(material);
+      }
+      return material;
+    };
     // Decorative stitch runs carry `castShadow = false` on the live mesh; propagate that onto
     // the traced material (`sample 14 .g`) so hundreds of thread dashes render with crisp PBR
     // shading without casting noisy micro-shadows.
     if (!mesh.castShadow && (material as THREE.MeshStandardMaterial & { castShadow?: boolean }).castShadow !== false) {
-      const own = material.clone();
+      const own = ensureOwnedMaterial();
       (own as THREE.MeshStandardMaterial & { castShadow?: boolean }).castShadow = false;
-      instanceMaterials.push(own);
-      material = own;
     }
     const isScenery = Boolean(mesh.userData?.tracedScenery);
     if (isScenery && tuning) {
-      const own = material.clone();
+      const own = ensureOwnedMaterial();
       own.color.multiplyScalar(tuning.sceneryAlbedoScale);
       if (backgroundPreset === 'meadow' && own.map) {
         // Counter-trim the green bias baked into the Meadow turf detail map slightly in Render mode.
@@ -1034,17 +1040,25 @@ export function buildTracedScene(
         own.color.g *= 0.93;
         own.color.b *= 1.08;
       }
-      instanceMaterials.push(own);
-      material = own;
+    }
+    // Opaque scene bodies (sculpts, CSG solids, STLs, primitives) draw with `FrontSide` in raster
+    // mode, where back-facing triangles cull with zero spatial offset. In `three-gpu-pathtracer`,
+    // hitting a back-facing triangle on a `FrontSide` material triggers `SKIP_SURFACE` followed by
+    // `stepRayOrigin` with `RAY_OFFSET = 1e-4` (~0.11 mm in metre scene units). On pinched sculpt
+    // creases (< 0.1 mm fold thickness), that jump skips straight past the front-facing surface
+    // behind it into the hollow interior, skips the far back wall too, and leaks bright studio
+    // background pixels through the crease. Tracing opaque non-scenery `FrontSide` bodies as
+    // `DoubleSide` shades folded lips locally instead of skipping through them, while preserving
+    // single-sided `tracedScenery` walls (e.g. workshop backdrop walls) and transmissive bodies.
+    const isTransmissive = ((material as THREE.MeshPhysicalMaterial).transmission ?? 0) > 0;
+    if (!isScenery && !isTransmissive && material.side === THREE.FrontSide) {
+      ensureOwnedMaterial().side = THREE.DoubleSide;
     }
     // When an SVG print `map` occupies `uv` while a metre-scaled weave `normalMap` asks for `uv1`
     // (`channel === 1`), `three-gpu-pathtracer` only samples `ATTR_UV`, which would stretch one
     // tiny weave tile across the whole print motif; drop `normalMap` on the traced clone in that case.
     if (material.map && material.normalMap && material.normalMap.channel === 1) {
-      const own = material.clone();
-      own.normalMap = null;
-      instanceMaterials.push(own);
-      material = own;
+      ensureOwnedMaterial().normalMap = null;
     }
     const clothVertCount = typeof mesh.userData?.clothVertCount === 'number' ? mesh.userData.clothVertCount : 0;
     const clothTriCount = typeof mesh.userData?.clothTriCount === 'number' ? mesh.userData.clothTriCount : 0;

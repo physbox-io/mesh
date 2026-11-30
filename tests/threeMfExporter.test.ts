@@ -570,6 +570,79 @@ describe('shared-vertex welding, degenerate/empty guards, and slicer assembly me
     expect(Array.from(first.data)).toEqual(Array.from(again.data));
   });
 
+  it('preserves small high-contrast painted accents instead of spending slots on near-duplicate base shades', () => {
+    const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    const hexToLinear = (hex: string): [number, number, number] => [
+      srgbToLinear(parseInt(hex.slice(1, 3), 16) / 255),
+      srgbToLinear(parseInt(hex.slice(3, 5), 16) / 255),
+      srgbToLinear(parseInt(hex.slice(5, 7), 16) / 255),
+    ];
+
+    // 1000 triangles: 95% dark charcoal-slate across 4 shading buckets,
+    // 4% bone-white, and 1% glowing amber eyes (#ff700d + #ffeb6b).
+    const groups: [string, number][] = [
+      ['#3d454f', 400],
+      ['#505a66', 250],
+      ['#636e7b', 200],
+      ['#6c7886', 100],
+      ['#e8e2d5', 40],
+      ['#ff700d', 6],
+      ['#ffeb6b', 4],
+    ];
+    const totalTris = groups.reduce((s, [, n]) => s + n, 0);
+    const positions = new Float32Array(totalTris * 9);
+    const colors = new Float32Array(totalTris * 9);
+    let t = 0;
+    for (const [hex, count] of groups) {
+      const [r, g, b] = hexToLinear(hex);
+      for (let k = 0; k < count; k++, t++) {
+        const x = t * 2;
+        positions.set([x, 0, 0, x + 1, 0, 0, x, 1, 0], t * 9);
+        colors.set([r, g, b, r, g, b, r, g, b], t * 9);
+      }
+    }
+
+    const figurine: ThreeMfMesh = {
+      name: 'gargoyle',
+      positions,
+      indices: null,
+      colors,
+      baseColor: hexToLinear('#3d454f'),
+    };
+
+    // Quantized to 4 filaments: dominant charcoal-slate, bone-white, and both
+    // vivid amber eye colours are kept (zero extra slots wasted on slate greys).
+    const res4 = exportThreeMf([figurine], { maxExtruders: 4 });
+    expect(res4.palette).toHaveLength(4);
+    expect(res4.palette[0].hex).toBe('#3d454f');
+    expect(res4.palette[0].triangles).toBe(950);
+    expect(res4.palette.map((p) => p.hex)).toEqual(['#3d454f', '#e8e2d5', '#ff700d', '#ffeb6b']);
+    expect(res4.palette.find((p) => p.hex === '#ff700d')?.triangles).toBe(6);
+    expect(res4.palette.find((p) => p.hex === '#ffeb6b')?.triangles).toBe(4);
+    expect(res4.palette.find((p) => p.hex === '#e8e2d5')?.triangles).toBe(40);
+
+    // Quantized to 5 filaments: still preserves both amber accents + bone-white,
+    // using only the 5th leftover slot for the most distinct slate highlight.
+    const res5 = exportThreeMf([figurine], { maxExtruders: 5 });
+    expect(res5.palette).toHaveLength(5);
+    const hexes5 = new Set(res5.palette.map((p) => p.hex));
+    expect(hexes5.has('#3d454f')).toBe(true);
+    expect(hexes5.has('#e8e2d5')).toBe(true);
+    expect(hexes5.has('#ff700d')).toBe(true);
+    expect(hexes5.has('#ffeb6b')).toBe(true);
+
+    // Determinism check: repeated export is byte-identical.
+    const res4Again = exportThreeMf([figurine], { maxExtruders: 4 });
+    expect(Array.from(res4.data)).toEqual(Array.from(res4Again.data));
+
+    // Also works when 100%-vertex-painted (unused white baseColor with 0 white corners).
+    const fullyPainted: ThreeMfMesh = { ...figurine, baseColor: [1, 1, 1] };
+    const resPainted = exportThreeMf([fullyPainted], { maxExtruders: 4 });
+    expect(resPainted.palette.map((p) => p.hex)).toEqual(['#3d454f', '#e8e2d5', '#ff700d', '#ffeb6b']);
+    expect(resPainted.palette[0].extruder).toBe(1);
+    expect(resPainted.palette[0].triangles).toBe(950);
+  });
+
   it('rejects ZIP32 archives exceeding format limits with a RangeError', () => {
     const fakeHuge = { byteLength: 0x1_0000_0000 } as unknown as Uint8Array;
     expect(() => zipStore([{ path: 'huge.bin', data: fakeHuge }])).toThrow(RangeError);

@@ -15,6 +15,27 @@ export interface SurfaceJob {
    * top face at 0 and nothing above it. Every cell finite.
    */
   surface: Heightmap;
+  /**
+   * Optional separate target surface for OP 2 (finishing). When OP 1 roughing
+   * cuts a full-depth perimeter through-cut moat on its own, OP 2 finishes
+   * this surface (the sculpted relief and rim) instead of descending to full
+   * stock cut-through depth in the outer moat. Defaults to `surface`.
+   */
+  finishingSurface?: Heightmap;
+  /**
+   * Deepest OP 2 (finishing) cuts below the top face, positive mm. Defaults to
+   * `depthMm`. Used for finishing waterline bounds and finishing tooling
+   * stickout warnings when `finishingSurface` is shallower than `surface`.
+   */
+  finishingDepthMm?: number;
+  /**
+   * When set, OP 1 roughing tapers its vertical allowance to zero for cells at
+   * or below this Z (e.g. `-stockThicknessMm` in a through-cut perimeter moat)
+   * so OP 1 completes the full cut-through into the spoilboard on its own
+   * while preserving `roughingAllowanceMm` on the sculpted surface and holding
+   * tabs above it.
+   */
+  roughThroughFloorZ?: number;
   /** The stock block, in work coordinates. */
   bounds: { minX: number; minY: number; maxX: number; maxY: number; minZ: number; maxZ: number };
   /** Deepest the cut goes below the top face, as a positive number of mm. */

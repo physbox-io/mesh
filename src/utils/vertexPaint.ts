@@ -740,6 +740,8 @@ export function computeVertexNormals(
     const len = Math.hypot(out[o], out[o + 1], out[o + 2]);
     if (len > 1e-12) {
       out[o] /= len; out[o + 1] /= len; out[o + 2] /= len;
+    } else {
+      out[o] = 0; out[o + 1] = 0; out[o + 2] = 1;
     }
   }
   return out;

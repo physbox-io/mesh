@@ -38,7 +38,9 @@ export function finishSurface(
   materialLevelAt: (x: number, y: number) => number,
   warnings: string[]
 ): { finishingRasterLines: number; error?: undefined } | { error: string } {
-  const { surface, depthMm, resolution: res } = job;
+  const surface = job.finishingSurface ?? job.surface;
+  const depthMm = job.finishingDepthMm ?? job.depthMm;
+  const res = job.resolution;
   const floorZ = -depthMm;
   const noun = job.noun ?? 'relief';
   const { finishTip, finishRad, stepover } = finishingCutter(opts);

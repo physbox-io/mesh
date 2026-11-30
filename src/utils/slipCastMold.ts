@@ -273,6 +273,9 @@ function emptyBin() {
   }
 }
 
+/** Disconnected plaster lump volume above this threshold (mm³) indicates trapped plaster. */
+const LUMP_WARN_MM3 = 50;
+
 /** The largest connected lump of a solid, and the volume of the rest. */
 function largestLump(m: Manifold): { lump: Manifold; droppedMm3: number } {
   const parts = m.decompose();
@@ -287,6 +290,23 @@ function largestLump(m: Manifold): { lump: Manifold; droppedMm3: number } {
   parts.forEach((p, i) => { if (i !== best) free(p); });
   free(m);
   return { lump: parts[best], droppedMm3: dropped };
+}
+
+/** Volume of disconnected plaster lumps beyond the largest piece, mm³ (non-destructive). */
+function droppedLumpMm3(m: Manifold): number {
+  const parts = m.decompose();
+  if (parts.length <= 1) {
+    free(...parts);
+    return 0;
+  }
+  let bestVol = -Infinity, sum = 0;
+  for (const p of parts) {
+    const v = p.volume();
+    sum += v;
+    if (v > bestVol) bestVol = v;
+    free(p);
+  }
+  return sum - bestVol;
 }
 
 // ---------------------------------------------------------------------------
@@ -591,6 +611,8 @@ interface Split {
   /** Undercut area per side piece, then the base's, mm². */
   undercut: number[];
   total: number;
+  /** Pull-projected undercut area (-dot * area), mm²: weights steep locks over shallow grazing flutes. */
+  severity: number;
 }
 
 /** Precomputed per-sample polar angle and base-plug flag so angle search avoids repeated atan2 calls. */
@@ -599,6 +621,7 @@ interface PreparedSamples {
   angles: Float64Array;
   isBase: Uint8Array;
   baseUndercut: number;
+  baseSeverity: number;
 }
 
 function prepareSamples(
@@ -609,21 +632,26 @@ function prepareSamples(
   const angles = new Float64Array(n);
   const isBase = new Uint8Array(n);
   let baseUndercut = 0;
+  let baseSeverity = 0;
   for (let i = 0; i < n; i++) {
     const s = samples[i];
     if (overBase && overBase(s)) {
       isBase[i] = 1;
-      if (-s.nz < UNDERCUT_COS) baseUndercut += s.area;
+      if (-s.nz < UNDERCUT_COS) {
+        baseUndercut += s.area;
+        baseSeverity += s.nz * s.area;
+      }
     } else {
       angles[i] = Math.atan2(s.y - axis[1], s.x - axis[0]);
     }
   }
-  return { samples, angles, isBase, baseUndercut };
+  return { samples, angles, isBase, baseUndercut, baseSeverity };
 }
 
 function scoreSplitPrepared(prep: PreparedSamples, sides: number, theta: number): Split {
   const undercut = new Array<number>(sides + 1).fill(0);
   undercut[sides] = prep.baseUndercut;
+  let severity = prep.baseSeverity;
   const wedge = (2 * Math.PI) / sides;
   const invWedge = 1 / wedge;
   const cosB = new Float64Array(sides);
@@ -641,11 +669,15 @@ function scoreSplitPrepared(prep: PreparedSamples, sides: number, theta: number)
     a = ((a % TAU) + TAU) % TAU;
     const j = Math.min(sides - 1, Math.floor(a * invWedge));
     const s = samples[i];
-    if (s.nx * cosB[j] + s.ny * sinB[j] < UNDERCUT_COS) undercut[j] += s.area;
+    const dot = s.nx * cosB[j] + s.ny * sinB[j];
+    if (dot < UNDERCUT_COS) {
+      undercut[j] += s.area;
+      severity += -dot * s.area;
+    }
   }
   let total = 0;
   for (let j = 0; j <= sides; j++) total += undercut[j];
-  return { sides, theta, undercut, total };
+  return { sides, theta, undercut, total, severity };
 }
 
 function scoreSplit(
@@ -655,20 +687,21 @@ function scoreSplit(
   return scoreSplitPrepared(prepareSamples(samples, axis, overBase), sides, theta);
 }
 
-/** The best turn of the split for a number of sides: least undercut, every 2°. */
+/** The best turn of the split for a number of sides: least pull-projected undercut, every 2°. */
 function bestTurnPrepared(prep: PreparedSamples, sides: number): Split {
   const span = (2 * Math.PI) / sides;
   let best: Split | null = null;
   for (let deg = 0; deg * DEG < span - 1e-9; deg += 2) {
     const s = scoreSplitPrepared(prep, sides, deg * DEG);
-    if (!best || s.total < best.total - 1e-6) best = s;
+    if (!best || s.severity < best.severity - 1e-6 || (Math.abs(s.severity - best.severity) <= 1e-6 && s.total < best.total - 1e-6)) best = s;
   }
   return best!;
 }
 
 /**
  * The fewest sides that leave no more than a trace of undercut (0.2% of the
- * surface, which is facet noise), else the sides with the least.
+ * surface, which is facet noise), else the sides with the least pull-projected
+ * undercut severity.
  */
 export function chooseSplit(
   samples: SurfaceSample[], axis: [number, number], sides: number | 'auto',
@@ -692,8 +725,8 @@ export function chooseSplit(
     if (s.total <= area * 0.002) {
       return searchPrep === fullPrep ? s : scoreSplitPrepared(fullPrep, k, s.theta);
     }
-    // More pieces must earn their keep: a quarter less undercut each.
-    if (!least || s.total < least.total * 0.75) least = s;
+    // More pieces must earn their keep: a quarter less pull-projected undercut each.
+    if (!least || s.severity < least.severity * 0.75) least = s;
   }
   return searchPrep === fullPrep ? least! : scoreSplitPrepared(fullPrep, least!.sides, least!.theta);
 }
@@ -1524,31 +1557,258 @@ function build(
       }
     : null;
   const overBase = inBaseZone ? (s: SurfaceSample) => inBaseZone(s.x, s.y, s.z, s.nz) : null;
-  const split = chooseSplit(samples, axis, o.sides, overBase);
+  const totalArea = samples.reduce((a, s) => a + s.area, 0);
+  const initialSplit = chooseSplit(samples, axis, o.sides, overBase);
+  const draftDeg = Math.max(0, Math.min(15, o.draftDeg));
+  const taper = Math.tan(Math.max(3, Math.min(30, o.baseTaperDeg)) * DEG);
+  const baseFilled = filled;
+
+  interface CutPieces {
+    split: Split;
+    filled: Manifold;
+    cavity: Manifold;
+    plaster: number;
+    planes: { d: [number, number]; a: number }[];
+    backs: number[];
+    big: number;
+    outline: CrossSection;
+    zBlockBottom: number;
+    plugBottom: CrossSection | null;
+    blockHeight: number;
+    block: Manifold;
+    blockMm: [number, number, number];
+    plasterAll: Manifold;
+    baseRegion: Manifold | null;
+    raw: { name: string; solid: Manifold; pull: [number, number, number]; back: number; undercut: number }[];
+    pulls: [number, number, number][];
+    budgetWarnings: string[];
+    maxSideDroppedMm3: number;
+  }
+
+  const freeCut = (c: CutPieces) => {
+    free(
+      c.filled !== baseFilled ? c.filled : null,
+      c.cavity,
+      c.outline,
+      c.plugBottom,
+      c.block,
+      c.plasterAll,
+      c.baseRegion,
+      ...c.raw.map((r) => r.solid),
+    );
+  };
+
+  /** Draft (if requested), build the block and base plug, and cut the k side wedges. */
+  const cutForSplit = (candSplit: Split): CutPieces => {
+    const ck = candSplit.sides;
+    const cWedge = (2 * Math.PI) / ck;
+    const cBisector = (j: number) => candSplit.theta + (j + 0.5) * cWedge;
+    const cPulls: [number, number, number][] = Array.from({ length: ck }, (_, j) => [Math.cos(cBisector(j)), Math.sin(cBisector(j)), 0]);
+
+    let cFilled = baseFilled;
+    const cSplit: Split = { ...candSplit, undercut: candSplit.undercut.slice() };
+    // Draft goes on once the pulls are known, and what undercut is left is
+    // measured on the drafted part.
+    if (draftDeg > 0) {
+      cFilled = draftForPieces(wasm, baseFilled, axis, ck, cSplit.theta, draftDeg, inBaseZone);
+      const again = scoreSplit(surfaceSamples(cFilled), axis, ck, cSplit.theta, overBase);
+      cSplit.undercut = again.undercut;
+      cSplit.total = again.total;
+      cSplit.severity = again.severity;
+    }
+    const cCavity = cFilled.add(sp.spare);
+
+    // --- The block ------------------------------------------------------------
+    // Each side's back face square to its pull, the plaster at least `plaster`
+    // clear of the cavity, and the plug at least half that inside the block.
+    const cavityPts: Vec2[] = [];
+    {
+      const m = cCavity.getMesh();
+      for (let i = 0; i < m.numVert; i++) cavityPts.push([m.vertProperties[i * m.numProp], m.vertProperties[i * m.numProp + 1]]);
+    }
+    const reachAlong = (d: [number, number], pad: number, pts: Vec2[]) =>
+      pts.reduce((a, p) => Math.max(a, (p[0] - axis[0]) * d[0] + (p[1] - axis[1]) * d[1]), -Infinity) + pad;
+    const blockAt = (t: number) => {
+      const zBottom = (withBase ? zPlug : zMin) - t;
+      const plugBot = plugTop ? plugTop.offset(withBase ? (zPlug - zBottom) * taper : 0, 'Round', 2, 64) : null;
+      const plugPts: Vec2[] = plugBot ? plugBot.toPolygons().flat() : [];
+      const along = (d: [number, number]) => Math.max(reachAlong(d, t, cavityPts), plugPts.length ? reachAlong(d, t / 2, plugPts) : -Infinity);
+      let cPlanes: { d: [number, number]; a: number }[];
+      const cBacks: number[] = [];
+      if (ck === 2) {
+        const u: [number, number] = [Math.cos(cSplit.theta), Math.sin(cSplit.theta)];
+        cPlanes = [];
+        for (let j = 0; j < 2; j++) {
+          const d: [number, number] = [cPulls[j][0], cPulls[j][1]];
+          const a = along(d);
+          cPlanes.push({ d, a });
+          cBacks.push(a);
+        }
+        cPlanes.push({ d: u, a: along(u) }, { d: [-u[0], -u[1]], a: along([-u[0], -u[1]]) });
+      } else {
+        const a = Math.max(...cPulls.map((p) => along([p[0], p[1]])));
+        cPlanes = cPulls.map((p) => ({ d: [p[0], p[1]] as [number, number], a }));
+        for (let j = 0; j < ck; j++) cBacks.push(a);
+      }
+      const cBig = 10 * Math.max(...cPlanes.map((p) => p.a)) + 1000;
+      return { planes: cPlanes, backs: cBacks, big: cBig, outline: halfPlanePolygon(wasm, axis, cPlanes, cBig), zBottom, plugBot };
+    };
+
+    // Given a budget of plaster powder, the plaster is as thick as it allows:
+    // the block's volume less the cavity's, solved for the thickness.
+    const cavityInBlock = cCavity.volume();
+    const powderFor = (t: number) => {
+      const b = blockAt(t);
+      const mm3 = Math.max(0, b.outline.area() * (zBlockTop - b.zBottom) - cavityInBlock);
+      free(b.outline, b.plugBot);
+      return mixGrams('plaster', castWeightG('plaster', mm3))?.a ?? castWeightG('plaster', mm3);
+    };
+    let cPlaster = plaster;
+    const budgetWarnings: string[] = [];
+    if (o.plasterBudgetG && o.plasterBudgetG > 0) {
+      const budget = o.plasterBudgetG;
+      if (powderFor(BUDGET_FLOOR_MM) > budget) {
+        cPlaster = BUDGET_FLOOR_MM;
+        budgetWarnings.push(`Even ${BUDGET_FLOOR_MM} mm of plaster, the thinnest that stays thirsty for a cast or two, takes about ${Math.round(powderFor(BUDGET_FLOOR_MM))} g of powder, over the ${Math.round(budget)} g budget: the mold is planned at ${BUDGET_FLOOR_MM} mm.`);
+      } else {
+        let lo = BUDGET_FLOOR_MM, hi = MAX_PLASTER_MM;
+        if (powderFor(hi) <= budget) lo = hi;
+        else for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (powderFor(mid) <= budget) lo = mid; else hi = mid; }
+        cPlaster = Math.floor(lo * 2) / 2;
+      }
+    }
+    const { planes: cPlanes, backs: cBacks, big: cBig, outline: cOutline, zBottom: cZBlockBottom, plugBot: cPlugBottom } = blockAt(cPlaster);
+    const cBlockHeight = zBlockTop - cZBlockBottom;
+    const cBlock = cOutline.extrude(cBlockHeight).translate([0, 0, cZBlockBottom]);
+    const ob = cOutline.bounds();
+    const cBlockMm: [number, number, number] = [+(ob.max[0] - ob.min[0]).toFixed(1), +(ob.max[1] - ob.min[1]).toFixed(1), +cBlockHeight.toFixed(1)];
+    const cPlasterAll = cBlock.subtract(cCavity);
+
+    // --- Base region: the plug, and the pockets under the part over it ---------
+    let cBaseRegion: Manifold | null = null;
+    if (plugTop && cPlugBottom) {
+      const topSlab = plugTop.extrude(0.01).translate([0, 0, zPlug - 0.01]);
+      const bottomSlab = cPlugBottom.extrude(0.01).translate([0, 0, cZBlockBottom]);
+      let region = wasm.Manifold.hull([topSlab, bottomSlab]);
+      free(topSlab, bottomSlab);
+      // A recess in the part's foot is plaster the sides cannot pull out of; it
+      // goes with the plug when it is walled in by the part and the plug's top.
+      const prism = plugTop.extrude(zBlockTop - zPlug).translate([0, 0, zPlug]);
+      const shrunk = plugTop.offset(-0.5, 'Round', 2, 32);
+      const innerPrism = shrunk.isEmpty() ? null : shrunk.extrude(zBlockTop + 2 - zPlug).translate([0, 0, zPlug - 1]);
+      const over = cPlasterAll.intersect(prism);
+      for (const lump of over.decompose()) {
+        const lb = lump.boundingBox();
+        const outside = innerPrism ? lump.subtract(innerPrism) : null;
+        // Booleans along the part's walls leave slivers of no volume; a real
+        // recess holds at least a cubic millimetre.
+        const walledIn = innerPrism && lump.volume() > 1 && outside!.volume() < 1e-3 && lb.min[2] <= zPlug + 0.05 && lb.max[2] < zBlockTop - 0.05;
+        free(outside);
+        if (walledIn) {
+          const next = region.add(lump);
+          free(region);
+          region = next;
+        }
+        free(lump);
+      }
+      free(prism, shrunk, innerPrism, over);
+      cBaseRegion = region;
+    }
+
+    // --- The pieces -----------------------------------------------------------
+    const cRaw: { name: string; solid: Manifold; pull: [number, number, number]; back: number; undercut: number }[] = [];
+    let maxSideDroppedMm3 = 0;
+    for (let j = 0; j < ck; j++) {
+      const w = wedgePolygon(wasm, axis, cSplit.theta, ck, j, cBig);
+      const prism = w.extrude(cBlockHeight + 2).translate([0, 0, cZBlockBottom - 1]);
+      let solid = cPlasterAll.intersect(prism);
+      if (cBaseRegion) {
+        const cut = solid.subtract(cBaseRegion);
+        free(solid);
+        solid = cut;
+      }
+      if (o.sides === 'auto') maxSideDroppedMm3 = Math.max(maxSideDroppedMm3, droppedLumpMm3(solid));
+      // The back offset is along the pull from the origin, not the axis.
+      const back = cBacks[j] + axis[0] * cPulls[j][0] + axis[1] * cPulls[j][1];
+      cRaw.push({ name: `side ${j + 1}`, solid, pull: cPulls[j], back, undercut: cSplit.undercut[j] });
+      free(w, prism);
+    }
+    if (cBaseRegion) {
+      const solid = cBaseRegion.subtract(cCavity);
+      cRaw.push({ name: 'base', solid, pull: [0, 0, -1], back: -cZBlockBottom, undercut: cSplit.undercut[ck] });
+    }
+    return {
+      split: cSplit,
+      filled: cFilled,
+      cavity: cCavity,
+      plaster: cPlaster,
+      planes: cPlanes,
+      backs: cBacks,
+      big: cBig,
+      outline: cOutline,
+      zBlockBottom: cZBlockBottom,
+      plugBottom: cPlugBottom,
+      blockHeight: cBlockHeight,
+      block: cBlock,
+      blockMm: cBlockMm,
+      plasterAll: cPlasterAll,
+      baseRegion: cBaseRegion,
+      raw: cRaw,
+      pulls: cPulls,
+      budgetWarnings,
+      maxSideDroppedMm3,
+    };
+  };
+
+  let chosen: CutPieces;
+  try {
+    chosen = cutForSplit(initialSplit);
+  } catch (err) {
+    free(baseFilled, sp.spare, plugTop);
+    throw err;
+  }
+
+  // Topological lump-trapping guard: when sides='auto' picks a split that traps
+  // a disconnected plaster lump (> 50 mm³) on any side piece (e.g. a wedge
+  // slicing across a handle loop or recessed pocket), check other side counts
+  // before building natches/cases and prefer a lump-free split.
+  if (o.sides === 'auto' && chosen.maxSideDroppedMm3 > LUMP_WARN_MM3) {
+    const lumpFree: CutPieces[] = [];
+    for (let candK = 2; candK <= MAX_SLIP_SIDES; candK++) {
+      if (candK === chosen.split.sides) continue;
+      const candSplit = chooseSplit(samples, axis, candK, overBase);
+      let cand: CutPieces;
+      try {
+        cand = cutForSplit(candSplit);
+      } catch {
+        continue;
+      }
+      if (cand.maxSideDroppedMm3 <= LUMP_WARN_MM3) lumpFree.push(cand);
+      else freeCut(cand);
+    }
+    if (lumpFree.length > 0) {
+      let best: CutPieces | null = null;
+      for (const c of lumpFree) {
+        if (c.split.total <= totalArea * 0.002) { best = c; break; }
+        if (!best || c.split.severity < best.split.severity * 0.75) best = c;
+      }
+      freeCut(chosen);
+      for (const c of lumpFree) { if (c !== best) freeCut(c); }
+      chosen = best!;
+    }
+  }
+
+  const split = chosen.split;
   const k = split.sides;
   const wedge = (2 * Math.PI) / k;
-  const bisector = (j: number) => split.theta + (j + 0.5) * wedge;
   const boundary = (j: number) => split.theta + j * wedge;
-  const pulls: [number, number, number][] = Array.from({ length: k }, (_, j) => [Math.cos(bisector(j)), Math.sin(bisector(j)), 0]);
+  filled = chosen.filled;
+  if (filled !== baseFilled) free(baseFilled);
+  const cavity = chosen.cavity;
+  plaster = chosen.plaster;
+  warnings.push(...chosen.budgetWarnings);
+  const { planes, outline, zBlockBottom, plugBottom, block, blockMm, plasterAll, baseRegion, raw } = chosen;
 
-  // Draft goes on once the pulls are known, and what undercut is left is
-  // measured on the drafted part.
-  const draftDeg = Math.max(0, Math.min(15, o.draftDeg));
-  if (draftDeg > 0) {
-    let drafted: Manifold;
-    try {
-      drafted = draftForPieces(wasm, filled, axis, k, split.theta, draftDeg, inBaseZone);
-    } catch (err) {
-      free(filled, sp.spare, plugTop);
-      throw err;
-    }
-    free(filled);
-    filled = drafted;
-    const again = scoreSplit(surfaceSamples(filled), axis, k, split.theta, overBase);
-    split.undercut = again.undercut;
-    split.total = again.total;
-  }
-  const cavity = filled.add(sp.spare);
   // What a casting is trimmed of: the spare, less the part standing in it.
   // Grown a hair past the cavity's walls first. Cut to the spare exactly, the
   // casting's clay in the spare and the trim shared those walls, each rounded
@@ -1561,124 +1821,6 @@ function build(
   const spareOnly = grownSpare.subtract(filled);
   free(grownSpare, ...nudged);
   free(sp.spare);
-
-  // --- The block --------------------------------------------------------------
-  // Each side's back face square to its pull, the plaster at least `plaster`
-  // clear of the cavity, and the plug at least half that inside the block.
-  const cavityPts: Vec2[] = [];
-  {
-    const m = cavity.getMesh();
-    for (let i = 0; i < m.numVert; i++) cavityPts.push([m.vertProperties[i * m.numProp], m.vertProperties[i * m.numProp + 1]]);
-  }
-  const reachAlong = (d: [number, number], pad: number, pts: Vec2[]) =>
-    pts.reduce((a, p) => Math.max(a, (p[0] - axis[0]) * d[0] + (p[1] - axis[1]) * d[1]), -Infinity) + pad;
-  const taper = Math.tan(Math.max(3, Math.min(30, o.baseTaperDeg)) * DEG);
-  /** The block for plaster `t` thick: its outline, back faces, floor and the plug's foot. */
-  const blockAt = (t: number) => {
-    const zBottom = (withBase ? zPlug : zMin) - t;
-    const plugBot = plugTop ? plugTop.offset(withBase ? (zPlug - zBottom) * taper : 0, 'Round', 2, 64) : null;
-    const plugPts: Vec2[] = plugBot ? plugBot.toPolygons().flat() : [];
-    const along = (d: [number, number]) => Math.max(reachAlong(d, t, cavityPts), plugPts.length ? reachAlong(d, t / 2, plugPts) : -Infinity);
-    let planes: { d: [number, number]; a: number }[];
-    const backs: number[] = [];
-    if (k === 2) {
-      const u: [number, number] = [Math.cos(split.theta), Math.sin(split.theta)];
-      planes = [];
-      for (let j = 0; j < 2; j++) {
-        const d: [number, number] = [pulls[j][0], pulls[j][1]];
-        const a = along(d);
-        planes.push({ d, a });
-        backs.push(a);
-      }
-      planes.push({ d: u, a: along(u) }, { d: [-u[0], -u[1]], a: along([-u[0], -u[1]]) });
-    } else {
-      const a = Math.max(...pulls.map((p) => along([p[0], p[1]])));
-      planes = pulls.map((p) => ({ d: [p[0], p[1]] as [number, number], a }));
-      for (let j = 0; j < k; j++) backs.push(a);
-    }
-    const big = 10 * Math.max(...planes.map((p) => p.a)) + 1000;
-    return { planes, backs, big, outline: halfPlanePolygon(wasm, axis, planes, big), zBottom, plugBot };
-  };
-  // Given a budget of plaster powder, the plaster is as thick as it allows:
-  // the block's volume less the cavity's, solved for the thickness.
-  const cavityInBlock = cavity.volume();
-  const powderFor = (t: number) => {
-    const b = blockAt(t);
-    const mm3 = Math.max(0, b.outline.area() * (zBlockTop - b.zBottom) - cavityInBlock);
-    free(b.outline, b.plugBot);
-    return mixGrams('plaster', castWeightG('plaster', mm3))?.a ?? castWeightG('plaster', mm3);
-  };
-  if (o.plasterBudgetG && o.plasterBudgetG > 0) {
-    const budget = o.plasterBudgetG;
-    if (powderFor(BUDGET_FLOOR_MM) > budget) {
-      plaster = BUDGET_FLOOR_MM;
-      warnings.push(`Even ${BUDGET_FLOOR_MM} mm of plaster, the thinnest that stays thirsty for a cast or two, takes about ${Math.round(powderFor(BUDGET_FLOOR_MM))} g of powder, over the ${Math.round(budget)} g budget: the mold is planned at ${BUDGET_FLOOR_MM} mm.`);
-    } else {
-      let lo = BUDGET_FLOOR_MM, hi = MAX_PLASTER_MM;
-      if (powderFor(hi) <= budget) lo = hi;
-      else for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (powderFor(mid) <= budget) lo = mid; else hi = mid; }
-      plaster = Math.floor(lo * 2) / 2;
-    }
-  }
-  const { planes, backs, big, outline, zBottom: zBlockBottom, plugBot: plugBottom } = blockAt(plaster);
-  const blockHeight = zBlockTop - zBlockBottom;
-  const block = outline.extrude(blockHeight).translate([0, 0, zBlockBottom]);
-  const ob = outline.bounds();
-  const blockMm: [number, number, number] = [+(ob.max[0] - ob.min[0]).toFixed(1), +(ob.max[1] - ob.min[1]).toFixed(1), +blockHeight.toFixed(1)];
-
-  const plasterAll = block.subtract(cavity);
-
-  // --- Base region: the plug, and the pockets under the part over it -----------
-  let baseRegion: Manifold | null = null;
-  if (plugTop && plugBottom) {
-    const topSlab = plugTop.extrude(0.01).translate([0, 0, zPlug - 0.01]);
-    const bottomSlab = plugBottom.extrude(0.01).translate([0, 0, zBlockBottom]);
-    let region = wasm.Manifold.hull([topSlab, bottomSlab]);
-    free(topSlab, bottomSlab);
-    // A recess in the part's foot is plaster the sides cannot pull out of; it
-    // goes with the plug when it is walled in by the part and the plug's top.
-    const prism = plugTop.extrude(zBlockTop - zPlug).translate([0, 0, zPlug]);
-    const shrunk = plugTop.offset(-0.5, 'Round', 2, 32);
-    const innerPrism = shrunk.isEmpty() ? null : shrunk.extrude(zBlockTop + 2 - zPlug).translate([0, 0, zPlug - 1]);
-    const over = plasterAll.intersect(prism);
-    for (const lump of over.decompose()) {
-      const lb = lump.boundingBox();
-      const outside = innerPrism ? lump.subtract(innerPrism) : null;
-      // Booleans along the part's walls leave slivers of no volume; a real
-      // recess holds at least a cubic millimetre.
-      const walledIn = innerPrism && lump.volume() > 1 && outside!.volume() < 1e-3 && lb.min[2] <= zPlug + 0.05 && lb.max[2] < zBlockTop - 0.05;
-      free(outside);
-      if (walledIn) {
-        const next = region.add(lump);
-        free(region);
-        region = next;
-      }
-      free(lump);
-    }
-    free(prism, shrunk, innerPrism, over);
-    baseRegion = region;
-  }
-
-  // --- The pieces ---------------------------------------------------------------
-  const raw: { name: string; solid: Manifold; pull: [number, number, number]; back: number; undercut: number }[] = [];
-  for (let j = 0; j < k; j++) {
-    const w = wedgePolygon(wasm, axis, split.theta, k, j, big);
-    const prism = w.extrude(blockHeight + 2).translate([0, 0, zBlockBottom - 1]);
-    let solid = plasterAll.intersect(prism);
-    if (baseRegion) {
-      const cut = solid.subtract(baseRegion);
-      free(solid);
-      solid = cut;
-    }
-    // The back offset is along the pull from the origin, not the axis.
-    const back = backs[j] + axis[0] * pulls[j][0] + axis[1] * pulls[j][1];
-    raw.push({ name: `side ${j + 1}`, solid, pull: pulls[j], back, undercut: split.undercut[j] });
-    free(w, prism);
-  }
-  if (baseRegion) {
-    const solid = baseRegion.subtract(cavity);
-    raw.push({ name: 'base', solid, pull: [0, 0, -1], back: -zBlockBottom, undercut: split.undercut[k] });
-  }
 
   // --- Natches between the sides --------------------------------------------------
   // A cone releases along any pull within its half-angle of its axis; a side
@@ -1727,7 +1869,7 @@ function build(
   for (let i = 0; i < raw.length; i++) {
     const r = raw[i];
     const { lump, droppedMm3 } = largestLump(r.solid);
-    if (droppedMm3 > 50) warnings.push(`The ${r.name} came out in more than one lump (${Math.round(droppedMm3)} mm³ left out): plaster is caught somewhere it cannot be pulled from, so try more sides.`);
+    if (droppedMm3 > LUMP_WARN_MM3) warnings.push(`The ${r.name} came out in more than one lump (${Math.round(droppedMm3)} mm³ left out): plaster is caught somewhere it cannot be pulled from, so try more sides.`);
     const vol = lump.volume();
     plasterMm3 += vol;
     // A sliver of the case that only touches the rest face to face (the 0.3 mm
@@ -1764,7 +1906,6 @@ function build(
   }
 
   const undercutMm2 = Math.round(split.total);
-  const totalArea = samples.reduce((a, s) => a + s.area, 0);
   if (split.total > totalArea * 0.002) {
     const worst = pieces.filter((p) => p.undercutMm2 > 0).sort((a, b) => b.undercutMm2 - a.undercutMm2)[0];
     warnings.push(

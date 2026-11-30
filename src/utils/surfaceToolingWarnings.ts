@@ -38,9 +38,11 @@ export function warnAboutTooling(
   opts: ReliefCarveOptions,
   depthMm: number,
   noun: string,
-  warnings: string[]
+  warnings: string[],
+  finishingDepthMm?: number
 ): void {
   const { finishTip, finishRad, stepover } = finishingCutter(opts);
+  const finishDepth = finishingDepthMm ?? depthMm;
 
   // These all turn on how deep the ${noun} actually ends up, which in
   // proportional mode is not the depth that was asked for, so they are defined
@@ -57,6 +59,7 @@ export function warnAboutTooling(
     shankDia: number,
     fluteLen: number,
     which: string,
+    cutDepth: number,
     tip?: CutterTip
   ) => {
     // Two different problems, and a bit can have either without the other.
@@ -68,9 +71,9 @@ export function warnAboutTooling(
     // clearance on the path is held out of the wall instead.
     const shank = shankDia > 0 ? shankDia : autoShankDia(dia);
     const flutes = fluteLen > 0 ? fluteLen : autoFluteLength(dia, tip);
-    if (!opts.toolBodyClearance && shank > dia + 1e-6 && depthMm > flutes) {
+    if (!opts.toolBodyClearance && shank > dia + 1e-6 && cutDepth > flutes) {
       warnings.push(
-        `${dia} mm ${which} bit has ~${flutes.toFixed(1)} mm flute length on a ${shank.toFixed(3)} mm shank; ${depthMm.toFixed(1)} mm ${noun} depth exceeds flute length with shank clearance disabled.`
+        `${dia} mm ${which} bit has ~${flutes.toFixed(1)} mm flute length on a ${shank.toFixed(3)} mm shank; ${cutDepth.toFixed(1)} mm ${noun} depth exceeds flute length with shank clearance disabled.`
       );
     }
 
@@ -81,12 +84,12 @@ export function warnAboutTooling(
     // the catalogue says the bit is for.
     if (tip?.shape === 'v_bit') {
       const cone = vBitConeHeight(dia, tip.vBitAngleDeg ?? 60);
-      if (depthMm > cone + 1e-6) {
+      if (cutDepth > cone + 1e-6) {
         const advice = opts.roughingEnabled
           ? 'use a wider V-bit or a narrower angle.'
           : 'use a wider V-bit, a narrower angle, or rough first.';
         warnings.push(
-          `${dia} mm ${tip.vBitAngleDeg ?? 60}° V-bit cone height is ${cone.toFixed(1)} mm (${noun} depth is ${depthMm.toFixed(1)} mm); ${advice}`
+          `${dia} mm ${tip.vBitAngleDeg ?? 60}° V-bit cone height is ${cone.toFixed(1)} mm (${noun} depth is ${cutDepth.toFixed(1)} mm); ${advice}`
         );
       }
       return;
@@ -95,10 +98,10 @@ export function warnAboutTooling(
     // The stiffness one is unavoidable at any depth: bending goes with the cube
     // of stickout, so a bit hung this far out chatters and wanders whatever its
     // shank looks like.
-    const ratio = depthMm / Math.max(0.05, dia);
+    const ratio = cutDepth / Math.max(0.05, dia);
     if (ratio > MAX_REACH_DIAMETERS) {
       warnings.push(
-        `${depthMm.toFixed(1)} mm ${noun} requires ${ratio.toFixed(1)}×D stickout on the ${dia} mm ${which} bit; use a ≥ ${(depthMm / MAX_REACH_DIAMETERS).toFixed(1)} mm cutter or reduce depth to avoid deflection.`
+        `${cutDepth.toFixed(1)} mm ${noun} requires ${ratio.toFixed(1)}×D stickout on the ${dia} mm ${which} bit; use a ≥ ${(cutDepth / MAX_REACH_DIAMETERS).toFixed(1)} mm cutter or reduce depth to avoid deflection.`
       );
     }
   };
@@ -109,11 +112,12 @@ export function warnAboutTooling(
       opts.finishingShankDiaMm,
       opts.finishingFluteLengthMm,
       'finishing',
+      finishDepth,
       finishTip
     );
   }
   if (opts.roughingEnabled) {
-    reachWarn(opts.roughingToolDiaMm, 0, 0, 'roughing');
+    reachWarn(opts.roughingToolDiaMm, 0, 0, 'roughing', depthMm);
   }
 
   // --- What the cutter's own specification implies --------------------------
@@ -177,29 +181,29 @@ export function warnAboutTooling(
   }
 
   /** What the helix direction means for a pocket this deep. */
-  const geometryWarn = (geometry: CutterGeometry, dia: number, which: string) => {
-    if (geometry === 'downcut' && depthMm > dia * 2) {
+  const geometryWarn = (geometry: CutterGeometry, dia: number, which: string, cutDepth: number) => {
+    if (geometry === 'downcut' && cutDepth > dia * 2) {
       warnings.push(
-        `Downcut ${which} bit in a ${(depthMm / dia).toFixed(1)}×D deep ${noun} can pack chips; use an upcut bit for roughing deep pockets.`
+        `Downcut ${which} bit in a ${(cutDepth / dia).toFixed(1)}×D deep ${noun} can pack chips; use an upcut bit for roughing deep pockets.`
       );
     }
-    if (geometry === 'compression' && depthMm < 6) {
+    if (geometry === 'compression' && cutDepth < 6) {
       warnings.push(
-        `Compression ${which} bit in a ${depthMm.toFixed(1)} mm ${noun} cuts only within its lower upcut section.`
+        `Compression ${which} bit in a ${cutDepth.toFixed(1)} mm ${noun} cuts only within its lower upcut section.`
       );
     }
-    if (geometry === 'straight' && depthMm > dia * 3) {
+    if (geometry === 'straight' && cutDepth > dia * 3) {
       warnings.push(
-        `Straight-flute ${which} bit in a ${(depthMm / dia).toFixed(1)}×D deep ${noun} has no axial chip evacuation; use dust extraction or shallower passes.`
+        `Straight-flute ${which} bit in a ${(cutDepth / dia).toFixed(1)}×D deep ${noun} has no axial chip evacuation; use dust extraction or shallower passes.`
       );
     }
   };
 
   if (opts.finishingEnabled) {
-    geometryWarn(opts.finishingGeometry, opts.finishingToolDiaMm, 'finishing');
+    geometryWarn(opts.finishingGeometry, opts.finishingToolDiaMm, 'finishing', finishDepth);
   }
   if (opts.roughingEnabled) {
-    geometryWarn(opts.roughingGeometry, opts.roughingToolDiaMm, 'roughing');
+    geometryWarn(opts.roughingGeometry, opts.roughingToolDiaMm, 'roughing', depthMm);
   }
 
   // A downcut cutter is at its very worst going straight down: the direction it

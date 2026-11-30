@@ -235,6 +235,12 @@ export function recomputeNormals(mesh: SculptMesh): void {
       normals[o] /= len;
       normals[o + 1] /= len;
       normals[o + 2] /= len;
+    } else {
+      // Degenerate or 180°-folded vertex whose incident face areas cancelled out:
+      // keep a unit fallback so GPU shaders never hit normalize(vec3(0.0)) -> NaN.
+      normals[o] = 0;
+      normals[o + 1] = 0;
+      normals[o + 2] = 1;
     }
   }
 }

@@ -23,6 +23,7 @@ import { collectSceneTriangles } from './contourSliceExporter';
 import { DEFAULT_RELIEF_OPTIONS, type ReliefCarveOptions, type ReliefCarveResult } from './reliefOptions';
 import { buildHeightmap, findUndercut, lowestInteriorZ, measureDetailMm, type Heightmap } from './reliefHeightmap';
 import { f } from './reliefPaths';
+import { MAX_REACH_DIAMETERS } from './reliefTooling';
 import { OVERRUN_PAST_EDGE_MM, openEdges, type OpenEdges } from './surfaceJob';
 import { distanceTransform } from './distanceTransform';
 import { addHoldingTabs, countLoosePieces } from './holdingTabs';
@@ -447,6 +448,9 @@ export function generateReliefCarveGcode(
   let edgeFaces: OpenEdges = { minX: false, maxX: false, minY: false, maxY: false };
   let cutOutHit: Uint8Array | null = null;
   let cutOutDist: Float32Array | null = null;
+  let cutOutOutside: Uint8Array | null = null;
+  let cutOutMoatCells = 0;
+  let minPartZ = 0;
   if (opts.invertRelief) {
     for (let i = 0; i < surface.z.length; i++) {
       if (surface.z[i] === -Infinity) {
@@ -485,12 +489,15 @@ export function generateReliefCarveGcode(
       for (let i = 0; i < surface.z.length; i++) {
         if (surface.z[i] === -Infinity) {
           surface.z[i] = (!outside[i] || dist[i] <= moatCells) ? floorZ : backgroundZ;
-        } else if (surface.z[i] < floorZ) {
-          surface.z[i] = floorZ;
+        } else {
+          if (surface.z[i] < floorZ) surface.z[i] = floorZ;
+          if (surface.z[i] < minPartZ) minPartZ = surface.z[i];
         }
       }
       cutOutHit = hit;
       cutOutDist = dist;
+      cutOutOutside = outside;
+      cutOutMoatCells = moatCells;
     } else {
       // In a through-cut, a cell with no surface inside the model's footprint is
       // one of its holes and goes to the floor; outside the footprint it is
@@ -605,19 +612,109 @@ export function generateReliefCarveGcode(
       : `; Extents     : X0..${f(stockW)}  Y0..${f(stockD)} (all cuts are +X +Y of zero)`,
   ];
 
+  // When OP 1 (flat roughing cutter) cuts a full-depth perimeter cutout moat
+  // around a sculpted relief plaque, OP 1 owns the full-depth perimeter cutout
+  // (with holding tabs intact) down to `-stockThickness - cutThrough`. OP 2
+  // (e.g. a smaller ball-nose or V-bit, or a smaller flat bit whose safe reach
+  // is exceeded by the stock thickness) finishes only the sculpted relief and
+  // any beveled/sloped outer rim, instead of plunging to full stock thickness
+  // in the outer moat.
+  const roughingOwnsPerimeter =
+    cutOutPerimeter &&
+    opts.roughingEnabled &&
+    opts.finishingEnabled &&
+    cutOutHit !== null &&
+    cutOutDist !== null &&
+    cutOutOutside !== null &&
+    minPartZ < -1e-3 &&
+    (opts.finishingToolType !== 'flat' ||
+      (opts.finishingToolDiaMm < opts.roughingToolDiaMm - 1e-3 &&
+        reliefDepth > MAX_REACH_DIAMETERS * opts.finishingToolDiaMm));
+
+  let finishingSurface: Heightmap | undefined;
+  let finishingDepthMm: number | undefined;
+  if (roughingOwnsPerimeter && cutOutHit && cutOutDist && cutOutOutside) {
+    // Propagate each plaque boundary cell's Z outward into the outer moat so
+    // OP 2 finishes any beveled or recessed outer rim cleanly without seeing an
+    // artificial Z0 wall at the silhouette, while never descending below the
+    // rim's own height into the full-depth perimeter slot.
+    const nearestPartZ = new Float32Array(cols * rows);
+    nearestPartZ.fill(NaN);
+    const bfsQueue = new Int32Array(cols * rows);
+    let qHead = 0;
+    let qTail = 0;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const k = r * cols + c;
+        if (!cutOutHit[k]) continue;
+        if (
+          (c > 0 && cutOutOutside[k - 1]) ||
+          (c < cols - 1 && cutOutOutside[k + 1]) ||
+          (r > 0 && cutOutOutside[k - cols]) ||
+          (r < rows - 1 && cutOutOutside[k + cols])
+        ) {
+          nearestPartZ[k] = Math.max(floorZ, Math.min(0, surface.z[k]));
+          bfsQueue[qTail++] = k;
+        }
+      }
+    }
+    const maxBfsDist = cutOutMoatCells + 1.5;
+    while (qHead < qTail) {
+      const k = bfsQueue[qHead++];
+      const c = k % cols;
+      const zVal = nearestPartZ[k];
+      if (c > 0 && cutOutOutside[k - 1] && cutOutDist[k - 1] <= maxBfsDist && Number.isNaN(nearestPartZ[k - 1])) {
+        nearestPartZ[k - 1] = zVal;
+        bfsQueue[qTail++] = k - 1;
+      }
+      if (c < cols - 1 && cutOutOutside[k + 1] && cutOutDist[k + 1] <= maxBfsDist && Number.isNaN(nearestPartZ[k + 1])) {
+        nearestPartZ[k + 1] = zVal;
+        bfsQueue[qTail++] = k + 1;
+      }
+      if (k >= cols && cutOutOutside[k - cols] && cutOutDist[k - cols] <= maxBfsDist && Number.isNaN(nearestPartZ[k - cols])) {
+        nearestPartZ[k - cols] = zVal;
+        bfsQueue[qTail++] = k - cols;
+      }
+      if (k + cols < cols * rows && cutOutOutside[k + cols] && cutOutDist[k + cols] <= maxBfsDist && Number.isNaN(nearestPartZ[k + cols])) {
+        nearestPartZ[k + cols] = zVal;
+        bfsQueue[qTail++] = k + cols;
+      }
+    }
+
+    const finishingZ = new Float32Array(surface.z);
+    let minFinishZ = 0;
+    for (let i = 0; i < finishingZ.length; i++) {
+      if (cutOutOutside[i] && !cutOutHit[i]) {
+        finishingZ[i] =
+          cutOutDist[i] <= cutOutMoatCells && !Number.isNaN(nearestPartZ[i])
+            ? nearestPartZ[i]
+            : backgroundZ;
+      }
+      if (finishingZ[i] < minFinishZ) minFinishZ = finishingZ[i];
+    }
+    finishingSurface = { ...surface, z: finishingZ };
+    finishingDepthMm = Math.min(reliefDepth, Math.max(0.1, -minFinishZ));
+  }
+
   const scrapBeyond = (finishRad + res) / res;
   const scrap = cutOutHit && cutOutDist
     ? (px: number, py: number) => {
         const c = Math.min(cols - 1, Math.max(0, Math.round((px - surface.minX) / (surface.stepX || 1))));
         const r = Math.min(rows - 1, Math.max(0, Math.round((py - surface.minY) / (surface.stepY || 1))));
         const k = r * cols + c;
-        return cutOutHit[k] === 0 && cutOutDist[k] > scrapBeyond && (surface.z[k] >= -1e-6 || surface.z[k] <= floorZ + 0.05);
+        if (cutOutHit[k] !== 0 || cutOutDist[k] <= scrapBeyond) return false;
+        if (roughingOwnsPerimeter && cutOutOutside?.[k] === 1) return true;
+        return surface.z[k] >= -1e-6 || surface.z[k] <= floorZ + 0.05;
       }
     : undefined;
 
   const cut = machineSurface(
     {
-      surface, bounds, depthMm: reliefDepth, resolution: res, header, runOff,
+      surface,
+      ...(finishingSurface
+        ? { finishingSurface, finishingDepthMm, roughThroughFloorZ: -opts.stockThicknessMm }
+        : {}),
+      bounds, depthMm: reliefDepth, resolution: res, header, runOff,
       ...(scrap ? { scrap } : {}),
       ...(throughDepth !== undefined ? { mustReachMm: throughDepth } : {}),
     },

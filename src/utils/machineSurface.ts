@@ -53,7 +53,7 @@ export function machineSurface(
     segments: [],
   });
 
-  warnAboutTooling(opts, depthMm, noun, warnings);
+  warnAboutTooling(opts, depthMm, noun, warnings, job.finishingDepthMm);
   const material = materialSpec(opts.material);
 
   const w = new ToolpathWriter(opts, bounds);

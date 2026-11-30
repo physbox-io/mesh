@@ -66,12 +66,23 @@ export function roughSurface(w: ToolpathWriter, job: SurfaceJob, opts: ReliefCar
   const adaptive = opts.roughingStrategy === 'adaptive';
 
   // Deepest the roughing tool is allowed to go: the allowance above the
-  // lowest point it can reach at all.
+  // lowest point it can reach at all, except when OP 1 owns a through-cut
+  // perimeter moat (`roughThroughFloorZ`), where the vertical allowance tapers
+  // smoothly to zero below `roughThroughFloorZ + allowance` so OP 1 cuts all
+  // the way into the spoilboard while preserving holding tabs and the sculpted
+  // surface above it.
+  const roughThroughZ = job.roughThroughFloorZ;
+  const targetForRoughZ = (z: number) => {
+    if (roughThroughZ === undefined || allowance <= 0) return z + allowance;
+    if (z <= roughThroughZ) return z;
+    if (z >= roughThroughZ + allowance) return z + allowance;
+    return z + (z - roughThroughZ);
+  };
   let deepest = 0;
   for (let i = 0; i < roughMap.z.length; i++) {
     if (roughMap.z[i] < deepest) deepest = roughMap.z[i];
   }
-  const roughFloor = deepest + allowance;
+  const roughFloor = targetForRoughZ(deepest);
 
   const baseStepdown = Math.max(0.1, opts.roughingStepdownMm);
   // A raster's bite is only the stepover on a straight run; an adaptive clear
@@ -103,7 +114,7 @@ export function roughSurface(w: ToolpathWriter, job: SurfaceJob, opts: ReliefCar
   // Where it does not, `leadIn` raises the finishing entry to whatever the
   // stock model says is really standing.
   materialLevelAt = (x, y) =>
-    Math.min(0, Math.max(roughFloor, sampleHeightmap(roughMap, x, y) + allowance));
+    Math.min(0, Math.max(roughFloor, targetForRoughZ(sampleHeightmap(roughMap, x, y))));
 
   // The last layer sits exactly at the floor, where the only material left to
   // take is at the single deepest point of the ${noun} — so it clears next to
@@ -154,7 +165,7 @@ export function roughSurface(w: ToolpathWriter, job: SurfaceJob, opts: ReliefCar
 
   /** The lowest the roughing tool's tip may go at a point: its surface plus the allowance. */
   const roughTargetAt = (x: number, y: number) =>
-    Math.max(roughFloor, sampleHeightmap(roughMap, x, y) + allowance);
+    Math.max(roughFloor, targetForRoughZ(sampleHeightmap(roughMap, x, y)));
   /**
    * Where a slab's cut runs at a point: down to the slab's floor, or to the
    * surface where that stands higher. `roughMap` is the flat cutter's own

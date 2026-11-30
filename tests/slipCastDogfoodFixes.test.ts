@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { Manifold } from 'manifold-3d';
+import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { loadManifold } from '../src/utils/sculptCut';
 import { buildSlipMold, DEFAULT_SLIP_MOLD_OPTIONS } from '../src/utils/slipCastMold';
 import { simulateSlipCast } from '../src/utils/slipCastSimulation';
@@ -132,4 +132,144 @@ describe('Slip-Cast Ceramic Molds dogfood fixes', () => {
     expect(resinFinding).toBeDefined();
     expect(resinFinding!.fix).toContain('Silicone Pour Box');
   });
+
+  it('sides=auto picks 2 sides along Y=0 for a symmetric 10-flute handled pitcher without trapping lumps', async () => {
+    const wasm = await loadManifold();
+    const buildPitcher = (phase: number) => {
+      const layers = 24, segs = 120, H = 140;
+      const profileR = (t: number) => {
+        if (t < 0.4) return 30 + 16 * Math.sin((t / 0.4) * (Math.PI / 2));
+        if (t < 0.82) return 46 - 20 * (0.5 - 0.5 * Math.cos(((t - 0.4) / 0.42) * Math.PI));
+        return 26 + 4 * ((t - 0.82) / 0.18);
+      };
+      const fluteEnv = (t: number) => Math.sin(Math.min(1, Math.max(0, (t - 0.08) / 0.65)) * Math.PI);
+      const verts: number[] = [0, 0, 0, 0, 0, H];
+      const tris: number[] = [];
+      for (let iz = 0; iz <= layers; iz++) {
+        const t = iz / layers;
+        const z = t * H;
+        const baseR = profileR(t);
+        const amp = 1.5 * fluteEnv(t);
+        for (let is = 0; is < segs; is++) {
+          const th = (is / segs) * 2 * Math.PI;
+          const r = baseR + amp * Math.cos(10 * th + phase);
+          verts.push(r * Math.cos(th), r * Math.sin(th), z);
+        }
+      }
+      const ring = (iz: number, is: number) => 2 + iz * segs + (is % segs);
+      for (let is = 0; is < segs; is++) tris.push(0, ring(0, is + 1), ring(0, is));
+      for (let is = 0; is < segs; is++) tris.push(1, ring(layers, is), ring(layers, is + 1));
+      for (let iz = 0; iz < layers; iz++) {
+        for (let is = 0; is < segs; is++) {
+          const a = ring(iz, is), b = ring(iz, is + 1), c = ring(iz + 1, is + 1), d = ring(iz + 1, is);
+          tris.push(a, b, c, a, c, d);
+        }
+      }
+      const mesh = new wasm.Mesh({ numProp: 3, vertProperties: Float32Array.from(verts), triVerts: Uint32Array.from(tris) });
+      mesh.merge();
+      const body = new wasm.Manifold(mesh);
+      const handle = wasm.Manifold.cylinder(10, 36, 36, 48)
+        .subtract(wasm.Manifold.cylinder(12, 26, 26, 48).translate([0, 0, -1]))
+        .rotate([90, 0, 0])
+        .translate([36, 5, 86]);
+      const sBot = wasm.Manifold.cylinder(1, 14, 14, 32).translate([-22, 0, 115]);
+      const sTip = wasm.Manifold.cylinder(1, 5, 5, 32).translate([-44, 0, 142]);
+      const spout = wasm.Manifold.hull([sBot, sTip]);
+      return body.add(handle).add(spout);
+    };
+
+    for (const phase of [0, Math.PI]) {
+      const pitcher = buildPitcher(phase);
+      const mold = buildSlipMold(wasm, manifoldToSoup(pitcher), {
+        ...DEFAULT_SLIP_MOLD_OPTIONS,
+        sides: 'auto',
+        fillInside: false,
+        splitCase: false,
+        shrinkPercent: 0,
+        plasterMm: 15,
+      });
+      expect(mold.report.sides).toBe(2);
+      const d = ((mold.report.splitDeg % 180) + 180) % 180;
+      expect(Math.min(d, 180 - d)).toBeLessThan(5);
+      expect(mold.report.warnings.some((w) => w.includes('more than one lump'))).toBe(false);
+      pitcher.delete();
+    }
+  }, 60000);
+
+  it('sides=auto still picks 3+ sides for genuinely multi-part vessels (3 handles, non-planar handles, deep radial lobes)', async () => {
+    const wasm = await loadManifold();
+    const flutedCyl = (lobes: number, amp: number, R = 42, H = 120) => {
+      const segs = Math.max(96, lobes * 16);
+      const pts: [number, number][] = [];
+      for (let i = 0; i < segs; i++) {
+        const th = (i / segs) * 2 * Math.PI;
+        const r = R + amp * Math.cos(lobes * th);
+        pts.push([r * Math.cos(th), r * Math.sin(th)]);
+      }
+      const cs = new wasm.CrossSection([pts]);
+      const m = wasm.Manifold.extrude(cs, H);
+      cs.delete();
+      return m;
+    };
+    const dHandle = (w: ManifoldToplevel) => w.Manifold.cylinder(9, 26, 26, 48)
+      .subtract(w.Manifold.cylinder(11, 17, 17, 48).translate([0, 0, -1]))
+      .rotate([90, 0, 0])
+      .translate([42, 4.5, 60]);
+    const opts = {
+      ...DEFAULT_SLIP_MOLD_OPTIONS,
+      sides: 'auto' as const,
+      fillInside: false,
+      splitCase: false,
+      shrinkPercent: 0,
+      plasterMm: 15,
+    };
+
+    // 3 radial handles at 120°
+    let threeHandles = flutedCyl(0, 0);
+    for (const deg of [0, 120, 240]) threeHandles = threeHandles.add(dHandle(wasm).rotate([0, 0, deg]));
+    expect(buildSlipMold(wasm, manifoldToSoup(threeHandles), opts).report.sides).toBe(3);
+
+    // Non-planar 2 handles at 0° and 120°
+    const twoHandles120 = flutedCyl(0, 0).add(dHandle(wasm)).add(dHandle(wasm).rotate([0, 0, 120]));
+    expect(buildSlipMold(wasm, manifoldToSoup(twoHandles120), opts).report.sides).toBe(3);
+
+    // Deep 3-lobed vessel
+    const deep3 = flutedCyl(3, 12);
+    const mDeep3 = buildSlipMold(wasm, manifoldToSoup(deep3), opts);
+    expect(mDeep3.report.sides).toBe(3);
+    expect(mDeep3.report.undercutMm2).toBe(0);
+
+    // Deep 10-flute vessel (genuinely locks in 2 parts)
+    const deep10 = flutedCyl(10, 5);
+    const mDeep10 = buildSlipMold(wasm, manifoldToSoup(deep10), opts);
+    expect(mDeep10.report.sides).toBeGreaterThanOrEqual(4);
+    expect(mDeep10.report.undercutMm2).toBe(0);
+  }, 60000);
+
+  it('sides=auto rejects a lump-trapping split in favor of a lump-free split', async () => {
+    const wasm = await loadManifold();
+    const cyl = wasm.Manifold.cylinder(90, 40, 40, 64);
+    const pocket = wasm.Manifold.cube([10, 16, 12]).translate([26, -8, 40]);
+    const mouth = wasm.Manifold.cube([10, 6, 12]).translate([34, 4, 40]);
+    const handle = wasm.Manifold.cylinder(14, 32, 32, 48)
+      .subtract(wasm.Manifold.cylinder(16, 20, 20, 48).translate([0, 0, -1]))
+      .rotate([90, 0, 0])
+      .translate([-40, 7, 45]);
+    const part = cyl.subtract(pocket).subtract(mouth).add(handle);
+    const opts = {
+      ...DEFAULT_SLIP_MOLD_OPTIONS,
+      fillInside: false,
+      splitCase: false,
+      shrinkPercent: 0,
+      plasterMm: 15,
+    };
+    // Forced 2-part split traps a ~960 mm³ disconnected lump inside the off-axis pocket.
+    const m2 = buildSlipMold(wasm, manifoldToSoup(part), { ...opts, sides: 2 });
+    expect(m2.report.warnings.some((w) => w.includes('more than one lump'))).toBe(true);
+    // sides='auto' detects the trapped lump and switches to a lump-free split.
+    const mAuto = buildSlipMold(wasm, manifoldToSoup(part), { ...opts, sides: 'auto' });
+    expect(mAuto.report.sides).toBeGreaterThan(2);
+    expect(mAuto.report.warnings.some((w) => w.includes('more than one lump'))).toBe(false);
+    part.delete();
+  }, 60000);
 });

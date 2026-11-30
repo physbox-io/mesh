@@ -105,6 +105,26 @@ function validateRawNodeTree(list: unknown[], path = 'bodies'): string | null {
   return null;
 }
 
+/** Warnings for bodies in BUILD_SCENE that specify both non-empty `scad` and non-empty `geoms`. */
+export function scadGeomsConflictWarnings(list: RawNode[]): string[] {
+  const out: string[] = [];
+  const walk = (nodes: RawNode[] | undefined) => {
+    for (const b of nodes || []) {
+      const hasScad = typeof b.scad === 'string' && b.scad.trim().length > 0;
+      const hasGeoms = Array.isArray(b.geoms) && b.geoms.length > 0;
+      if (hasScad && hasGeoms) {
+        const label = b.name || b.id || 'unnamed';
+        out.push(
+          `Body '${label}' specifies both 'scad' and 'geoms'; omit 'geoms' to compile 'scad' cleanly, or omit 'scad' to use explicit 'geoms' (passing both causes 'scad' to overwrite the first geom in 'geoms').`,
+        );
+      }
+      if (Array.isArray(b.children)) walk(b.children);
+    }
+  };
+  walk(list);
+  return out;
+}
+
 export const sceneCommands: McpCommands = {
   RUN_HEADLESS: async (msg) => {
     let ticks = 300;
@@ -992,9 +1012,11 @@ export const sceneCommands: McpCommands = {
     const opsMap = new Map<string, PendingDeclarativeOps>();
     let nodes: SceneNode[];
     let renamed: { from: string; to: string }[];
+    let scadGeomsWarnings: string[];
     try {
       const unique = withUniqueRawIds(bodies);
       renamed = unique.renamed;
+      scadGeomsWarnings = scadGeomsConflictWarnings(unique.bodies);
       nodes = applyPendingTuneTo(unique.bodies.map((b) => fillBodyDefaults(b, null, opsMap, fabricNamesOf(fabricsIn.fabrics))));
     } catch (err) {
       opsMap.clear();
@@ -1011,7 +1033,10 @@ export const sceneCommands: McpCommands = {
       opsMap,
     });
     const liveNodes = useStore.getState().sceneGraph.nodes;
-    const result = withRenamedIds(withScriptWarnings(settled, liveNodes), renamed);
+    const settledWithWarnings = scadGeomsWarnings.length
+      ? { ...settled, warnings: scadGeomsWarnings }
+      : settled;
+    const result = withRenamedIds(withScriptWarnings(settledWithWarnings, liveNodes), renamed);
     // An empty list clears the scene. It used to be refused, which left
     // physics_update_scene([]) as the only way to start from nothing; there
     // is no scene to frame or describe on a card.

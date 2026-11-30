@@ -222,6 +222,36 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
 }
 
 interface TriangleColor { r: number; g: number; b: number; }
+type LabColor = [number, number, number];
+
+/** Linear sRGB [0..1] to CIE L*a*b* (D65) for perceptually uniform colour distances. */
+function linearRgbToLab(r: number, g: number, b: number): LabColor {
+  const cr = Math.min(1, Math.max(0, r));
+  const cg = Math.min(1, Math.max(0, g));
+  const cb = Math.min(1, Math.max(0, b));
+  const x = (0.4124564 * cr + 0.3575761 * cg + 0.1804375 * cb) / 0.95047;
+  const y = 0.2126729 * cr + 0.7151522 * cg + 0.0721750 * cb;
+  const z = (0.0193339 * cr + 0.1191920 * cg + 0.9503041 * cb) / 1.08883;
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(x);
+  const fy = f(y);
+  const fz = f(z);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+function labDistSq(a: LabColor, b: LabColor): number {
+  const dl = a[0] - b[0];
+  const da = a[1] - b[1];
+  const db = a[2] - b[2];
+  return dl * dl + da * da + db * db;
+}
+
+/**
+ * Squared CIE76 ΔE threshold separating genuinely distinct filament colours
+ * (e.g. dark slate vs bone white or glowing amber, ΔE ~ 55–100) from shading
+ * variations of an already-represented base colour (ΔE ~ 4–22).
+ */
+const MIN_DISTINCT_LAB_DIST_SQ = 25 * 25;
 
 /** 4 bits a channel packed into an integer: two colours this close are one filament. */
 const colourKey3 = (r: number, g: number, b: number): number =>
@@ -235,17 +265,18 @@ const colourKey = (c: number[]) => colourKey3(c[0] ?? 0, c[1] ?? 0, c[2] ?? 0);
 /**
  * Reduces every triangle in the export to a handful of filament colours.
  *
- * Frequency-first: the colour the most corners are, is the body colour, and
- * it becomes filament 1 — so an unpainted body needs no painting at all and a
- * die with pips needs one extra filament rather than two. Everything else snaps
- * to the nearest slot that fits.
+ * Frequency-first for the dominant body colour (filament 1) and required volume
+ * materials, then perceptual farthest-point selection in CIE L*a*b* with
+ * logarithmic frequency weighting so small high-contrast painted accents (eyes,
+ * emblems, trim, lettering) are preserved ahead of near-duplicate shades of an
+ * already-represented base colour.
  *
  * Counted over triangle CORNERS, not triangles. A triangle straddling a mark's
  * edge averages to a blend of the two colours either side, and the blends were
  * common enough that red letters on a grey plate took four filaments: grey,
  * red, and two shades of pink along the outline. A corner is a colour that was
- * actually laid down; the triangle is then given whichever slot is nearest its
- * average.
+ * actually laid down; the triangle is then given whichever slot is perceptually
+ * nearest its face colour.
  */
 function buildPalette(
   cornerColorArrays: Float32Array[],
@@ -253,7 +284,8 @@ function buildPalette(
   required: number[][] = [],
   outerFirst: number[][] = [],
 ) {
-  const buckets = new Map<number, { key: number; color: TriangleColor; count: number; order: number }>();
+  interface PaletteBucket { key: number; color: TriangleColor; count: number; order: number }
+  const buckets = new Map<number, PaletteBucket>();
   let nextOrder = 0;
   for (const arr of cornerColorArrays) {
     for (let i = 0; i + 2 < arr.length; i += 3) {
@@ -300,18 +332,76 @@ function buildPalette(
     .sort((a, b) => rank(a) - rank(b) || b.count - a.count || a.order - b.order);
   const rest = ranked.filter((b) => !must.has(b.key));
   const room = Math.max(1, maxExtruders);
-  const chosen = [...kept.slice(0, room), ...rest.slice(0, Math.max(0, room - kept.length))];
+
+  const chosen: PaletteBucket[] = kept.slice(0, room);
+  if (chosen.length < room && rest.length > 0) {
+    if (chosen.length + rest.length <= room) {
+      chosen.push(...rest);
+    } else {
+      const remaining = rest.slice();
+      const labOf = (b: PaletteBucket) => linearRgbToLab(b.color.r, b.color.g, b.color.b);
+      const chosenLabs: LabColor[] = chosen.map(labOf);
+      // When no volume baseColor is present (e.g. a 100%-vertex-painted mesh),
+      // seed with the dominant body colour first before farthest-point picking.
+      if (chosen.length === 0) {
+        const dominant = remaining.shift()!;
+        chosen.push(dominant);
+        chosenLabs.push(labOf(dominant));
+      }
+      const remLabs: LabColor[] = remaining.map(labOf);
+      const minDistSq: number[] = remLabs.map((lab) => {
+        let minD2 = Infinity;
+        for (const cLab of chosenLabs) {
+          const d2 = labDistSq(lab, cLab);
+          if (d2 < minD2) minD2 = d2;
+        }
+        return minD2;
+      });
+
+      while (chosen.length < room && remaining.length > 0) {
+        let bestDistinctIdx = -1;
+        let bestDistinctScore = -1;
+        let bestAnyIdx = -1;
+        let bestAnyScore = -1;
+        for (let i = 0; i < remaining.length; i++) {
+          const d2 = minDistSq[i];
+          // Deterministic k-means++ perceptual distance (ΔE²) damped by
+          // log(1 + count) so small vivid accents beat near-duplicate base
+          // shades without single-corner dust outranking real painted features.
+          const score = d2 * Math.log1p(remaining[i].count);
+          if (d2 >= MIN_DISTINCT_LAB_DIST_SQ && score > bestDistinctScore) {
+            bestDistinctScore = score;
+            bestDistinctIdx = i;
+          }
+          if (score > bestAnyScore) {
+            bestAnyScore = score;
+            bestAnyIdx = i;
+          }
+        }
+        const pick = bestDistinctIdx >= 0 ? bestDistinctIdx : bestAnyIdx;
+        const picked = remaining.splice(pick, 1)[0];
+        const pickedLab = remLabs.splice(pick, 1)[0];
+        minDistSq.splice(pick, 1);
+        chosen.push(picked);
+        for (let i = 0; i < remLabs.length; i++) {
+          const d2 = labDistSq(remLabs[i], pickedLab);
+          if (d2 < minDistSq[i]) minDistSq[i] = d2;
+        }
+      }
+    }
+  }
+
   const slots = chosen
     .sort((a, b) => rank(a) - rank(b) || b.count - a.count || a.order - b.order)
     .map((b) => b.color);
+  const slotLabs = slots.map((s) => linearRgbToLab(s.r, s.g, s.b));
 
   const assignRgb = (r: number, g: number, b: number) => {
+    const lab = linearRgbToLab(r, g, b);
     let best = 0;
     let bestDistance = Infinity;
-    for (let i = 0; i < slots.length; i++) {
-      const s = slots[i];
-      const dr = s.r - r, dg = s.g - g, db = s.b - b;
-      const d = dr * dr + dg * dg + db * db;
+    for (let i = 0; i < slotLabs.length; i++) {
+      const d = labDistSq(lab, slotLabs[i]);
       if (d < bestDistance) { bestDistance = d; best = i; }
     }
     return best;
