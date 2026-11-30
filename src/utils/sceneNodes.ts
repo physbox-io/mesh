@@ -60,6 +60,8 @@ export function sanitizeAndNormalizeNodes(rawNodes: RawNode[], existingNodes: Ra
 
     const existingNode = existingNodeMap.get(baseId) || existingNodeMap.get(baseName);
     const scadScript = n.scad !== undefined ? n.scad : existingNode?.scad;
+    const meshScript = n.meshScript !== undefined ? n.meshScript : existingNode?.meshScript;
+    const hasProceduralScript = Boolean(scadScript || meshScript);
 
     // An omitted pos falls back to the existing node here. There used to be a
     // second guard below this that ALSO reverted an all-zero pos to the existing
@@ -134,8 +136,8 @@ export function sanitizeAndNormalizeNodes(rawNodes: RawNode[], existingNodes: Ra
       const renderVertices = g.renderVertices || existingGeom?.renderVertices;
 
       const hasMeshData = Array.isArray(vertices) && vertices.length > 0 && Array.isArray(faces) && faces.length > 0;
-      let gType = g.type || existingGeom?.type || (scadScript || hasMeshData ? 'mesh' : 'box');
-      if (gType === 'mesh' && !hasMeshData && !scadScript) {
+      let gType = g.type || existingGeom?.type || (hasProceduralScript || hasMeshData ? 'mesh' : 'box');
+      if (gType === 'mesh' && !hasMeshData && !hasProceduralScript) {
         gType = 'box';
       }
 
@@ -163,7 +165,7 @@ export function sanitizeAndNormalizeNodes(rawNodes: RawNode[], existingNodes: Ra
 
       const isDynamic = g.dynamic !== undefined
         ? g.dynamic
-        : (existingGeom?.dynamic !== undefined ? existingGeom.dynamic : (scadScript || hasMeshData ? true : false));
+        : (existingGeom?.dynamic !== undefined ? existingGeom.dynamic : (hasProceduralScript || hasMeshData ? true : false));
 
       // Carry over fields this normaliser has no opinion on - fromto, contype,
       // conaffinity, condim, friction, solref, csg - from the geom already in
@@ -195,10 +197,10 @@ export function sanitizeAndNormalizeNodes(rawNodes: RawNode[], existingNodes: Ra
       };
     }) : (existingNode?.geoms ? [...existingNode.geoms] : []);
 
-    if (scadScript && geoms.length === 0) {
+    if (hasProceduralScript && geoms.length === 0) {
       geoms.push({
         id: `geom_${randomSuffix(6)}`,
-        name: `${baseName}_scad_mesh`,
+        name: `${baseName}_${meshScript ? 'proc' : 'scad'}_mesh`,
         type: 'mesh',
         size: [0.1, 0.1, 0.1],
         pos: [0, 0, 0],
@@ -243,6 +245,7 @@ export function sanitizeAndNormalizeNodes(rawNodes: RawNode[], existingNodes: Ra
       joints,
       children,
       ...(scadScript ? { scad: scadScript } : {}),
+      ...(meshScript ? { meshScript } : {}),
     };
   };
 
@@ -301,11 +304,12 @@ export function mergeAndNormalizeNodes(
             const renderVertices = g.renderVertices || existingG?.renderVertices;
             const hasMesh = Array.isArray(vertices) && vertices.length > 0 && Array.isArray(faces) && faces.length > 0;
             const scadScript = newNode.scad !== undefined ? newNode.scad : existingNode.scad;
+            const meshScript = newNode.meshScript !== undefined ? newNode.meshScript : existingNode.meshScript;
 
             return {
               ...g,
               type: g.type === 'box' && hasMesh ? 'mesh' : g.type,
-              dynamic: g.dynamic !== undefined ? g.dynamic : (existingG?.dynamic !== undefined ? existingG.dynamic : (scadScript || hasMesh ? true : false)),
+              dynamic: g.dynamic !== undefined ? g.dynamic : (existingG?.dynamic !== undefined ? existingG.dynamic : (scadScript || meshScript || hasMesh ? true : false)),
               vertices,
               faces,
               renderVertices,
@@ -319,6 +323,9 @@ export function mergeAndNormalizeNodes(
         id: existingNode.id,
         name: newNode.name || existingNode.name,
         scad: newNode.scad !== undefined ? newNode.scad : existingNode.scad,
+        ...(newNode.meshScript !== undefined || existingNode.meshScript !== undefined
+          ? { meshScript: newNode.meshScript !== undefined ? newNode.meshScript : existingNode.meshScript }
+          : {}),
         geoms: mergedGeoms,
         joints: (newNode.joints && newNode.joints.length > 0) ? newNode.joints : existingNode.joints,
         children: (newNode.children && newNode.children.length > 0) ? newNode.children : existingNode.children,

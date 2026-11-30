@@ -149,41 +149,36 @@ export function sdTorus(
   return Math.hypot(qx, pz) - minorR;
 }
 
-/** Exact capped cone / frustum from `a` (radius `r1`) to `b` (radius `r2`). */
+/** Exact flat-capped cone / frustum from `a` (radius `r1`) to `b` (radius `r2`). */
 export function sdCone(
   x: number, y: number, z: number,
   ax: number, ay: number, az: number,
   bx: number, by: number, bz: number,
   r1: number, r2: number,
 ): number {
+  const rba = r2 - r1;
   const bax = bx - ax, bay = by - ay, baz = bz - az;
-  const l2 = bax * bax + bay * bay + baz * baz;
-  if (l2 < 1e-12) return Math.hypot(x - ax, y - ay, z - az) - Math.max(r1, r2);
-  const rr = r1 - r2;
-  const a2 = l2 - rr * rr;
-  const il2 = 1 / l2;
+  const baba = bax * bax + bay * bay + baz * baz;
+  if (baba < 1e-12) return Math.hypot(x - ax, y - ay, z - az) - Math.max(r1, r2);
 
   const pax = x - ax, pay = y - ay, paz = z - az;
-  const yProj = pax * bax + pay * bay + paz * baz;
-  const zProj = yProj - l2;
-  const dx = pax * l2 - bax * yProj;
-  const dy = pay * l2 - bay * yProj;
-  const dz = paz * l2 - baz * yProj;
-  const x2 = dx * dx + dy * dy + dz * dz;
-  const y2 = yProj * yProj * l2;
-  const z2 = zProj * zProj * l2;
+  const papa = pax * pax + pay * pay + paz * paz;
+  const paba = (pax * bax + pay * bay + paz * baz) / baba;
+  const xDist = Math.sqrt(Math.max(0, papa - paba * paba * baba));
 
-  const k = Math.sign(rr) * rr * rr * x2;
-  if (Math.sign(zProj) * a2 * z2 > k) {
-    return Math.sqrt(x2 + z2) * il2 - r2;
-  }
-  if (Math.sign(yProj) * a2 * y2 < k) {
-    return Math.sqrt(x2 + y2) * il2 - r1;
-  }
-  return (Math.sqrt(x2 * a2 * il2) + yProj * rr) * il2 - r1;
+  const cax = Math.max(0, xDist - (paba < 0.5 ? r1 : r2));
+  const cay = Math.abs(paba - 0.5) - 0.5;
+
+  const k = rba * rba + baba;
+  const f = clamp((rba * (xDist - r1) + paba * baba) / k, 0, 1);
+  const cbx = xDist - r1 - f * rba;
+  const cby = paba - f;
+
+  const s = cbx < 0 && cay < 0 ? -1 : 1;
+  return s * Math.sqrt(Math.min(cax * cax + cay * cay * baba, cbx * cbx + cby * cby * baba));
 }
 
-/** Exact capped cylinder from `a` to `b` of radius `r`. */
+/** Exact flat-capped cylinder from `a` to `b` of radius `r`. */
 export function sdCylinder(
   x: number, y: number, z: number,
   ax: number, ay: number, az: number,
@@ -263,6 +258,12 @@ export function sdfToMesh(
     nx = Math.max(4, Math.floor(nx * shrink));
     ny = Math.max(4, Math.floor(ny * shrink));
     nz = Math.max(4, Math.floor(nz * shrink));
+    // Strictly enforce MAX_SDF_CELLS even on extreme aspect ratios where min-clamped axes stay at 4.
+    while (nx * ny * nz > MAX_SDF_CELLS) {
+      if (nx >= ny && nx >= nz) nx = Math.max(4, Math.floor(MAX_SDF_CELLS / (ny * nz)));
+      else if (ny >= nx && ny >= nz) ny = Math.max(4, Math.floor(MAX_SDF_CELLS / (nx * nz)));
+      else nz = Math.max(4, Math.floor(MAX_SDF_CELLS / (nx * ny)));
+    }
   }
 
   const dx = sx / (nx - 2);
@@ -458,7 +459,8 @@ export function taubinSmooth(
   mu = -0.53,
 ): ProceduralMesh {
   const nVerts = mesh.positions.length / 3;
-  if (nVerts === 0 || passes <= 0) return mesh;
+  const clampedPasses = Math.min(50, Math.max(0, Math.round(passes)));
+  if (nVerts === 0 || clampedPasses <= 0) return mesh;
 
   // Build deduplicated neighbor adjacency
   const neighbors: number[][] = Array.from({ length: nVerts }, () => []);
@@ -503,7 +505,7 @@ export function taubinSmooth(
     for (let i = 0; i < pos.length; i++) pos[i] = tmp[i];
   };
 
-  for (let p = 0; p < passes; p++) {
+  for (let p = 0; p < clampedPasses; p++) {
     step(lambda);
     step(mu);
   }
@@ -661,6 +663,29 @@ export function loftSpline(options: LoftSplineOptions): ProceduralMesh {
     ups.push([ux, uy, uz]);
   }
 
+  // For closed parallel-transported loops, distribute closing holonomy twist evenly so the seam matches cleanly.
+  if (closed && frameMode === 'parallel' && ringCount > 2) {
+    const [tx0, ty0, tz0] = tangents[0];
+    const [rLastX, rLastY, rLastZ] = rights[ringCount - 1];
+    const dotT = rLastX * tx0 + rLastY * ty0 + rLastZ * tz0;
+    const [rWrapX, rWrapY, rWrapZ] = normalize3(rLastX - dotT * tx0, rLastY - dotT * ty0, rLastZ - dotT * tz0);
+    const [r0x, r0y, r0z] = rights[0];
+    const [u0x, u0y, u0z] = ups[0];
+    const cosErr = clamp(rWrapX * r0x + rWrapY * r0y + rWrapZ * r0z, -1, 1);
+    const sinErr = rWrapX * u0x + rWrapY * u0y + rWrapZ * u0z;
+    const errAngle = Math.atan2(sinErr, cosErr);
+    if (Math.abs(errAngle) > 1e-6) {
+      for (let i = 1; i < ringCount; i++) {
+        const corr = -errAngle * (i / ringCount);
+        const c = Math.cos(corr), s = Math.sin(corr);
+        const [rx, ry, rz] = rights[i];
+        const [ux, uy, uz] = ups[i];
+        rights[i] = [rx * c + ux * s, ry * c + uy * s, rz * c + uz * s];
+        ups[i] = [-rx * s + ux * c, -ry * s + uy * c, -rz * s + uz * c];
+      }
+    }
+  }
+
   // Helper to evaluate radii at parameter t in [0, 1]
   const evalRadii = (t: number, theta: number): [number, number] => {
     if (options.profile) {
@@ -674,8 +699,10 @@ export function loftSpline(options: LoftSplineOptions): ProceduralMesh {
       const r = Math.max(1e-4, rad);
       return [r, r];
     }
+    if (!Array.isArray(rad) || rad.length === 0) {
+      throw new Error('loftSpline radii must be a positive number, [rx, ry], or non-empty array.');
+    }
     if (
-      Array.isArray(rad) &&
       rad.length === 2 &&
       typeof rad[0] === 'number' &&
       typeof rad[1] === 'number' &&
@@ -684,9 +711,9 @@ export function loftSpline(options: LoftSplineOptions): ProceduralMesh {
       return [Math.max(1e-4, rad[0]), Math.max(1e-4, rad[1])];
     }
     const arr = rad as (number | [number, number])[];
-    const idxF = t * (arr.length - 1);
+    const idxF = closed ? t * arr.length : t * (arr.length - 1);
     const i0 = Math.min(arr.length - 1, Math.floor(idxF));
-    const i1 = Math.min(arr.length - 1, i0 + 1);
+    const i1 = closed ? (i0 + 1) % arr.length : Math.min(arr.length - 1, i0 + 1);
     const f = idxF - i0;
     const toPair = (v: number | [number, number]): [number, number] =>
       Array.isArray(v) ? [v[0], v[1]] : [v, v];
@@ -889,14 +916,17 @@ function bridgeHoleIntoOuter(
       // Orient (M, I, P) CCW for pointInTri2D
       const [bx, by, cx, cy] = triArea2 > 0 ? [bestX, my, px, py] : [px, py, bestX, my];
       let bestAngle = Infinity;
+      let bestDist2 = Infinity;
       for (let k = 0; k < outer.length; k++) {
         if (k === pIdx) continue;
         const [rx, ry] = outer[k].pt;
         if (rx < mx - 1e-9) continue;
         if (pointInTri2D(rx, ry, mx, my, bx, by, cx, cy)) {
           const ang = Math.abs(Math.atan2(ry - my, rx - mx));
-          if (ang < bestAngle) {
+          const d2 = (rx - mx) ** 2 + (ry - my) ** 2;
+          if (ang < bestAngle - 1e-9 || (Math.abs(ang - bestAngle) <= 1e-9 && d2 < bestDist2)) {
             bestAngle = ang;
+            bestDist2 = d2;
             pIdx = k;
           }
         }
@@ -931,6 +961,22 @@ export interface ExtrudePolygonOptions {
   z0?: number;
 }
 
+function dedupeLoop2D(pts: [number, number][]): [number, number][] {
+  const out: [number, number][] = [];
+  for (const p of pts) {
+    if (out.length === 0) {
+      out.push(p);
+    } else {
+      const prev = out[out.length - 1];
+      if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-9) out.push(p);
+    }
+  }
+  while (out.length > 1 && Math.hypot(out[out.length - 1][0] - out[0][0], out[out.length - 1][1] - out[0][1]) <= 1e-9) {
+    out.pop();
+  }
+  return out;
+}
+
 /**
  * Extrude an arbitrary 2D polygon (with optional holes) cleanly into a
  * watertight, planar-faceted 3D prism — ideal for Unfolding CNC!
@@ -940,8 +986,12 @@ export function extrudePolygon(
   heightMm: number,
   options: ExtrudePolygonOptions = {},
 ): ProceduralMesh {
-  if (!Array.isArray(outer) || outer.length < 3) {
+  if (!Array.isArray(outer)) {
     throw new Error('extrudePolygon requires an outer loop of at least 3 2D points.');
+  }
+  const cleanOuter = dedupeLoop2D(outer);
+  if (cleanOuter.length < 3) {
+    throw new Error('extrudePolygon requires an outer loop of at least 3 distinct 2D points.');
   }
   if (!(heightMm > 0)) {
     throw new Error('extrudePolygon requires positive heightMm.');
@@ -951,10 +1001,11 @@ export function extrudePolygon(
   const z1 = z0 + heightMm;
 
   // Ensure outer is CCW, holes are CW
-  const outerLoop: [number, number][] = signedArea2D(outer) >= 0 ? outer.slice() : outer.slice().reverse();
+  const outerLoop: [number, number][] = signedArea2D(cleanOuter) >= 0 ? cleanOuter : cleanOuter.slice().reverse();
   const holeLoops: [number, number][][] = (options.holes ?? [])
+    .map(dedupeLoop2D)
     .filter((h) => h.length >= 3)
-    .map((h) => (signedArea2D(h) <= 0 ? h.slice() : h.slice().reverse()));
+    .map((h) => (signedArea2D(h) <= 0 ? h : h.slice().reverse()));
 
   // Build unified vertex list: bottom ring(s) [0..total2D-1], top ring(s) [total2D..2*total2D-1]
   const allPts2D: [number, number][] = [];
@@ -1022,6 +1073,12 @@ export function extrudeRing(
   segments = 32,
   z0 = 0,
 ): ProceduralMesh {
+  if (!(outerRadiusMm > 0)) {
+    throw new Error('extrudeRing requires outerRadiusMm > 0.');
+  }
+  if (innerRadiusMm < 0 || innerRadiusMm >= outerRadiusMm) {
+    throw new Error('extrudeRing requires 0 <= innerRadiusMm < outerRadiusMm.');
+  }
   const segs = Math.max(6, Math.round(segments));
   const outer: [number, number][] = [];
   const inner: [number, number][] = [];
@@ -1230,13 +1287,40 @@ function checkWatertight(vertCount: number, faces: number[]): boolean {
   return true;
 }
 
+const MAX_PROCEDURAL_VERTS = 500_000;
+const MAX_PROCEDURAL_FACES = 1_000_000;
+
 /** Convert a mm Z-up ProceduralMesh into Mesh's metre SceneGeom arrays + PaintLayer + stats. */
 export function finalizeProceduralMesh(mesh: ProceduralMesh): FinalizedProceduralMesh {
-  const oriented = ensureOutwardWinding(mesh);
-  const nVerts = Math.floor(oriented.positions.length / 3);
-  if (nVerts === 0 || oriented.faces.length < 3) {
+  if (!Array.isArray(mesh.positions) || mesh.positions.length % 3 !== 0) {
+    throw new Error('Procedural mesh positions must be an array whose length is a multiple of 3.');
+  }
+  if (!Array.isArray(mesh.faces) || mesh.faces.length % 3 !== 0) {
+    throw new Error('Procedural mesh faces must be an array whose length is a multiple of 3.');
+  }
+  const nVerts = mesh.positions.length / 3;
+  const nFaces = mesh.faces.length / 3;
+  if (nVerts === 0 || nFaces === 0) {
     throw new Error('Procedural script produced an empty mesh (0 triangles).');
   }
+  if (nVerts > MAX_PROCEDURAL_VERTS || nFaces > MAX_PROCEDURAL_FACES) {
+    throw new Error(
+      `Procedural mesh exceeds safety limit (${nVerts.toLocaleString()} verts / ${nFaces.toLocaleString()} faces; max ${MAX_PROCEDURAL_VERTS.toLocaleString()} verts, ${MAX_PROCEDURAL_FACES.toLocaleString()} faces).`,
+    );
+  }
+  for (let i = 0; i < mesh.positions.length; i++) {
+    if (!Number.isFinite(mesh.positions[i])) {
+      throw new Error(`Procedural mesh contains non-finite vertex coordinate at index ${i}.`);
+    }
+  }
+  for (let i = 0; i < mesh.faces.length; i++) {
+    const idx = mesh.faces[i];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= nVerts) {
+      throw new Error(`Procedural mesh contains invalid face vertex index ${String(idx)} (valid range 0..${nVerts - 1}).`);
+    }
+  }
+
+  const oriented = ensureOutwardWinding(mesh);
 
   const renderVertices = new Array<number>(nVerts * 3);
   const vertices = new Array<number>(nVerts * 3);

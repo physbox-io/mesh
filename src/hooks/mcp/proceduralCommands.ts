@@ -61,6 +61,15 @@ async function commitProceduralMesh(opts: {
   if (dynamic !== undefined && typeof dynamic !== 'boolean') {
     return { ok: false, error: 'dynamic must be a boolean' };
   }
+  if (rgba !== undefined) {
+    const okRgba =
+      Array.isArray(rgba) &&
+      (rgba.length === 3 || rgba.length === 4) &&
+      rgba.every((v) => typeof v === 'number' && Number.isFinite(v));
+    if (!okRgba) {
+      return { ok: false, error: 'rgba must be [r, g, b] or [r, g, b, a] of finite numbers in 0..1.' };
+    }
+  }
 
   const replacing = replaceId ? findNodeInScene(useStore.getState().sceneGraph.nodes, replaceId) : null;
   if (replaceId && !replacing) {
@@ -438,6 +447,17 @@ export const proceduralCommands: McpCommands = {
     if (flattenBaseZ !== undefined && !isFiniteNumber(flattenBaseZ)) {
       return { ok: false, error: 'flattenBaseZ must be a finite number in mm.' };
     }
+    if (radii !== undefined) {
+      const validRadItem = (v: unknown): boolean =>
+        (isFiniteNumber(v) && v > 0) ||
+        (Array.isArray(v) && v.length === 2 && isFiniteNumber(v[0]) && v[0] > 0 && isFiniteNumber(v[1]) && v[1] > 0);
+      const validRadii =
+        validRadItem(radii) ||
+        (Array.isArray(radii) && radii.length > 0 && radii.every(validRadItem));
+      if (!validRadii) {
+        return { ok: false, error: 'radii must be a positive number, [rx, ry], or a non-empty array of positive numbers / [rx, ry] pairs.' };
+      }
+    }
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
@@ -477,6 +497,11 @@ export const proceduralCommands: McpCommands = {
 
     if (!isPlainObject(tree)) {
       return { ok: false, error: 'tree must be a declarative SDF node object (primitive or boolean op).' };
+    }
+    if (bounds !== undefined) {
+      if (!isPlainObject(bounds) || !isFiniteVec3(bounds.min) || !isFiniteVec3(bounds.max)) {
+        return { ok: false, error: 'bounds must be { min: [x, y, z], max: [x, y, z] } of finite numbers in mm.' };
+      }
     }
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();

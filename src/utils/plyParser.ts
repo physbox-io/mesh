@@ -65,9 +65,9 @@ export function detectMeshFormat(
 
   let head: string;
   if (typeof data === 'string') {
-    head = data.slice(0, 2048);
+    head = data.slice(0, 16384);
   } else {
-    const bytes = new Uint8Array(data, 0, Math.min(data.byteLength, 2048));
+    const bytes = new Uint8Array(data, 0, Math.min(data.byteLength, 16384));
     // PLY always starts with ASCII "ply\n" or "ply\r\n" even for binary PLY.
     if (
       bytes.length >= 4 &&
@@ -87,8 +87,11 @@ export function detectMeshFormat(
 
   if (/^\s*ply[\r\n\s]/i.test(head)) return 'ply';
   if (/^\s*solid\b/i.test(head) && /\bfacet\b/i.test(head)) return 'stl';
-  // Wavefront OBJ: vertex lines `v x y z` and face/group/comment lines
-  if (/(?:^|\r?\n)\s*v\s+[-+\d.]+\s+[-+\d.]+\s+[-+\d.]+/.test(head)) {
+  // Wavefront OBJ: vertex/normal/texcoord lines (including scientific notation) or mtllib/usemtl
+  if (
+    /(?:^|\r?\n)\s*(?:v|vn|vt)\s+[-+\d.eE]+\s+[-+\d.eE]+/.test(head) ||
+    /(?:^|\r?\n)\s*(?:mtllib|usemtl)\s+\S+/.test(head)
+  ) {
     return 'obj';
   }
   return 'stl';
@@ -455,10 +458,8 @@ export function parsePLY(
   const rawFaces: number[] = [];
 
   if (plyFormat === 'ascii') {
-    const bodyText =
-      typeof data === 'string'
-        ? data.slice(bodyOffset)
-        : new TextDecoder('utf-8').decode(bytes.subarray(bodyOffset));
+    // Always decode from UTF-8 byte offset so multi-byte UTF-8 chars in PLY header comments never misalign slicing.
+    const bodyText = new TextDecoder('utf-8').decode(bytes.subarray(bodyOffset));
     const lines = bodyText.split(/\r?\n/);
     let lineCursor = 0;
 
@@ -497,6 +498,9 @@ export function parsePLY(
               t += 1;
             } else {
               const cnt = Number.parseInt(tok[t++], 10);
+              if (!Number.isFinite(cnt) || cnt < 0) {
+                throw new Error('Invalid ASCII PLY list count.');
+              }
               if (p === faceIndicesPropIdx && cnt >= 3) {
                 const i0 = Number.parseInt(tok[t], 10);
                 for (let k = 1; k + 1 < cnt; k++) {
@@ -524,8 +528,8 @@ export function parsePLY(
     let offset = bodyOffset;
 
     const ensureBytes = (need: number) => {
-      if (offset + need > bytes.byteLength) {
-        throw new Error('Truncated binary PLY file.');
+      if (need < 0 || offset + need > bytes.byteLength) {
+        throw new Error('Truncated or corrupt binary PLY file.');
       }
     };
 
@@ -669,8 +673,9 @@ export function parseOBJ(
 
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line || line.startsWith('#')) continue;
+    const hashIdx = lines[i].indexOf('#');
+    const line = (hashIdx >= 0 ? lines[i].slice(0, hashIdx) : lines[i]).trim();
+    if (!line) continue;
 
     if (line.startsWith('v ') || line.startsWith('v\t')) {
       const tok = line.split(/\s+/);

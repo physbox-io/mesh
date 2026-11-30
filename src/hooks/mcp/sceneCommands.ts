@@ -415,7 +415,7 @@ export const sceneCommands: McpCommands = {
       }
     }
     if (pos !== undefined && !isFiniteVec3(pos)) {
-      return { ok: false, error: 'pos must be [x, y, z] of finite numbers in metres' };
+      return { ok: false, error: 'pos must be [x, y, z] of finite numbers in millimetres' };
     }
 
     let data: ArrayBuffer | string;
@@ -430,8 +430,9 @@ export const sceneCommands: McpCommands = {
         data = bytes.buffer;
       } else if (
         /^\s*solid\b[\s\S]*?\bfacet\b/i.test(stlData) ||
-        /^\s*ply[\r\n]/i.test(stlData) ||
-        /(?:^|\r?\n)\s*v\s+[-+\d.]+\s+[-+\d.]+\s+[-+\d.]+/.test(stlData)
+        /^\s*ply[\r\n\s]/i.test(stlData) ||
+        /(?:^|\r?\n)\s*(?:v|vn|vt)\s+[-+\d.eE]+\s+[-+\d.eE]+/.test(stlData) ||
+        /(?:^|\r?\n)\s*(?:mtllib|usemtl)\s+\S+/.test(stlData)
       ) {
         data = stlData;
       } else {

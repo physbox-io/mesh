@@ -5,11 +5,22 @@ import {
   extrudeRing,
   finalizeProceduralMesh,
   loftSpline,
+  mergeMeshes,
+  sdBox,
   sdCapsule,
+  sdCone,
+  sdCylinder,
+  sdEllipsoid,
   sdfToMesh,
   sdSphere,
+  sdTaperedCapsule,
+  sdTorus,
+  smax,
   smin,
+  ssub,
+  transformMesh,
 } from '../src/utils/proceduralMeshLib';
+import { normalizeCustomSvg, svgToDataUrl } from '../src/utils/customSvgPattern';
 import {
   runProceduralMeshScript,
   setProceduralWorkerFactory,
@@ -132,12 +143,73 @@ describe('proceduralMeshLib', () => {
     expect(unfold.totalFaces).toBeGreaterThan(0);
     expect(unfold.distortion?.maxEdgeErrorMm ?? 0).toBeLessThan(1e-3);
 
-    // Also test ring with inner hole
+    // Also test ring with inner hole + duplicate closing vertex deduplication
     const ring = finalizeProceduralMesh(extrudeRing(25, 12, 10, 32));
     expect(ring.stats.watertight).toBe(true);
     const expectedVol = Math.PI * (25 * 25 - 12 * 12) * 10;
     expect(ring.stats.signedVolumeMm3).toBeGreaterThan(expectedVol * 0.97);
     expect(ring.stats.signedVolumeMm3).toBeLessThan(expectedVol * 1.03);
+
+    const closedDup: [number, number][] = [[0, 0], [20, 0], [20, 20], [0, 20], [0, 0]];
+    const dupPrism = finalizeProceduralMesh(extrudePolygon(closedDup, 10));
+    expect(dupPrism.stats.watertight).toBe(true);
+    expect(dupPrism.stats.signedVolumeMm3).toBeCloseTo(4000, 0);
+  });
+
+  it('evaluates flat-capped sdCone (including wide/short frustums) and sdCylinder accurately without NaN', () => {
+    // Wide, short frustum where |r1 - r2| > height (height = 4, r1 = 12, r2 = 2)
+    const dCenter = sdCone(0, 0, 2, 0, 0, 0, 0, 0, 4, 12, 2);
+    expect(Number.isFinite(dCenter)).toBe(true);
+    expect(dCenter).toBeLessThan(0);
+    const dAbove = sdCone(0, 0, 6, 0, 0, 0, 0, 0, 4, 12, 2);
+    expect(dAbove).toBeCloseTo(2, 4);
+
+    // Flat-capped cylinder: point 2mm above top cap on axis must be +2mm, NOT negative (capsule bug)
+    expect(sdCylinder(0, 0, 22, 0, 0, 0, 0, 0, 20, 10)).toBeCloseTo(2, 4);
+    expect(sdCylinder(0, 0, 10, 0, 0, 0, 0, 0, 20, 10)).toBeCloseTo(-10, 4);
+    expect(sdCylinder(12, 0, 10, 0, 0, 0, 0, 0, 20, 10)).toBeCloseTo(2, 4);
+
+    // Check remaining SDF primitives and booleans
+    expect(sdBox(0, 0, 0, 0, 0, 0, 5, 5, 5, 1)).toBeLessThan(0);
+    expect(sdEllipsoid(0, 0, 0, 0, 0, 0, 10, 5, 3)).toBeLessThan(0);
+    expect(sdTorus(10, 0, 0, 0, 0, 0, 10, 2)).toBeCloseTo(-2, 4);
+    expect(sdTaperedCapsule(0, 0, 10, 0, 0, 0, 0, 0, 20, 6, 2)).toBeCloseTo(-4, 4);
+    expect(smax(-5, -2, 1)).toBeGreaterThanOrEqual(-2);
+    expect(ssub(-5, -2, 1)).toBeGreaterThan(0);
+  });
+
+  it('supports closed parallel-transport spline lofts, mergeMeshes, transformMesh, and rejects malformed meshes', () => {
+    // Closed circular ring loft with parallel frame
+    const loopPts: [number, number, number][] = [];
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      loopPts.push([Math.cos(a) * 20, Math.sin(a) * 20, 0]);
+    }
+    const torusLoft = finalizeProceduralMesh(
+      loftSpline({ points: loopPts, radii: [4, 3], closed: true, frame: 'parallel', segments: 32, radialSegments: 12 }),
+    );
+    expect(torusLoft.stats.watertight).toBe(true);
+    expect(torusLoft.stats.signedVolumeMm3).toBeGreaterThan(1000);
+
+    // mergeMeshes + transformMesh (including negative-scale reflection preserves outward winding)
+    const a = colorVertices(extrudeRing(10, 0, 5, 12), () => [255, 0, 0]);
+    const b = transformMesh(extrudeRing(10, 0, 5, 12), { translate: [30, 0, 0], scale: [-1, 1, 1] });
+    const merged = finalizeProceduralMesh(mergeMeshes([a, b]));
+    expect(merged.stats.signedVolumeMm3).toBeGreaterThan(0);
+    expect(merged.paint?.idx.length).toBe(merged.stats.vertCount);
+
+    // Malformed mesh validation
+    expect(() => finalizeProceduralMesh({ positions: [0, 0, NaN, 1, 0, 0, 0, 1, 0], faces: [0, 1, 2] })).toThrow(/non-finite/i);
+    expect(() => finalizeProceduralMesh({ positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], faces: [0, 1, 99] })).toThrow(/invalid face/i);
+  });
+
+  it('normalizes custom_svg markup with xmlns and high-res pixel dimensions', () => {
+    const norm = normalizeCustomSvg('<svg viewBox="0 0 100 50"><rect width="100" height="50" fill="white"/></svg>');
+    expect(norm).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(norm).toContain('width="1024"');
+    expect(norm).toContain('height="512"');
+    expect(svgToDataUrl(norm)).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(() => normalizeCustomSvg('<div>not svg</div>')).toThrow(/valid <svg/i);
   });
 });
 
@@ -249,5 +321,31 @@ describe('proceduralCommands MCP handlers', () => {
     )) as Record<string, unknown>;
     expect(r3.ok).toBe(true);
     expect((r3.stats as { watertight: boolean }).watertight).toBe(true);
+
+    // Hot-swap r1 via replaceId
+    const r4 = (await proceduralCommands.RUN_MESH_SCRIPT(
+      {
+        replaceId: r1.nodeId as string,
+        code: `return extrudeRing(15, 6, 12, 24);`,
+      },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(r4.ok).toBe(true);
+    expect(r4.replaced).toBe(true);
+    expect(r4.nodeId).toBe(r1.nodeId);
+    expect(r4.hasVertexColors).toBe(false);
+
+    // Reject invalid bounds & empty radii cleanly
+    const badBounds = (await proceduralCommands.CREATE_SDF(
+      { tree: { type: 'sphere', radius: 10 }, bounds: { min: [0, 0], max: [1, 1, 1] } },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(badBounds.ok).toBe(false);
+
+    const badRadii = (await proceduralCommands.LOFT_SPLINE(
+      { points: [[0, 0, 0], [0, 0, 10]], radii: [] },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(badRadii.ok).toBe(false);
   });
 });

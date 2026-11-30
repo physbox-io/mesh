@@ -99,6 +99,15 @@ export async function runProceduralMeshScript(
       reject(new Error(message));
     };
 
-    worker.postMessage({ id: jobId, code });
+    try {
+      worker.postMessage({ id: jobId, code });
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
   });
 }

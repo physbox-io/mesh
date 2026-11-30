@@ -3,10 +3,11 @@ import { X, Brain, Wand2, Loader2, AlertCircle, HelpCircle, Activity, Printer, S
 import { useStore } from '../store/useStore';
 import { compileBodyScad } from '../utils/openscad';
 import { runProceduralMeshScript } from '../utils/proceduralMeshClient';
+import { colliderCopyOf, denseFingerprintOf } from '../utils/denseMesh';
 import { updateOrCreateNotecard } from '../utils/noteCards';
 import { mergeAndNormalizeNodes, serializeNodesCompact, type RawNode } from '../utils/sceneNodes';
 import { nodeFromMcp, nodeToMcp } from '../utils/sceneUnits';
-import type { SceneNode } from '../types/scene';
+import type { SceneGeom, SceneNode } from '../types/scene';
 import {
   readMaxTokens,
   pushGlobalParameter,
@@ -608,6 +609,7 @@ export default function AICopilotPanel({ onClose, messages: propsMessages, setMe
       if (epoch !== undefined && !isCurrentEpoch(epoch)) return failedNodes;
       try {
         const result = await runProceduralMeshScript(node.meshScript!);
+        const collider = await colliderCopyOf(result.renderVertices, result.faces);
         if (epoch !== undefined && !isCurrentEpoch(epoch)) return failedNodes;
         const storeNodes = useStore.getState().sceneGraph.nodes;
         const targetStoreNode = findStoreNodeRecursive(storeNodes, node);
@@ -615,23 +617,28 @@ export default function AICopilotPanel({ onClose, messages: propsMessages, setMe
           const patchNode = (list: typeof storeNodes): typeof storeNodes =>
             list.map((n) => {
               if (n.id === targetStoreNode.id) {
-                const isDynamic = n.geoms?.[0]?.dynamic !== false && (n.joints?.length ?? 0) > 0;
-                const keepRgba = n.geoms?.[0]?.rgba;
+                const prevGeom = n.geoms?.[0];
+                const isDynamic = prevGeom?.dynamic !== false && (n.joints?.length ?? 0) > 0;
+                const nextGeom: SceneGeom = {
+                  name: prevGeom?.name || `${n.id}_geom`,
+                  type: 'mesh',
+                  size: [1],
+                  vertices: result.vertices,
+                  renderVertices: result.renderVertices,
+                  faces: result.faces,
+                  ...(result.paint ? { paint: result.paint } : {}),
+                  ...(prevGeom?.rgba ? { rgba: prevGeom.rgba } : {}),
+                  ...(prevGeom?.mass !== undefined ? { mass: prevGeom.mass } : {}),
+                  ...(collider ? { colliderVertices: collider.colliderVertices, colliderFaces: collider.colliderFaces } : {}),
+                  dynamic: isDynamic,
+                };
+                if (collider) {
+                  nextGeom.denseColliderOf = denseFingerprintOf(nextGeom) ?? collider.source;
+                }
                 return {
                   ...n,
                   meshScript: node.meshScript,
-                  geoms: [{
-                    ...(n.geoms?.[0] ?? {}),
-                    name: n.geoms?.[0]?.name || `${n.id}_geom`,
-                    type: 'mesh' as const,
-                    size: [1],
-                    vertices: result.vertices,
-                    renderVertices: result.renderVertices,
-                    faces: result.faces,
-                    ...(result.paint ? { paint: result.paint } : {}),
-                    ...(keepRgba ? { rgba: keepRgba } : {}),
-                    dynamic: isDynamic,
-                  }],
+                  geoms: [nextGeom],
                 };
               }
               return n.children?.length ? { ...n, children: patchNode(n.children) } : n;

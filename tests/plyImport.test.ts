@@ -253,6 +253,25 @@ describe('plyParser & OBJ import', () => {
     const bin = makeBinaryPly(true, true);
     expect(() => parsePLY(bin.slice(0, bin.byteLength - 10))).toThrow(/Truncated/i);
   });
+
+  it('handles UTF-8 PLY header comments and OBJ scientific notation + inline # comments', () => {
+    const utf8Ply = makeAsciiPly(true).replace('comment test cube', 'comment café — 45° cube');
+    const resPly = parsePLY(utf8Ply, { recentre: true });
+    expect(resPly.triangleCount).toBe(12);
+    expect(resPly.paint?.rgba.slice(0, 4)).toEqual([255, 0, 0, 255]);
+
+    const sciObj = [
+      '# scientific notation & inline comment OBJ',
+      'v 0.0e+0 0.0e+0 0.0e+0 # corner 0',
+      'v 2.0e+1 0.0e+0 0.0e+0',
+      'v 2.0e+1 2.0e+1 0.0e+0',
+      'v 0.0e+0 2.0e+1 0.0e+0',
+      'f 1//1 2//1 3//1 4//1 # quad face',
+    ].join('\n');
+    expect(detectMeshFormat(sciObj)).toBe('obj');
+    const resObj = parseOBJ(sciObj);
+    expect(resObj.triangleCount).toBe(2);
+  });
 });
 
 // Integration test for IMPORT_STL MCP command with PLY + replaceId
