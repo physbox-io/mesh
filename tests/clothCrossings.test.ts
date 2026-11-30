@@ -25,7 +25,10 @@ const RUN = 1;
  * under them, lapped fronts, pleats folded through themselves, a sleeve
  * through its armhole) and untangling at the build does not undo it all.
  * A ratchet: lower these as builders are fixed; every other preset starts
- * with none. The untangling runs for a set time, so a little over today's.
+ * with none. Empty since 2026-11-29: shirt_and_jacket_on_form (6 before)
+ * starts with 0, and with 0 even with the build's untangling cut to no
+ * time, so its builder no longer models anything through anything (the
+ * collars, 24357ee4, were the last).
  */
 /**
  * Through, not touching: both ends of the edge further than this either side
@@ -35,9 +38,7 @@ const RUN = 1;
  */
 const THROUGH = 2e-4;
 
-const STARTS_CROSSED: Record<string, number> = {
-  shirt_and_jacket_on_form: 6,
-};
+const STARTS_CROSSED: Record<string, number> = {};
 
 describe('cloth never passes through cloth', () => {
   it('there are cloth presets to check', () => expect(CLOTH_PRESETS.length).toBeGreaterThan(5));
