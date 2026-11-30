@@ -720,6 +720,34 @@ export interface GarmentCurve {
 }
 
 /**
+ * A piece cut flat to its own outline and let into a slit in the garment: an
+ * underarm gusset, a godet, a crotch gusset. The slit runs along one of the
+ * garment's lines (a seam, an edge, a drawn curve or mark), as long as the
+ * outline from `ends[0]` to `ends[1]`, centred at `near` (or `at`); it is
+ * opened to the outline's shape laid on the cloth there, and the outline's
+ * two sides between its ends are sewn to the slit's two lips, point for
+ * point by length along each (a side longer than the cloth it meets past
+ * an edge, a godet's below a hem, stays free).
+ */
+export interface GarmentInsert {
+  name: string;
+  /** Its outline flat, metres, in order round. */
+  outline: [number, number][];
+  /** The outline's points at the slit's two ends. Default [0, half way round]. */
+  ends?: [number, number];
+  /** The line the slit runs along, by name (`side`, `sideL`, a drawn curve's name); a name without its L or R takes both. */
+  along: string;
+  /** Where on the line its middle is: the point of the line nearest this (form frame, metres); one insert, on the run nearest. */
+  near?: number[];
+  /** Or as a fraction along each run of the line (0 to 1; default 0.5): one insert on each, named by side. Kept within the run. */
+  at?: number;
+  material?: FabricName;
+  rgba?: number[];
+  pattern?: ClothPatternPrint;
+  materialOverrides?: Partial<ClothMaterial>;
+}
+
+/**
  * A piece of cloth of any shape sewn onto a garment along one of its lines:
  * a ruffle, a ribbon, a flounce, a cape, a peplum, a panel nobody has named.
  * Drawn flat as a pattern piece is; the stretch of its outline that is sewn
@@ -1016,6 +1044,13 @@ export interface GarmentDraft {
   curves?: GarmentCurve[];
   /** Cloth of any shape sewn on along its lines: ruffles, ribbons, capes, flounces. */
   attached?: GarmentAttachment[];
+  /**
+   * Pieces let into slits (GarmentInsert): a gusset, a godet. Unset or true:
+   * the plan's own where the garment needs one (a woven cut-on sleeve's
+   * underarm gusset); false: none; a list: these as well, a plan's of the
+   * same name replaced.
+   */
+  inserts?: boolean | GarmentInsert[];
   /** Its panels' pattern pieces redrawn (GarmentOutline): the garment is cut and sewn to them. */
   outlines?: GarmentOutline[];
   /** Pieces in a fabric or colour of their own, over the garment's; later entries win. */

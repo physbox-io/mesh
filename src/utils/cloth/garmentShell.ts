@@ -39,6 +39,7 @@ import type { EdgeProfile } from '../../types/cloth';
 
 /** The most a profile lengthens its edge anywhere (none below 0). */
 const profileMax = (pr?: EdgeProfile) => (pr ? Math.max(0, ...pr.points.map((q) => q[1] ?? 0)) : 0);
+import { cutInserts, garmentInserts, type ShellInsert } from './garmentInserts';
 import { garmentPlan, matchesOnMask, restOff, type GarmentCut, type Part, type PartCover } from './garmentPlan';
 
 export { boundaryLoops, splitPanels } from './garmentSurface';
@@ -68,6 +69,8 @@ export interface GarmentShell {
   lengthen?: PanelLengthen;
   /** Each point's mirror image across the middle (x = 0), where the garment is the same either side (shellMirror): a point on the middle its own. */
   mirror?: number[];
+  /** Pieces let into slits it was opened for (garmentInserts). */
+  inserts?: ShellInsert[];
   /** Diagnostic warnings emitted during shell construction (e.g. curves that missed all panels or produced zero split edges). */
   warnings?: string[];
 }
@@ -994,6 +997,13 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     }
   }
 
+  // Pieces let into slits (garmentInserts): each slit opened to its outline laid on the cloth, after the seams it runs along.
+  const insertList = garmentInserts(draft, plan.autoInserts);
+  let inserts: ShellInsert[] = [];
+  if (insertList.length) {
+    const r = cutInserts(points, tris, seams, edges, [], insertList, () => {}, shellWarnings);
+    tris = r.tris; seams = r.seams; edges = r.edges; inserts = r.placed;
+  }
   // Cuts leave flat triangles at T-junctions; none may reach the flattening.
   {
     let meanArea = 0;
@@ -1287,6 +1297,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     p[0] += (dx / l) * (FLOOR - p[2]); p[1] += (dy / l) * (FLOOR - p[2]); p[2] = FLOOR;
   }
   const shell: GarmentShell = compact({ points, cut, tris, seams, panels, edges, ...(marks.length ? { marks } : {}) });
+  // Each insert's slit ends where it was cut, let down as the cloth there was.
+  const letDown = (p: number[]) => [p[0], p[1], p[2] - sinkAt(p)];
+  if (inserts.length) shell.inserts = inserts.map((pi) => ({ ...pi, ends: pi.ends.map(letDown) as [number[], number[]], patch: pi.patch.map((q) => ({ ...q, p: letDown(q.p) })) }));
   if (shellWarnings.length) shell.warnings = shellWarnings;
   // Round the form under each point, where it is cut from: what an ease of
   // circumference is measured against.

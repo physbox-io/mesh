@@ -35,6 +35,7 @@ import { fused } from './clothFabricData';
 import { bodyFormGeoms, bodyLandmarks } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces } from './garmentAttached';
+import { insertPieces } from './garmentInserts';
 import { collarPieces, lapelPieces } from './garmentCollars';
 import { fullSides, panelEdgeEase } from './garmentFullness';
 import { openWedges, pieceWedges } from './openWedges';
@@ -1517,6 +1518,9 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics));
       if (attachWarnings.length) warnings.push(...attachWarnings);
     }
+    // Pieces let into slits the shell opened (garmentInserts): their sides the slits' lips' own particles.
+    if (shell.inserts?.length && !asPieces) addOns.push(...insertPieces(shell.inserts, (along) => chainLineRuns(shell.edges, along), x0, tris, (i) => shellNormals[i], spacing, colour, toWorld, warnings));
+    else if (shell.inserts?.length) warnings.push(`inserts: laid out as pieces, ${shell.inserts.map((i) => i.name).join(', ')} not placed.`);
     overlayTrisStart = tris.length;
     // Which way each particle's cloth faces out, from the triangles placed so
     // far (the garment's, then each add-on's as it is placed): what a piece's
@@ -1669,7 +1673,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       groups.push({
         name: `${name}__${piece.name}`, rgba: piece.rgba, ...(piece.tint !== undefined ? { tint: piece.tint } : {}), material: piece.material ?? materialName, ...(pieceFused ? { interfacing: pieceFused } : {}),
         particles: piece.uv.map((_, i) => particleOf(i)), tris: wound,
-        flat: { uv: uv.map(([u, vv]) => [u, vv]), outline: piece.outline.slice(), strain95: piece.strain95 ?? 0, marks: trims, ...(piece.source ? { source: piece.source } : {}) },
+        flat: { uv: uv.map(([u, vv]) => [u, vv]), outline: piece.outline.slice(), strain95: piece.strain95 ?? 0, marks: trims, ...(piece.source ? { source: piece.source } : {}), ...(piece.mirror ? { mirror: piece.mirror } : {}) },
         ...(trims.length ? { trims } : {}),
         ...(piece.pattern ? { pattern: piece.pattern } : {}),
       });

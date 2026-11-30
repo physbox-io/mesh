@@ -11,7 +11,7 @@ import type { SceneNode } from '../../types/scene';
 import { modelForReadBack } from './clothReadBack';
 import { clothWorldMatrix } from './clothFrame';
 import { garmentForm } from './garments';
-import { detachDarts, detachPieces } from './garmentDetach';
+import { detachDarts, detachInserts, detachPieces } from './garmentDetach';
 import { garmentPlan } from './garmentPlan';
 
 export interface NodeDetach {
@@ -32,9 +32,18 @@ export function planDarts(node: SceneNode, scene: SceneNode[], fabrics?: readonl
   try { return (garmentPlan(draft, form, node.cloth?.layer ?? 0, cutFabric(node, fabrics)).autoDarts ?? []).map((d) => d.name); } catch { return []; }
 }
 
+/** The plan's own inserts on this garment (a woven cut-on sleeve's gussets), by name. */
+export function planInserts(node: SceneNode, scene: SceneNode[], fabrics?: readonly SceneFabric[]): string[] {
+  const draft = node.cloth?.garment, form = draft && garmentForm(draft, scene);
+  if (!draft || !form || draft.inserts === false) return [];
+  const own = Array.isArray(draft.inserts) ? draft.inserts.map((o) => o.name) : [];
+  try { return (garmentPlan(draft, form, node.cloth?.layer ?? 0, cutFabric(node, fabrics)).autoInserts ?? []).map((a) => a.name).filter((n) => !own.includes(n)); } catch { return []; }
+}
+
 /**
  * `which`: a piece sewn on (by its name, or what made it: `collar`, `pockets.0`),
- * `darts` for all the plan's darts, or one of them by name.
+ * `darts` for all the plan's darts, or one of them by name; `inserts` for all
+ * the plan's inserts, or one of them by name.
  */
 export function detachOnNode(node: SceneNode, scene: SceneNode[], which: string, fabrics?: readonly SceneFabric[]): NodeDetach {
   const draft = node.cloth?.garment;
@@ -42,6 +51,11 @@ export function detachOnNode(node: SceneNode, scene: SceneNode[], which: string,
   const form = garmentForm(draft, scene);
   if (!form) throw new Error(`the garment '${node.name || node.id}' is fitted to '${draft.fitTo}', which is not a body form here.`);
   const layer = node.cloth?.layer ?? 0;
+  const inserts = planInserts(node, scene, fabrics);
+  if (which === 'inserts' || inserts.includes(which)) {
+    const r = detachInserts(draft, form, layer, which === 'inserts' ? undefined : [which], cutFabric(node, fabrics));
+    return { draft: r.draft, pieces: r.inserts, sources: ['inserts'] };
+  }
   const darts = planDarts(node, scene, fabrics);
   if (which === 'darts' || darts.includes(which)) {
     const r = detachDarts(draft, form, layer, which === 'darts' ? undefined : [which], cutFabric(node, fabrics));

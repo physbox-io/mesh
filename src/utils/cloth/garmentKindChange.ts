@@ -27,7 +27,7 @@ const NEEDS: Partial<Record<keyof GarmentDraft, (k: Shape) => boolean>> = {
   cuff: (k) => k.fromNeck, sleevePieces: (k) => k.fromNeck, sleeveCut: (k) => k.fromNeck, sleeveCutL: (k) => k.fromNeck, sleeveCutR: (k) => k.fromNeck, armhole: (k) => k.fromNeck, collar: (k) => k.fromNeck, lapels: (k) => k.fromNeck, opening: (k) => k.fromNeck,
   waistEase: (k) => k.fromBand,
   length: (k) => k.body, flare: (k) => k.body, train: (k) => k.body, fitted: (k) => k.body,
-  pockets: (k) => k.body, belt: (k) => k.body, beltLoops: (k) => k.body,
+  pockets: (k) => k.body, belt: (k) => k.body, beltLoops: (k) => k.body, inserts: (k) => k.body,
 };
 
 /** Which shapes of garment each edge is on. */

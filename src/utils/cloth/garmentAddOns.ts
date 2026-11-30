@@ -98,6 +98,8 @@ export interface AddOnPiece {
   source?: string;
   /** The garment line its sewn side is sewn along, when it is one (a collar's neckline, a ruffle's hem): what the pattern names that edge. */
   sewnLine?: string;
+  /** The piece it is cut as the mirror image of (an insert either side): the two cut as a pair. */
+  mirror?: string;
 }
 
 type V3 = number[];

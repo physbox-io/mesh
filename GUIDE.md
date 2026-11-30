@@ -1074,8 +1074,21 @@ What to know before changing it:
   `beyond`, a plane from the neckline to under the arm whose shoulder side counts as the sleeve's, so the
   sleeve reaches the neckline (wovens get the cap dart, run on up to the neck); `cutOn` has no armhole
   seam, the front-back seam runs on along the arm, and a web cover strung `armhole` below the arm's root
-  shapes the underarm. Flat, a cut-on sleeve's underarm is a saddle: a knit lies within its bound, a
-  woven at 4.5-7.4% (a gusset cut round it only moved the strain into the gusset).
+  shapes the underarm. Flat, a cut-on sleeve's underarm is a saddle: a knit lies within its bound; a
+  woven gets a gusset (below).
+- **Inserts.** `GarmentDraft.inserts` (`garmentInserts.ts`): pieces cut flat to their own outline (never
+  modelled on the body) and let into a slit along any garment line. The shell is opened after its seams
+  (`cutInserts`): the outline is laid along the slit by each point's nearest slit point, reached over the
+  cloth (so the side it is on carries over), and its distance off it; the cloth inside is taken away and its
+  edge named for the insert. In the model (`insertPieces`) each side of the outline between its `ends` takes
+  the lip's own particles, spaced by length and its corners at the opening's, the rest started on the cloth
+  it replaces and drawn to its cut lengths. The opening is scaled until each lip is as long over the cloth as
+  the side sewn to it (laid at the outline's own size round an underarm, the lips came out a third longer and
+  the garment rode up 5 cm). The plan gives a woven cut-on sleeve (give under `CAP_NEED`) with a shallow
+  underarm (`armhole` up to 0.05) a diamond gusset at the top of each side seam (`autoInserts`); the bodices
+  then lie flat within 5% (a woven t-shirt's 3.5-4.8%, against 5.1-7.2% without), and draped it hangs as
+  without (hem within a millimetre). `inserts: false` drops the plan's; a draft insert of the same name
+  replaces it, and detaching (`inserts`) lists them in the draft.
 - **Editor.** A cloth body uses the inspector's tabs: Main (kind, fabric, lengths, sleeves, pattern
   export), Shape (edges, collar and lapels, darts, gathers and pleats, sculpt, drawn lines), Texture
   (the fabric editor, inside face, lining, each piece's fabric and colour), Physics (arrange, fastenings). The cards live in

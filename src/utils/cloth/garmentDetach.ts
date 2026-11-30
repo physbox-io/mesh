@@ -14,7 +14,7 @@
  * stitched to). Pure and store-free.
  */
 
-import type { BodyFormMeasurements, ClothMaterial, GarmentAttachment, GarmentDart, GarmentDraft } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, GarmentAttachment, GarmentDart, GarmentDraft, GarmentInsert } from '../../types/cloth';
 import type { ClothModel, ClothRenderGroup } from './clothModel';
 import { garmentPlan, lapelDraftCuts } from './garmentPlan';
 import { garmentSettings } from './garments';
@@ -299,4 +299,17 @@ export function detachDarts(draft: GarmentDraft, form: BodyFormMeasurements, lay
   if (!take.length) throw new Error(names ? `No dart of the plan's is named ${names.join(', ')} (its darts: ${auto.map((d) => d.name).join(', ') || 'none'}).` : 'The plan gives this garment no darts of its own to detach.');
   const own = Array.isArray(draft.darts) ? draft.darts : [];
   return { draft: { ...draft, darts: [...own, ...take.map((d) => structuredClone(d))] }, darts: take.map((d) => d.name) };
+}
+
+/**
+ * The draft with the inserts its plan gives itself (a woven cut-on sleeve's
+ * gussets) listed in its own `inserts`, each edited like any other: those
+ * `names` picks, or all. One of the draft's of the same name replaces the plan's.
+ */
+export function detachInserts(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, names?: string[], fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>): { draft: GarmentDraft; inserts: string[] } {
+  const auto = garmentPlan(draft, form, layer, fabric).autoInserts ?? [];
+  const take = auto.filter((a: GarmentInsert) => !names || names.includes(a.name));
+  if (!take.length) throw new Error(names ? `No insert of the plan's is named ${names.join(', ')} (its inserts: ${auto.map((a) => a.name).join(', ') || 'none'}).` : 'The plan gives this garment no inserts of its own to detach.');
+  const own = Array.isArray(draft.inserts) ? draft.inserts.filter((o) => !take.some((t) => t.name === o.name)) : [];
+  return { draft: { ...draft, inserts: [...own, ...take.map((a) => structuredClone(a))] }, inserts: take.map((a) => a.name) };
 }

@@ -9,10 +9,8 @@
 // Measured flat (strain95, male / female): a jersey raglan t-shirt's sleeves
 // 6.0 / 4.8%, its front 2.4 / 6.7%; a woven raglan's sleeves 2.9 / 2.4% (with
 // the cap dart, run on up its shoulder to the neckline); a jersey kimono's
-// front and back 4.9 / 7.4%. A woven cut on lies at 4.5-7.4%, past a woven's
-// 5%: the underarm is a saddle no flat piece can be, and a gusset cut round it
-// (as a piece, or two halves at the side seam) only moved the strain into the
-// gusset (6-10%). So the kimono here is a knit, as kimono tees are.
+// front and back 4.9 / 7.4%. A woven cut on lies at 5.1-7.2% without the
+// underarm gusset it is given (tests/garmentInserts.test.ts), past a woven's 5%.
 
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';

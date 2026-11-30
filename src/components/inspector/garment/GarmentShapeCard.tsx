@@ -11,7 +11,8 @@ import { useGarmentWriters } from './useGarmentDraft';
 import { GarmentPieceEditCard } from './GarmentPieceEditCard';
 import { useMemo, useState } from 'react';
 import { useStore } from '../../../store/useStore';
-import { detachOnNode, planDarts } from '../../../utils/cloth/garmentDetachNode';
+import { detachOnNode, planDarts, planInserts } from '../../../utils/cloth/garmentDetachNode';
+import { GarmentInsertsPanel } from './GarmentInsertsPanel';
 
 /** A garment's Shape tab: its edges, collar and lapels, darts, gathers and pleats, pockets and belt, sculpt and drawn lines. */
 export function GarmentShapeCard({ node }: { node: SceneNode }) {
@@ -21,17 +22,23 @@ export function GarmentShapeCard({ node }: { node: SceneNode }) {
   const [dartProblem, setDartProblem] = useState<string | null>(null);
   // The plan's own darts, to detach: from the draft and the form alone.
   const auto = useMemo(() => planDarts(node, scene, fabrics), [node, scene, fabrics]);
+  const autoInserts = useMemo(() => planInserts(node, scene, fabrics), [node, scene, fabrics]);
+  const [insertProblem, setInsertProblem] = useState<string | null>(null);
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const s = garmentSettings(draft);
   const detachDart = (which: string) => {
     try { setDraft(detachOnNode(node, scene, which, fabrics).draft); setDartProblem(null); } catch (e) { setDartProblem(e instanceof Error ? e.message : String(e)); }
   };
+  const detachInsert = (which: string) => {
+    try { setDraft(detachOnNode(node, scene, which, fabrics).draft); setInsertProblem(null); } catch (e) { setInsertProblem(e instanceof Error ? e.message : String(e)); }
+  };
   return (
     <>
       <div className={cardCls}>
         <GarmentDetails draft={draft} s={s} setDraft={setDraft} />
         {!s.over && <GarmentDartsPanel draft={draft} setDraft={setDraft} planDarts={auto} onDetach={detachDart} problem={dartProblem} />}
+        {!s.over && <GarmentInsertsPanel draft={draft} setDraft={setDraft} planInserts={autoInserts} onDetach={detachInsert} problem={insertProblem} />}
         <GarmentFullnessPanel draft={draft} setDraft={setDraft} fabric={specFabric({ ...node.cloth!, sceneFabrics: fabricTable(fabrics) })} />
         <GarmentSculptPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
         <GarmentCurvesPanel nodeId={node.id} draft={draft} setDraft={setDraft} />

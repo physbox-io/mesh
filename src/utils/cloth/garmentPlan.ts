@@ -10,7 +10,7 @@
  * Z-up, metres, in the form's frame; +x the wearer's left, -y the front.
  */
 
-import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentCurve, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentInsert, GarmentCurve, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
 import { mirrorSide, shellLines } from './garmentCurves';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
 import { DRAFT_ELBOW, ELBOW_ROOM, defaultLimbGirths, formLimbs, type FormLimb, type LimbName } from './formLimbs';
@@ -20,6 +20,7 @@ import { bodiceDarts, dartLines, dartNear, formPlace, type DartLine } from './ga
 import { lapelCuts } from './garmentCollars';
 import { edgeOf } from './edgeProfile';
 import { CAP_NEED, capEase } from './garmentFullness';
+import { diamondOutline } from './garmentInserts';
 
 /** A part of the form, or a web: a sheet strung between a limb's underside and the body's side, as a batwing is. */
 export type Part = 'skin' | LimbName | 'webL' | 'webR';
@@ -109,6 +110,8 @@ export interface GarmentPlan {
   seams: GarmentSeam[];
   /** The darts it gives itself (bust, sleeve cap, elbow), as the draft would list them: listed in `darts`, each is the draft's own and the plan's is left out. */
   autoDarts?: GarmentDart[];
+  /** The inserts it gives itself (a woven cut-on sleeve's underarm gusset), as the draft would list them: one of the same name in `inserts` replaces it. */
+  autoInserts?: GarmentInsert[];
 }
 
 /**
@@ -379,13 +382,41 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
       auto.push({ name: `elbowDart${arm.slice(3)}`, apex: { limb: arm, along: 'joint', face: [0, 1, 0] }, round: true });
     }
   }
+  // A cut-on sleeve's underarm, a saddle between arm and side, cannot lie flat
+  // in a fabric that does not give: a diamond gusset let into the side seam
+  // there (garmentInserts), cut flat, the bodices then flat without the saddle.
+  // Not under a deep one (a dolman, a batwing: armhole past 0.05, as cut-on
+  // sleeves were told before there was a cut to choose), its web a sheet
+  // strung from arm to side, no saddle: a gown's bodices lie at 2.5 / 4.1% as
+  // they are, and a gusset there started folded through itself.
+  const autoInserts: GarmentInsert[] = [];
+  if (d.inserts !== false && mat.give < CAP_NEED && d.armhole <= 0.05) {
+    for (const arm of ['armL', 'armR'] as const) {
+      if (arm === 'armL' ? !cutOnL : !cutOnR) continue;
+      // At the top of the side seam under the arm: below the arm's root as
+      // deep as the web runs, and as far again as the cloth stands off and
+      // rounds the hollow (measured, a kimono's 10-13 cm below the root).
+      const limb = limbs[arm], root = limb.path.at(0), webAt = Math.min(root[2] - limb.section(0).h - 0.02, root[2] - d.armhole * s);
+      const near = [root[0], root[1], Math.min(root[2] - 0.12 * s, webAt - 0.06 * s)];
+      autoInserts.push({ name: `gusset${arm.slice(3)}`, along: 'side', near, outline: diamondOutline(GUSSET_LENGTH * s, GUSSET_WIDTH * s) });
+    }
+  }
   addDraftPlanes(draft, cuts, seams);
   // The draft's own darts last: one may run from any seam to its apex.
   for (const line of own) seams.push({ kind: 'dart', ...line });
   seams.push(...roundDarts(draft, form));
   addDrawnLines(draft, seams);
-  return { covers, cuts, seams, ...(auto.length ? { autoDarts: auto } : {}) };
+  return { covers, cuts, seams, ...(auto.length ? { autoDarts: auto } : {}), ...(autoInserts.length ? { autoInserts } : {}) };
 }
+
+/**
+ * A cut-on sleeve's underarm gusset, at a 1.75 m figure: along the side seam,
+ * and across. Measured flat (strain95, a woven t-shirt, male / female): without, the
+ * bodices 5.1-5.3 / 5.8-7.2%; 120 x 100 mm 3.9-4.2 / 3.5-3.7%; 100 x 80
+ * 3.9-4.1 / 4.1-4.5%; 140 x 100 4.3-4.5 / 3.6-3.8%; 160 x 120 and larger,
+ * its end reaching a short sleeve's cuff, 5.0-5.4 on the male.
+ */
+export const GUSSET_LENGTH = 0.12, GUSSET_WIDTH = 0.1;
 
 /**
  * A leg's flare (GarmentDraft.flare: round the hem over round the thigh):

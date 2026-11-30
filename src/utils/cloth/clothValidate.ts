@@ -90,6 +90,16 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     if (a.wornTris != null && (!Array.isArray(a.worn) || !Array.isArray(a.wornTris) || a.wornTris.length % 3 !== 0 || a.wornTris.some((i) => !Number.isInteger(i) || i < 0 || i >= (a.worn as unknown[]).length))) out.push(`${w}.wornTris must be triangles of its worn points, three indices each.`);
     list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); });
   });
+  if (g.inserts != null && typeof g.inserts !== 'boolean') list(out, `${at}.inserts`, g.inserts, (a, w) => {
+    material(out, w, a.material);
+    if (typeof a.name !== 'string' || !a.name) out.push(`${w}.name must name it.`);
+    if (typeof a.along !== 'string' || !a.along) out.push(`${w}.along must name the line its slit runs along (a seam, an edge, a drawn curve).`);
+    const pts = Array.isArray(a.outline) && a.outline.length >= 3 && a.outline.every((q) => Array.isArray(q) && q.length === 2 && q.every((c) => typeof c === 'number' && Number.isFinite(c)));
+    if (!pts) out.push(`${w}.outline must be 3 or more points [u, v], metres.`);
+    if (a.ends != null && (!Array.isArray(a.ends) || a.ends.length !== 2 || a.ends.some((i) => !Number.isInteger(i)) || a.ends[0] === a.ends[1])) out.push(`${w}.ends must be two different outline point indices.`);
+    if (a.near != null && (!Array.isArray(a.near) || a.near.length !== 3 || a.near.some((v) => typeof v !== 'number' || !Number.isFinite(v)))) out.push(`${w}.near must be a point [x, y, z].`);
+    finite(out, `${w}.at`, a.at);
+  });
   list(out, `${at}.outlines`, g.outlines, (o, w) => {
     if (typeof o.piece !== 'string' || !o.piece) out.push(`${w}.piece must name a piece of the garment.`);
     const pts = (v: unknown) => Array.isArray(v) && v.every((q) => Array.isArray(q) && q.length === 2 && q.every((c) => typeof c === 'number' && Number.isFinite(c)));
