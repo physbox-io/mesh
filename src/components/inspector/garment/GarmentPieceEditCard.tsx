@@ -4,6 +4,7 @@ import type { SceneNode } from '../../../types/scene';
 import type { GarmentAttachment, GarmentOutline } from '../../../types/cloth';
 import { detachable } from '../../../utils/cloth/garmentDetach';
 import { detachOnNode } from '../../../utils/cloth/garmentDetachNode';
+import { SEW_ON_SHAPES, sewOnNode, type SewOnShapeName } from '../../../utils/cloth/garmentSewOn';
 import { addHandle, insertOutlinePoint, moveHandle, moveOutlinePoint, panelHandles, removeHandle, removeOutlinePoint } from '../../../utils/cloth/pieceOutline';
 import { Check, Heading } from './garmentUi';
 import { cardCls, selectCls, smallButtonCls } from './garmentStyle';
@@ -28,6 +29,8 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const pieces = useClothPieces(node).filter((p) => p.flat);
   const [pick, setPick] = useState<string>('');
   const [problem, setProblem] = useState<string | null>(null);
+  const [shape, setShape] = useState<SewOnShapeName>('tube');
+  const [sewLine, setSewLine] = useState<string>('');
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const body = node.name || node.id;
@@ -54,6 +57,18 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
     setAttached([...attached, { name: `piece${k}`, ...structuredClone(NEW_PIECE) }]);
     setPick(`piece${k}`);
   };
+  // A shape sewn on along one of the garment's lines (its edges, seams, drawn lines), sized to it and to what it goes round.
+  const curveNames = (draft.curves ?? []).filter((c) => !c.on && c.kind !== 'seam').flatMap((c) => (c.mirror ? [`${c.name}L`, `${c.name}R`] : [c.name]));
+  const garmentLines = [...new Set([...pieces.filter((p) => !p.flat?.source).flatMap((p) => (p.flat?.edges ?? []).map((e) => e.line).filter((l): l is string => !!l)), ...curveNames])].sort();
+  const lineNow = garmentLines.includes(sewLine) ? sewLine : garmentLines.includes('neckline') ? 'neckline' : garmentLines[0] ?? '';
+  const sewOn = () => {
+    try {
+      const r = sewOnNode(node, useStore.getState().sceneGraph.nodes, { shape, along: lineNow }, useStore.getState().sceneGraph.fabrics);
+      setProblem(null);
+      setDraft(r.draft);
+      setPick(r.attached[0]);
+    } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
+  };
   // A panel: its handles, as its entry has them or its outline simplified.
   const entry = (draft.outlines ?? []).find((o) => o.piece === current);
   const setEntry = (e: GarmentOutline | null) => {
@@ -72,6 +87,15 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
           {names.map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
         <button type="button" className={smallButtonCls} onClick={addPiece} title="A new piece of cloth sewn on: a strip along the hem to begin with; draw its outline and say where it is sewn">Add piece</button>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <select className={selectCls} value={shape} onChange={(e) => setShape(e.target.value as SewOnShapeName)} title="A shape to sew on, sized to the line and to the part of the body it goes round: a tube (a sleeve, a leg), a hood (two sides seamed over the crown)">
+          {SEW_ON_SHAPES.map((k) => <option key={k} value={k}>{k}</option>)}
+        </select>
+        <select className={`${selectCls} flex-1`} value={lineNow} onChange={(e) => setSewLine(e.target.value)} title="The garment line it is sewn along: an edge, a seam, a drawn curve (a closed cut is an opening)">
+          {garmentLines.map((l) => <option key={l} value={l}>on {l}</option>)}
+        </select>
+        <button type="button" className={smallButtonCls} disabled={!lineNow} onClick={sewOn} title="Sew it on: ordinary pieces sewn on, worn over what the line goes round, drawn and edited like any other">Sew on</button>
       </div>
       {isPanel && (
         <>

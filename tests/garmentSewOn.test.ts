@@ -1,0 +1,163 @@
+// Pieces sewn on anywhere (GarmentDraft.attached): along any line of a
+// garment, an edge, a closed cut (an opening) or a drawn line (nothing cut),
+// worn over the limb or head the line goes round (`fit`), or straight out
+// from a loop round none, or hung; shapes written as plain attached data
+// (sewOnShapes: a tube, a hood); another cloth body sewn on by its ties.
+// Each is modelled clear of itself, the garment and each other (counted as
+// tests/clothIntersections counts it), on both figures; a hood is cut as a
+// mirrored pair with its seams notched; a hooded top drapes clear.
+
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
+import { clothModel, type ClothModel } from '../src/utils/cloth/clothModel';
+import { formLimbs } from '../src/utils/cloth/formLimbs';
+import { formFitLimbs, measureLine, sewOnEntries, type SewOnRequest } from '../src/utils/cloth/garmentSewOn';
+import { piecesFromModel } from '../src/utils/cloth/patternExport';
+import { drawPieces } from '../src/utils/cloth/patternSvg';
+import type { GarmentCurve, GarmentDraft } from '../src/types/cloth';
+import type { SceneNode } from '../src/types/scene';
+import { clothCrossings } from './clothIntersections';
+import { clothRun } from './clothSimHarness';
+
+type Figure = 'female' | 'male';
+const I = new THREE.Matrix4();
+const P = (m: ClothModel, p: number) => [m.x0[3 * p], m.x0[3 * p + 1], m.x0[3 * p + 2]];
+const crossings = (m: ClothModel) => {
+  const piece: string[] = [];
+  for (const g of m.groups) for (const p of g.particles) piece[p] = g.name;
+  return clothCrossings(m.x0, m.tris, m.stitches, (i) => piece[i] ?? '').length;
+};
+const particlesOf = (m: ClothModel, re: RegExp) => m.groups.filter((g) => re.test(g.name)).flatMap((g) => g.particles);
+
+/** The garment with the shapes sewn on, as the editor's Sew on writes them, and its model. */
+function sewn(figure: Figure, draft: GarmentDraft | ((m: ClothModel) => GarmentDraft), reqs: SewOnRequest[]) {
+  const form = bodyFormNode('form', 'form', { figure });
+  const base = typeof draft === 'function' ? draft(clothModel(garmentNode('g', 'g', { garment: 'tshirt' }, form), I, [form])) : draft;
+  let g = garmentNode('g', 'g', base, form);
+  const m0 = clothModel(g, I, [form, g]);
+  let d = g.cloth!.garment!;
+  for (const r of reqs) d = { ...d, attached: [...(d.attached ?? []), ...sewOnEntries(d, measureLine(m0, r.along, formFitLimbs(form.bodyForm!, I), true), r)] };
+  g = { ...g, cloth: { ...g.cloth!, garment: d } };
+  return { form, node: g, draft: d, model: clothModel(g, I, [form, g]) };
+}
+
+/** A ring of points on the back of the garment as modelled, round (x, z), `r` across: where an opening is drawn. */
+function backRing(m: ClothModel, cx: number, cz: number, r: number, n = 16): [number, number, number][] {
+  const out: [number, number, number][] = [];
+  for (let k = 0; k < n; k++) {
+    const x = cx + r * Math.cos((2 * Math.PI * k) / n), z = cz + r * Math.sin((2 * Math.PI * k) / n);
+    let y = -1;
+    for (let i = 0; i < m.x0.length / 3; i++) if (Math.abs(m.x0[3 * i] - x) < 0.015 && Math.abs(m.x0[3 * i + 2] - z) < 0.015 && m.x0[3 * i + 1] > y) y = m.x0[3 * i + 1];
+    out.push([x, y, z]);
+  }
+  return out;
+}
+
+const FIGURES: Figure[] = ['female', 'male'];
+const lowBack = (f: Figure) => (f === 'male' ? 1.1 : 1.04);
+
+describe('a hood sewn on', () => {
+  it('up over the head from a neckline, closed or open, two sides or with a centre panel: clear, to the crown, the face open', () => {
+    for (const figure of FIGURES) {
+      const head = formLimbs(bodyFormNode('form', 'form', { figure }).bodyForm!).head, crown = head.path.at(head.length)[2] + (head.endCap ?? 0);
+      for (const [label, d, o] of [['tshirt', { garment: 'tshirt' }, {}], ['jacket', { garment: 'jacket' }, {}], ['panel', { garment: 'tshirt' }, { panel: 0.08 }]] as const) {
+        const { model } = sewn(figure, d as GarmentDraft, [{ shape: 'hood', along: 'neckline', options: o }]);
+        expect(crossings(model), `${figure} ${label}`).toBe(0);
+        const hood = particlesOf(model, /hood/).map((p) => P(model, p));
+        expect(Math.max(...hood.map((q) => q[2])), `${figure} ${label} reaches the crown`).toBeGreaterThan(crown - 0.01);
+        // Across the face, from the mouth to the brow, the hood stands clear of its middle.
+        const face = hood.filter((q) => q[1] < head.path.at(0)[1] - 0.03 && q[2] > crown - 0.2 && q[2] < crown - 0.07);
+        expect(Math.min(...face.map((q) => Math.abs(q[0]))), `${figure} ${label} face open`).toBeGreaterThan(0.035);
+      }
+    }
+  }, 600_000);
+
+  it('down: hung from the neckline, clear; cut as a mirrored pair, its seams notched', () => {
+    for (const figure of FIGURES) {
+      const { model, draft } = sewn(figure, { garment: 'tshirt' }, [{ shape: 'hood', along: 'neckline', options: { up: false } }]);
+      expect(draft.attached!.every((a) => !a.fit)).toBe(true);
+      expect(crossings(model), figure).toBe(0);
+      const neckTop = Math.max(...(model.lines ?? []).filter((l) => l.name === 'neckline').flatMap((l) => l.path).map((p) => P(model, p)[2]));
+      expect(Math.max(...particlesOf(model, /hood/).map((p) => P(model, p)[2])), `${figure} hung, not over the head`).toBeLessThan(neckTop + 0.1);
+      const drawn = drawPieces(piecesFromModel(model, 'g', false), { fold: true });
+      const pair = drawn.find((p) => p.names.includes('hoodL'));
+      expect(pair?.names).toEqual(expect.arrayContaining(['hoodL', 'hoodR']));
+      expect(pair?.cut).toMatch(/Cut 2/);
+      expect(pair!.notches.length).toBeGreaterThan(0);
+    }
+  }, 600_000);
+
+  it('on a cuff: worn over the hand, clear', () => {
+    for (const figure of FIGURES) {
+      const { model } = sewn(figure, { garment: 'tshirt', sleeve: 0.55 }, [{ shape: 'hood', along: 'cuffL' }]);
+      expect(crossings(model), figure).toBe(0);
+    }
+  }, 600_000);
+});
+
+describe('tubes and strips sewn on', () => {
+  it('a tube into an opening cut in the back, standing out to fall; four sleeves, two down the arms, two from the back', () => {
+    for (const figure of FIGURES) {
+      const port = (m: ClothModel): GarmentDraft => ({ garment: 'tshirt', curves: [{ name: 'port', kind: 'cut', closed: true, points: backRing(m, 0.06, lowBack(figure) + 0.1, 0.05) }] });
+      const one = sewn(figure, port, [{ shape: 'tube', along: 'port' }]);
+      expect(one.draft.attached![0].fit).toBe(true);
+      expect(crossings(one.model), `${figure} port`).toBe(0);
+      const four = (m: ClothModel): GarmentDraft => ({ garment: 'tshirt', curves: [{ name: 'port', kind: 'cut', closed: true, mirror: true, points: backRing(m, 0.07, lowBack(figure) + 0.08, 0.045) } as GarmentCurve] });
+      const all = sewn(figure, four, [{ shape: 'tube', along: 'cuffL' }, { shape: 'tube', along: 'cuffR' }, { shape: 'tube', along: 'portL' }, { shape: 'tube', along: 'portR' }]);
+      expect(all.draft.attached!.length).toBe(4);
+      expect(crossings(all.model), `${figure} four`).toBe(0);
+      // Down the arm: its end well below its cuff.
+      const arm = particlesOf(all.model, /__tube$/).map((p) => P(all.model, p)[2]);
+      expect(Math.max(...arm) - Math.min(...arm), `${figure} down the arm`).toBeGreaterThan(0.15);
+    }
+  }, 600_000);
+
+  it('a scarf as a tail: a strip by one end along a line drawn on the lower back (nothing cut), or a cloth of its own tied on there', () => {
+    for (const figure of FIGURES) {
+      const tail = (m: ClothModel): GarmentDraft => {
+        const ring = backRing(m, 0, lowBack(figure), 0.03, 4);
+        return { garment: 'tshirt', curves: [{ name: 'tail', kind: 'line', points: [ring[2], [0, Math.max(ring[2][1], ring[0][1]), lowBack(figure)], ring[0]] }],
+          attached: [{ name: 'scarf', outline: [[0, 0], [0.06, 0], [0.06, -0.9], [0, -0.9]], sewn: [0, 1], along: 'tail', material: 'woolSuiting' }] };
+      };
+      const a = sewn(figure, tail, []);
+      expect(crossings(a.model), `${figure} tail`).toBe(0);
+      const scarfZ = particlesOf(a.model, /scarf/).map((p) => P(a.model, p)[2]);
+      expect(Math.min(...scarfZ), `${figure} hangs past the hem`).toBeLessThan(lowBack(figure) - 0.5);
+      // Its own cloth, by its top edge onto the garment where it starts.
+      const { form, model: mg } = sewn(figure, { garment: 'tshirt' }, []);
+      const stations: { p: number[]; across: number[] }[] = [];
+      let y = -1;
+      for (let k = 0; k <= 30; k++) {
+        const z = lowBack(figure) - 0.03 * k;
+        for (let i = 0; i < mg.x0.length / 3; i++) if (Math.abs(mg.x0[3 * i]) < 0.05 && Math.abs(mg.x0[3 * i + 2] - z) < 0.03 && mg.x0[3 * i + 1] > 0) y = Math.max(y, mg.x0[3 * i + 1] + 0.008);
+        stations.push({ p: [0, y, z], across: [1, 0, 0] });
+      }
+      const scarf = {
+        id: 'scarf', name: 'scarf', pos: [0, 0, 0], geoms: [], joints: [], children: [],
+        cloth: {
+          material: 'woolSuiting', spacing: 0.02, layer: 2, ties: [{ piece: 'scarf', edge: 'top', toCloth: 'g' }],
+          pieces: [{ name: 'scarf', placement: { kind: 'path', along: 'v', stations }, edges: [{ id: 'top', pts: [[-0.03, 0], [0.03, 0]] }, { id: 'right', pts: [[0.03, 0], [0.03, -0.9]] }, { id: 'bottom', pts: [[0.03, -0.9], [-0.03, -0.9]] }, { id: 'left', pts: [[-0.03, -0.9], [-0.03, 0]] }] }],
+        },
+      } as unknown as SceneNode;
+      const ms = clothModel(scarf, I, [form, garmentNode('g', 'g', { garment: 'tshirt' }, form), scarf]);
+      expect(ms.ties.filter((t) => t.cloth === 'g').length).toBeGreaterThan(1);
+      const n0 = mg.x0.length / 3, x = new Float64Array(mg.x0.length + ms.x0.length);
+      x.set(mg.x0); x.set(ms.x0, mg.x0.length);
+      expect(clothCrossings(x, [...mg.tris, ...ms.tris.map((q) => q + n0)], mg.stitches, (i) => (i < n0 ? 'g' : 'scarf')).length, `${figure} scarf body`).toBe(0);
+    }
+  }, 600_000);
+});
+
+describe('a hooded top drapes', () => {
+  it('its hood up, clear of itself and over the head as it settles', async () => {
+    const { form, node } = sewn('female', { garment: 'tshirt' }, [{ shape: 'hood', along: 'neckline' }]);
+    const head = formLimbs(form.bodyForm!).head, crown = head.path.at(head.length)[2] + (head.endCap ?? 0);
+    const r = await clothRun([form, node]);
+    expect(r.crossings().length).toBe(0);
+    r.run(0.5);
+    expect(r.crossings().length).toBe(0);
+    const hood = r.models[0].groups.filter((g) => /hood/.test(g.name)).flatMap((g) => g.particles);
+    expect(Math.max(...hood.map((p) => r.sim.x[3 * p + 2]))).toBeGreaterThan(crown - 0.03);
+  }, 900_000);
+});

@@ -99,7 +99,7 @@ const CURVE: UnitTable<GarmentCurve> = { name: 'text', kind: 'text', points: 'le
 const ATTACHED: UnitTable<GarmentAttachment> = {
   name: 'text', outline: 'len', sewn: 'index', along: 'text', span: 'fraction', repeat: 'count', joins: 'index',
   material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL_UNITS), pattern: sub(() => PATTERN), bend: 'len',
-  tacked: 'index', worn: 'len', wornTris: 'index', lies: 'flag', pressed: 'flag', trims: sub(() => ATTACHED_TRIM),
+  tacked: 'index', worn: 'len', wornTris: 'index', lies: 'flag', pressed: 'flag', fit: 'flag', trims: sub(() => ATTACHED_TRIM),
 };
 const ATTACHED_TRIM: UnitTable<NonNullable<GarmentAttachment['trims']>[number]> = { kind: 'text', at: 'len', size: 'len', rgba: 'rgba' };
 const INSERT: UnitTable<GarmentInsert> = { name: 'text', outline: 'len', ends: 'index', along: 'text', near: 'len', at: 'fraction', material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), materialOverrides: sub(() => MATERIAL_UNITS) };

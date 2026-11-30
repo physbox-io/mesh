@@ -1099,6 +1099,17 @@ What to know before changing it:
   export), Shape (edges, collar and lapels, darts, gathers and pleats, sculpt, drawn lines), Texture
   (the fabric editor, inside face, lining, each piece's fabric and colour), Physics (arrange, fastenings). The cards live in
   `components/inspector/garment/`; every control writes the field MCP writes, with the same default.
+- **Sewn on anywhere.** A piece sewn on (`attached`) goes along any named line: an edge, a seam,
+  a curve (`curves`; a closed `cut` is an opening, a `line` a path sewn along with nothing cut). Its
+  sewn side is meshed at least twice as fine as the line, and its tacks raised over the line's own
+  points, so the garment's edge never runs through it. `fit` starts it worn over the limb or head its
+  closed line goes round (`attachedFit.ts`: the form's limb line through the loop, the piece laid along
+  it, drawn to its cut lengths with its joins closed, kept clear of form and garment, untangled), or
+  straight out from a loop round none; otherwise it hangs. `sewOnShapes.ts` writes shapes as plain
+  `attached` data sized to a line and what it goes round (a tube, a hood); `garmentSewOn.ts` measures the
+  line on the built model (`ClothModel.lines`) for the editor's Sew on and MCP's SEW_ON. Pieces sewn on
+  that are exact mirror images flat are cut as a pair. Another cloth body is sewn on by its ties'
+  `toCloth` (each point to the nearest of the other cloth where they start).
 - **Sewing pattern.** The Pattern card on Main, or `physics_export_cut` with `sheet_mode: 'soft_goods'`,
   lays the flat pieces out as an SVG in mm (`patternSvg.ts`).
 - **Sizes and grading.** `bodyForm.size` ('UK 12', 'US 8', 'EU 38'; men by chest) is a label: picking

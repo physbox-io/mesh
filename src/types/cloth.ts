@@ -803,6 +803,12 @@ export interface GarmentAttachment {
   wornTris?: number[];
   /** Held on the garment where it starts lying over it: free to lift off, not to slide (a patch pocket's body, a belt through its loops). */
   lies?: boolean;
+  /**
+   * Starts worn over the part of the body its line goes round (a limb, the
+   * head), on along it from the line, instead of hanging from the line.
+   * Where the line goes round none, it hangs. Default false.
+   */
+  fit?: boolean;
   /** Rests in the shape it starts in (`worn`), not flat: pressed, or interfaced (a collar's roll). */
   pressed?: boolean;
   /** Trims on it, each at a point of its flat outline (u, v): a buckle, buttons on a stand. */

@@ -1,15 +1,33 @@
 // ---------------------------------------------------------------------------
 // MCP commands for garments: detaching what a garment's settings make (its
 // collar, lapels, pockets, belt, button stands, the plan's darts and inserts)
-// into pieces, darts and inserts of its own, as the editor's "Detach to edit" does.
+// into pieces, darts and inserts of its own, as the editor's "Detach to edit" does; and
+// sewing a shape on along one of its lines, as the editor's "Sew on" does.
 // ---------------------------------------------------------------------------
 
 import { clothWarningsFor } from '../../store/clothStatus';
 import { detachOnNode } from '../../utils/cloth/garmentDetachNode';
+import { sewOnNode, type SewOnRequest } from '../../utils/cloth/garmentSewOn';
 import { findNodeInScene, type Msg } from './bridgeUtils';
 import type { McpCommands } from './types';
 
+/** A shape's settings that are lengths: mm over MCP, metres in the draft. */
+const SEW_ON_LENGTHS = ['length', 'end', 'ease', 'height', 'depth', 'panel', 'face'];
+
 export const garmentCommands: McpCommands = {
+  SEW_ON: async (msg, { store, toId }) => {
+    const { targetId, shape, along, options } = msg as Msg<{ targetId: string; shape: SewOnRequest['shape']; along: string; options?: Record<string, unknown> }>;
+    if (!targetId) throw new Error('Missing id');
+    const id = String(toId(targetId));
+    const node = findNodeInScene(store.sceneGraph.nodes, id);
+    if (!node?.cloth?.garment) throw new Error(`No garment with id '${targetId}'`);
+    const o: Record<string, unknown> = { ...(options ?? {}) };
+    for (const k of SEW_ON_LENGTHS) if (typeof o[k] === 'number') o[k] = (o[k] as number) / 1000;
+    const r = sewOnNode(node, store.sceneGraph.nodes, { shape, along, options: o }, store.sceneGraph.fabrics);
+    store.updateNode(node.id, { cloth: { ...node.cloth, garment: r.draft } });
+    const cloth = clothWarningsFor([node.name || node.id]);
+    return { ok: true, attached: r.attached, ...(cloth.length ? { clothWarnings: cloth } : {}) };
+  },
   DETACH_PIECE: async (msg, { store, toId }) => {
     const { targetId, piece } = msg as Msg<{ targetId: string; piece: string }>;
     if (!targetId) throw new Error('Missing id');

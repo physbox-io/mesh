@@ -158,7 +158,10 @@ export async function clothRun(scene: SceneNode[]): Promise<ClothRun> {
     pieceAt.push(...part);
   }
   const internals = sim as unknown as { tris: Int32Array; stitches: Int32Array };
-  const crossings = () => clothCrossings(sim.x, internals.tris, internals.stitches, (i) => pieceAt[i]);
+  // Held tacks, as particles of the whole sim (the models' particles in order).
+  const tackList: number[] = [];
+  { let base = 0; for (const m of models) { for (const tk of m.tacks ?? []) if (!tk.lift) tackList.push(base + tk.particle, base + tk.tri[0], base + tk.tri[1], base + tk.tri[2]); base += m.invMass.length; } }
+  const crossings = () => clothCrossings(sim.x, internals.tris, internals.stitches, (i) => pieceAt[i], tackList);
   return { sim, models, colliders, worlds, run, clearance, strains, speedOver, crossings, mjModel: model, mjData: data, world };
 }
 

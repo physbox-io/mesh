@@ -5,8 +5,10 @@
 // assumed, so the same count holds every scene to the same rule.
 //
 // Joined: sharing a particle, or particles sewn together (stitches, ties to
-// another cloth, which the solver closes to nothing) - two panels meeting at a
-// seam touch there by design.
+// another cloth, which the solver closes to nothing), or a point tacked onto a
+// triangle and that triangle's corners (`tacks`: point and corners, four a
+// tack; held tacks only) - two panels meeting at a seam, or a piece sewn onto
+// a garment's line, touch there by design.
 
 /** Union-find over particles, by the stitches. */
 function sewnRoots(n: number, stitches: ArrayLike<number>): Int32Array {
@@ -24,7 +26,20 @@ export interface Crossing { edgePiece: string; triPiece: string; at: number[]; /
  * `x` all particles; `tris` global indices; `pieceOf` a name per particle.
  * Triangles with a tacked or tied overlay are included like any other.
  */
-export function clothCrossings(x: ArrayLike<number>, tris: ArrayLike<number>, stitches: ArrayLike<number>, pieceOf: (i: number) => string): Crossing[] {
+export function clothCrossings(x: ArrayLike<number>, tris: ArrayLike<number>, stitches: ArrayLike<number>, pieceOf: (i: number) => string, tacks?: ArrayLike<number>): Crossing[] {
+  // Tacked (sewn onto a triangle of other cloth, held there): a point and its
+  // triangle's corners are joined, as a seam is, though not one particle.
+  const tackedTo = new Map<number, number[]>();
+  if (tacks) for (let k = 0; k + 3 < tacks.length; k += 4) {
+    const p = tacks[k], tri = [tacks[k + 1], tacks[k + 2], tacks[k + 3]];
+    (tackedTo.get(p) ?? tackedTo.set(p, []).get(p)!).push(...tri);
+    for (const c of tri) (tackedTo.get(c) ?? tackedTo.set(c, []).get(c)!).push(p);
+  }
+  const tackJoined = (a: number, b: number, i0: number, i1: number, i2: number) => {
+    if (!tackedTo.size) return false;
+    for (const e of [a, b]) { const t = tackedTo.get(e); if (t && (t.includes(i0) || t.includes(i1) || t.includes(i2))) return true; }
+    return false;
+  };
   const n = x.length / 3, nt = tris.length / 3;
   const root = sewnRoots(n, stitches);
   // Edges, once each, by root pair.
@@ -69,6 +84,7 @@ export function clothCrossings(x: ArrayLike<number>, tris: ArrayLike<number>, st
             const i0 = tris[3 * t], i1 = tris[3 * t + 1], i2 = tris[3 * t + 2];
             const r0 = root[i0], r1 = root[i1], r2 = root[i2];
             if (ra === r0 || ra === r1 || ra === r2 || rb === r0 || rb === r1 || rb === r2) continue;
+            if (tackJoined(a, b, i0, i1, i2)) continue;
             const hit = segmentTriangle(p, q, x, i0, i1, i2);
             if (hit) {
               const e1 = [0, 1, 2].map((k) => x[3 * i1 + k] - x[3 * i0 + k]), e2 = [0, 1, 2].map((k) => x[3 * i2 + k] - x[3 * i0 + k]);

@@ -54,6 +54,9 @@ export function SewnOnFields({ node, index, pieces }: { node: SceneNode; index: 
           <FieldSlider title="To" tip="Where along the line it ends; less than From runs on across the line's start" value={span[1]} min={0} max={1} step={0.01} unit="%" scale={100} onChange={(v) => patch({ span: [span[0], v] }, true)} />
         </>
       )}
+      {a.along && !a.worn && (
+        <Check label="Worn over what it goes round" tip="Starts worn round the part of the body its line goes round (a limb, the head), or straight out from a closed line round none, instead of hanging from it" checked={!!a.fit} onChange={(v) => (v ? patch({ fit: true }) : unset('fit'))} />
+      )}
       {a.worn && (
         <div className="flex flex-wrap gap-x-3 gap-y-1">
           <Check label="Lies on the garment" tip="Held on the garment where it lies over it: free to lift off, not to slide" checked={!!a.lies} onChange={(v) => (v ? patch({ lies: true }) : unset('lies'))} />

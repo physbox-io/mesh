@@ -17,7 +17,7 @@
 import { assertClothSpec } from './clothValidate';
 import { garmentNameWarnings, linePicks, pieceNamePicks } from './clothNames';
 import * as THREE from 'three';
-import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, FabricName, InterfacingKind, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, FabricName, InterfacingKind, GarmentAttachment, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { chain, clothBendRigidity, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, fabricMaterial, meshCloth, resolveClothMaterial } from './clothMesh';
 import { specFabric } from './clothFabrics';
@@ -36,6 +36,8 @@ import { bodyFormGeoms, bodyLandmarks } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces } from './garmentAttached';
 import { insertPieces } from './garmentInserts';
+import type { FitLimbs } from './attachedFit';
+import { formLimbs, LIMB_NAMES } from './formLimbs';
 import { collarPieces, lapelPieces } from './garmentCollars';
 import { fullSides, panelEdgeEase } from './garmentFullness';
 import { openWedges, pieceWedges } from './openWedges';
@@ -125,7 +127,7 @@ const TRIM_DEFAULTS: Record<GarmentTrim['kind'], { size: number; spacing: number
 const ELASTIC_RATIO = 0.75, ELASTIC_STIFFNESS = 12;
 
 /** Chains matching named segments (`cuff` matches `cuffL` and `cuffR`; `top`/`waist` match top openings) into ordered vertex runs. */
-function chainLineRuns(lines: { name: string; path: number[] }[], along: string): { run: number[]; closed: boolean }[] {
+export function chainLineRuns(lines: { name: string; path: number[] }[], along: string): { run: number[]; closed: boolean }[] {
   const next = new Map<number, number[]>();
   for (const l of lines) {
     if (!linePicks(l.name, along)) continue;
@@ -392,6 +394,8 @@ export interface ClothModel {
   /** Surface tacks holding overlay pieces (pockets, belts, belt loops) at a clean normal offset outside a garment triangle. */
   tacks?: ClothTack[];
   ties: ClothTieSpec[];
+  /** A garment's named lines as worn (its edges, seams and marked lines), each a segment of two of its first particles. */
+  lines?: { name: string; path: number[] }[];
   groups: ClothRenderGroup[];
 }
 
@@ -634,6 +638,32 @@ function joinGroup(group: ClothRenderGroup, piece: AddOnPiece, particleOf: (loca
  * edges a piece is sewn along, marked sewn to it. `groups` from `panels` on
  * are the add-ons' own (`placed`, in order).
  */
+/**
+ * Pieces sewn on whose outlines are each other's mirror image (u to -u, in
+ * any order round), in the same fabric: one pattern, cut as a pair (the two
+ * sides of a hood, a pair of sleeves).
+ */
+function pairMirrored(groups: ClothRenderGroup[], list: GarmentAttachment[], body: string) {
+  const short = (g: ClothRenderGroup) => g.name.slice(body.length + 2);
+  const one = new Map<number, ClothRenderGroup>(), many = new Set<number>();
+  for (const g of groups) {
+    const m = g.flat?.source?.match(/^attached\.(\d+)$/);
+    if (!m) continue;
+    const k = Number(m[1]);
+    if (one.has(k)) many.add(k); else one.set(k, g);
+  }
+  const key = (q: number[]) => `${q[0].toFixed(5)},${q[1].toFixed(5)}`;
+  const entries = [...one].filter(([k]) => !many.has(k));
+  for (let i = 0; i < entries.length; i++) for (let j = i + 1; j < entries.length; j++) {
+    const [ka, ga] = entries[i], [kb, gb] = entries[j], A = list[ka], B = list[kb];
+    if (!A || !B || ga.flat!.mirror || gb.flat!.mirror || A.outline.length !== B.outline.length || (A.material ?? '') !== (B.material ?? '')) continue;
+    const mine = new Set(A.outline.map((q) => key([-q[0], q[1]])).map((s) => s.replace('-0.00000', '0.00000')));
+    if (!B.outline.every((q) => mine.has(key(q).replace('-0.00000', '0.00000')))) continue;
+    ga.flat!.mirror = short(gb);
+    gb.flat!.mirror = short(ga);
+  }
+}
+
 function sewnOnEdges(groups: ClothRenderGroup[], panels: number, placed: { piece: AddOnPiece; particleOf: (local: number) => number; group: number | null; onPiece: Map<number, string> }[], body: string) {
   const short = (g: ClothRenderGroup) => g.name.slice(body.length + 2);
   const owners = new Map<number, Set<string>>(), idOf = new Map<number, number>();
@@ -821,6 +851,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
   let garmentParts: string[] | undefined;
 
   const warnings: string[] = [];
+  // A garment's named lines as worn (segments of shell points, the first particles): what a piece can be sewn along.
+  let garmentLines: { name: string; path: number[] }[] | undefined;
   if (spec.garment) {
     const form = { bodyForm: garmentForm(spec.garment, scene) };
     if (!form.bodyForm) throw new Error(`the garment '${name}' is fitted to '${spec.garment.fitTo}', which is not a body form here`);
@@ -850,6 +882,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     const asPieces = spec.layout === 'pieces';
     laidOut = asPieces;
     if (asPieces) { x0 = []; mass = []; }
+    if (!asPieces) garmentLines = [...shell.edges, ...shell.seams, ...(shell.marks ?? [])].map((l) => ({ name: l.name, path: l.path.slice(0, 2) }));
     const copies = new Map<number, number[]>(), copyWedge = new Map<number, number[]>();
     // Points on an open seam (a jacket's front) belong to the cloth on each
     // side of the cut separately: round each, its panels fall into wedges
@@ -1578,6 +1611,15 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         for (const f of g.faces) formTris.push(base + f);
       }
       const formNormals = vertexNormals(formPts, formTris, new THREE.Matrix4());
+      // The form's limbs, for a piece worn over the one its line goes round (only looked at for one that is).
+      const fitLimbs = (): FitLimbs | undefined => {
+        if (!settings.attached!.some((a) => a.fit)) return undefined;
+        const limbs = formLimbs(form.bodyForm!), inverse = world.clone().invert(), w = new THREE.Vector3();
+        return {
+          paths: LIMB_NAMES.map((name) => ({ name, path: limbs[name].path, length: limbs[name].length })), toWorld,
+          fromWorld: (p: number[]) => { w.set(p[0], p[1], p[2]).applyMatrix4(inverse); return [w.x, w.y, w.z]; },
+        };
+      };
       const turns = new Map((spec.arrange ?? []).flatMap((a) => ('turn' in a ? [[a.piece, a.turn] as [string, number]] : [])));
       const attachWarnings: string[] = [];
       // Sculpting reaches a piece placed as worn too: its free cloth stood off the body as the garment's is.
@@ -1587,7 +1629,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const onPieces = draftLines(settings.curves).filter((c) => c.on);
       if (onPieces.length) attachedList = linesOnAttached(attachedList, onPieces).list;
       addOns.push(...attachedPieces(attachedList, (along) => chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along), x0, shell.tris, (i) => shellNormals[i], spacing, colour, addOns,
-        [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics));
+        [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics, fitLimbs()));
       if (attachWarnings.length) warnings.push(...attachWarnings);
     }
     // Pieces let into slits the shell opened (garmentInserts): their sides the slits' lips' own particles.
@@ -1751,6 +1793,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       });
     }
     sewnOnEdges(groups, panelGroups, placedOn, name);
+    if (settings.attached?.length) pairMirrored(groups, settings.attached, name);
     // Where an add-on runs on from the garment through shared points (a lapel
     // off its roll line, a collar off the neckline), the cloth bends there as
     // it starts: pressed.
@@ -1882,6 +1925,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     limits: limitPairs, limitRest,
     stitches, stitchSew, ...(zips.length ? { zips } : {}), tacks, ties, groups, ...(boards.length ? { boards } : {}),
     ...(rods.links.length ? { rods } : {}),
+    ...(garmentLines ? { lines: garmentLines } : {}),
     ...(warnings.length ? { warnings } : {}),
   };
 }
