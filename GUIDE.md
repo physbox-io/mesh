@@ -1021,6 +1021,11 @@ A kind (`tshirt`, `dress`, `jacket`, ...) is only a preset of the draft: `GARMEN
 `garments.ts`, read through `garmentSettings`. Builders read data, never the kind. Changing the kind in
 the editor keeps everything that still applies (`garmentKindChange.ts`).
 
+A garment from the neck with `legs` runs from the neck down each leg (a jumpsuit; a short `length`, a
+romper), cut down the centre front and back: `opening` opens the centre front, an open `seams` plane on
+the back a centre-back opening, a `seams` plane across the body a waist seam; a bib and straps are
+`cuts` bounded by their `x`, `z` and `front`.
+
 What to know before changing it:
 
 - **Closed lists are checked at the door.** `clothValidate.ts` refuses an unknown kind, fabric, trim,

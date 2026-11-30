@@ -477,12 +477,28 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       case 'waist': return on(c.on, p) ? c.z + (c.profile ? profileAt(c.profile, bodyTurn(x, y - centreY(z))) : 0) - z : 1;
       case 'limbEnd': return on(c.on, p) ? c.s + (c.profile ? profileAt(c.profile, limbTurn(c.limb, p)) : 0) - alongLimb(c.limb, p) : 1;
       case 'limbStart': return on(c.on, p) ? alongLimb(c.limb, p) - c.s + (c.profile ? profileAt(c.profile, limbTurn(c.limb, p)) : 0) : 1;
-      case 'plane': { const q = straightened(p); return inPlaneMask(c, q, q[1] < centreY(q[2]), p) ? -planeDist(c, q) : 1; }
+      case 'plane': {
+        // Within its mask, by the nearest of its bounds: what it takes is the
+        // half space cut by the mask's heights, sides and front or back, so a
+        // corner where they meet is cut where it is, not at whichever point of
+        // the mesh lay first past it (a bib's corner came out a triangle off,
+        // and one side not the other's mirror).
+        const q = straightened(p), cy = centreY(q[2]), isFront = q[1] < cy;
+        if (!matchesOnMask(c.on, nearest(p), isFront, q[0])) return 1;
+        let v = -planeDist(c, q);
+        if (c.front !== undefined) v = Math.max(v, c.front ? q[1] - cy : cy - q[1]);
+        if (c.z) v = Math.max(v, c.z[0] - q[2], q[2] - c.z[1]);
+        if (c.x) v = Math.max(v, c.x[0] - q[0], q[0] - c.x[1]);
+        return v;
+      }
     }
   };
   // A shaped edge (GarmentEdge) cut across triangles a quarter the size, so
-  // its corners keep their points (a V's tip came out 2 cm short).
-  const shaped = plan.cuts.filter((c) => ('profile' in c && c.profile) || (c.kind === 'neckline' && (c.shapeFront || c.shapeBack)));
+  // its corners keep their points (a V's tip came out 2 cm short); and a cut
+  // bounded by its mask's heights or sides, which has corners too (a bib and
+  // its straps: a strap a couple of triangles across came out unlike its
+  // mirror image).
+  const shaped = plan.cuts.filter((c) => ('profile' in c && c.profile) || (c.kind === 'neckline' && (c.shapeFront || c.shapeBack)) || (c.kind === 'plane' && (c.x || c.z)));
   if (shaped.length) {
     // Midpoints stay on the chords: the points are lifted by their sink here,
     // off the field, and a chord of a 2 cm edge strays well under a millimetre.
@@ -556,6 +572,21 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       let best = 'edge', bd = 0.5 * H;
       for (const c of plan.cuts) { const d = Math.max(Math.abs(cutValue(c, points[a])), Math.abs(cutValue(c, points[b]))); if (d < bd) { bd = d; best = cutName(c); } }
       edges.push({ name: best, path: [a, b] });
+    }
+    // One left unnamed next to named ones (a corner where two cuts meet,
+    // collapsed off both on a coarse grid) is the nearer of theirs: a
+    // neckline meeting an armhole across one edge named for neither.
+    const at = new Map<number, string[]>();
+    for (const e of edges) for (const i of e.path) at.set(i, [...(at.get(i) ?? []), e.name]);
+    for (const e of edges) {
+      if (e.name !== 'edge') continue;
+      const near = new Set(e.path.flatMap((i) => at.get(i) ?? []).filter((x) => x !== 'edge'));
+      let bd = Infinity;
+      for (const c of plan.cuts) {
+        if (!near.has(cutName(c))) continue;
+        const d = Math.max(Math.abs(cutValue(c, points[e.path[0]])), Math.abs(cutValue(c, points[e.path[1]])));
+        if (d < bd) { bd = d; e.name = cutName(c); }
+      }
     }
   }
 
@@ -864,6 +895,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     seams = remapped(seams);
     edges = remapped(edges);
   }
+  // An opening cut along a seam already there (down a centre seam) leaves it
+  // open: where they share an edge, the open one's. Both kept, the sewn one
+  // won and the opening was sewn shut.
+  {
+    const ek = (p: number[]) => (p[0] < p[1] ? `${p[0]},${p[1]}` : `${p[1]},${p[0]}`);
+    const opened = new Set(seams.filter((sm) => sm.open).map((sm) => ek(sm.path)));
+    if (opened.size) seams = seams.filter((sm) => sm.open || !opened.has(ek(sm.path)));
+  }
   // Lines drawn only to mark (GarmentCurve kind 'line'): kept by name, not seams to part the panels at.
   const markNames = new Set(shellLines(draft.curves).filter((l) => l.kind === 'line').map((l) => l.name));
   const marks = seams.filter((sm) => markNames.has(sm.name)).map(({ name, path }) => ({ name, path }));
@@ -963,19 +1002,22 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const twoPiece = pieced.has(part) ? (() => { const l = limbOf(part)!, v = offRoot(l, c), dn = rootRound(l)[0]; return v[0] * dn[0] + v[1] * dn[1] + v[2] * dn[2] > 0 ? 'Under' : 'Top'; })() : '';
     const base = cover.names === 'gore' ? 'gore'
       : cover.names === 'sleeve' ? `sleeve${tag}${ring !== undefined ? (alongLimb(part, c) < ring ? 'Upper' : 'Lower') : ''}${twoPiece}`
-        : cover.names === 'frontBackSide' ? `${fb}${c[0] > 0 ? 'L' : 'R'}` : fb;
+        : fb;
     const limb = limbOf(part);
     // Up the piece as it is cut: along the limb's drafted line.
     const t = limb ? (draftedLimbs.get(part)?.straight ?? limb.path).tangent(alongLimb(part, c)) : null;
     const upAxis = t ? (t[2] <= 0 ? [-t[0], -t[1], -t[2]] : t) : [0, 0, 1];
-    return { base, cx: c[0], gore: cover.names === 'gore', tris: p, upAxis };
+    return { base, cx: c[0], gore: cover.names === 'gore', sideAlways: cover.names === 'frontBackSide', tris: p, upAxis };
   });
   const count = (key: string, list: string[]) => list.filter((n) => n === key).length;
   const bases = named.map((q) => q.base);
   // Told apart by side only where they lie either side (a sleeve, already
   // named for its side, cut in two by a dart is numbered, not sided again).
   const bothSides = (base: string) => { const xs = named.filter((q) => q.base === base && Math.abs(q.cx) >= 0.02).map((q) => q.cx > 0); return xs.includes(true) && xs.includes(false); };
-  const sided = named.map((q) => (q.gore || count(q.base, bases) < 2 || Math.abs(q.cx) < 0.02 || !bothSides(q.base) ? q.base : `${q.base}${q.cx > 0 ? 'L' : 'R'}`));
+  // A leg's panels always (frontL, backR); and a body's beside one of them (a
+  // front cut from the neck down one leg: its other half, mostly body, is
+  // frontR, not front).
+  const sided = named.map((q) => (!q.gore && (q.sideAlways || (count(q.base, bases) >= 2 && Math.abs(q.cx) >= 0.02 && bothSides(q.base))) ? `${q.base}${q.cx > 0 ? 'L' : 'R'}` : q.base));
   // Numbered from the middle out (a centre back before a side back), gores round.
   const rank = named.map((_, k) => k).sort((a, b) => (named[a].gore ? a - b : Math.abs(named[a].cx) - Math.abs(named[b].cx)));
   const used = new Map<string, number>(), number = new Array<number>(named.length);
