@@ -1025,7 +1025,8 @@ A garment from the neck with `legs` runs from the neck down each leg (a jumpsuit
 romper), cut down the centre front and back: `opening` opens the centre front, an open `seams` plane on
 the back a centre-back opening, a `seams` plane across the body a waist seam; a bib and straps are
 `cuts` bounded by their `x`, `z` and `front`. On legs `flare` is round the hem over round the thigh,
-grown along the leg from halfway down to the hem, never narrower than the leg with its ease.
+grown along the leg from halfway down it (higher the wider) to the hem, never narrower than the leg with its ease; each leg
+stays its own tube below the crotch, however wide, touching the other.
 
 What to know before changing it:
 

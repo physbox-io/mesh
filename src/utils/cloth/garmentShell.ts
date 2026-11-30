@@ -135,7 +135,6 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   for (const c of plan.covers) {
     if (c.part === 'skin' || c.part === 'webL' || c.part === 'webR') continue;
     if (c.taper) c.taper.len = onShellLimb(c.part, c.taper.len);
-    if (c.flareAlong) c.flareAlong = { ...c.flareAlong, s0: onShellLimb(c.part, c.flareAlong.s0), s1: onShellLimb(c.part, c.flareAlong.s1) };
   }
   const parts = plan.covers.map((c) => c.part);
   const limbOf = (part: Part): FormLimb | null => (part === 'skin' || part === 'webL' || part === 'webR' ? null : limbs[part]);
@@ -181,7 +180,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // Along a limb (a trouser leg): by how far down it, to the hem and no
   // further (a point by the foot is nearest the line into the foot, and
   // carried on there, the front of a bell bulged over the instep).
-  const flareAlongAt = (c: PartCover, p: number[]) => (c.flareAlong ? c.flareAlong.add * Math.min(1, Math.max(0, (alongLimb(c.part, p) - c.flareAlong.s0) / Math.max(1e-3, c.flareAlong.s1 - c.flareAlong.s0))) : 0);
+  // Told on the form's own line, not the rounder one the shell follows: that
+  // one turns into the foot well above the ankle, and a bell's front, flared
+  // round it, bulged forward over the instep.
+  const flareAlongAt = (c: PartCover, p: number[]) => {
+    const f = c.flareAlong, raw = f && c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR' ? rawLimbs[c.part] : null;
+    if (!f || !raw) return 0;
+    return f.add * Math.min(1, Math.max(0, (raw.path.closest(p, f.s1).s - f.s0) / Math.max(1e-3, f.s1 - f.s0)));
+  };
   const partOff = (c: PartCover, p: number[], flare = true): number => {
     let v = c.off + (flare ? flareAt(c, p[2]) + flareAlongAt(c, p) : 0);
     if (c.snug) {
@@ -259,7 +265,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // where the same bell 25 mm higher did at 3%. Its distance is at least the
   // distance to the limb's sections up to the hem.
   for (const c of plan.covers) {
-    const f = c.flareAlong, limb = limbOf(c.part), d = sdf.get(c.part), box = boxes.get(c.part);
+    const f = c.flareAlong, limb = c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR' ? rawLimbs[c.part] : null, d = sdf.get(c.part), box = boxes.get(c.part);
     if (!f || !limb || !d || !box) continue;
     const [nx, ny] = grid.dims, h = grid.h, lo = box.lo, hiB = box.hi;
     const i0 = Math.max(0, Math.floor((lo[0] - grid.min[0]) / h)), i1 = Math.min(nx - 1, Math.ceil((hiB[0] - grid.min[0]) / h));
@@ -345,6 +351,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     coverConstSink[ci] = Math.max(0, cov.off - rest);
   }
   const invBlend = 1 / BLEND;
+  const pairedLegs = covers.has('legL') && covers.has('legR'), midI = (grid.dims[0] - 1) / 2;
+  let zWeb = Infinity;
   const p = [0, 0, 0], at = [0, 0, 0], up = [0, 0, 0];
   let idx = 0;
   for (let k = 0; k < nz; k++) {
@@ -408,6 +416,38 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         // Sculpted out, or in no closer than resting on what it covers.
         const off = esum / wsum, more = sculpt.at(p);
         field[idx] = hung - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
+        // Down the middle: how low the cloth spans between the legs as they
+        // stand off unflared (a crotch's own depth, the thighs' gap bridged).
+        if (pairedLegs && i === midI && zk < zWeb && zk < L.crotchZ) {
+          let wb = 0, eb = 0;
+          for (let ci = 0; ci < nCovers; ci++) {
+            const dd = dArr[ci] - hung;
+            if (dd > BLEND_REACH) continue;
+            const w = Math.exp(-dd * invBlend);
+            if (w < 1e-3) continue;
+            wb += w;
+            eb += w * partOff(plan.covers[ci], up, false);
+          }
+          if (hung - eb / wb < 0) zWeb = zk;
+        }
+      }
+    }
+  }
+  // Two legs are two tubes, however wide: below the crotch each keeps to its
+  // own side of the middle, the two touching there and left to drape apart.
+  // Flared or roomy, they met between the feet and were modelled as one
+  // sheet. Below the crotch's own depth (no lower than halfway to the
+  // floor: a crotch never hangs to the knee), a slot down the middle,
+  // opening from nothing to wide enough for the grid to keep it.
+  if (pairedLegs) {
+    const zc = Math.max(Math.min(zWeb, L.crotchZ), L.crotchZ / 2) - 2 * H, g = 1.5 * H;
+    for (let k = 0; k < nz; k++) {
+      const z = grid.min[2] + k * H, half = Math.min(g, zc - z);
+      if (half <= 0) continue;
+      for (let i = 0; i < nx; i++) {
+        const ax = Math.abs(grid.min[0] + i * H);
+        if (ax >= half) continue;
+        for (let j = 0; j < ny; j++) { const idx = (k * ny + j) * nx + i; field[idx] = Math.max(field[idx], half - ax); }
       }
     }
   }

@@ -51,6 +51,7 @@ const variants = (figure: Figure): [string, GarmentDraft, { open?: string; zip?:
   ['waist seam with elastic', { ...suit, sleeve: 0.2, seams: [{ name: 'waistSeam', point: [0, 0, 1.0], normal: [0, 0, 1] }], elastics: [{ along: 'waistSeam' }] }, {}],
   ['bell-bottomed', { ...suit, sleeve: 0.6, flare: 1.6 }, {}],
   ['tapered', { ...suit, sleeve: 0.6, flare: 0.6 }, {}],
+  ['palazzo', { ...suit, sleeve: 0, flare: 2.2, material: 'crepe' }, {}],
   ['dungarees', dungarees(figure), {}],
 ];
 
@@ -109,6 +110,32 @@ describe('a garment from the neck down the legs', () => {
       // Out by as much more as the hem is round, over the thigh: half of it to the outside.
       expect(Math.abs(bell.hemX - straight.hemX - (0.6 * thigh) / (2 * Math.PI)) / ((0.6 * thigh) / (2 * Math.PI)), figure).toBeLessThan(0.3);
       expect(Math.abs(bell.thighX - none.thighX), figure).toBeLessThan(0.006);
+    }
+  }, 600_000);
+
+  // Two trouser legs never fuse: flared or roomy enough to meet between the
+  // feet, each is still its own tube down from the crotch (they were
+  // modelled as one sheet there), touching the other, left to drape.
+  it('keeps each leg its own tube, however wide', () => {
+    for (const figure of ['female', 'male'] as const) {
+      const form = clampBodyForm({ figure });
+      for (const d of [{ garment: 'trousers', flare: 1.6 }, { garment: 'trousers', flare: 2.2, material: 'crepe' }, { garment: 'trousers', ease: 0.5 }] as GarmentDraft[]) {
+        const sh = garmentShell(d, form);
+        const hem = sh.edges.filter((e) => e.name === 'hem'), next = new Map<number, number[]>();
+        for (const e of hem) for (const [a, b] of [[e.path[0], e.path[1]], [e.path[1], e.path[0]]]) next.set(a, [...(next.get(a) ?? []), b]);
+        const seen = new Set<number>();
+        let loops = 0;
+        for (const p0 of next.keys()) {
+          if (seen.has(p0)) continue;
+          loops++;
+          const stack = [p0];
+          while (stack.length) { const q = stack.pop()!; if (!seen.has(q)) { seen.add(q); stack.push(...(next.get(q) ?? [])); } }
+        }
+        expect(loops, `${figure} ${JSON.stringify(d)}`).toBe(2);
+        // Nothing of either leg across the middle below the crotch's depth.
+        const L = bodyLandmarks(form);
+        expect(sh.points.some((q) => Math.abs(q[0]) < 0.003 && q[2] < L.crotchZ / 2 - 0.1), `${figure} ${JSON.stringify(d)}`).toBe(false);
+      }
     }
   }, 600_000);
 

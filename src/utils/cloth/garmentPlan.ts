@@ -377,8 +377,11 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
 
 /**
  * A leg's flare (GarmentDraft.flare: round the hem over round the thigh):
- * growing along the leg from halfway down to the hem (about the knee, on a
- * leg to the ankle) to the hem, as a skirt's grows from the hip. Never
+ * growing along the leg to the hem from halfway down to it (about the knee,
+ * on a leg to the ankle), from higher by the flare the wider it is (a
+ * palazzo's from near the hip), as a skirt's grows from the hip. Started at
+ * the knee whatever the flare, a 2.2 palazzo's fronts lay flat at 5.0-5.2%
+ * (bells at 1.6, 4.4-4.8%); from higher, 3.6-4.2% (3.7-4.0%). Never
  * narrower than the leg at the hem with the garment's ease: asked for less
  * (a shorts' hem, round more than the thigh's share), it follows the leg.
  * Jeans' 0.7: a hem 300 -> 410 mm round on the female form, 290 -> 395 on
@@ -392,7 +395,7 @@ function legFlare(limb: FormLimb, form: BodyFormMeasurements, hemZ: number, flar
   for (let k = 0; k <= n; k++) { const sk = (limb.length * k) / n; if (line.at(sk)[2] <= hemZ) { sHem = sk; break; } }
   const sec = limb.section(Math.min(limb.length, sHem));
   const legThere = Math.PI * (3 * (sec.w + sec.h) - Math.sqrt((3 * sec.w + sec.h) * (sec.w + 3 * sec.h)));
-  const thigh = form.thigh ?? defaultLimbGirths(form).thigh, s0 = sHem / 2;
+  const thigh = form.thigh ?? defaultLimbGirths(form).thigh, s0 = sHem / (2 * Math.max(1, flare));
   const add = (flare * thigh - legThere) / (2 * Math.PI);
   return add > 1e-4 && sHem > s0 + 0.01 ? { flareAlong: { s0, s1: sHem, add } } : {};
 }
