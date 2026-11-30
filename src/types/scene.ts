@@ -999,6 +999,8 @@ export interface SceneNode {
   /** Fraction (0..1) of an open-top container's interior basin filled with freshwater; see utils/hydrostatics.ts. */
   waterFill?: number;
   script?: string;
+  /** Sandboxed JS procedural mesh script (mm Z-up) evaluated in proceduralMeshWorker. */
+  meshScript?: string;
   scad?: string;
   /**
    * What `scad` is written in. 'mm' (OpenSCAD's own convention, and what MCP,

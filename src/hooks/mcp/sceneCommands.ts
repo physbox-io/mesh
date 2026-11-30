@@ -18,6 +18,14 @@ import { headlessImpactWarning } from '../../utils/headlessLimits';
 import { headlessImpacts } from './headlessImpacts';
 import { PRESETS } from '../../presets/presetScenes';
 import { parseSTL } from '../../utils/stlParser';
+import {
+  detectMeshFormat,
+  parseOBJ,
+  parsePLY,
+  vertexColorsToPaintLayer,
+  type MeshFormat,
+} from '../../utils/plyParser';
+import type { PaintLayer } from '../../utils/vertexPaint';
 import { analyzeMesh } from '../../utils/meshIntegrity';
 import { colliderCopyOf, denseFingerprintOf, denseImportNote, headlessMeshBudgetError } from '../../utils/denseMesh';
 import { denseCollidersSettled } from '../../store/denseColliders';
@@ -369,16 +377,32 @@ export const sceneCommands: McpCommands = {
     return [...Object.keys(PRESETS), ...userKeys];
   },
   IMPORT_STL: async (msg, { store }) => {
-    const { stlData, name, importMode, pos, scale, dynamic, replaceId } =
-      msg as Msg<{ stlData?: unknown; name?: unknown; importMode?: unknown; pos?: unknown; scale?: unknown; dynamic?: unknown; replaceId?: unknown }>;
+    const { stlData, name, importMode, pos, scale, dynamic, replaceId, format, vertexColors } =
+      msg as Msg<{
+        stlData?: unknown;
+        name?: unknown;
+        importMode?: unknown;
+        pos?: unknown;
+        scale?: unknown;
+        dynamic?: unknown;
+        replaceId?: unknown;
+        format?: unknown;
+        vertexColors?: unknown;
+      }>;
     if (replaceId !== undefined && typeof replaceId !== 'string') {
       return { ok: false, error: 'replaceId must be a string' };
+    }
+    if (format !== undefined && format !== 'stl' && format !== 'ply' && format !== 'obj') {
+      return { ok: false, error: `format must be 'stl', 'ply', or 'obj', not '${String(format)}'.` };
+    }
+    if (vertexColors !== undefined && typeof vertexColors !== 'string') {
+      return { ok: false, error: 'vertexColors must be a Base64 string of RGB bytes (3 bytes per vertex)' };
     }
     // A body imported before, to take the new file's shape in its place.
     const replacing = replaceId ? findNodeInScene(store.sceneGraph.nodes, replaceId) : null;
     if (replaceId && !replacing) return { ok: false, error: `No body called ${replaceId} to replace.` };
     if (typeof stlData !== 'string' || stlData.length === 0) {
-      return { ok: false, error: 'Missing or invalid stlData (must be a non-empty Base64 string or ASCII STL text)' };
+      return { ok: false, error: 'Missing or invalid stlData (must be a non-empty Base64 string or ASCII STL/PLY/OBJ text)' };
     }
     if (importMode !== undefined && (typeof importMode !== 'string' || !STL_IMPORT_MODES.has(importMode))) {
       return { ok: false, error: `importMode must be one of ${[...STL_IMPORT_MODES].join(', ')}, not '${String(importMode)}'.` };
@@ -404,7 +428,13 @@ export const sceneCommands: McpCommands = {
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         data = bytes.buffer;
-      } else if (!/^\s*solid\b[\s\S]*?\bfacet\b/i.test(stlData)) {
+      } else if (
+        /^\s*solid\b[\s\S]*?\bfacet\b/i.test(stlData) ||
+        /^\s*ply[\r\n]/i.test(stlData) ||
+        /(?:^|\r?\n)\s*v\s+[-+\d.]+\s+[-+\d.]+\s+[-+\d.]+/.test(stlData)
+      ) {
+        data = stlData;
+      } else {
         try {
           const binary = atob(stlData.trim());
           const bytes = new Uint8Array(binary.length);
@@ -413,26 +443,65 @@ export const sceneCommands: McpCommands = {
         } catch {
           data = stlData;
         }
-      } else {
-        data = stlData;
       }
     } catch (e) {
-      return { ok: false, error: `Failed to decode STL payload: ${String(e)}` };
+      return { ok: false, error: `Failed to decode mesh payload: ${String(e)}` };
     }
 
     const baseName = (typeof name === 'string' && name) || replacing?.name || 'imported_stl';
     const dynamicBool = typeof dynamic === 'boolean' ? dynamic : undefined;
     // Replacing a body keeps it static or moving, as it was, unless told otherwise.
     const dynamicNow = dynamicBool ?? (replacing ? replacing.geoms?.[0]?.dynamic !== false && (replacing.joints?.length ?? 0) > 0 : undefined);
+    const detectedFormat: MeshFormat = detectMeshFormat(
+      data,
+      (format as string | undefined) || (typeof name === 'string' ? name : undefined),
+    );
     let parsed: ReturnType<typeof parseSTL>;
+    let parsedPaint: PaintLayer | undefined;
     try {
       // Recentred as the import dialog does (footprint centre at the origin,
-      // underside at z = 0): an STL keeps whatever origin its CAD gave it, and
+      // underside at z = 0): an STL/PLY/OBJ keeps whatever origin its CAD gave it, and
       // a part modelled 1 m off its origin came in floating 1 m up. A
       // replacement keeps the file's own frame, as the body it replaces did.
-      parsed = parseSTL(data, { name: baseName, scale: scale as number | [number, number, number] | undefined, recentre: !replacing });
+      const parseOpts = {
+        name: baseName,
+        scale: scale as number | [number, number, number] | undefined,
+        recentre: !replacing,
+      };
+      if (detectedFormat === 'ply') {
+        const res = parsePLY(data, parseOpts);
+        parsed = res;
+        parsedPaint = res.paint;
+      } else if (detectedFormat === 'obj') {
+        const res = parseOBJ(data, parseOpts);
+        parsed = res;
+        parsedPaint = res.paint;
+      } else {
+        parsed = parseSTL(data, parseOpts);
+      }
     } catch (e) {
-      return { ok: false, error: `Could not read the STL: ${(e as Error)?.message || String(e)}` };
+      return { ok: false, error: `Could not read the ${detectedFormat.toUpperCase()}: ${(e as Error)?.message || String(e)}` };
+    }
+
+    if (typeof vertexColors === 'string' && vertexColors.length > 0) {
+      try {
+        const b64 = vertexColors.startsWith('data:')
+          ? vertexColors.slice(vertexColors.indexOf(',') + 1)
+          : vertexColors.trim();
+        const bin = atob(b64);
+        const rgb = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) rgb[i] = bin.charCodeAt(i);
+        const vertCount = parsed.renderVertices.length / 3;
+        if (rgb.length !== vertCount * 3) {
+          return {
+            ok: false,
+            error: `vertexColors byte length (${rgb.length}) does not match vertCount * 3 (${vertCount * 3} for ${vertCount} vertices).`,
+          };
+        }
+        parsedPaint = vertexColorsToPaintLayer(rgb, vertCount);
+      } catch (e) {
+        return { ok: false, error: `Failed to decode vertexColors base64: ${String(e)}` };
+      }
     }
 
     // A dense part is never an OpenSCAD polyhedron (the compile runs out of
@@ -459,7 +528,7 @@ export const sceneCommands: McpCommands = {
         warnings.push(`Imported mesh has ${integrity.nonManifoldEdges} non-manifold edge${integrity.nonManifoldEdges === 1 ? '' : 's'} (shared by more than 2 triangles).`);
       }
     }
-    const requested = (importMode as string | undefined) || 'scad_parametric';
+    const requested = (importMode as string | undefined) || (parsedPaint ? 'mesh' : 'scad_parametric');
     const scadPolyMode = requested === 'scad_parametric' || requested === 'scad_raw';
     let mode = requested;
     if (parsed.dense && scadPolyMode) {
@@ -468,6 +537,8 @@ export const sceneCommands: McpCommands = {
     } else if (requested === 'scad_csg' && !parsed.scadCsg) {
       warnings.push("importMode 'scad_csg' was not used: the mesh could not be represented as clean CSG without a dense polyhedron, so the part was imported as a mesh.");
       mode = 'mesh';
+    } else if (parsedPaint && mode !== 'mesh') {
+      warnings.push(`Vertex colors were ignored because importMode='${mode}' does not preserve per-vertex paint; use importMode='mesh' to keep vertex colors.`);
     }
     // The free joint is named: a nameless one failed every build (the worker
     // looked it up by name), so an imported body never simulated.
@@ -536,6 +607,7 @@ export const sceneCommands: McpCommands = {
           vertices: parsed.vertices,
           faces: parsed.faces,
           renderVertices: parsed.renderVertices,
+          ...(parsedPaint ? { paint: parsedPaint } : {}),
           ...(collider ? { colliderVertices: collider.colliderVertices, colliderFaces: collider.colliderFaces } : {}),
           dynamic: isDynamic,
         } as SceneGeom],
@@ -605,6 +677,9 @@ export const sceneCommands: McpCommands = {
       // Millimetres, as every MCP length.
       posMm: vecMToMm((updatedNodes.length && findNodeInScene(updatedNodes, id)?.pos) || nodePos),
       importMode: mode,
+      format: detectedFormat,
+      hasVertexColors: Boolean(parsedPaint && mode === 'mesh'),
+      ...(parsedPaint && mode === 'mesh' ? { paintedVertCount: parsedPaint.idx.length } : {}),
       appliedScale: parsed.appliedScale,
       vertCount: parsed.vertices.length / 3,
       faceCount: parsed.faces.length / 3,

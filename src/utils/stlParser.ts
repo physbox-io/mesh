@@ -852,8 +852,22 @@ export function parseSTL(
     throw new Error('The file contains no valid triangles.');
   }
 
-  const boundingBox = computeBoundingBox(zUpVerts);
   const partName = (options.name || 'imported_stl').replace(/[\r\n{}]+/g, ' ').trim() || 'imported_stl';
+  return buildParsedSTLResult(zUpVerts, yUpVerts, faces, [scaleX, scaleY, scaleZ], partName);
+}
+
+/**
+ * Shared post-processing for indexed Z-up / Y-up meshes (used by STL, PLY, and OBJ parsers):
+ * computes bounding box, island classification, OpenSCAD emission, and primitive fallback.
+ */
+export function buildParsedSTLResult(
+  zUpVerts: number[],
+  yUpVerts: number[],
+  faces: number[],
+  appliedScale: [number, number, number],
+  partName: string,
+): ParsedSTLResult {
+  const boundingBox = computeBoundingBox(zUpVerts);
   const triangleCount = faces.length / 3;
   const dense = triangleCount > DENSE_MESH_TRIANGLES;
 
@@ -1029,6 +1043,6 @@ ${blocks.map(b => b.body).join('\n')}
     triangleCount,
     dense,
     primitiveGeom,
-    appliedScale: [scaleX, scaleY, scaleZ],
+    appliedScale,
   };
 }

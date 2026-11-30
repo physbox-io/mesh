@@ -53,6 +53,7 @@ import { NATURAL_PATTERNS } from './patternsNatural';
 import { ORNAMENT_PATTERNS } from './patternsOrnament';
 import { TEXT_PATTERN } from './textPattern';
 import { IMAGE_PATTERN } from './imagePattern';
+import { CUSTOM_SVG_PATTERN } from './customSvgPattern';
 
 export {
   DEFAULT_DEPTH_FRACTION,
@@ -1751,7 +1752,7 @@ const CORE_PATTERNS: PatternSpec[] = [
  * picture come first and are not wrapped: they place themselves, and a frame
  * or a mirror is not something lettering or a height map wants.
  */
-export const SURFACE_PATTERNS: PatternSpec[] = [TEXT_PATTERN, IMAGE_PATTERN, ...[
+export const SURFACE_PATTERNS: PatternSpec[] = [TEXT_PATTERN, IMAGE_PATTERN, CUSTOM_SVG_PATTERN, ...[
   ...ORNAMENT_PATTERNS,
   ...FITTED_PATTERNS,
   ...CORE_PATTERNS,

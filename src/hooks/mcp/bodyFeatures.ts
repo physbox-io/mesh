@@ -599,7 +599,10 @@ export async function applySinglePatternToBody(targetId: string, m: Record<strin
     color = m.color.slice(0, 3) as number[];
   } else if (m.color !== undefined) return { ok: false, error: "color is [r, g, b] each a finite number in 0..1, or '#rrggbb', or 'none'." };
   const cellField = spec.fields.find((f) => f.key === 'cellMm') as { min?: number } | undefined;
-  const rawOptions = (m.options as SurfaceTexture['options']) ?? {};
+  const rawOptions: SurfaceTexture['options'] = {
+    ...((m.options as SurfaceTexture['options']) ?? {}),
+    ...(typeof m.svg === 'string' && spec.id === 'custom_svg' ? { svg: m.svg } : {}),
+  };
   const propagateCellToOption =
     !!cellField &&
     m.cellMm !== undefined &&

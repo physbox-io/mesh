@@ -314,3 +314,7 @@ EXAMPLES
 }
 ```
 
+### Procedural JS Mesh Script (`meshScript`) for Organic / Colored Shapes
+For organic sculpted shapes with smooth-min fillets, spline lofts, 2D ear-clipped extrusions, or procedural per-vertex coloring, you may attach a `"meshScript"` string (JavaScript, Z-up millimetres) to a body node instead of `"scad"`. It runs in a sandboxed Web Worker with `Math`, `PI`, `sdfToMesh`, `loftSpline`, `extrudePolygon`, `extrudeRing`, `mergeMeshes`, `transformMesh`, `taubinSmooth`, `colorVertices(mesh, (x, y, z, nx, ny, nz) => [r, g, b])`, and SDF helpers (`smin`, `smax`, `ssub`, `sdSphere`, `sdBox`, `sdCapsule`, `sdTaperedCapsule`, `sdEllipsoid`, `sdTorus`, `sdCone`, `sdCylinder`), and must `return` the generated mesh.
+
+

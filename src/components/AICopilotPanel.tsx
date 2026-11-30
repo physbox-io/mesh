@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { X, Brain, Wand2, Loader2, AlertCircle, HelpCircle, Activity, Printer, Send, CheckCircle2, RefreshCw, Trash2 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { compileBodyScad } from '../utils/openscad';
+import { runProceduralMeshScript } from '../utils/proceduralMeshClient';
 import { updateOrCreateNotecard } from '../utils/noteCards';
 import { mergeAndNormalizeNodes, serializeNodesCompact, type RawNode } from '../utils/sceneNodes';
 import { nodeFromMcp, nodeToMcp } from '../utils/sceneUnits';
@@ -588,18 +589,61 @@ export default function AICopilotPanel({ onClose, messages: propsMessages, setMe
   // the change as applied. This used to be a console.warn and nothing else.
   const triggerScadAutoCompile = async (nodesToProcess: RawNode[], epoch?: number): Promise<string[]> => {
     const scadNodes: RawNode[] = [];
+    const meshScriptNodes: RawNode[] = [];
     const collectScad = (list: RawNode[]) => {
       if (!Array.isArray(list)) return;
       for (const node of list) {
-        if (node.scad) scadNodes.push(node);
+        if (node.meshScript) meshScriptNodes.push(node);
+        else if (node.scad) scadNodes.push(node);
         if (node.children) collectScad(node.children);
       }
     };
     collectScad(nodesToProcess);
 
-    if (scadNodes.length === 0) return [];
+    if (scadNodes.length === 0 && meshScriptNodes.length === 0) return [];
 
     const failedNodes: string[] = [];
+
+    for (const node of meshScriptNodes) {
+      if (epoch !== undefined && !isCurrentEpoch(epoch)) return failedNodes;
+      try {
+        const result = await runProceduralMeshScript(node.meshScript!);
+        if (epoch !== undefined && !isCurrentEpoch(epoch)) return failedNodes;
+        const storeNodes = useStore.getState().sceneGraph.nodes;
+        const targetStoreNode = findStoreNodeRecursive(storeNodes, node);
+        if (targetStoreNode) {
+          const patchNode = (list: typeof storeNodes): typeof storeNodes =>
+            list.map((n) => {
+              if (n.id === targetStoreNode.id) {
+                const isDynamic = n.geoms?.[0]?.dynamic !== false && (n.joints?.length ?? 0) > 0;
+                const keepRgba = n.geoms?.[0]?.rgba;
+                return {
+                  ...n,
+                  meshScript: node.meshScript,
+                  geoms: [{
+                    ...(n.geoms?.[0] ?? {}),
+                    name: n.geoms?.[0]?.name || `${n.id}_geom`,
+                    type: 'mesh' as const,
+                    size: [1],
+                    vertices: result.vertices,
+                    renderVertices: result.renderVertices,
+                    faces: result.faces,
+                    ...(result.paint ? { paint: result.paint } : {}),
+                    ...(keepRgba ? { rgba: keepRgba } : {}),
+                    dynamic: isDynamic,
+                  }],
+                };
+              }
+              return n.children?.length ? { ...n, children: patchNode(n.children) } : n;
+            });
+          const cur = useStore.getState().sceneGraph;
+          useStore.getState().updateScene({ ...cur, nodes: patchNode(cur.nodes) }, true);
+        }
+      } catch (err) {
+        console.warn(`Failed to compile meshScript for node ${node.id || node.name}:`, err);
+        failedNodes.push(node.name || node.id || 'unnamed body');
+      }
+    }
 
     for (const node of scadNodes) {
       if (epoch !== undefined && !isCurrentEpoch(epoch)) return failedNodes;

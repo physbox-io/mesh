@@ -193,7 +193,7 @@ export const NODE_UNITS: UnitTable<SceneNode & NodeShorthand & NodeReplyFields> 
   basePos: 'len', isHardwareComponent: 'flag', hardwareType: 'text', hardwareSpec: 'stored', hardwarePart: sub(() => HARDWARE_PART),
   flexure: sub(() => FLEXURE), tunedPitchHz: 'named', acousticString: sub(() => STRING), windInstrument: sub(() => WIND),
   acousticMembrane: sub(() => MEMBRANE), nonlinearPlate: sub(() => PLATE), resonatorTube: sub(() => TUBE),
-  acousticBow: sub(() => BOW), resonatorNodeId: 'refs', waterFill: 'fraction', script: 'text', scad: 'text', scadUnits: 'text',
+  acousticBow: sub(() => BOW), resonatorNodeId: 'refs', waterFill: 'fraction', script: 'text', meshScript: 'text', scad: 'text', scadUnits: 'text',
   brickwork: sub(() => BRICKWORK), laidFrom: 'refs', csgEnabled: 'flag', csgCollision: 'text', csgSectors: 'count',
   csgFn: 'count', csgHoleAxis: 'text', csgMass: 'kg', csgHash: 'stored', csgScad: 'text', csgVolume: 'volume',
   csgHullVolume: 'volume', csgCentroid: 'len', csgWarning: 'text', csgError: 'text', edgeRounds: sub(() => EDGE_ROUND),
