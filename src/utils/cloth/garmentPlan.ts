@@ -13,7 +13,7 @@
 import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentCurve, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
 import { mirrorSide, shellLines } from './garmentCurves';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
-import { DRAFT_ELBOW, ELBOW_ROOM, formLimbs, type LimbName } from './formLimbs';
+import { DRAFT_ELBOW, ELBOW_ROOM, defaultLimbGirths, formLimbs, type FormLimb, type LimbName } from './formLimbs';
 import { garmentSettings, sleevePieces } from './garments';
 import { fabricMaterial } from './clothMesh';
 import { bodiceDarts, dartLines, dartNear, formPlace, type DartLine } from './garmentDarts';
@@ -31,6 +31,8 @@ export interface PartCover {
   off: number;
   /** Growing stand-off by height: nothing at z0, `add` at z1, and on past it (a flared skirt). */
   flare?: { z0: number; z1: number; add: number };
+  /** Growing stand-off along a limb: nothing at s0, `add` at s1, and on past it (a flared or straight trouser leg). */
+  flareAlong?: { s0: number; s1: number; add: number };
   /** A snug band: stand-off `off` at height z (and within radius `r` if given), easing to the cover's own over `over` metres. */
   snug?: { z: number; r?: number; off: number; over: number };
   /** Along a limb: `off` at the root easing to `end` at `len`. */
@@ -233,7 +235,7 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
     snug: { z: topZ, r: fromWaist ? undefined : L.neckRadius + topOff, off: topOff, over: 0.06 + 2 * Math.max(0, off - topOff) },
     skin: { hangFrom: !fromWaist && !d.fitted ? L.bustZ : undefined, downTo: hangsFromHips ? Math.min(hem, 0) - d.train - 0.1 : undefined },
   });
-  if (d.legs) for (const leg of ['legL', 'legR'] as const) covers.push({ part: leg, off, names: 'frontBackSide' });
+  if (d.legs) for (const leg of ['legL', 'legR'] as const) covers.push({ part: leg, off, names: 'frontBackSide', ...legFlare(limbs[leg], form, hem, d.flare) });
   // The armholes are cut first: the seams that end on them (side, underarm)
   // are run on across them and trimmed back to where they cross.
   const armholes: GarmentSeam[] = [], underarms: GarmentSeam[] = [];
@@ -371,6 +373,28 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   seams.push(...roundDarts(draft, form));
   addDrawnLines(draft, seams);
   return { covers, cuts, seams, ...(auto.length ? { autoDarts: auto } : {}) };
+}
+
+/**
+ * A leg's flare (GarmentDraft.flare: round the hem over round the thigh):
+ * growing along the leg from halfway down to the hem (about the knee, on a
+ * leg to the ankle) to the hem, as a skirt's grows from the hip. Never
+ * narrower than the leg at the hem with the garment's ease: asked for less
+ * (a shorts' hem, round more than the thigh's share), it follows the leg.
+ * Jeans' 0.7: a hem 300 -> 410 mm round on the female form, 290 -> 395 on
+ * the male, where it had been the leg's own with the ease (flare did nothing
+ * on legs); flat at 2.8% (2.4%), 2.7% (2.5%) for the fronts.
+ */
+function legFlare(limb: FormLimb, form: BodyFormMeasurements, hemZ: number, flare: number): Pick<PartCover, 'flareAlong'> {
+  const line = limb.straight ?? limb.path, n = 64;
+  // Where the leg, hung straight as the hem is cut, comes down to the hem.
+  let sHem = limb.length;
+  for (let k = 0; k <= n; k++) { const sk = (limb.length * k) / n; if (line.at(sk)[2] <= hemZ) { sHem = sk; break; } }
+  const sec = limb.section(Math.min(limb.length, sHem));
+  const legThere = Math.PI * (3 * (sec.w + sec.h) - Math.sqrt((3 * sec.w + sec.h) * (sec.w + 3 * sec.h)));
+  const thigh = form.thigh ?? defaultLimbGirths(form).thigh, s0 = sHem / 2;
+  const add = (flare * thigh - legThere) / (2 * Math.PI);
+  return add > 1e-4 && sHem > s0 + 0.01 ? { flareAlong: { s0, s1: sHem, add } } : {};
 }
 
 /** Where a neckline is cut from the neck point: across to its side, and down the front and back. */

@@ -133,7 +133,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   for (const c of plan.cuts) if (c.kind === 'limbEnd' || c.kind === 'limbStart') c.s = onShellLimb(c.limb, c.s);
   for (const sm of plan.seams) if (sm.kind === 'limbRing' || sm.kind === 'limbDart') sm.s = onShellLimb(sm.limb, sm.s);
   for (const c of plan.covers) {
-    if (c.taper && c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR') c.taper.len = onShellLimb(c.part, c.taper.len);
+    if (c.part === 'skin' || c.part === 'webL' || c.part === 'webR') continue;
+    if (c.taper) c.taper.len = onShellLimb(c.part, c.taper.len);
+    if (c.flareAlong) c.flareAlong = { ...c.flareAlong, s0: onShellLimb(c.part, c.flareAlong.s0), s1: onShellLimb(c.part, c.flareAlong.s1) };
   }
   const parts = plan.covers.map((c) => c.part);
   const limbOf = (part: Part): FormLimb | null => (part === 'skin' || part === 'webL' || part === 'webR' ? null : limbs[part]);
@@ -176,8 +178,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
 
   // ---- How far off each part, at a point.
   const flareAt = (c: PartCover, z: number) => (c.flare ? c.flare.add * Math.max(0, (c.flare.z0 - z) / Math.max(1e-3, c.flare.z0 - c.flare.z1)) : 0);
+  // Along a limb (a trouser leg): by how far down it, to the hem and no
+  // further (a point by the foot is nearest the line into the foot, and
+  // carried on there, the front of a bell bulged over the instep).
+  const flareAlongAt = (c: PartCover, p: number[]) => (c.flareAlong ? c.flareAlong.add * Math.min(1, Math.max(0, (alongLimb(c.part, p) - c.flareAlong.s0) / Math.max(1e-3, c.flareAlong.s1 - c.flareAlong.s0))) : 0);
   const partOff = (c: PartCover, p: number[], flare = true): number => {
-    let v = c.off + (flare ? flareAt(c, p[2]) : 0);
+    let v = c.off + (flare ? flareAt(c, p[2]) + flareAlongAt(c, p) : 0);
     if (c.snug) {
       const dz = Math.max(0, c.snug.z - p[2]);
       const cy = c.snug.r !== undefined ? centreY(p[2]) : 0;
@@ -189,6 +195,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // Full at the root, easing to the end.
     if (c.taper) v += (c.taper.end - c.off) * Math.min(1, alongLimb(c.part, p) / c.taper.len);
     return v;
+  };
+
+  // The most a flare along a limb stands it off.
+  const flareAlongMost = (c: PartCover) => {
+    const f = c.flareAlong, limb = limbOf(c.part);
+    return f && limb ? f.add : 0;
   };
 
   // ---- The parts' surfaces, as signed distance on a grid round what it covers.
@@ -214,7 +226,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   for (const c of plan.covers) {
     const bl = [Infinity, Infinity, Infinity], bh = [-Infinity, -Infinity, -Infinity];
     for (const p of meshes[c.part].points) for (let a = 0; a < 3; a++) { bl[a] = Math.min(bl[a], p[a]); bh[a] = Math.max(bh[a], p[a]); }
-    const hem = lowestOn(c.part), base = Math.max(c.off, c.snug?.off ?? 0) + (c.taper ? Math.max(0, c.taper.end - c.off) : 0) + sculptReach;
+    const hem = lowestOn(c.part), base = Math.max(c.off, c.snug?.off ?? 0) + (c.taper ? Math.max(0, c.taper.end - c.off) : 0) + flareAlongMost(c) + sculptReach;
     const down = base + flareAt(c, Math.min(hem, bl[2])) + 3 * H, up = base + flareAt(c, bh[2]) + 3 * H;
     reach = Math.max(reach, down);
     // Every part whole inside its box: inside and out are told by flooding in
@@ -241,6 +253,34 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // side it hangs by stays open.
   const bridge = BRIDGE * Math.max(0, 1 - fab.give / HUG_GIVE);
   for (const part of parts) sdf.set(part, meshSdfWithin(grid, meshes[part].points, meshes[part].tris, boxes.get(part)!.lo, boxes.get(part)!.hi, bridge));
+  // A limb flared along its length (a trouser leg) stands off its tube, not
+  // what lies past its hem: measured from the foot, a bell's front just above
+  // a hem near the floor bulged out over the instep, and lay flat at 5.5-8.6%
+  // where the same bell 25 mm higher did at 3%. Its distance is at least the
+  // distance to the limb's sections up to the hem.
+  for (const c of plan.covers) {
+    const f = c.flareAlong, limb = limbOf(c.part), d = sdf.get(c.part), box = boxes.get(c.part);
+    if (!f || !limb || !d || !box) continue;
+    const [nx, ny] = grid.dims, h = grid.h, lo = box.lo, hiB = box.hi;
+    const i0 = Math.max(0, Math.floor((lo[0] - grid.min[0]) / h)), i1 = Math.min(nx - 1, Math.ceil((hiB[0] - grid.min[0]) / h));
+    const j0 = Math.max(0, Math.floor((lo[1] - grid.min[1]) / h)), j1 = Math.min(ny - 1, Math.ceil((hiB[1] - grid.min[1]) / h));
+    const k0 = Math.max(0, Math.floor((lo[2] - grid.min[2]) / h)), k1 = Math.min(grid.dims[2] - 1, Math.ceil((hiB[2] - grid.min[2]) / h));
+    const q = [0, 0, 0];
+    for (let k = k0; k <= k1; k++) for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const idx = (k * ny + j) * nx + i;
+      if (d[idx] > reach + BLEND_REACH) continue;
+      q[0] = grid.min[0] + i * h; q[1] = grid.min[1] + j * h; q[2] = grid.min[2] + k * h;
+      const cl = limb.path.closest(q, f.s1);
+      if (cl.s <= f.s0) continue;
+      const sec = limb.section(cl.s), v = [q[0] - sec.c[0], q[1] - sec.c[1], q[2] - sec.c[2]];
+      const a = v[0] * sec.side[0] + v[1] * sec.side[1] + v[2] * sec.side[2], b = v[0] * sec.up[0] + v[1] * sec.up[1] + v[2] * sec.up[2];
+      const ax = v[0] - a * sec.side[0] - b * sec.up[0], ay = v[1] - a * sec.side[1] - b * sec.up[1], az = v[2] - a * sec.side[2] - b * sec.up[2];
+      // Round the ellipse in its plane, and on along the line past the hem's section.
+      const r = Math.hypot(a / sec.w, b / sec.h), round = Math.hypot(a, b) * (1 - 1 / Math.max(r, 1e-9));
+      const tube = Math.hypot(Math.max(0, round), Math.hypot(ax, ay, az)) * (round < 0 ? 0 : 1) + (round < 0 ? round : 0);
+      if (tube > d[idx]) d[idx] = tube;
+    }
+  }
 
   // ---- Which part a point is nearest.
   const nearest = (p: number[]) => {
@@ -290,7 +330,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const z = grid.min[2] + k * H;
     let rMax = 0;
     for (const c of plan.covers) {
-      const base = Math.max(c.off, c.snug?.off ?? 0) + (c.taper ? Math.max(0, c.taper.end - c.off) : 0) + sculptReach;
+      const base = Math.max(c.off, c.snug?.off ?? 0) + (c.taper ? Math.max(0, c.taper.end - c.off) : 0) + flareAlongMost(c) + sculptReach;
       rMax = Math.max(rMax, base + Math.max(flareAt(c, z), flareAt(c, z + maxSink)));
     }
     reachByK[k] = rMax + maxSink + 2 * H;

@@ -6,13 +6,16 @@
 // neck down one leg was named `front` on the side where the body outweighed
 // the leg (frontL beside front, not frontR); a strap a couple of triangles
 // across, cut by a plane bounded by its mask, came out unlike its mirror
-// image.
+// image. And `flare` did nothing on legs: now round the hem over round the
+// thigh, grown along the leg from the knee.
 
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { bodyLandmarks, clampBodyForm } from '../src/utils/cloth/bodyForm';
+import { defaultLimbGirths } from '../src/utils/cloth/formLimbs';
 import { clothModel } from '../src/utils/cloth/clothModel';
+import { garmentShell } from '../src/utils/cloth/garmentShell';
 import { layoutPattern, type PatternPiece } from '../src/utils/cloth/patternSvg';
 import { placeNotches } from '../src/utils/cloth/patternNotches';
 import { patternLayoutOptions } from '../src/utils/cloth/patternExport';
@@ -46,6 +49,8 @@ const variants = (figure: Figure): [string, GarmentDraft, { open?: string; zip?:
   ['zipped up the back', { ...suit, sleeve: 0, seams: [{ name: 'cb', point: [0, 0, 0], normal: [1, 0, 0], front: false, z: [0.9, 2], open: true }], trims: [{ kind: 'zipper', along: 'cb', fastened: true }] }, { open: 'cb', zip: true }],
   ['belted', { ...suit, sleeve: 0.2, belt: true }, {}],
   ['waist seam with elastic', { ...suit, sleeve: 0.2, seams: [{ name: 'waistSeam', point: [0, 0, 1.0], normal: [0, 0, 1] }], elastics: [{ along: 'waistSeam' }] }, {}],
+  ['bell-bottomed', { ...suit, sleeve: 0.6, flare: 1.6 }, {}],
+  ['tapered', { ...suit, sleeve: 0.6, flare: 0.6 }, {}],
   ['dungarees', dungarees(figure), {}],
 ];
 
@@ -85,6 +90,27 @@ describe('a garment from the neck down the legs', () => {
       }
     }, 900_000);
   }
+
+  it('flares its legs as asked: round the hem over round the thigh, grown from halfway down the leg', () => {
+    for (const figure of ['female', 'male'] as const) {
+      const form = clampBodyForm({ figure });
+      // How far out the left leg's hem reaches, and how far its leg reaches at mid-thigh.
+      const reach = (flare: number) => {
+        const sh = garmentShell({ garment: 'trousers', flare }, form);
+        const hemX = Math.max(...sh.edges.filter((e) => e.name === 'hem').flatMap((e) => e.path.map((i) => sh.points[i][0])));
+        const thighX = Math.max(...sh.points.filter((q) => Math.abs(q[2] - 0.85 * bodyLandmarks(form).crotchZ) < 0.01).map((q) => q[0]));
+        return { hemX, thighX };
+      };
+      const [none, taper, straight, bell] = [0.01, 0.7, 1, 1.6].map(reach);
+      const thigh = form.thigh ?? defaultLimbGirths(form).thigh;
+      // Wider at the hem the more it is asked; above the knee, as cut without.
+      expect(taper.hemX, figure).toBeGreaterThan(none.hemX + 0.01);
+      expect(straight.hemX, figure).toBeGreaterThan(taper.hemX + 0.01);
+      // Out by as much more as the hem is round, over the thigh: half of it to the outside.
+      expect(Math.abs(bell.hemX - straight.hemX - (0.6 * thigh) / (2 * Math.PI)) / ((0.6 * thigh) / (2 * Math.PI)), figure).toBeLessThan(0.3);
+      expect(Math.abs(bell.thighX - none.thighX), figure).toBeLessThan(0.006);
+    }
+  }, 600_000);
 
   it('drapes: a sleeved jumpsuit comes to rest on the form and holds its cut', async () => {
     const form = bodyFormNode('form', 'form', { figure: 'female' });
