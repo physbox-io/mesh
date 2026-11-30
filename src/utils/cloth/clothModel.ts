@@ -1311,8 +1311,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // a facing either side of an opening is held to its own), the facings held to it all over and the lining
     // along its edges, its own seams sewn where its points are one.
     const lining = liningSettings(spec.garment);
-    if (lining && asPieces) warnings.push('lining: modelled on the garment as worn; laid out as pieces it is left out (and from the pattern): set layout to worn.');
-    if (lining && !asPieces) {
+    if (lining) {
       const lineNames = [...shell.edges, ...shell.seams].map((l) => l.name);
       for (const f of lining.faced ?? []) if (!lineNames.some((l) => linePicks(l, f))) warnings.push(`lining.faced '${f}' names no line of this garment (its lines: ${[...new Set(lineNames)].sort().join(', ')}).`);
       const t = material.thickness;
@@ -1336,20 +1335,75 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const nWorld = new THREE.Vector3();
       const particleOfKey = new Map<string, number>(), heldAt = new Map<number, ClothTack>();
       const liningGroupStart = groups.length;
+      const copiesOfKey = new Map<string, number[]>();
+      const frames = new Map<number, { n: number[]; right: number[]; along: number; zc: number; zMean: number }>();
+      const frameOf = (k: number) => {
+        let f = frames.get(k);
+        if (f) return f;
+        const panel = shell.panels[k], centre = [0, 0, 0];
+        for (const tt of panel.tris) for (let q = 0; q < 3; q++) { const a = shell.points[shell.tris[3 * tt + q]]; for (let c = 0; c < 3; c++) centre[c] += a[c] / (3 * panel.tris.length); }
+        const nl = Math.hypot(centre[0], centre[1]);
+        const n = nl > 0.02 ? [centre[0] / nl, centre[1] / nl, 0] : [0, -1, 0];
+        f = { n, right: [-n[1], n[0], 0], along: centre[0] * n[0] + centre[1] * n[1] + PIECE_STAND_OFF, zc: centre[2], zMean: flats[k].uv.reduce((acc, q) => acc + q[1], 0) / flats[k].uv.length };
+        frames.set(k, f);
+        return f;
+      };
+      // Laid out as pieces: each panel's copies of a shell point (two on a seam it is sewn to itself along), and where on it as laid a point cut from between two lies.
+      const shellCopies = asPieces ? hostPanels.map((hp, k) => {
+        const out = new Map<number, number[]>();
+        wornPanels[k].particles.forEach((g, l) => { if (g >= 0) (out.get(g) ?? out.set(g, []).get(g)!).push(hp.particles[l]); });
+        return out;
+      }) : [];
+      /** Flat with panel `k` as laid out, at `uv` of its piece, `depth` inside it. */
+      const flatAt = (k: number, [u, v]: [number, number], depth: number) => {
+        const f = frameOf(k), a = f.along - depth;
+        return toWorld([f.n[0] * a + f.right[0] * u, f.n[1] * a + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]);
+      };
+      /** On panel `k` as laid out, between its copies of shell points a and b (those nearest `near`: a seam it is sewn to itself along has two). */
+      const laidAt = (k: number, [ga, gb, tt]: [number, number, number], near: number[]): number[] | undefined => {
+        let best: number[] | undefined, bd = Infinity;
+        for (const a of shellCopies[k].get(ga) ?? []) for (const b of shellCopies[k].get(gb) ?? []) {
+          const q = [0, 1, 2].map((c) => x0[a][c] + (x0[b][c] - x0[a][c]) * tt);
+          const d = (x0[a][0] - x0[b][0]) ** 2 + (x0[a][1] - x0[b][1]) ** 2 + (x0[a][2] - x0[b][2]) ** 2 + (q[0] - near[0]) ** 2 + (q[1] - near[1]) ** 2 + (q[2] - near[2]) ** 2;
+          if (d < bd) { bd = d; best = q; }
+        }
+        return best;
+      };
       for (const piece of cut.pieces) {
         const panelName = shell.panels[piece.panel].name;
         const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
         const matName: FabricName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
         const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
         const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
-        const particles = piece.keys.map((key, l) => {
+        const particles = piece.keys.map((key0, l) => {
+          // Laid out as pieces, each point of each piece its own particle: a
+          // key twice in one piece (a sleeve's two sides of its underarm seam)
+          // is two points apart on the flat piece, sewn together as it closes.
+          const key = asPieces ? `${piece.name}|${l}` : key0;
           const have = particleOfKey.get(key);
           if (have !== undefined) return have;
           const p = x0.length;
           particleOfKey.set(key, p);
+          // Each key's copies, sewn to each other.
+          if (asPieces) (copiesOfKey.get(key0) ?? copiesOfKey.set(key0, []).get(key0)!).push(p);
           const at = toWorld(piece.at[l]);
           nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
-          if (piece.tacked[l]) {
+          // Laid out as pieces, where it is cut from on its panel as laid out.
+          const flat = asPieces ? flatAt(piece.panel, piece.uv[l], liningDepth) : undefined;
+          const laid = flat && laidAt(piece.panel, piece.src[l], flat);
+          if (laid && piece.tacked[l]) {
+            // Held there, a sheet's gap inside it.
+            const { tack, at: held } = nearestTack([laid[0], laid[1], laid[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
+            heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
+            x0.push(held);
+          } else if (laid) {
+            // Else as far inside it as it starts inside the shell worn.
+            const n = hostPanels[piece.panel].normal(0);
+            x0.push([laid[0] - n[0] * liningDepth, laid[1] - n[1] * liningDepth, laid[2] - n[2] * liningDepth]);
+          } else if (flat) {
+            // Not on its panel as laid out (a point a gathered panel's spread left out): flat with it.
+            x0.push(flat);
+          } else if (piece.tacked[l]) {
             // Held inside the shell where it lies: the sheets' gap in from it.
             const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
             heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
@@ -1380,6 +1434,19 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         });
       }
       tacks.push(...heldAt.values());
+      // Laid out as pieces, each lining and facing piece is laid flat with
+      // its panel, held to it as it is worn (a facing all over, the lining
+      // along its edges, a sheet's gap inside) and the lining as far inside
+      // as it starts worn, so each closes round the form inside its panel:
+      // each of its points its own particle, sewn to the other copies of its
+      // key (on its neighbours, and on itself where a seam is sewn to
+      // itself), as the shell's are. A key's points in one piece made one
+      // particle, a sleeve's lining was laid out folded on itself across its
+      // underarm seam (275 crossings as built), and its sewing jammed half a
+      // metre open; sewn to its panel's points along its edges instead of
+      // held inside it, a lining lay on the shell there, as much outside it
+      // as in (a lined skirt's hem).
+      if (asPieces) for (const list of copiesOfKey.values()) for (let q = 1; q < list.length; q++) addStitch(list[q - 1], list[q], sewTime);
       // Where an opening is done up (a button through its hole), its two
       // fronts are sewn shut edge to edge: their facings' edges there too,
       // each held at the same place inside its own front, and else edge

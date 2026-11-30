@@ -1051,7 +1051,12 @@ What to know before changing it:
   `facing_<panel>` pieces with `role` set. Facings are tacked inside the shell all over (a negative
   tack offset is inside), the lining along its cut edges; a point two pieces share is one particle,
   so they are sewn and their notches match. A lined shell stands off the body by the lining's room
-  (`liningRoom`). Worn layout only.
+  (`liningRoom`). Laid out as pieces, each lining and facing piece lies flat with its panel, held to
+  it as worn, and is sewn up with it.
+- **Laid out as pieces** (`layout: 'pieces'`, `ClothModel.laidOut`), a garment is sewn up before it is
+  first drawn (`settleNow` in `xpbd.ts`) with every piece moving, none held to be sewn onto; its seams
+  between pieces close first, then each piece's seams to itself (a sleeve's underarm closes round the
+  arm once its cap is set), a piece tacked inside another after that one.
 - **Fabrics.** The built-in ones are data in `clothFabricData.ts` (numbers from measured units,
   sources cited there; label and family); each needs a look in `clothFaceMaterial.ts` and a weave in
   `clothWeaveTexture.ts` (the compiler holds both to the list). A scene's own fabrics
