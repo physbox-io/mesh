@@ -131,16 +131,38 @@ describe('elastics, negative ease, pockets, and belts on garments', () => {
     console.log(`tailoredOutfit z: belt max=${maxBeltZ.toFixed(3)}m, stretchTop min=${minTopZ.toFixed(3)}m`);
     // The waist-length stretch top sits at the natural waist, clear above the belt and pockets of the jeans.
     expect(minTopZ).toBeGreaterThan(maxBeltZ - 0.015);
+    // The cardigan's faces' normals (wound out), and the faces round each edge and point.
+    const nT = card.tris.length / 3, fn: number[][] = [];
+    for (let t = 0; t < nT; t++) {
+      const [a, b, c] = [0, 1, 2].map((q) => 3 * (cb + card.tris[3 * t + q]));
+      const ux = x[b] - x[a], uy = x[b + 1] - x[a + 1], uz = x[b + 2] - x[a + 2], vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, nl = Math.hypot(nx, ny, nz) || 1;
+      fn.push([nx / nl, ny / nl, nz / nl]);
+    }
+    const byEdge = new Map<string, number[]>(), byPoint = new Map<number, number[]>();
+    const ek = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+    for (let t = 0; t < nT; t++) for (let e = 0; e < 3; e++) {
+      const a = card.tris[3 * t + e], b = card.tris[3 * t + ((e + 1) % 3)];
+      (byEdge.get(ek(a, b)) ?? byEdge.set(ek(a, b), []).get(ek(a, b))!).push(t);
+      (byPoint.get(a) ?? byPoint.set(a, []).get(a)!).push(t);
+    }
+    const rim = new Set<number>();
+    for (const [k, ts] of byEdge) if (ts.length < 2) for (const v of k.split(',')) rim.add(Number(v));
+    const sum = (ts: number[]) => ts.reduce((acc, t) => [acc[0] + fn[t][0], acc[1] + fn[t][1], acc[2] + fn[t][2]], [0, 0, 0]);
     for (const grp of jeans.groups) {
       for (const p of grp.particles) {
         const px = x[3 * (jb + p)], py = x[3 * (jb + p) + 1], pz = x[3 * (jb + p) + 2];
         if (pz < 0.76) continue; // below the cardigan hem
         // The nearest point of the cardigan's surface (not of its nearest
         // triangle's middle, whose plane a soft knit bent round the belt
-        // leaves well off the cloth), and which side of it the jeans are.
+        // leaves well off the cloth), and which side of it the jeans are: by
+        // the face's normal on a face, and on an edge or a point by the faces'
+        // round it together (on a face's normal alone, a point just outside a
+        // fold, nearest the fold's edge, read as inside).
         let bestD = Infinity, bestSd = Infinity;
-        for (let t = 0; t < card.tris.length; t += 3) {
-          const [a, b, c] = [0, 1, 2].map((q) => 3 * (cb + card.tris[t + q]));
+        for (let t = 0; t < nT; t++) {
+          const ids = [0, 1, 2].map((q) => card.tris[3 * t + q]);
+          const [a, b, c] = ids.map((q) => 3 * (cb + q));
           const ux = x[b] - x[a], uy = x[b + 1] - x[a + 1], uz = x[b + 2] - x[a + 2];
           const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
           const wx = px - x[a], wy = py - x[a + 1], wz = pz - x[a + 2];
@@ -152,10 +174,14 @@ describe('elastics, negative ease, pockets, and belts on garments', () => {
           const d = Math.hypot(px - cx, py - cy, pz - cz);
           if (d >= bestD) continue;
           bestD = d;
-          const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-          // Which side, where the nearest point is on its face; off it (at an
-          // edge: the open front, the hem) a side is not defined, only how far.
-          bestSd = inside ? Math.sign(((cx - px) * nx + (cy - py) * ny + (cz - pz) * nz) || 1) * d : d;
+          // Where on the triangle the nearest point is: its face, an edge (one
+          // weight 0) or a point (two).
+          const w = [1 - s1 - s2, s1, s2], zero = [0, 1, 2].filter((k) => w[k] < 1e-9);
+          const n = inside && !zero.length ? fn[t]
+            : zero.length === 1 ? (() => { const [i, j] = [0, 1, 2].filter((k) => k !== zero[0]).map((k) => ids[k]), ts = byEdge.get(ek(i, j))!; return ts.length === 2 ? sum(ts) : null; })()
+            : (() => { const v = ids[[0, 1, 2].find((k) => !zero.includes(k))!]; return rim.has(v) ? null : sum(byPoint.get(v)!); })();
+          // Off the cloth's edge (the open front, the hem) a side is not defined, only how far.
+          bestSd = n ? Math.sign((cx - px) * n[0] + (cy - py) * n[1] + (cz - pz) * n[2] || 1) * d : d;
         }
         expect(bestSd, grp.name).toBeGreaterThan(CLOTH_THICKNESS);
       }
