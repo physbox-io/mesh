@@ -39,6 +39,15 @@ const areaOf = (f: { uv: number[][]; tris: number[] }) => {
 // piece with its ease and dart 4.32 / 3.50%, in two (top, under) 4.04, 3.17 /
 // 2.76, 3.24%; leather plain 4.45 / 3.31%, one piece 4.60 / 3.75%, two 4.01,
 // 3.56 / 2.80, 3.42%.
+// Worn (2026-11-29; woven jacket, no trims, 2.5 s; the left sleeve's edges,
+// one piece / two): at 15 degrees p95 1.33 / 1.26%, p99 4.69 / 3.75%, p5
+// -3.87 / -2.70%, the cuff fallen 31 / 26 mm; at 80 p95 1.82 / 2.81%, p99
+// 5.55 / 7.49%, p5 -6.11 / -5.35%, the cuff ridden up 16 / 2 mm. Bent, the
+// two-piece crumples less and keeps its length, and runs tighter: the rows
+// beside a long seam run hot in both (the one piece's underarm p95 3.9%, p99
+// 8.8%; the two's forearm 3.4 / 9.7%, hind arm 3.8 / 10.4%), and it has two.
+// Its elbow ease is cut as needed (within 4 cm of the elbow, the hind-arm
+// seam 10 degrees off its point: needed 37 / 34%, cut 37 / 35%).
 describe('a two-piece sleeve', () => {
   it('lies as flat as the plain sleeve, with its ease and no dart, woven and leather, at any pose', () => {
     for (const material of ['woven', 'leather'] as const) for (const elbowBend of [15, 80]) {
