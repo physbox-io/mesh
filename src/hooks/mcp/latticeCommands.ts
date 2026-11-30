@@ -24,6 +24,27 @@ import { collidersAreStale } from '../../utils/convexDecomposition';
 import { cageOriginInBodyMm, latticeBodyPos } from '../../utils/latticeFrame';
 import type { McpCommands } from './types';
 
+/**
+ * Lattice reply summary that keeps `watertight` and `cageWatertight` accurate
+ * after `commitLattice` whenever a wall thickness (`thicknessMm > 0`) is active.
+ */
+function latticeReplySummary(nodeId: string, lattice: ReturnType<typeof latticeOf>) {
+  const summary = latticeSummary(lattice);
+  const after = findNodeInScene(useStore.getState().sceneGraph.nodes, nodeId);
+  const thicknessMm = after?.latticeThickness && after.latticeThickness > 0
+    ? Math.round(after.latticeThickness * 1e6) / 1e3
+    : 0;
+  if (thicknessMm <= 0) return summary;
+  const mesh = after?.geoms?.find((g: SceneGeom) => g.latticeGeom)
+    ?? after?.geoms?.find((g: SceneGeom) => g.type === 'mesh' && !g.csgDerived);
+  const meshWatertight = isTriangleMeshWatertight(mesh?.faces);
+  return {
+    ...summary,
+    cageWatertight: summary.watertight,
+    watertight: meshWatertight,
+  };
+}
+
 export const latticeCommands: McpCommands = {
     /*
       Lattice modelling, driven by coordinates.
@@ -155,7 +176,7 @@ export const latticeCommands: McpCommands = {
     }
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_EXTRUDE: async (msg, { store }) => {
     const { targetId, face, distanceMm, axis, mirror } = msg as Msg<{ targetId: string }>;
@@ -169,7 +190,7 @@ export const latticeCommands: McpCommands = {
     const result = extrudeMm(lattice, face, distanceMm, ax, mir);
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_DELETE_FACES: async (msg, { store }) => {
     const { targetId, faces, mirror } = msg as Msg<{ targetId: string }>;
@@ -190,7 +211,7 @@ export const latticeCommands: McpCommands = {
     }
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_SHARPEN: async (msg, { store }) => {
     const { targetId, edges, sharp, mirror, loop } = msg as Msg<{ targetId: string }>;
@@ -203,7 +224,7 @@ export const latticeCommands: McpCommands = {
     }
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_SMOOTH: async (msg, { store }) => {
     const { targetId, level, subdiv } = msg as Msg<{ targetId: string; level?: unknown; subdiv?: unknown }>;
@@ -236,7 +257,7 @@ export const latticeCommands: McpCommands = {
     const result = insetFaceMm(lattice, face, amountMm, mir);
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_BEVEL: async (msg, { store }) => {
     const { targetId, face, amountMm, mirror } = msg as Msg<{ targetId: string; amountMm: number }>;
@@ -246,7 +267,7 @@ export const latticeCommands: McpCommands = {
     const result = bevelFaceMm(lattice, face, amountMm, mir);
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_BEVEL_EDGES: async (msg, { store }) => {
     const { targetId, edges, radiusMm, mode, mirror, loop } = msg as Msg<{ targetId: string; radiusMm: number }>;
@@ -262,7 +283,7 @@ export const latticeCommands: McpCommands = {
     );
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_CIRCLE: async (msg, { store }) => {
     const { targetId, diameterMm, axis, sides, mirror } = msg as Msg<{ targetId: string; diameterMm: number }>;
@@ -280,7 +301,7 @@ export const latticeCommands: McpCommands = {
     );
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_REVOLVE: async (msg, { store }) => {
     const { targetId, profile, axis, degrees, throughMm, segments, closed } = msg as Msg<{ targetId: string }>;
@@ -302,7 +323,7 @@ export const latticeCommands: McpCommands = {
     );
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_BRIDGE: async (msg, { store }) => {
     const { targetId, faceA, faceB } = msg as Msg<{ targetId: string }>;
@@ -311,7 +332,7 @@ export const latticeCommands: McpCommands = {
     const result = bridgeFacesMm(lattice, faceA, faceB);
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, ...result, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_DIMENSION: async (msg, { store }) => {
     const { targetId, corners, axis, mode, valueMm, dimensions } = msg as Msg<{ targetId: string }>;
@@ -346,12 +367,12 @@ export const latticeCommands: McpCommands = {
       // Not an error. Asking for the size something already is, or for a
       // size on an axis it is flat along, is a no-op and saying so is
       // more use than a failure the caller has to interpret.
-      return { ok: true, id: targetId, ...result, ...latticeSummary(lattice) };
+      return { ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice) };
     }
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
     return {
-      ok: true, id: targetId, ...result, ...latticeSummary(lattice),
+      ok: true, id: targetId, ...result, ...latticeReplySummary(targetId, lattice),
       undoDepth: (latticeHistory.get(targetId) ?? []).length,
     };
   },
@@ -361,11 +382,11 @@ export const latticeCommands: McpCommands = {
     const before = cloneLattice(lattice);
     const flipped = orientFaces(lattice);
     if (flipped === 0) {
-      return { ok: true, id: targetId, flipped: 0, ...latticeSummary(lattice) };
+      return { ok: true, id: targetId, flipped: 0, ...latticeReplySummary(targetId, lattice) };
     }
     pushLatticeHistory(targetId, before);
     commitLattice(node, lattice);
-    return { ok: true, id: targetId, flipped, ...latticeSummary(lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
+    return { ok: true, id: targetId, flipped, ...latticeReplySummary(targetId, lattice), undoDepth: (latticeHistory.get(targetId) ?? []).length };
   },
   LATTICE_WALL: async (msg, { store }) => {
     const { targetId, thicknessMm } = msg as Msg<{ targetId: string }>;
@@ -395,7 +416,7 @@ export const latticeCommands: McpCommands = {
     if (!snapshot) return { ok: false, error: 'No lattice operation of mine left to undo on this body', undoDepth: 0 };
     latticeHistory.set(node.id, stack);
     commitLattice(node, snapshot);
-    return { ok: true, id: node.id, undoDepth: stack.length, ...latticeSummary(snapshot) };
+    return { ok: true, id: node.id, undoDepth: stack.length, ...latticeReplySummary(node.id, snapshot) };
   },
   GET_LATTICE: async (msg, { store }) => {
     const { targetId } = msg as Msg<{ targetId: string }>;

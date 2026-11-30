@@ -51,7 +51,7 @@ function lifted(node: SceneNode, world: THREE.Matrix4): SceneNode {
   return { ...rest, geoms, pos: [pos.x, pos.y, pos.z], quat: [q.w, q.x, q.y, q.z] };
 }
 
-export function moldSubject(scene: SceneGraph, selection: readonly string[]): MoldSubject {
+export function moldSubject(scene: SceneGraph, selection: readonly string[], includeChildren = true): MoldSubject {
   // Simulations and the pour box round a master are not the part.
   const real = (n: SceneNode) => !n.simulation && !isPourTooling(n);
   // A simulation or a pour box is never molded, so one left selected (an Add
@@ -73,9 +73,20 @@ export function moldSubject(scene: SceneGraph, selection: readonly string[]): Mo
     for (const n of nodes) {
       if (!real(n)) continue;
       const world = getNodeWorldTransform(n, parent);
-      // A picked body brings its children; one picked inside it is in already.
-      if (wanted.has(n.id)) picked.push(withoutTooling(parent ? lifted(n, world) : n));
-      else walk(n.children || [], world);
+      if (wanted.has(n.id)) {
+        const node = withoutTooling(parent ? lifted(n, world) : n);
+        if (includeChildren) {
+          // A picked body brings its children; one picked inside it is in already.
+          picked.push(node);
+        } else {
+          // Strip unrequested children, but still recurse so an explicitly
+          // named descendant in `master_id` ("parent,child") is lifted too.
+          picked.push({ ...node, children: [] });
+          walk(n.children || [], world);
+        }
+      } else {
+        walk(n.children || [], world);
+      }
     }
   };
   walk(scene.nodes);
@@ -104,6 +115,7 @@ export function mcpMoldSubject(
   /** What is being made, for the errors: 'mold', 'carve', 'machine', 'cut'. */
   verb = 'mold',
   paramName = 'master_id',
+  includeChildren = true,
 ): MoldSubject | { error: string } {
   if (masterId !== undefined && masterId !== null && typeof masterId !== 'string') {
     return { error: `${paramName} must be a body id or name string.` };
@@ -115,7 +127,7 @@ export function mcpMoldSubject(
   if (ids.length && ids.every((id) => isSimulation(scene.nodes, id))) {
     return { error: `${named.join(', ')} ${named.length === 1 ? 'is a simulation or a pour box' : 'are simulations or pour boxes'}, not part of the design: pass ${paramName} for the part to ${verb}.` };
   }
-  const subject = moldSubject(scene, ids);
+  const subject = moldSubject(scene, ids, includeChildren);
   if (!subject.ids.length) return { error: `There is nothing to ${verb}: the scene holds only earlier simulations. Add the part first.` };
   return subject;
 }

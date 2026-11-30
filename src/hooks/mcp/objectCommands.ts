@@ -13,6 +13,7 @@ import { freeJointPose, touchesPose } from '../../utils/livePose';
 import { compileBodyScad } from '../../utils/openscad';
 import { updateOrCreateNotecard } from '../../utils/noteCards';
 import { compileCsgNodes } from '../useCsgCompile';
+import { collidersAreStale } from '../../utils/convexDecomposition';
 import { cutAlongPlaneOffThread } from '../../utils/printSplitClient';
 import { runMcpRepairMesh } from '../../utils/meshRepair';
 import { patternSurfaces } from '../../utils/facePatternPick';
@@ -883,7 +884,10 @@ export const objectCommands: McpCommands = {
     // recompile replaces: counting those made a union report -8.
     const before = (target.geoms || []).filter((g: SceneGeom) => !g.csgDerived).length;
     store.combineBodies(target.id, sourceIds, how);
-    await compileCsgNodes(true);
+    // Run booleans/SCAD synchronously, but leave V-HACD convex decomposition to
+    // the background compiler so unioning dense sculpted meshes doesn't block
+    // for minutes on collider generation (matching CREATE_LATTICE / SCULPT).
+    await compileCsgNodes(true, { colliders: false });
     await useStore.getState().recompile(useStore.getState().sceneGraph, undefined, false, true);
     const after = findNodeInScene(useStore.getState().sceneGraph.nodes, target.id);
     if (after?.csgError) return { ok: false, error: `Combine boolean failed: ${after.csgError}` };
@@ -896,6 +900,7 @@ export const objectCommands: McpCommands = {
       merged: sourceIds,
       shapesAdded: (after?.geoms || []).filter((g: SceneGeom) => !g.csgDerived).length - before,
       geoms: (after?.geoms || []).filter((g: SceneGeom) => !g.csgDerived).map((g: SceneGeom) => g.name),
+      ...(after && collidersAreStale(after) ? { collisionPending: true } : {}),
     };
   },
   ROUND_EDGES: async (msg) => {

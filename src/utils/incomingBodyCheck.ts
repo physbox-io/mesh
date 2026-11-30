@@ -72,7 +72,8 @@ function badNumbers(value: unknown, length?: number): string | null {
 
 function checkGeom(body: string, g: SceneGeom): void {
   const where = `Body '${body}' geom '${g.name}'`;
-  if (!(GEOM_TYPES as readonly string[]).includes(g.type as string)) {
+  const isDerivedHfield = g.type === 'hfield' && g.csgDerived === 'collider' && Boolean(g.hfield);
+  if (!isDerivedHfield && !(GEOM_TYPES as readonly string[]).includes(g.type as string)) {
     throw new Error(`${where} has type ${JSON.stringify(g.type)}, which is not a geom type. Use one of ${GEOM_TYPES.join(', ')}, or a shape that becomes a mesh: ${MESH_SHAPES}. A cube is a box with three equal half-sizes.`);
   }
   for (const [field, length] of [['size', undefined], ['pos', 3], ['quat', 4], ['euler', 3], ['fromto', 6]] as const) {

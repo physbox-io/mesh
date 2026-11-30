@@ -281,7 +281,7 @@ export const sculptCommands: McpCommands = {
       const oldFaces = oldGeom?.faces;
       const mesh = sculptMeshOf(node, geomIndex);
       let lastResult: ReturnType<typeof applySculptStroke> | null = null;
-      const perStroke: { brush?: string; applied: number; missed: number; moved: number; maxDisplacement: number; topologyChanged?: boolean }[] = [];
+      const perStroke: { brush?: string; applied: number; interpolatedDabs?: number; missed: number; moved: number; maxDisplacement: number; topologyChanged?: boolean }[] = [];
       const pendingUndos: SculptUndoEntry[] = [];
 
       const batchStartMs = Date.now();
@@ -318,6 +318,7 @@ export const sculptCommands: McpCommands = {
         perStroke.push({
           brush: (s.brush as string | undefined) ?? 'draw',
           applied: Number(lastResult.applied ?? 0),
+          ...(lastResult.interpolatedDabs ? { interpolatedDabs: lastResult.interpolatedDabs } : {}),
           missed: Array.isArray(lastResult.missed) ? lastResult.missed.length : 0,
           moved: lastResult.moved ?? 0,
           maxDisplacement: metresToMm(lastResult.maxDisplacement),
@@ -368,13 +369,15 @@ export const sculptCommands: McpCommands = {
       // LAST stroke's applied/missed/moved over the whole reply beside a
       // total of its own, and the two never agreed.
       const batch = validatedStrokes.length > 1;
-      const { applied: _a, missed: _m, moved: _v, maxDisplacement: _d, topologyChanged: _t, ...meshFields } = lastResult ?? ({} as Partial<ReturnType<typeof applySculptStroke>>);
+      const { applied: _a, interpolatedDabs: _i, missed: _m, moved: _v, maxDisplacement: _d, topologyChanged: _t, ...meshFields } = lastResult ?? ({} as Partial<ReturnType<typeof applySculptStroke>>);
+      const totalInterpolated = perStroke.reduce((n, r) => n + (r.interpolatedDabs ?? 0), 0);
       return {
         ok: true, id: targetId,
         ...sculptReplyMm(batch ? meshFields : lastResult ?? {}),
         ...(batch ? {
           strokesApplied: validatedStrokes.length,
           dabsApplied: perStroke.reduce((n, r) => n + r.applied, 0),
+          ...(totalInterpolated > 0 ? { interpolatedDabs: totalInterpolated } : {}),
           pointsMissed: perStroke.reduce((n, r) => n + r.missed, 0),
           strokes: perStroke,
           ...(dyntopoBudgetExceeded ? { warnings: ['Dynamic topology time budget (15 s) reached mid-batch; remaining strokes ran with dynamicTopology: false to keep the viewport responsive.'] } : {}),

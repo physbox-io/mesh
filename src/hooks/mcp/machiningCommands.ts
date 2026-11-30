@@ -59,7 +59,18 @@ function exportSubject(msg: Record<string, unknown>, scene: SceneGraph, verb: st
   if (msg.masterId !== undefined && msg.masterId !== null && typeof msg.masterId !== 'string') {
     return { error: 'masterId must be a string.' };
   }
-  return mcpMoldSubject(scene, msg.masterId, (id) => findNodeInScene(scene.nodes, toId(id)), verb);
+  const rawIncludeChildren = msg.includeChildren !== undefined ? msg.includeChildren : msg.include_children;
+  if (rawIncludeChildren !== undefined && typeof rawIncludeChildren !== 'boolean') {
+    return { error: 'include_children must be a boolean.' };
+  }
+  return mcpMoldSubject(
+    scene,
+    msg.masterId,
+    (id) => findNodeInScene(scene.nodes, toId(id)),
+    verb,
+    'master_id',
+    rawIncludeChildren !== false,
+  );
 }
 
 export const machiningCommands: McpCommands = {

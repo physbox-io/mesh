@@ -423,4 +423,18 @@ describe('probing and undoing', () => {
     expect(mesh.vertexCount).toBe(startVertices);
     expect(meshBounds(mesh).max[2]).toBeCloseTo(0.1, 3);
   });
+
+  it('reports interpolatedDabs when line: true interpolates across a wide span', () => {
+    const mesh = ball();
+    const res = applySculptStroke(mesh, {
+      brush: 'crease',
+      at: [[0, -0.07, 0.07], [0, 0.07, 0.07]],
+      radius: 0.01,
+      strength: 0.5,
+      dynamicTopology: false,
+      line: true,
+    });
+    expect(res.applied).toBe(2);
+    expect(res.interpolatedDabs).toBeGreaterThan(10);
+  });
 });

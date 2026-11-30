@@ -745,8 +745,19 @@ export async function runMcpMoldSimulation(params: {
 }): Promise<Record<string, unknown>> {
   const { msg, placement, toId, findNodeInScene, describeFiles } = params;
   const fullScene = params.scene;
+  const rawIncludeChildren = msg.includeChildren !== undefined ? msg.includeChildren : msg.include_children;
+  if (rawIncludeChildren !== undefined && typeof rawIncludeChildren !== 'boolean') {
+    return { ok: false, error: 'include_children must be a boolean.' };
+  }
   // A new mold is of master_id, else every body.
-  const pickSubject = () => mcpMoldSubject(fullScene, msg.masterId, (id) => findNodeInScene(fullScene.nodes, toId(id)));
+  const pickSubject = () => mcpMoldSubject(
+    fullScene,
+    msg.masterId,
+    (id) => findNodeInScene(fullScene.nodes, toId(id)),
+    'mold',
+    'master_id',
+    rawIncludeChildren !== false,
+  );
 
   // The Silicone, Sand and Lost PLA tabs' one-click chains: a new mold only,
   // never a pour into one that body_id names.

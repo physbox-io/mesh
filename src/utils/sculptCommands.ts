@@ -102,6 +102,8 @@ export interface SculptStrokeResult {
   /** Dabs that found no surface within reach, each with the point that would have worked. */
   missed: MissedDab[];
   applied: number;
+  /** Number of additional surface dabs interpolated between consecutive `at` points (e.g. with `line: true`). */
+  interpolatedDabs?: number;
   /**
    * How many vertices the stroke actually moved, and how far the furthest one
    * went, in metres.
@@ -328,6 +330,7 @@ export function applySculptStroke(
   const session = beginStroke(mesh, settings);
   const missed: MissedDab[] = [];
   let applied = 0;
+  let interpolatedDabs = 0;
 
   // Between two points of the request that are close enough to be one line,
   // dabs every quarter radius, as a mouse drag gets (SculptSurface). Given
@@ -359,7 +362,10 @@ export function applySculptStroke(
           previous[1] + (point[1] - previous[1]) * t,
           previous[2] + (point[2] - previous[2]) * t,
         ]);
-        if (between && between.distance <= reach) applyBrush(session, settings, between.stamp);
+        if (between && between.distance <= reach) {
+          applyBrush(session, settings, between.stamp);
+          interpolatedDabs++;
+        }
       }
     }
     previous = point;
@@ -418,6 +424,7 @@ export function applySculptStroke(
     watertight: isWatertight(mesh),
     missed,
     applied,
+    ...(interpolatedDabs > 0 ? { interpolatedDabs } : {}),
     moved,
     maxDisplacement,
     topologyChanged,

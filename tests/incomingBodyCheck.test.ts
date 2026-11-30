@@ -5,6 +5,7 @@ vi.hoisted(() => { (globalThis as { navigator?: unknown }).navigator ??= { hardw
 
 import load_mujoco from '@mujoco/mujoco';
 import { fillBodyDefaults } from '../src/hooks/useMCPBridge';
+import { checkIncomingBody } from '../src/utils/incomingBodyCheck';
 import { compileToMJCF } from '../src/utils/mjcf';
 
 const fill = (b: Record<string, unknown>) => () => fillBodyDefaults(b as never);
@@ -69,5 +70,29 @@ describe('bodies from an agent are checked before MuJoCo sees them', () => {
   it('checks nested bodies too', () => {
     expect(fill({ name: 'frame', geoms: [{ type: 'box', size: [0.05, 0.05, 0.05] }], children: [{ name: 'arm', pos: [0, NaN, 0] }] }))
       .toThrow(/Body 'arm': pos\[1\] is NaN/);
+  });
+
+  it('allows internal csgDerived hfield colliders while rejecting raw hfield geoms', () => {
+    const derivedNode = {
+      id: 'plaque',
+      name: 'plaque',
+      pos: [0, 0, 0] as [number, number, number],
+      joints: [],
+      geoms: [{
+        name: 'plaque_hfield',
+        type: 'hfield' as const,
+        size: [0.1, 0.1, 0.02, 0.001],
+        csgDerived: 'collider' as const,
+        hfield: { nrow: 2, ncol: 2, data: [0, 0, 1, 1] },
+      }],
+      children: [],
+    };
+    expect(() => checkIncomingBody(derivedNode, false)).not.toThrow();
+
+    const rawNode = {
+      ...derivedNode,
+      geoms: [{ name: 'bad_hfield', type: 'hfield' as const, size: [0.1, 0.1, 0.02, 0.001] }],
+    };
+    expect(() => checkIncomingBody(rawNode, false)).toThrow(/type "hfield", which is not a geom type/);
   });
 });
