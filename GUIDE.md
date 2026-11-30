@@ -1069,6 +1069,13 @@ What to know before changing it:
 - **Reading it back.** `physics_get_object` gives `clothSummary.draftResolved` (every setting the kind
   fills in) and `pieceDetails` (each piece's fabric, colour, flat size and `strain95`); a form gives
   `bodyFormAsBuilt`.
+- **Sleeves.** Each sleeve's `sleeveCut` (`sleeveCutL`/`sleeveCutR` per side) says where it meets the body
+  (`garments.sleeveCut`): `setIn` is a `partBoundary` armhole seam; `raglan` is the same seam with
+  `beyond`, a plane from the neckline to under the arm whose shoulder side counts as the sleeve's, so the
+  sleeve reaches the neckline (wovens get the cap dart, run on up to the neck); `cutOn` has no armhole
+  seam, the front-back seam runs on along the arm, and a web cover strung `armhole` below the arm's root
+  shapes the underarm. Flat, a cut-on sleeve's underarm is a saddle: a knit lies within its bound, a
+  woven at 4.5-7.4% (a gusset cut round it only moved the strain into the gusset).
 - **Editor.** A cloth body uses the inspector's tabs: Main (kind, fabric, lengths, sleeves, pattern
   export), Shape (edges, collar and lapels, darts, gathers and pleats, sculpt, drawn lines), Texture
   (the fabric editor, inside face, lining, each piece's fabric and colour), Physics (arrange, fastenings). The cards live in

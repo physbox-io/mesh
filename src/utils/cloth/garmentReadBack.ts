@@ -7,7 +7,7 @@
  */
 
 import type { ClothMaterial, GarmentDraft } from '../../types/cloth';
-import { garmentPieceInside, garmentSettings, liningSettings, sleevePieces, type GarmentPieceRole } from './garments';
+import { garmentPieceInside, garmentSettings, liningSettings, sleeveCut, sleevePieces, type GarmentPieceRole } from './garments';
 import { fabricMaterial } from './clothMesh';
 import { liningStart } from './garmentLining';
 import { COLLAR_DEFAULTS, LAPEL_DEFAULTS } from './garmentCollars';
@@ -20,12 +20,23 @@ export function resolvedGarmentDraft(draft: GarmentDraft, fabrics?: Record<strin
   const s = garmentSettings(draft), lining = liningSettings(draft);
   return {
     ...s,
-    // How many pieces its set-in sleeves are cut in (one, unset).
-    ...(!s.over && s.top === 'neck' && Math.max(s.sleeveL ?? s.sleeve, s.sleeveR ?? s.sleeve) > 0.03 && s.armhole <= 0.05 ? { sleevePieces: sleevePieces(draft) } : {}),
+    // How its sleeves join the body, each side's; how many pieces its set-in sleeves are cut in (one, unset).
+    ...sleeveReadBack(draft),
     ...(s.collar ? { collar: { ...COLLAR_DEFAULTS, ...given(s.collar) } } : {}),
     ...(s.lapels ? { lapels: { ...LAPEL_DEFAULTS, ...given(s.lapels) } } : {}),
     ...(lining ? { lining: { ...lining, ease: lining.ease ?? +(2 * Math.PI * liningStart(fabricMaterial(s.material, fabrics).thickness)).toFixed(4) } } : {}),
   };
+}
+
+/** A draft's sleeves as built: how each joins the body (both alike, `sleeveCut`), and how many pieces a set-in one is cut in. */
+function sleeveReadBack(draft: GarmentDraft): Partial<GarmentDraft> {
+  const s = garmentSettings(draft);
+  if (s.over || s.top !== 'neck') return {};
+  const arms = (['armL', 'armR'] as const).filter((a) => (a === 'armL' ? s.sleeveL ?? s.sleeve : s.sleeveR ?? s.sleeve) > 0.03);
+  if (!arms.length) return {};
+  const cuts = arms.map((a) => sleeveCut(draft, a));
+  const both = arms.length === 2 && cuts[0] !== cuts[1] ? { sleeveCutL: cuts[0], sleeveCutR: cuts[1] } : arms.length === 1 ? { [arms[0] === 'armL' ? 'sleeveCutL' : 'sleeveCutR']: cuts[0] } : { sleeveCut: cuts[0] };
+  return { ...both, ...(cuts.includes('setIn') ? { sleevePieces: sleevePieces(draft) } : {}) };
 }
 
 export interface PieceDetail {

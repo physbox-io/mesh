@@ -845,13 +845,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       }
       case 'partBoundary': {
         const limb = limbs[sm.b], side = Math.sign(limb.path.at(0)[0]);
-        runSeam(sm.name, (p) => sampleGrid(grid, sdf.get(sm.a)!, p) - sampleGrid(grid, sdf.get(sm.b)!, p), (p) => Math.sign(p[0]) === side && alongLimb(sm.b, p) < sm.within * limb.length);
+        // Carried out to a plane (a raglan's): b's beyond it too.
+        const by = sm.beyond, past = (p: number[]) => (by ? (p[0] - by.point[0]) * by.normal[0] + (p[1] - by.point[1]) * by.normal[1] + (p[2] - by.point[2]) * by.normal[2] : -Infinity);
+        runSeam(sm.name, (p) => Math.max(sampleGrid(grid, sdf.get(sm.a)!, p) - sampleGrid(grid, sdf.get(sm.b)!, p), past(p)), (p) => Math.sign(p[0]) === side && alongLimb(sm.b, p) < sm.within * limb.length);
         break;
       }
       case 'alongLimb': {
         const limb = limbs[sm.limb];
         if (sm.angle === undefined) {
-          runSeam(sm.name, (p) => limbPlane(limb, p), (c, _, t) => triPart[t] === sm.limb && (sm.over || underLimb(limb, c)));
+          // Not on past the limb's root above it: a raglan's top, round the shoulder to the neckline, is not under the arm.
+          runSeam(sm.name, (p) => limbPlane(limb, p), (c, _, t) => triPart[t] === sm.limb && (sm.over || (underLimb(limb, c) && (alongLimb(sm.limb, c) > 1e-3 || c[2] < limb.path.at(0)[2]))));
           break;
         }
         // The half plane `angle` round from under the limb toward its front, at the root.

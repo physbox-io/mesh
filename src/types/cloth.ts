@@ -638,6 +638,9 @@ export interface GarmentFullness {
   panels?: string[];
 }
 
+/** How a sleeve joins the body: an armhole seam, a raglan seam from the neckline, or cut in one with the bodice. */
+export type SleeveCut = 'setIn' | 'raglan' | 'cutOn';
+
 export type GarmentKind = 'tshirt' | 'dress' | 'skirt' | 'gown' | 'jacket' | 'trousers' | 'tube' | 'sock' | 'hat';
 
 /** A limb of a body form, as a tube garment goes over it. */
@@ -915,7 +918,23 @@ export interface GarmentDraft {
    * Unset: one.
    */
   sleevePieces?: 1 | 2;
-  /** Armhole cut this much deeper than a set-in sleeve's, metres: deep, a batwing. */
+  /**
+   * How the sleeves join the body (SleeveCut): `setIn` (an armhole seam round
+   * the arm's root), `raglan` (a seam from the neckline down to under the arm,
+   * the sleeve's top making the shoulder) or `cutOn` (in one with the bodice,
+   * no armhole seam: a kimono, as deep under the arm as `armhole` says a
+   * dolman). Unset: cut on where `armhole` is over 0.05, else set in.
+   */
+  sleeveCut?: SleeveCut;
+  /** The left sleeve's cut (overrides `sleeveCut`). */
+  sleeveCutL?: SleeveCut;
+  /** The right sleeve's cut (overrides `sleeveCut`). */
+  sleeveCutR?: SleeveCut;
+  /**
+   * Sleeveless: the armhole cut this much deeper, metres. A cut-on sleeve: how
+   * far below the arm's root it runs into the side (at least just under the
+   * arm: a kimono; deep, a dolman or batwing). A raglan's seams meet this much lower under the arm.
+   */
   armhole?: number;
   /** Front neckline below the neck point, metres. */
   neckline?: number;

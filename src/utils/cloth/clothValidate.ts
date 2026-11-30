@@ -16,7 +16,7 @@ import type {
   ClothMaterialName, ClothSpec, FormLimbName, GarmentCurve, GarmentEdge, GarmentFullness, GarmentKind, GarmentRod, GarmentTrim,
 } from '../../types/cloth';
 import { CLOTH_MATERIALS } from './clothMesh';
-import { GARMENT_DEFAULTS } from './garments';
+import { GARMENT_DEFAULTS, SLEEVE_CUTS } from './garments';
 
 /** The keys of a record that must name every member of a union, no more: the compiler keeps these lists in step with the types. */
 const all = <T extends string>(r: Record<T, true>) => Object.keys(r) as T[];
@@ -71,6 +71,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     out.push(`${at}.top is ${JSON.stringify(g.top)}: use 'neck', 'waist' or a height above the floor.`);
   }
   oneOf(out, `${at}.over`, g.over, FORM_LIMBS);
+  for (const k of ['sleeveCut', 'sleeveCutL', 'sleeveCutR']) oneOf(out, `${at}.${k}`, g[k], SLEEVE_CUTS);
   if (g.sleevePieces != null && g.sleevePieces !== 1 && g.sleevePieces !== 2) out.push(`${at}.sleevePieces is ${JSON.stringify(g.sleevePieces)}: use 1 (one piece, an underarm seam) or 2 (a top and under sleeve), or leave it unset.`);
   list(out, `${at}.trims`, g.trims, (t, w) => { oneOf(out, `${w}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${w}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); oneOf(out, `${w}.lap`, t.lap, ['left', 'right']); finite(out, `${w}.spacing`, t.spacing); finite(out, `${w}.size`, t.size); });
   list(out, `${at}.rods`, g.rods, (r, w) => oneOf(out, `${w}.kind`, r.kind, ROD_KINDS));

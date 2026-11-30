@@ -5,12 +5,12 @@
  * (garmentFlatten.ts).
  */
 
-import type { BodyFormMeasurements, ClothPatternPrint, FabricName, GarmentDraft, GarmentFace, GarmentInterfacing, GarmentKind, GarmentLine, InterfacingKind } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothPatternPrint, FabricName, GarmentDraft, GarmentFace, GarmentInterfacing, GarmentKind, GarmentLine, InterfacingKind, SleeveCut } from '../../types/cloth';
 import { CAP_NEED } from './garmentFullness';
 import type { SceneNode } from '../../types/scene';
 import { pieceNamePicks } from './clothNames';
 
-type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'sleevePieces' | 'pieceFabrics' | 'inside' | 'lining' | 'outlines' | 'interfacing';
+type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'sleevePieces' | 'sleeveCut' | 'sleeveCutL' | 'sleeveCutR' | 'pieceFabrics' | 'inside' | 'lining' | 'outlines' | 'interfacing';
 
 /** Settings every garment has; what it covers (`top`, `legs`, or a tube's `over`, `from`, `to`, `cap`) says which kind it is. */
 export type GarmentSettings = Required<Omit<GarmentDraft, 'garment' | 'fitTo' | 'form' | OptionalGarmentFields>> & Pick<GarmentDraft, OptionalGarmentFields>;
@@ -136,6 +136,19 @@ export function garmentPieceInside(draft: GarmentDraft, piece: string, role?: Ga
  */
 export function sleevePieces(draft: GarmentDraft): 1 | 2 {
   return draft.sleevePieces === 2 ? 2 : 1;
+}
+
+/** Every way a sleeve can join the body, checked at the door (clothValidate). */
+export const SLEEVE_CUTS: readonly SleeveCut[] = ['setIn', 'raglan', 'cutOn'];
+
+/**
+ * How a draft's sleeve on an arm joins the body: as asked for that side, else
+ * for both, else cut on where the armhole is cut deep (a batwing, as drafts
+ * said it before there was a cut to choose), else set in.
+ */
+export function sleeveCut(draft: GarmentDraft, arm: 'armL' | 'armR'): SleeveCut {
+  const own = arm === 'armL' ? draft.sleeveCutL : draft.sleeveCutR;
+  return own ?? draft.sleeveCut ?? ((garmentSettings(draft).armhole ?? 0) > 0.05 ? 'cutOn' : 'setIn');
 }
 
 /**

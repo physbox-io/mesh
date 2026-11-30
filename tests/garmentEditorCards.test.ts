@@ -51,6 +51,8 @@ describe('the garment editor', () => {
     expect(html).toContain('Cuff');
     expect(html).toContain('Armhole drop');
     expect(html).toContain('Each sleeve');
+    // How each sleeve joins the body (sleeveCutL/R), the sleeves set apart.
+    for (const t of ['Left sleeve cut', 'Right sleeve cut', 'Set in', 'Raglan', 'Cut on']) expect(html, t).toContain(t);
     expect(html).toContain('names no panel');
   });
 

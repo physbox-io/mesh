@@ -124,7 +124,7 @@ const BODY_FORM_AS_BUILT: UnitTable<BodyFormMeasurements & { outseam: number }> 
 export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
   garment: 'text', fitTo: 'text', form: sub(() => BODY_FORM_UNITS), top: 'len', legs: 'flag',
   ease: 'len', waistEase: 'len', length: 'len', flare: 'ratio', train: 'len',
-  sleeve: 'len', sleeveL: 'len', sleeveR: 'len', cuff: 'len', sleevePieces: 'count', armhole: 'len', neckline: 'len', opening: 'flag',
+  sleeve: 'len', sleeveL: 'len', sleeveR: 'len', cuff: 'len', sleevePieces: 'count', sleeveCut: 'text', sleeveCutL: 'text', sleeveCutR: 'text', armhole: 'len', neckline: 'len', opening: 'flag',
   cuts: sub(() => PLANE), seams: sub(() => PLANE), trims: sub(() => TRIM), rods: sub(() => ROD),
   fullness: sub(() => FULLNESS), elastics: sub(() => GARMENT_ELASTIC), pockets: sub(() => POCKET),
   beltLoops: 'count', belt: sub(() => BELT), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),

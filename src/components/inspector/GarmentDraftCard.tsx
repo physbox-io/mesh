@@ -5,12 +5,13 @@ import { SettledColorInput } from '../SettledInputs';
 import { useStore } from '../../store/useStore';
 import type { SceneNode } from '../../types/scene';
 import type { GarmentDraft, GarmentKind } from '../../types/cloth';
-import { garmentFabricName, garmentSettings } from '../../utils/cloth/garments';
+import { garmentFabricName, garmentSettings, sleeveCut } from '../../utils/cloth/garments';
 import { changeGarmentKind } from '../../utils/cloth/garmentKindChange';
 import { ClothWarnings } from './ClothWarnings';
 import { DRAFT_SLIDERS, DRAFT_SWITCHES, GARMENT_KINDS, LIMBS, hasSleeves, sleevesApart, type DraftUnit } from './garmentFields';
 import { FabricSelect } from './garment/FabricSelect';
 import { GarmentSleevePieces } from './garment/GarmentSleevePieces';
+import { GarmentSleeveCut } from './garment/GarmentSleeveCut';
 
 const SCALE: Record<DraftUnit, number> = { mm: 1000, '%': 100, '×': 1, '': 1 };
 const DECIMALS: Record<DraftUnit, number> = { mm: 0, '%': 0, '×': 2, '': 0 };
@@ -97,7 +98,10 @@ export function GarmentDraftCard({ node }: { node: SceneNode }) {
         <DraftSlider key={f.key} label={f.label} tip={f.tip} value={(s[f.key] as number | undefined) ?? f.unset?.(s) ?? 0} min={f.min} max={f.max} step={f.step} unit={f.unit}
           onChange={(v) => set(f.key, (f.unit === '' ? Math.round(v) : v) as never, true)} />
       ))}
-      {!s.over && s.top === 'neck' && hasSleeves(s) && s.armhole <= 0.05 && <GarmentSleevePieces draft={draft} onChange={(v) => set('sleevePieces', v)} />}
+      {!s.over && s.top === 'neck' && hasSleeves(s) && (
+        <GarmentSleeveCut draft={draft} apart={sleevesApart(s)} sides={{ armL: (s.sleeveL ?? s.sleeve) > 0, armR: (s.sleeveR ?? s.sleeve) > 0 }} onChange={(d) => setDraft(d)} />
+      )}
+      {!s.over && s.top === 'neck' && hasSleeves(s) && (['armL', 'armR'] as const).some((a) => (a === 'armL' ? s.sleeveL ?? s.sleeve : s.sleeveR ?? s.sleeve) > 0 && sleeveCut(draft, a) === 'setIn') && <GarmentSleevePieces draft={draft} onChange={(v) => set('sleevePieces', v)} />}
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         {DRAFT_SWITCHES.filter((f) => f.shows(s)).map((f) => (
           <label key={f.key} className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer" title={f.tip}>

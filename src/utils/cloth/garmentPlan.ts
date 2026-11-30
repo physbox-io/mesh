@@ -14,7 +14,7 @@ import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, Gar
 import { mirrorSide, shellLines } from './garmentCurves';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
 import { DRAFT_ELBOW, ELBOW_ROOM, defaultLimbGirths, formLimbs, type FormLimb, type LimbName } from './formLimbs';
-import { garmentSettings, sleevePieces } from './garments';
+import { garmentSettings, sleeveCut, sleevePieces } from './garments';
 import { fabricMaterial } from './clothMesh';
 import { bodiceDarts, dartLines, dartNear, formPlace, type DartLine } from './garmentDarts';
 import { lapelCuts } from './garmentCollars';
@@ -69,8 +69,12 @@ export type GarmentSeam =
   | { kind: 'centre' }
   /** The centre front cut open and left open (a jacket): its two edges are not sewn. */
   | { kind: 'frontOpening'; on: Part[] }
-  /** Where the cloth stops being nearer `a` and is nearer `b`, within `within` of b's root (an armhole). */
-  | { kind: 'partBoundary'; name: string; a: Part; b: LimbName; within: number }
+  /**
+   * Where the cloth stops being nearer `a` and is nearer `b`, within `within`
+   * of b's root (an armhole). `beyond`: the cloth on the normal's side of this
+   * plane counts as b's too (a raglan's, its seam carried up to the neckline).
+   */
+  | { kind: 'partBoundary'; name: string; a: Part; b: LimbName; within: number; beyond?: { point: number[]; normal: number[] } }
   /**
    * A line along a limb, under it; `over` the top as well. With `angle`: the
    * half plane out from the limb's line that far round it from under it
@@ -132,9 +136,10 @@ export const HIND_ARM_SEAM = -90;
  */
 function elbowNeeds(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0): Map<LimbName, number> {
   const d = garmentSettings(draft) as Required<GarmentDraft>, limbs = formLimbs(form), out = new Map<LimbName, number>();
-  if (d.over || d.top !== 'neck' || d.armhole > 0.05) return out;
+  if (d.over || d.top !== 'neck') return out;
   const sleeveOff = standOff(Math.max(0.03, d.ease * 0.5), layer);
   for (const arm of ['armL', 'armR'] as const) {
+    if (sleeveCut(draft, arm) === 'cutOn') continue;
     const len = arm === 'armL' ? (d.sleeveL ?? d.sleeve) : (d.sleeveR ?? d.sleeve), limb = limbs[arm], room = limb.room;
     if (!(len > 0.03) || !room) continue;
     const sleeveLen = Math.min(limb.path.length, Math.max(0.05, len));
@@ -217,9 +222,12 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   const armSleeve = (arm: 'armL' | 'armR') => (arm === 'armL' ? (d.sleeveL ?? d.sleeve) : (d.sleeveR ?? d.sleeve));
   const sleevedL = !fromWaist && armSleeve('armL') > 0.03;
   const sleevedR = !fromWaist && armSleeve('armR') > 0.03;
-  const sleeved = sleevedL || sleevedR;
-  // A batwing: sleeve and bodice cut in one, very full under the arm.
-  const batwing = sleeved && d.armhole > 0.05;
+  // How each sleeve joins the body (SleeveCut). Cut on: sleeve and bodice in one, full under the arm.
+  const cutOf = (arm: 'armL' | 'armR') => sleeveCut(draft, arm);
+  const cutOnL = sleevedL && cutOf('armL') === 'cutOn', cutOnR = sleevedR && cutOf('armR') === 'cutOn';
+  const batwing = cutOnL || cutOnR;
+  // Sleeves with a seam between them and the body (set in or raglan): the cap's and elbow's darts are theirs.
+  const seamedL = sleevedL && !cutOnL, seamedR = sleevedR && !cutOnR;
   // Not following the legs and reaching past the seat: hangs from the hips.
   const hangsFromHips = !d.legs && hem < L.crotchZ + 0.05;
   const hipR = form.hip / (2 * Math.PI);
@@ -244,20 +252,22 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   for (const arm of ['armL', 'armR'] as const) {
     const len = !fromWaist ? armSleeve(arm) : 0;
     if (len > 0.03) {
-      const limb = limbs[arm];
+      const limb = limbs[arm], cut = cutOf(arm), cutOn = cut === 'cutOn';
       const sleeveLen = Math.min(limb.path.length, Math.max(0.05, len));
       const wrist = limb.section(sleeveLen);
       const cuffOff = d.cuff > 0 ? Math.max(0.004, d.cuff / (2 * Math.PI) - (wrist.w + wrist.h) / 2) : sleeveOff * 0.85;
-      covers.push({ part: arm, off: sleeveOff, taper: { len: sleeveLen, end: cuffOff }, names: batwing ? 'frontBack' : 'sleeve' });
-      cuts.push({ kind: 'limbEnd', limb: arm, s: sleeveLen, on: [arm], profile: edgeOf(draft, 'cuff')?.profile });
+      covers.push({ part: arm, off: sleeveOff, taper: { len: sleeveLen, end: cuffOff }, names: cutOn ? 'frontBack' : 'sleeve' });
+      // A cut-on sleeve's cuff across its web too, where the web runs out to it (a short sleeve).
+      cuts.push({ kind: 'limbEnd', limb: arm, s: sleeveLen, on: cutOn ? [arm, `web${arm.slice(3) as 'L' | 'R'}`] : [arm], profile: edgeOf(draft, 'cuff')?.profile });
       // A batwing: sleeve and body in one, the cloth strung under the upper
       // arm down the side, as deep as asked (a bulge of ease there instead
       // made a saddle between arm and body, which no flat piece can be; and
       // strung on past a bent elbow, the sheet twisted, which cannot either).
-      if (batwing) covers.push({ part: `web${arm.slice(3) as 'L' | 'R'}`, off: sleeveOff, names: 'frontBack', web: { limb: arm, along: Math.min(sleeveLen, limb.path.jointAt), depth: d.armhole * s } });
+      if (cutOn) covers.push({ part: `web${arm.slice(3) as 'L' | 'R'}`, off: sleeveOff, names: 'frontBack', web: { limb: arm, along: Math.min(sleeveLen, limb.path.jointAt), depth: d.armhole * s } });
       else {
-        armholes.push({ kind: 'partBoundary', name: `armhole${arm.slice(3)}`, a: 'skin', b: arm, within: 0.45 });
-        if (pieces === 2) {
+        armholes.push({ kind: 'partBoundary', name: `armhole${arm.slice(3)}`, a: 'skin', b: arm, within: 0.45, ...(cut === 'raglan' ? { beyond: raglanLine(limb, neckOf(draft, form, layer).half, L.hpsZ, d.armhole * s) } : {}) });
+        // Two pieces are a set-in sleeve's; a raglan's top is its shoulder.
+        if (pieces === 2 && cut === 'setIn') {
           underarms.push({ kind: 'alongLimb', name: `forearm${arm.slice(3)}`, limb: arm, over: false, angle: FOREARM_SEAM, matched: true });
           underarms.push({ kind: 'alongLimb', name: `hindArm${arm.slice(3)}`, limb: arm, over: false, angle: HIND_ARM_SEAM, matched: true });
         } else underarms.push({ kind: 'alongLimb', name: `underarm${arm.slice(3)}`, limb: arm, over: false });
@@ -292,8 +302,8 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   seams.push(...armholes);
   if (d.legs) seams.push({ kind: 'centre' });
   const frontBackParts: Part[] = [...bodyParts];
-  if (!sleevedL || batwing) frontBackParts.push('armL', 'webL');
-  if (!sleevedR || batwing) frontBackParts.push('armR', 'webR');
+  if (!sleevedL || cutOnL) frontBackParts.push('armL', 'webL');
+  if (!sleevedR || cutOnR) frontBackParts.push('armR', 'webR');
   seams.push({ kind: 'frontBack', on: frontBackParts });
   if (d.opening) seams.push({ kind: 'frontOpening', on: bodyParts });
   seams.push(...underarms);
@@ -337,10 +347,11 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // down the arm, not 0.12: the dome runs on below where it ended, and the
   // sleeves lay flat 0.1-0.5 points better (a short woven one 2.7% -> 2.35%,
   // a dress's short sleeve 3.0% -> 2.5%, a jacket's 3.4% -> 3.2%).
-  if (d.darts !== false && sleeved && !batwing && mat.give < CAP_NEED && mat.easeIn <= CAP_NEED) {
-    const capSpecs = sleevedL && sleevedR
+  // A raglan's runs on up its shoulder to the neckline: its shoulder dart.
+  if (d.darts !== false && (seamedL || seamedR) && mat.give < CAP_NEED && mat.easeIn <= CAP_NEED) {
+    const capSpecs = seamedL && seamedR
       ? [{ name: 'cap', apex: { limb: 'armL' as const, along: 0.18, face: [0, 0, 1] }, direction: [-1, 0, 1], mirror: true }]
-      : sleevedL
+      : seamedL
         ? [{ name: 'capL', apex: { limb: 'armL' as const, along: 0.18, face: [0, 0, 1] }, direction: [-1, 0, 1] }]
         : [{ name: 'capR', apex: { limb: 'armR' as const, along: 0.18, face: [0, 0, 1] }, direction: [1, 0, 1] }];
     const lines = dartLines(capSpecs, form);
@@ -358,8 +369,9 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // (capEase); what it cannot ease is a dart from that seam round the back to
   // the point of the elbow, as a fitted sleeve's is (a knit gives, as at the
   // cap). A draft's own dart at the elbow stands for it.
-  if (d.darts !== false && !batwing && mat.give < CAP_NEED && pieces === 1) {
+  if (d.darts !== false && mat.give < CAP_NEED) {
     for (const [arm, need] of overElbow) {
+      if (pieces === 2 && cutOf(arm as 'armL' | 'armR') === 'setIn') continue;
       if (need <= capEase(mat) || ownElbowDart(draft, form, arm)) continue;
       const limb = limbs[arm];
       // The bend's outside: away from the way the elbow turns, at the root.
@@ -398,6 +410,20 @@ function legFlare(limb: FormLimb, form: BodyFormMeasurements, hemZ: number, flar
   const thigh = form.thigh ?? defaultLimbGirths(form).thigh, s0 = sHem / (2 * Math.max(1, flare));
   const add = (flare * thigh - legThere) / (2 * Math.PI);
   return add > 1e-4 && sHem > s0 + 0.01 ? { flareAlong: { s0, s1: sHem, add } } : {};
+}
+
+/**
+ * A raglan's line, front and back alike: the plane through a point on the
+ * neckline (half way out to its side, so it meets the neckline inside its
+ * width) and the underside of the arm's root, `drop` lower, square to the
+ * body's front; the shoulder's side of it is the sleeve's.
+ */
+function raglanLine(limb: ReturnType<typeof formLimbs>[LimbName], neckHalf: number, neckZ: number, drop: number): { point: number[]; normal: number[] } {
+  const root = limb.path.at(0), side = Math.sign(root[0]) || 1;
+  const neck = [side * 0.5 * neckHalf, 0, neckZ];
+  const under = [root[0], 0, root[2] - limb.section(0).h - drop];
+  const dx = under[0] - neck[0], dz = under[2] - neck[2], l = Math.hypot(dx, dz) || 1;
+  return { point: under, normal: [(-side * dz) / l, 0, (side * dx) / l] };
 }
 
 /** Where a neckline is cut from the neck point: across to its side, and down the front and back. */
