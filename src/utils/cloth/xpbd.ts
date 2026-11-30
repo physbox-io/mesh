@@ -1439,23 +1439,75 @@ export class ClothSim {
       // open stitch joins, the smaller (a piece onto a garment's panel, a
       // bag's side onto its other side); the rest is held still, so the
       // solver passes over it (sewn with all of it free, a scene's start
-      // took a minute).
+      // took a minute). But cloth laid out apart as cut pieces to be sewn up
+      // (ClothModel.laidOut) is all sewn together, every piece moving: held,
+      // its largest panel (a jacket's back) stayed where it was laid, 18 cm
+      // behind the form, while the rest was sewn to it, and fell into place
+      // once let go, its seams to it still open (a lined skirt's 12 cm) and
+      // closing as the scene ran, through other cloth (a jacket's sleeves
+      // through themselves at the underarm, 26 crossings).
       const n = this.n, root = Int32Array.from({ length: n }, (_, i) => i);
       const find = (i: number): number => { while (root[i] !== i) { root[i] = root[root[i]]; i = root[i]; } return i; };
       const T = this.tris;
       for (let t = 0; t < T.length; t += 3) { const a = find(T[t]), b = find(T[t + 1]), c = find(T[t + 2]); root[b] = a; root[c] = a; }
       const size = new Map<number, number>();
       for (let i = 0; i < n; i++) { const r = find(i); size.set(r, (size.get(r) ?? 0) + 1); }
-      const moving = new Set<number>();
+      const moving = new Set<number>(), laidOut = new Uint8Array(n);
+      for (const pc of this.pieces) if (pc.model.laidOut) laidOut.fill(1, pc.base, pc.base + pc.model.invMass.length);
       for (let k = 0; k < this.stitchGap.length; k++) {
         if (!open(k)) continue;
         const pa = this.stitches[2 * k], pb = this.stitches[2 * k + 1], a = find(pa), b = find(pb);
         // Never what was carried over, sewn already: what is sewn onto it moves.
         const ca = isCarried(pa), cb = isCarried(pb);
+        if (ca === cb && laidOut[pa] && laidOut[pb]) { moving.add(a); moving.add(b); continue; }
         moving.add(ca !== cb ? (ca ? b : a) : (size.get(a) ?? 0) <= (size.get(b) ?? 0) ? a : b);
       }
       for (const i of dropped) moving.add(find(i));
       for (const pl of pulls) moving.add(find(pl.p));
+      // Laid out as pieces, a piece's seams to itself (a sleeve's underarm, a
+      // dart) are sewn once its seams to the others are: sewn all at once, a
+      // sleeve laid out beside the arm closed into a tube there, over the top
+      // of the arm by the armpit, which came out through its underarm seam
+      // (left 46 mm open). Its cap set into the armhole first, as a tailor
+      // sets a sleeve in flat, the seam then closes round the arm from the
+      // armpit down. And a piece held to another (tacked: a lining inside its
+      // shell) closes once that one has, inside it: closed together, a
+      // sleeve's lining and the sleeve crossed in the crook of the elbow.
+      const phases: { from: number; ks: number[] }[] = [];
+      {
+        const rank = new Map<number, number>(), hosts = new Map<number, Set<number>>();
+        for (let i = 0; i < this.tackP.length; i++) {
+          const a = find(this.tackP[i]), b = find(this.tackA[i]);
+          if (a !== b) (hosts.get(a) ?? hosts.set(a, new Set()).get(a)!).add(b);
+        }
+        // Each piece one past the deepest it is held to (a guard on how deep, against a loop).
+        const rankOf = (c: number, depth = 0): number => {
+          const have = rank.get(c);
+          if (have !== undefined) return have;
+          let r = 0;
+          if (depth < 8) for (const h of hosts.get(c) ?? []) r = Math.max(r, rankOf(h, depth + 1) + 1);
+          rank.set(c, r);
+          return r;
+        };
+        const byRank: number[][] = [];
+        let first = 0;
+        for (let k = 0; k < this.stitchGap.length; k++) {
+          if (!open(k)) continue;
+          const pa = this.stitches[2 * k], pb = this.stitches[2 * k + 1];
+          if (laidOut[pa] && laidOut[pb] && find(pa) === find(pb)) (byRank[rankOf(find(pa))] ??= []).push(k);
+          else first = Math.max(first, this.stitchSew[k]);
+        }
+        // Nothing sewn first: its seams to itself from the start, as before.
+        let from = first;
+        if (from > 0) for (const ks of byRank) {
+          if (!ks?.length) continue;
+          let longest = 0;
+          for (const k of ks) { this.stitchOn[k] = 0; longest = Math.max(longest, this.stitchSew[k]); }
+          phases.push({ from, ks });
+          from += longest;
+        }
+        sewing = Math.max(sewing, from);
+      }
       const held = this.w.slice(), floats = this.floatUntil.slice();
       for (let i = 0; i < n; i++) if (!moving.has(find(i)) && !carryFree?.[i]) this.w[i] = 0;
       // In longer steps than a running scene's: only drawn together and let hang here.
@@ -1486,6 +1538,15 @@ export class ClothSim {
           break;
         }
         const h = t >= fineFrom ? CLOTH_SUBSTEP : PRESEW_STEP;
+        // Then each from where it is to nothing over its own sew time, as gap' (1 - time / sew').
+        while (phases.length && t >= phases[0].from) {
+          const T0 = this.time;
+          for (const k of phases.shift()!.ks) {
+            const a = 3 * this.stitches[2 * k], b = 3 * this.stitches[2 * k + 1], S = this.stitchSew[k];
+            this.stitchOn[k] = 1; this.stitchSew[k] = T0 + S;
+            this.stitchGap[k] = (Math.hypot(this.x[a] - this.x[b], this.x[a + 1] - this.x[b + 1], this.x[a + 2] - this.x[b + 2]) * (T0 + S)) / S;
+          }
+        }
         this.substep(h, env, true);
         if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev);
         if (pulls.length && t >= letGo && t < letGo + h) for (const pl of pulls) this.w[pl.p] = held[pl.p];
@@ -1532,10 +1593,13 @@ export class ClothSim {
       // marked closed too, it snapped shut on the first step and flung what
       // was sewn on beside it.
       const x = this.x;
+      // What the time allowed stopped before it was begun closes over its own sew time as the scene runs.
+      const unbegun = new Uint8Array(this.stitchGap.length);
+      for (const ph of phases) for (const k of ph.ks) { unbegun[k] = 1; this.stitchOn[k] = 1; }
       for (let k = 0; k < this.stitchGap.length; k++) {
         const a = this.stitches[2 * k], b = this.stitches[2 * k + 1];
         const gap = Math.hypot(x[3 * a] - x[3 * b], x[3 * a + 1] - x[3 * b + 1], x[3 * a + 2] - x[3 * b + 2]);
-        if (gap < 0.002 || (moving.has(find(a)) && moving.has(find(b)))) { this.stitchSew[k] = 0; this.stitchGap[k] = 0; } else this.stitchGap[k] = gap;
+        if (gap < 0.002 || (!unbegun[k] && moving.has(find(a)) && moving.has(find(b)))) { this.stitchSew[k] = 0; this.stitchGap[k] = 0; } else this.stitchGap[k] = gap;
       }
       for (let i = 0; i < n; i++) this.floatUntil[i] = moving.has(find(i)) ? 0 : floats[i];
       this.recomputeMaxFloatUntil();

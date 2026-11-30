@@ -348,6 +348,8 @@ export interface ClothModel {
    * they no longer cross: pieces sewn up through each other.
    */
   sewFree?: [number, number][];
+  /** Laid out apart as cut pieces to be sewn up (layout 'pieces'): every piece moves while it is sewn, none held to be sewn onto. */
+  laidOut?: boolean;
   /** Pairs of particles and the length between them on the flat cloth. */
   edges: number[];
   edgeRest: number[];
@@ -814,6 +816,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
   let overlayTrisStart: number | undefined;
   let fitTo: string | undefined;
   let loose = false;
+  /** Laid out as cut pieces (ClothModel.laidOut). */
+  let laidOut = false;
   let garmentParts: string[] | undefined;
 
   const warnings: string[] = [];
@@ -844,6 +848,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // place on the form, in the plane it faces; a shell point two panels
     // share becomes a stitch between their copies, closed when the scene plays.
     const asPieces = spec.layout === 'pieces';
+    laidOut = asPieces;
     if (asPieces) { x0 = []; mass = []; }
     const copies = new Map<number, number[]>(), copyWedge = new Map<number, number[]>();
     // Points on an open seam (a jacket's front) belong to the cloth on each
@@ -1801,7 +1806,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
   }
   return {
     name, ...(drop.length ? { drop } : {}), ...(pulls.length ? { pulls } : {}), material, layer: spec.layer ?? 0,
-    ...(fitTo ? { fitTo } : {}), ...(loose ? { loose: true } : {}), ...(garmentParts?.length ? { parts: garmentParts } : {}),
+    ...(fitTo ? { fitTo } : {}), ...(loose ? { loose: true } : {}), ...(laidOut ? { laidOut: true } : {}), ...(garmentParts?.length ? { parts: garmentParts } : {}),
     outward: !!spec.garment, selfCollide: spec.selfCollide !== false, sewTime,
     x0: x, invMass: Float64Array.from(mass, (m) => (m > 0 ? 1 / m : 0)),
     tris, overlayTrisStart, edges: edgePairs, edgeRest, edgeMin, edgeStiffness: edges.scales(),
