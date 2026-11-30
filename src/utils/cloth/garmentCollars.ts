@@ -56,6 +56,8 @@ const TAPER = 1;
 const GORGE_WAY = 0.5;
 /** What is left of the stand along a gorge: the collar's fold there, a crease over its own thickness or so. */
 const MIN_STAND = 0.006;
+/** At most this many passes putting right a collar modelled through itself. */
+const UNTANGLE_PASSES = 60;
 
 /**
  * The cuts that make lapels: each front cut along its roll line, a plane
@@ -221,6 +223,67 @@ export function lapelPieces(lapels: GarmentLapels, runs: number[][], hostPanels:
     });
   }
   return out;
+}
+
+/** Whether segment p-q passes through triangle a-b-c (not at its ends). */
+function segThroughTri(p: V3, q: V3, a: V3, b: V3, c: V3): boolean {
+  const e1 = sub(b, a), e2 = sub(c, a), d = sub(q, p), h = cross(d, e2), det = dot(e1, h);
+  if (Math.abs(det) < 1e-14) return false;
+  const f = 1 / det, s0 = sub(p, a), u = f * dot(s0, h);
+  if (u < 0 || u > 1) return false;
+  const qv = cross(s0, e1), v = f * dot(d, qv);
+  if (v < 0 || u + v > 1) return false;
+  const t = f * dot(e2, qv);
+  return t > 1e-6 && t < 1 - 1e-6;
+}
+
+/**
+ * A collar's grid (`n` columns of `rows` points) modelled through itself,
+ * put right: each point of an edge through a triangle it is not on, and the
+ * triangle's corners, drawn halfway toward the mean of its neighbours along
+ * its row and column and set down by `place` (which keeps what lies on the
+ * garment on it; undefined, the point stays: the neck row, a shared point),
+ * until nothing crosses. Where the run turns in on itself (the neckline into
+ * a lapel's gorge, folded back with the lapel), the falls either side met
+ * inside the turn and crossed, by a hair or a row, however each was turned.
+ */
+function untangleGrid(grid: V3[], n: number, rows: number, place: (v: number, q: V3) => V3 | undefined) {
+  const id = (i: number, j: number) => i * rows + j;
+  const tris: number[] = [];
+  for (let i = 0; i + 1 < n; i++) for (let j = 0; j + 1 < rows; j++) { const a = id(i, j), b = id(i + 1, j); tris.push(a, b, b + 1, a, b + 1, a + 1); }
+  const edges: number[] = [];
+  for (let i = 0; i < n; i++) for (let j = 0; j < rows; j++) {
+    if (j + 1 < rows) edges.push(id(i, j), id(i, j + 1));
+    if (i + 1 < n) { edges.push(id(i, j), id(i + 1, j)); if (j + 1 < rows) edges.push(id(i, j), id(i + 1, j + 1)); }
+  }
+  const nt = tris.length / 3, tb = new Float64Array(6 * nt);
+  for (let it = 0; it < UNTANGLE_PASSES; it++) {
+    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
+      const v0 = grid[tris[3 * t]][k], v1 = grid[tris[3 * t + 1]][k], v2 = grid[tris[3 * t + 2]][k];
+      tb[6 * t + k] = Math.min(v0, v1, v2); tb[6 * t + 3 + k] = Math.max(v0, v1, v2);
+    }
+    const hit = new Set<number>();
+    for (let e = 0; e < edges.length; e += 2) {
+      const a = edges[e], b = edges[e + 1], pa = grid[a], pb = grid[b];
+      for (let t = 0; t < nt; t++) {
+        let apart = false;
+        for (let k = 0; k < 3 && !apart; k++) apart = tb[6 * t + 3 + k] < Math.min(pa[k], pb[k]) || tb[6 * t + k] > Math.max(pa[k], pb[k]);
+        if (apart) continue;
+        const x = tris[3 * t], y = tris[3 * t + 1], z = tris[3 * t + 2];
+        if (x === a || y === a || z === a || x === b || y === b || z === b) continue;
+        if (segThroughTri(pa, pb, grid[x], grid[y], grid[z])) for (const v of [a, b, x, y, z]) hit.add(v);
+      }
+    }
+    if (!hit.size) return;
+    const was = grid.map((q) => q.slice());
+    for (const v of hit) {
+      const i = Math.floor(v / rows), j = v % rows;
+      const nb = [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]].filter(([a, b]) => a >= 0 && a < n && b >= 0 && b < rows).map(([a, b]) => was[id(a, b)]);
+      const mean = nb.reduce((acc, q) => add(acc, q, 1 / nb.length), [0, 0, 0]);
+      const q = place(v, add(was[v].map((c) => c * 0.5), mean, 0.5));
+      if (q) grid[v] = q;
+    }
+  }
 }
 
 /** The form round the neck: its section at a height, memoised (each is a lookup through the torso's rows). */
@@ -477,7 +540,7 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     return cur;
   };
 
-  // Run on along a lapel's gorge (a notched collar) the stand dies out, as
+  // Run on along a lapel's gorge (a notched collar's, or a shawl's) the stand dies out, as
   // the collar's roll line runs on into the lapel's: the collar lies there
   // turned back with the lapel, its fall over a crease of a stand. The gorge is the neckline folded
   // back across the roll line, so the run turns back on itself where it
@@ -486,6 +549,9 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
   // a notched jacket's collar). Down to that crease (MIN_STAND) over a fall's
   // length of the neckline before the gorge: to nothing, the stand's rows lay
   // on one point, and a column all fall beside one folded over its stand crossed it.
+  // A shawl's too: stood its full height along its gorges (narrowed only
+  // toward the lapel's point), its default (a 3 cm stand) started with
+  // 84-124 edges through itself, no smoothing after could put it right.
   const gorgeArcs = neckPts.flatMap((q, i) => (!q.lapel && (neckPts[i - 1]?.lapel || neckPts[i + 1]?.lapel) ? [arc[i]] : []));
   const standOnGorge = (i: number) => {
     if (neckPts[i].lapel) return 0;
@@ -533,11 +599,11 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     const p = P[i], t = tangent(i);
     // The stand from the centre back's height to the fronts'; a shawl's
     // whole collar narrowing along each gorge to two fifths at the lapel's
-    // point, its corner rounded off there.
+    // point, its corner rounded off there; along a gorge, the stand a crease.
     const toFront = Math.min(1, Math.abs(arc[i] - cbArc) / (arc[i] < cbArc ? cbArc : total - cbArc)), ease = toFront * toFront * (3 - 2 * toFront);
     const narrow = shawl ? 1 - 0.6 * gorgeFrac[i] : 1;
     const hFull = (hBack + (hFront - hBack) * ease) * narrow;
-    const h = shawl || hFull <= 0 ? hFull : Math.max(Math.min(hFull, MIN_STAND), hFull * standOnGorge(i)), Fi = F * narrow;
+    const h = hFull <= 0 ? hFull : Math.max(Math.min(hFull, MIN_STAND), hFull * standOnGorge(i)), Fi = F * narrow;
     const th = Math.atan2(p[1] - neck.centreY(p[2]), p[0]);
     const rhat = [Math.cos(th), Math.sin(th), 0];
     const rP = Math.hypot(p[0], p[1] - neck.centreY(p[2]));
@@ -649,6 +715,12 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     }
   }
   const id = (i: number, j: number) => i * rows + j;
+  untangleGrid(grid, n, rows, (v, q) => {
+    if (v % rows === 0) return undefined;
+    if (!onGarment[v]) return q;
+    const on = onSurface(q);
+    return add(on.p, on.n, LAYER_OFF);
+  });
   const colour = collar.rgba ?? ctx.colour;
   const lapelPts = ctx.lapels.flatMap((l) => l.piece.start);
   /**
@@ -657,7 +729,8 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
    * garment held from sinking into it. `sharedOf` names its points that are
    * points already.
    */
-  const piece = (name: string, i0: number, i1: number, j0: number, j1: number, grain: number, sharedOf: (i: number, j: number) => NeckRef | undefined): AddOnPiece & { loc: (i: number, j: number) => number } => {
+  type Part = AddOnPiece & { loc: (i: number, j: number) => number; kept: Set<number> };
+  const piece = (name: string, i0: number, i1: number, j0: number, j1: number, grain: number, sharedOf: (i: number, j: number) => NeckRef | undefined): Part => {
     const cols = j1 - j0 + 1;
     const loc = (i: number, j: number) => (i - i0) * cols + (j - j0);
     const pts: V3[] = [];
@@ -688,7 +761,7 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     const shared: AddOnPiece['shared'] = [];
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) { const r = sharedOf(i, j); if (r) shared.push({ local: loc(i, j), ...r }); }
     const isShared = new Set(shared.map((q) => q.local));
-    const tacks: AddOnTack[] = [];
+    const tacks: AddOnTack[] = [], kept = new Set<number>();
     for (let i = i0; i <= i1; i++) for (let j = j0 + 1; j <= j1; j++) {
       const l = loc(i, j);
       if (isShared.has(l)) continue;
@@ -711,12 +784,12 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
           const { tack, at } = nearestTack(w, ctx.tris, ctx.x, ctx.worldNormal, off, true, l);
           const foot = [0, 1, 2].map((k) => tack.bary[0] * ctx.x[tack.tri[0]][k] + tack.bary[1] * ctx.x[tack.tri[1]][k] + tack.bary[2] * ctx.x[tack.tri[2]][k]);
           const nrm = unit(sub(at, foot)), d = sub(w, foot), h = dot(d, nrm);
-          if (h < off && len(sub(d, nrm.map((v) => v * h))) < 0.1 * off) start[l] = at;
+          if (h < off && len(sub(d, nrm.map((v) => v * h))) < 0.1 * off) { start[l] = at; kept.add(l); }
         }
         continue;
       }
       const { tack, at } = nearestTack(w, ctx.tris, ctx.x, ctx.worldNormal, off, true, l);
-      if (overLapel || !shawl) start[l] = at;
+      if (overLapel || !shawl) { start[l] = at; kept.add(l); }
       tacks.push(tack);
     }
     const m = i1 - i0 + 1;
@@ -726,7 +799,41 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
       ...Array.from({ length: m - 1 }, (_, k) => loc(i1 - 1 - k, j1)),
       ...Array.from({ length: cols - 2 }, (_, k) => loc(i0, j1 - 1 - k)),
     ];
-    return { name, rgba: colour, ...(collar.rgba ? {} : { tint: 1 }), ...(collar.material ? { material: collar.material } : {}), ...(collar.materialOverrides ? { materialOverrides: collar.materialOverrides } : {}), uv, tris, outline, start, tacks, shared, pressed: true, strain95: flat.strain95, loc };
+    return { name, rgba: colour, ...(collar.rgba ? {} : { tint: 1 }), ...(collar.material ? { material: collar.material } : {}), ...(collar.materialOverrides ? { materialOverrides: collar.materialOverrides } : {}), uv, tris, outline, start, tacks, shared, pressed: true, strain95: flat.strain95, loc, kept };
+  };
+  /**
+   * The pieces as started, put right where setting them down on the garment
+   * as worn (not the surface they were modelled on), a layer off it, set
+   * them through themselves or each other again: the collar's grid is
+   * smoothed where it crosses, as above, each point on the garment set down
+   * on it again and tacked where it now lies. The neck row stays.
+   */
+  const settle = (parts: { pc: Part; i0: number; i1: number; j0: number; j1: number }[]) => {
+    const W: V3[] = new Array(n * rows), owners: { pc: Part; l: number }[][] = Array.from({ length: n * rows }, () => []);
+    for (const { pc, i0, i1, j0, j1 } of parts) {
+      const sharedHere = new Set((pc.shared ?? []).map((q) => q.local));
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const v = id(i, j), l = pc.loc(i, j);
+        owners[v].push({ pc, l });
+        if (!W[v] || !sharedHere.has(l)) W[v] = pc.start[l];
+      }
+    }
+    const tackOf = (pc: Part, l: number) => pc.tacks.find((t) => t.local === l);
+    const was = W.map((q) => q.slice());
+    untangleGrid(W, n, rows, (v, q) => {
+      if (v % rows === 0) return undefined;
+      const own = owners[v].find(({ pc, l }) => pc.kept.has(l));
+      const tk = own && tackOf(own.pc, own.l);
+      return own ? nearestTack(q, ctx.tris, ctx.x, ctx.worldNormal, tk?.offset ?? LAYER_OFF, true, own.l).at : q;
+    });
+    for (let v = 0; v < W.length; v++) {
+      if (len(sub(W[v], was[v])) < 1e-12) continue;
+      for (const { pc, l } of owners[v]) {
+        pc.start[l] = W[v];
+        const k = pc.tacks.findIndex((t) => t.local === l);
+        if (k >= 0) pc.tacks[k] = nearestTack(W[v], ctx.tris, ctx.x, ctx.worldNormal, pc.tacks[k].offset, true, l).tack;
+      }
+    }
   };
   const onNeck = (i: number, j: number) => (j === 0 ? neckPts[i].ref : undefined);
   if (shawl) {
@@ -736,10 +843,10 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     // and neckline points already are.
     let mid = 0;
     for (let i = 0; i < n; i++) if (Math.abs(arc[i] - cbArc) < Math.abs(arc[mid] - cbArc)) mid = i;
-    const halves: AddOnPiece[] = [];
+    const halves: Part[] = [];
     for (const [i0, i1, endCol] of [[0, mid, 0], [mid, n - 1, n - 1]] as const) {
       const lapel = neckPts[endCol].lapel;
-      const left = halves[0] as (AddOnPiece & { loc: (i: number, j: number) => number }) | undefined;
+      const left = halves[0] as Part | undefined;
       const half = piece(`shawl${suffix}${lapel ? lapel.piece.name.slice(-1) : halves.length ? 'R' : 'L'}`, i0, i1, 0, rows - 1, mid, (i, j) => onNeck(i, j) ?? (left && i === mid ? { piece: left.name, at: left.loc(mid, j) } : undefined));
       if (lapel?.piece.joinPanel) {
         const front = ctx.panelPoints(lapel.piece.joinPanel);
@@ -777,13 +884,17 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
       }
       halves.push(half);
     }
+    settle([{ pc: halves[0], i0: 0, i1: mid, j0: 0, j1: rows - 1 }, { pc: halves[1], i0: mid, i1: n - 1, j0: 0, j1: rows - 1 }]);
     return halves;
   }
   const grainCol = Math.floor(n / 2);
   if (o.separateStand && nS > 0 && nF > 0) {
     const band = piece(`collarStand${suffix}`, 0, n - 1, 0, nS, grainCol, onNeck);
     const fall = piece(`collar${suffix}`, 0, n - 1, nS, rows - 1, grainCol, (i, j) => (j === nS ? { piece: band.name, at: band.loc(i, nS) } : undefined));
+    settle([{ pc: band, i0: 0, i1: n - 1, j0: 0, j1: nS }, { pc: fall, i0: 0, i1: n - 1, j0: nS, j1: rows - 1 }]);
     return [band, fall];
   }
-  return [piece(`collar${suffix}`, 0, n - 1, 0, rows - 1, grainCol, onNeck)];
+  const one = piece(`collar${suffix}`, 0, n - 1, 0, rows - 1, grainCol, onNeck);
+  settle([{ pc: one, i0: 0, i1: n - 1, j0: 0, j1: rows - 1 }]);
+  return [one];
 }

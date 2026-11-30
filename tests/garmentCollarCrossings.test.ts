@@ -7,7 +7,8 @@
 // each its own way and met short of the collar's edge; an end column took
 // the other side of the run from its neighbour (an opening's at the centre
 // front, its fall down the stand's inside). Counted as tests/clothIntersections
-// counts it: an edge through a triangle it is not joined to.
+// counts it: an edge through a triangle it is not joined to. A shawl's
+// stood its full stand along its gorges, folded back on itself there.
 
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
@@ -43,6 +44,25 @@ describe('a collar is modelled clear of itself', () => {
       expect(crossingsAtStart({ garment: 'jacket', lapels: {}, collar: { point: 0.02, round: 0.01 } }, figure)).toBe(0);
       expect(crossingsAtStart({ garment: 'jacket', collar: {} }, figure)).toBe(0);
       expect(crossingsAtStart({ garment: 'dress', collar: {} }, figure)).toBe(0);
+      // A long point alone: its corner's rows reached past the gorge's end
+      // through the fall beside it (2 crossings, female, before the grid was
+      // put right where it crossed).
+      expect(crossingsAtStart({ garment: 'jacket', lapels: {}, collar: { point: 0.03 } }, figure), `${figure} point`).toBe(0);
+    }
+  });
+
+  // A shawl collar, cut in one with the fronts: stood its full height along
+  // the gorges, its default started with 84-124 edges through itself, and a
+  // short-standed one 8-14 (put right as modelled, then set down on the
+  // garment as worn, 2 came back).
+  it('a shawl collar, as it comes and short-standed', () => {
+    const short: GarmentDraft = {
+      garment: 'jacket', material: 'woven', ease: 0.16, length: 0.26, neckline: 0.05,
+      lapels: { break: 0.24, width: 0.07, peak: 0, shawl: true }, collar: { stand: 0.015, standFront: 0.005, fall: 0.06 },
+    };
+    for (const figure of ['female', 'male'] as const) {
+      expect(crossingsAtStart({ garment: 'jacket', lapels: { shawl: true }, collar: {} }, figure), `${figure} default`).toBe(0);
+      expect(crossingsAtStart(short, figure), `${figure} short`).toBe(0);
     }
   });
 

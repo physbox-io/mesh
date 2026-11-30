@@ -155,7 +155,11 @@ describe('collars and lapels', () => {
     // a one-piece rolled collar takes that shape, as a tailor's undercollar
     // is stretched into it. Fused (its default) it holds the roll: p95 1.6%,
     // p99 8.6% measured. The old woven, card-stiff, never took it (6.9%).
-    expect(percentile(s, 0.99)).toBeLessThan(Math.max(0.08, Math.max(fl.flat!.strain95, fr.flat!.strain95) + 0.01));
+    // Its stand dying to a crease along the gorges (as a notched collar's),
+    // the fronts lie flatter cut (8.5/7.9% -> 6.8/7.0%) and the drape's p99
+    // fell too (8.3 -> 8.1%), the roll round the back unchanged: the floor
+    // 8.5%, under the 9.5% the bound came to before.
+    expect(percentile(s, 0.99)).toBeLessThan(Math.max(0.085, Math.max(fl.flat!.strain95, fr.flat!.strain95) + 0.01));
     // The roll holds: the collar still stands at the back and its fall still hangs down over it.
     // (72% of its height kept, measured, since bending is solved at the cloth's
     // own compliance over the passes; 75% with each pass three times as stiff.)
