@@ -397,7 +397,7 @@ export const sceneCommands: McpCommands = {
     return [...Object.keys(PRESETS), ...userKeys];
   },
   IMPORT_STL: async (msg, { store }) => {
-    const { stlData, name, importMode, pos, scale, dynamic, replaceId, format, vertexColors } =
+    const { stlData, name, importMode, pos, scale, dynamic, replaceId, format, vertexColors, center } =
       msg as Msg<{
         stlData?: unknown;
         name?: unknown;
@@ -408,6 +408,7 @@ export const sceneCommands: McpCommands = {
         replaceId?: unknown;
         format?: unknown;
         vertexColors?: unknown;
+        center?: unknown;
       }>;
     if (replaceId !== undefined && typeof replaceId !== 'string') {
       return { ok: false, error: 'replaceId must be a string' };
@@ -417,6 +418,9 @@ export const sceneCommands: McpCommands = {
     }
     if (vertexColors !== undefined && typeof vertexColors !== 'string') {
       return { ok: false, error: 'vertexColors must be a Base64 string of RGB bytes (3 bytes per vertex)' };
+    }
+    if (center !== undefined && typeof center !== 'boolean') {
+      return { ok: false, error: 'center must be a boolean' };
     }
     // A body imported before, to take the new file's shape in its place.
     const replacing = replaceId ? findNodeInScene(store.sceneGraph.nodes, replaceId) : null;
@@ -481,13 +485,13 @@ export const sceneCommands: McpCommands = {
     let parsedPaint: PaintLayer | undefined;
     try {
       // Recentred as the import dialog does (footprint centre at the origin,
-      // underside at z = 0): an STL/PLY/OBJ keeps whatever origin its CAD gave it, and
-      // a part modelled 1 m off its origin came in floating 1 m up. A
-      // replacement keeps the file's own frame, as the body it replaces did.
+      // underside at z = 0) by default for both initial import and replaceId,
+      // so hot-swapping the same file via replaceId never shifts the body's
+      // world position. Callers can opt out explicitly with center: false.
       const parseOpts = {
         name: baseName,
         scale: scale as number | [number, number, number] | undefined,
-        recentre: !replacing,
+        recentre: typeof center === 'boolean' ? center : true,
       };
       if (detectedFormat === 'ply') {
         const res = parsePLY(data, parseOpts);
@@ -657,20 +661,31 @@ export const sceneCommands: McpCommands = {
     let updatedNodes: SceneNode[];
     if (freshReplacing) {
       // The new shape in the old body: where it stands, how it is jointed,
-      // what hangs off it and its colour stay; only the shape changes.
-      const colour = freshReplacing.geoms?.[0]?.rgba;
+      // what hangs off it and its non-geometry material/physics overrides stay;
+      // only the shape changes.
+      const oldGeom = freshReplacing.geoms?.[0] as (SceneGeom & Record<string, unknown>) | undefined;
+      const preservedGeomProps: Record<string, unknown> = {};
+      if (oldGeom) {
+        for (const key of ['roughness', 'metalness', 'density', 'friction', 'deformMaterial', 'mass', 'glow', 'solref', 'solimp'] as const) {
+          if (oldGeom[key] !== undefined) preservedGeomProps[key] = oldGeom[key];
+        }
+        if (oldGeom.rgba !== undefined && !(parsedPaint && mode === 'mesh')) {
+          preservedGeomProps.rgba = oldGeom.rgba;
+        }
+      }
       const swapped: SceneNode = {
         ...newNode,
         pos: isFiniteVec3(pos) ? [pos[0] / 1000, pos[1] / 1000, pos[2] / 1000] : freshReplacing.pos,
         ...(freshReplacing.quat ? { quat: freshReplacing.quat } : {}),
         ...(freshReplacing.euler ? { euler: freshReplacing.euler } : {}),
+        ...(freshReplacing.deformMaterial !== undefined ? { deformMaterial: freshReplacing.deformMaterial } : {}),
         joints: dynamicBool === false
           ? []
           : dynamicBool === true && !(freshReplacing.joints?.length)
             ? newNode.joints
             : (freshReplacing.joints ?? newNode.joints),
         children: freshReplacing.children ?? [],
-        geoms: newNode.geoms.map((g, i) => (i === 0 && colour ? { ...g, rgba: colour } : g)),
+        geoms: newNode.geoms.map((g, i) => (i === 0 ? ({ ...g, ...preservedGeomProps } as SceneGeom) : g)),
       };
       const put = (list: SceneNode[]): SceneNode[] => list.map((n) => (n.id === freshReplacing.id ? swapped : { ...n, children: put(n.children || []) }));
       updatedNodes = put(currentNodes);

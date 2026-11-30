@@ -34,11 +34,19 @@ function oversizeErrorText(cmd: string, data: unknown, bytes: number | null, lim
   const mb = (n: number) => Math.max(1, Math.round(n / (1024 * 1024)));
   const sizeDesc = bytes !== null ? `${mb(bytes)} MB` : 'too large to serialize';
   const limitDesc = `${mb(limit)} MB`;
+  if (cmd === 'EXPORT_PRINT') {
+    return (
+      `The reply to ${cmd} is ${sizeDesc}, over the ${limitDesc} the MCP link carries, so it was not sent. ` +
+      'The exported file payload is too large for one WebSocket message. Reduce the reply size instead: ' +
+      'omit out_dir to inspect metadata without file bytes, export fewer bodies per call using ids (e.g. one body at a time), ' +
+      'use format: "3mf" (compressed) instead of "stl", or lower the mesh resolution.'
+    );
+  }
   if (isExportReply(cmd, data)) {
     return (
       `The reply to ${cmd} is ${sizeDesc}, over the ${limitDesc} the MCP link carries, so it was not sent. ` +
       'The exported file payload is too large for one WebSocket message. Reduce the reply size instead: ' +
-      'pass includeFiles: false to inspect metadata without file bytes, pass separate: true or export individual bodies one at a time, ' +
+      'omit out_dir to inspect metadata without file bytes, export individual bodies one at a time, ' +
       'or use a lower resolution / fidelity.'
     );
   }

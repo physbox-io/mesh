@@ -506,6 +506,24 @@ export const castCommands: McpCommands = {
         return { ok: false, error: 'filaments must be an integer from 1 to 32.' };
       }
     }
+    let palette: string[] | undefined;
+    if (msg.palette !== undefined && msg.palette !== null) {
+      if (!Array.isArray(msg.palette) || !msg.palette.every((v) => typeof v === 'string')) {
+        return { ok: false, error: 'palette must be an array of #rrggbb hex color strings.' };
+      }
+      if (msg.palette.length > 32) {
+        return { ok: false, error: 'palette may contain at most 32 hex color strings.' };
+      }
+      for (const entry of msg.palette) {
+        if (!/^#?[0-9a-fA-F]{6}$/.test(entry.trim())) {
+          return { ok: false, error: `Invalid palette hex color "${entry}" — expected #rrggbb.` };
+        }
+      }
+      palette = msg.palette.map((c) => {
+        const trimmed = c.trim();
+        return trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+      });
+    }
     let exportBed = store.printBed;
     if (msg.bedMm !== undefined && msg.bedMm !== null) {
       if (!Array.isArray(msg.bedMm) || (msg.bedMm.length !== 2 && msg.bedMm.length !== 3)
@@ -541,6 +559,7 @@ export const castCommands: McpCommands = {
         separate,
         ...(typeof msg.plate === 'boolean' ? { plate: msg.plate } : {}),
         ...(typeof msg.filaments === 'number' ? { filaments: msg.filaments } : {}),
+        ...(palette?.length ? { palette } : {}),
         bed: exportBed,
         ...(marginChk.value !== undefined ? { marginMm: marginChk.value } : {}),
         baseName: customFilename || exportFileBase(store, ids),

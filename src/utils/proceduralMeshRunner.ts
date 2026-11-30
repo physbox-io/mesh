@@ -14,6 +14,7 @@ import {
   loftSpline,
   mergeMeshes,
   mix,
+  revolveProfile,
   sdBox,
   sdCapsule,
   sdCone,
@@ -42,6 +43,7 @@ const SANDBOX_API = {
   // Builders
   sdfToMesh,
   loftSpline,
+  revolveProfile,
   extrudePolygon,
   extrudeRing,
   // Mesh ops

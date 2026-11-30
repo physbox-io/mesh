@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { unzipSync } from 'three/examples/jsm/libs/fflate.module.js';
-import { zipStore, crc32, utf8 } from '../src/utils/zipStore';
+import { inflateSync, unzipSync } from 'three/examples/jsm/libs/fflate.module.js';
+import { inflateRawSync } from 'node:zlib';
+import { zipStore, zipDeflate, crc32, utf8 } from '../src/utils/zipStore';
 import {
   exportThreeMf,
   exportThreeMfAssemblies,
@@ -17,7 +18,7 @@ import {
 } from '../src/hooks/useMeshExport';
 import type { SceneNode } from '../src/types/scene';
 
-/** Reads a stored-entry ZIP back out, which is all a 3MF reader has to do. */
+/** Reads a stored (method 0) or DEFLATE (method 8) ZIP back out, checking CRCs and headers. */
 function unzip(data: Uint8Array): Map<string, string> {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const decoder = new TextDecoder();
@@ -28,16 +29,21 @@ function unzip(data: Uint8Array): Map<string, string> {
   // as a mismatch between the two rather than being agreed with.
   let offset = 0;
   while (offset + 4 <= data.length && view.getUint32(offset, true) === 0x04034b50) {
-    const size = view.getUint32(offset + 18, true);
+    const method = view.getUint16(offset + 8, true);
+    const compressedSize = view.getUint32(offset + 18, true);
+    const uncompressedSize = view.getUint32(offset + 22, true);
     const nameLength = view.getUint16(offset + 26, true);
     const extraLength = view.getUint16(offset + 28, true);
     const name = decoder.decode(data.subarray(offset + 30, offset + 30 + nameLength));
     const start = offset + 30 + nameLength + extraLength;
-    const body = data.subarray(start, start + size);
+    const rawPayload = data.subarray(start, start + compressedSize);
+    expect(method === 0 || method === 8).toBe(true);
+    const body = method === 8 ? inflateSync(rawPayload) : rawPayload;
 
+    expect(body.byteLength).toBe(uncompressedSize);
     expect(view.getUint32(offset + 14, true)).toBe(crc32(body));
     files.set(name, decoder.decode(body));
-    offset = start + size;
+    offset = start + compressedSize;
   }
 
   // ...and the central directory has to agree about how many there were.
@@ -646,6 +652,212 @@ describe('shared-vertex welding, degenerate/empty guards, and slicer assembly me
   it('rejects ZIP32 archives exceeding format limits with a RangeError', () => {
     const fakeHuge = { byteLength: 0x1_0000_0000 } as unknown as Uint8Array;
     expect(() => zipStore([{ path: 'huge.bin', data: fakeHuge }])).toThrow(RangeError);
+  });
+
+  it('preserves all distinct minority accents on a shaded green boa (95% green + 1% white + 0.5% black + 0.3% amber + 3% yellow + 0.2% grey)', () => {
+    const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    const hexToLinear = (hex: string): [number, number, number] => [
+      srgbToLinear(parseInt(hex.slice(1, 3), 16) / 255),
+      srgbToLinear(parseInt(hex.slice(3, 5), 16) / 255),
+      srgbToLinear(parseInt(hex.slice(5, 7), 16) / 255),
+    ];
+
+    // 2000 triangles: 95% across 6 shaded green tones, plus tiny high-contrast accents.
+    const groups: [string, number][] = [
+      ['#2d6a4f', 500],
+      ['#367a5b', 450],
+      ['#40916c', 400],
+      ['#52b788', 300],
+      ['#1b4332', 250],
+      ['#f4d35e', 60],  // 3.0% yellow
+      ['#ffffff', 20],  // 1.0% white
+      ['#0e0c0c', 10],  // 0.5% black
+      ['#d97706', 6],   // 0.3% amber
+      ['#9ca3af', 4],   // 0.2% grey
+    ];
+    const totalTris = groups.reduce((s, [, n]) => s + n, 0);
+    const positions = new Float32Array(totalTris * 9);
+    const colors = new Float32Array(totalTris * 9);
+    let t = 0;
+    for (const [hex, count] of groups) {
+      const [r, g, b] = hexToLinear(hex);
+      for (let k = 0; k < count; k++, t++) {
+        const x = t * 2;
+        positions.set([x, 0, 0, x + 1, 0, 0, x, 1, 0], t * 9);
+        colors.set([r, g, b, r, g, b, r, g, b], t * 9);
+      }
+    }
+
+    const boa: ThreeMfMesh = {
+      name: 'boa',
+      positions,
+      indices: null,
+      colors,
+      baseColor: [1, 1, 1], // 100%-vertex-painted mesh
+    };
+
+    const res = exportThreeMf([boa], { maxExtruders: 6 });
+    expect(res.palette).toHaveLength(6);
+    const hexes = new Set(res.palette.map((p) => p.hex));
+    expect(hexes.has('#2d6a4f')).toBe(true); // dominant green
+    expect(hexes.has('#f4d35e')).toBe(true); // yellow
+    expect(hexes.has('#ffffff')).toBe(true); // white
+    expect(hexes.has('#0e0c0c')).toBe(true); // black
+    expect(hexes.has('#d97706')).toBe(true); // amber
+    expect(hexes.has('#9ca3af')).toBe(true); // grey
+  });
+
+  it('keeps dark #0e0c0c eyes separate from dark brown fur in sRGB bucketing', () => {
+    const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    const hexToLinear = (hex: string): [number, number, number] => [
+      srgbToLinear(parseInt(hex.slice(1, 3), 16) / 255),
+      srgbToLinear(parseInt(hex.slice(3, 5), 16) / 255),
+      srgbToLinear(parseInt(hex.slice(5, 7), 16) / 255),
+    ];
+
+    const groups: [string, number][] = [
+      ['#3b2416', 500], // dark brown fur
+      ['#c2591a', 300], // fox orange
+      ['#f5efe6', 180], // cream belly
+      ['#0e0c0c', 6],   // tiny black eyes
+    ];
+    const totalTris = groups.reduce((s, [, n]) => s + n, 0);
+    const positions = new Float32Array(totalTris * 9);
+    const colors = new Float32Array(totalTris * 9);
+    let t = 0;
+    for (const [hex, count] of groups) {
+      const [r, g, b] = hexToLinear(hex);
+      for (let k = 0; k < count; k++, t++) {
+        const x = t * 2;
+        positions.set([x, 0, 0, x + 1, 0, 0, x, 1, 0], t * 9);
+        colors.set([r, g, b, r, g, b, r, g, b], t * 9);
+      }
+    }
+
+    const res = exportThreeMf([{
+      name: 'fox',
+      positions,
+      indices: null,
+      colors,
+      baseColor: hexToLinear('#3b2416'),
+    }], { maxExtruders: 4 });
+
+    expect(res.palette).toHaveLength(4);
+    expect(new Set(res.palette.map((p) => p.hex))).toEqual(new Set(['#3b2416', '#c2591a', '#f5efe6', '#0e0c0c']));
+    expect(res.palette.find((p) => p.hex === '#0e0c0c')?.triangles).toBe(6);
+  });
+
+  it('distributes filament stops evenly across a continuous terracotta-to-cream gradient', () => {
+    const srgbToLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+    // Continuous 50-stop gradient from dark terracotta (#7c2d12) to warm cream (#f5ebd6),
+    // heavily weighted toward the dark base (10× more triangles at the bottom).
+    const stops = 50;
+    const trisPerStop = Array.from({ length: stops }, (_, i) => (i < 15 ? 40 : 4));
+    const totalTris = trisPerStop.reduce((a, b) => a + b, 0);
+    const positions = new Float32Array(totalTris * 9);
+    const colors = new Float32Array(totalTris * 9);
+    let idx = 0;
+    for (let s = 0; s < stops; s++) {
+      const u = s / (stops - 1);
+      const r = srgbToLinear(lerp(0x7c / 255, 0xf5 / 255, u));
+      const g = srgbToLinear(lerp(0x2d / 255, 0xeb / 255, u));
+      const b = srgbToLinear(lerp(0x12 / 255, 0xd6 / 255, u));
+      for (let k = 0; k < trisPerStop[s]; k++, idx++) {
+        const x = idx * 2;
+        positions.set([x, 0, 0, x + 1, 0, 0, x, 1, 0], idx * 9);
+        colors.set([r, g, b, r, g, b, r, g, b], idx * 9);
+      }
+    }
+
+    const res = exportThreeMf([{
+      name: 'planter',
+      positions,
+      indices: null,
+      colors,
+      baseColor: [1, 1, 1],
+    }], { maxExtruders: 5 });
+
+    expect(res.palette).toHaveLength(5);
+    // Compute sRGB luminance (0..255) for each chosen stop and verify they span
+    // the full gradient cleanly without bunching 3+ identical dark shades.
+    const lums = res.palette.map((p) => {
+      const r = parseInt(p.hex.slice(1, 3), 16);
+      const g = parseInt(p.hex.slice(3, 5), 16);
+      const b = parseInt(p.hex.slice(5, 7), 16);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }).sort((a, b) => a - b);
+    expect(lums[0]).toBeLessThan(85);       // dark terracotta end covered
+    expect(lums[4]).toBeGreaterThan(215);   // light cream end covered
+    // Every consecutive pair of stops should be well-separated (>= 20 luminance units).
+    for (let i = 1; i < lums.length; i++) {
+      expect(lums[i] - lums[i - 1]).toBeGreaterThanOrEqual(20);
+    }
+  });
+
+  it('supports an explicit palette override in exact slot order', () => {
+    const res = exportThreeMf([
+      triangle([[1, 0, 0], [1, 0, 0], [1, 0, 0]], [1, 0, 0]),
+      triangle([[0, 0, 1], [0, 0, 1], [0, 0, 1]], [0, 0, 1]),
+    ], { palette: ['#0000ff', '#ff0000', '#00ff00'] });
+
+    expect(res.palette).toEqual([
+      { hex: '#0000ff', extruder: 1, triangles: 1 },
+      { hex: '#ff0000', extruder: 2, triangles: 1 },
+      { hex: '#00ff00', extruder: 3, triangles: 0 },
+    ]);
+  });
+
+  it('writes DEFLATE-compressed (method 8) 3MF ZIPs readable by fflate and Node zlib', () => {
+    // Build a 1000-triangle mesh so the XML is large enough to compress strongly.
+    const triCount = 1000;
+    const positions = new Float32Array(triCount * 9);
+    for (let t = 0; t < triCount; t++) {
+      const x = t * 2;
+      positions.set([x, 0, 0, x + 1, 0, 0, x, 1, 0], t * 9);
+    }
+    const res = exportThreeMf([{
+      name: 'dense',
+      positions,
+      indices: null,
+      colors: null,
+      baseColor: [0.5, 0.5, 0.5],
+    }]);
+
+    // Standard fflate unzipSync must decode every part.
+    const extracted = unzipSync(res.data) as Record<string, Uint8Array>;
+    const rawModel = extracted['3D/3dmodel.model'];
+    expect(rawModel.byteLength).toBeGreaterThan(50_000);
+    // Compressed 3MF must be at least 3× smaller than the raw uncompressed model XML alone.
+    expect(res.data.byteLength).toBeLessThan(rawModel.byteLength / 3);
+
+    // Verify local header uses method 8 for 3D/3dmodel.model and Node's zlib.inflateRawSync decodes it identically.
+    const view = new DataView(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+    let offset = 0;
+    let foundDeflatedModel = false;
+    while (offset + 4 <= res.data.length && view.getUint32(offset, true) === 0x04034b50) {
+      const method = view.getUint16(offset + 8, true);
+      const compSize = view.getUint32(offset + 18, true);
+      const uncompSize = view.getUint32(offset + 22, true);
+      const nameLen = view.getUint16(offset + 26, true);
+      const extraLen = view.getUint16(offset + 28, true);
+      const name = new TextDecoder().decode(res.data.subarray(offset + 30, offset + 30 + nameLen));
+      const payload = res.data.subarray(offset + 30 + nameLen + extraLen, offset + 30 + nameLen + extraLen + compSize);
+      if (name === '3D/3dmodel.model') {
+        expect(method).toBe(8);
+        const inflatedByNode = inflateRawSync(payload);
+        expect(inflatedByNode.byteLength).toBe(uncompSize);
+        expect(crc32(inflatedByNode)).toBe(view.getUint32(offset + 14, true));
+        foundDeflatedModel = true;
+      }
+      offset += 30 + nameLen + extraLen + compSize;
+    }
+    expect(foundDeflatedModel).toBe(true);
+
+    // zipDeflate is also deterministic byte-for-byte.
+    const a = zipDeflate([{ path: 'model.xml', data: rawModel }]);
+    const b = zipDeflate([{ path: 'model.xml', data: rawModel }]);
+    expect(Array.from(a)).toEqual(Array.from(b));
   });
 });
 

@@ -529,9 +529,11 @@ export interface LoftSplineOptions {
   radii?: number | [number, number] | (number | [number, number])[];
   /** Optional parametric cross-section `(t, theta) => [rx, ry] | r` in mm (overrides `radii`). */
   profile?: (t: number, theta: number) => [number, number] | number;
-  /** Number of lengthwise subdivisions (default: max(24, points.length * 8)). */
+  /** Optional radial surface displacement `(t, theta, r) => drMm` in mm (`t` in [0,1], `theta` in [0,2*PI)). */
+  displace?: (t: number, theta: number, r: number) => number;
+  /** Number of lengthwise subdivisions (default: max(24, points.length * 8), max 512). */
   segments?: number;
-  /** Number of radial segments around each ring (default: 24). */
+  /** Number of radial segments around each ring (default: 24, max 128). */
   radialSegments?: number;
   /** Total twist in degrees from start to end (default: 0). */
   twistDeg?: number;
@@ -734,7 +736,16 @@ export function loftSpline(options: LoftSplineOptions): ProceduralMesh {
 
     for (let j = 0; j < radialSegs; j++) {
       const theta = (j / radialSegs) * Math.PI * 2;
-      const [radR, radU] = evalRadii(t, theta);
+      let [radR, radU] = evalRadii(t, theta);
+      if (options.displace) {
+        const baseR = Math.hypot(Math.cos(theta) * radR, Math.sin(theta) * radU);
+        const dr = options.displace(t, theta, baseR);
+        if (Number.isFinite(dr) && dr !== 0) {
+          const scale = Math.max(1e-4, baseR + dr) / Math.max(1e-4, baseR);
+          radR *= scale;
+          radU *= scale;
+        }
+      }
       const a = theta + twist;
       const ca = Math.cos(a) * radR;
       const sa = Math.sin(a) * radU;
@@ -785,6 +796,183 @@ export function loftSpline(options: LoftSplineOptions): ProceduralMesh {
     for (let j = 0; j < radialSegs; j++) {
       const jNext = (j + 1) % radialSegs;
       faces.push(endCenterIdx, lastRing + jNext, lastRing + j);
+    }
+  }
+
+  return ensureOutwardWinding({ positions, faces });
+}
+
+// ---------------------------------------------------------------------------
+// Parametric Surface of Revolution (with Twist & Radial Displacement)
+// ---------------------------------------------------------------------------
+
+export interface RevolveProfileOptions {
+  /** 2D profile points `[[r, z], ...]` in mm (`r >= 0`, at least 2 points). */
+  profile: [number, number][];
+  /** Radial segments around the Z axis (default: 48, clamped to 3..512). */
+  segments?: number;
+  /** Total twist in degrees from min Z to max Z (default: 0). */
+  twistDeg?: number;
+  /** Optional radial surface displacement `(z, theta, r) => drMm` in mm (`theta` in [0, 2*PI)). */
+  displace?: (z: number, theta: number, r: number) => number;
+  /** Close the bottom with a flat cap when the first profile point has `r > 0` (default: true; ignored for closed loops). */
+  capBottom?: boolean;
+  /** Close the top with a flat cap when the last profile point has `r > 0` (default: true; ignored for closed loops). */
+  capTop?: boolean;
+}
+
+/**
+ * Revolve a 2D `[r, z]` profile around the Z axis into a watertight,
+ * outward-wound 3D mesh with optional spiral twist and radial displacement
+ * `(z, theta, r) => drMm` — ideal for fluted planters, vases, and contoured handles.
+ */
+export function revolveProfile(options: RevolveProfileOptions): ProceduralMesh {
+  const rawProfile = options?.profile;
+  if (!Array.isArray(rawProfile) || rawProfile.length < 2) {
+    throw new Error('revolveProfile requires a profile array of at least 2 [r, z] points in mm.');
+  }
+
+  // Validate and deduplicate consecutive coincident profile points
+  const pts: [number, number][] = [];
+  for (let i = 0; i < rawProfile.length; i++) {
+    const pt = rawProfile[i];
+    if (
+      !Array.isArray(pt) ||
+      pt.length < 2 ||
+      typeof pt[0] !== 'number' ||
+      typeof pt[1] !== 'number' ||
+      !Number.isFinite(pt[0]) ||
+      !Number.isFinite(pt[1])
+    ) {
+      throw new Error(`revolveProfile profile[${i}] must be [r, z] of finite numbers in mm.`);
+    }
+    if (pt[0] < -1e-6) {
+      throw new Error(`revolveProfile profile[${i}] radius r must be >= 0 (got ${pt[0]}).`);
+    }
+    const r = Math.max(0, pt[0]);
+    const z = pt[1];
+    if (pts.length === 0) {
+      pts.push([r, z]);
+    } else {
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(r - prev[0], z - prev[1]) > 1e-9) {
+        pts.push([r, z]);
+      }
+    }
+  }
+
+  // Detect explicit closed profile loop (last point matches first point)
+  let isClosedLoop = false;
+  if (
+    pts.length >= 3 &&
+    Math.hypot(pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]) <= 1e-9
+  ) {
+    pts.pop();
+    isClosedLoop = true;
+  }
+
+  if (pts.length < 2) {
+    throw new Error('revolveProfile requires at least 2 distinct [r, z] profile points.');
+  }
+
+  const segs = Math.max(3, Math.min(512, Math.round(options.segments ?? 48)));
+  const twistRad = ((options.twistDeg ?? 0) * Math.PI) / 180;
+  const capBottom = isClosedLoop ? false : options.capBottom !== false;
+  const capTop = isClosedLoop ? false : options.capTop !== false;
+
+  let zMin = Infinity;
+  let zMax = -Infinity;
+  for (const [, z] of pts) {
+    if (z < zMin) zMin = z;
+    if (z > zMax) zMax = z;
+  }
+  const zSpan = zMax - zMin;
+
+  const positions: number[] = [];
+  const faces: number[] = [];
+
+  // Each profile point produces either a single pole vertex (when r <= 1e-6) or a ring of `segs` vertices.
+  type RingEntry = { kind: 'pole'; idx: number; z: number } | { kind: 'ring'; start: number; z: number };
+  const rings: RingEntry[] = [];
+
+  for (let i = 0; i < pts.length; i++) {
+    const [rBase, z] = pts[i];
+    if (rBase <= 1e-6) {
+      const idx = positions.length / 3;
+      positions.push(0, 0, z);
+      rings.push({ kind: 'pole', idx, z });
+    } else {
+      const start = positions.length / 3;
+      const u = zSpan > 1e-9 ? (z - zMin) / zSpan : 0;
+      const twist = twistRad * u;
+      for (let j = 0; j < segs; j++) {
+        const theta = (j / segs) * Math.PI * 2;
+        let r = rBase;
+        if (options.displace) {
+          const dr = options.displace(z, theta, rBase);
+          if (Number.isFinite(dr)) {
+            r = Math.max(1e-4, rBase + dr);
+          }
+        }
+        const a = theta + twist;
+        positions.push(Math.cos(a) * r, Math.sin(a) * r, z);
+      }
+      rings.push({ kind: 'ring', start, z });
+    }
+  }
+
+  // Emit side surfaces between consecutive profile entries
+  const pairCount = isClosedLoop ? rings.length : rings.length - 1;
+  for (let i = 0; i < pairCount; i++) {
+    const cur = rings[i];
+    const nxt = rings[(i + 1) % rings.length];
+    if (cur.kind === 'ring' && nxt.kind === 'ring') {
+      const r0 = cur.start;
+      const r1 = nxt.start;
+      for (let j = 0; j < segs; j++) {
+        const jNext = (j + 1) % segs;
+        const a = r0 + j;
+        const b = r0 + jNext;
+        const c = r1 + jNext;
+        const d = r1 + j;
+        faces.push(a, b, c);
+        faces.push(a, c, d);
+      }
+    } else if (cur.kind === 'pole' && nxt.kind === 'ring') {
+      const p0 = cur.idx;
+      const r1 = nxt.start;
+      for (let j = 0; j < segs; j++) {
+        const jNext = (j + 1) % segs;
+        faces.push(p0, r1 + jNext, r1 + j);
+      }
+    } else if (cur.kind === 'ring' && nxt.kind === 'pole') {
+      const r0 = cur.start;
+      const p1 = nxt.idx;
+      for (let j = 0; j < segs; j++) {
+        const jNext = (j + 1) % segs;
+        faces.push(r0 + j, r0 + jNext, p1);
+      }
+    }
+  }
+
+  // Optional bottom and top flat caps when open ends have r > 0
+  const firstRing = rings[0];
+  if (capBottom && firstRing.kind === 'ring') {
+    const poleIdx = positions.length / 3;
+    positions.push(0, 0, firstRing.z);
+    for (let j = 0; j < segs; j++) {
+      const jNext = (j + 1) % segs;
+      faces.push(poleIdx, firstRing.start + jNext, firstRing.start + j);
+    }
+  }
+
+  const lastRing = rings[rings.length - 1];
+  if (capTop && lastRing.kind === 'ring') {
+    const poleIdx = positions.length / 3;
+    positions.push(0, 0, lastRing.z);
+    for (let j = 0; j < segs; j++) {
+      const jNext = (j + 1) % segs;
+      faces.push(poleIdx, lastRing.start + j, lastRing.start + jNext);
     }
   }
 

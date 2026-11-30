@@ -45,19 +45,32 @@ describe('MCP reply size', () => {
     expect(parsed.id).toBe(2);
   });
 
-  it('gives export-specific guidance for oversize EXPORT_* and file payloads', () => {
+  it('gives accurate MCP parameter guidance for oversize EXPORT_PRINT, EXPORT_*, and file payloads', () => {
     const bigFiles = { files: [{ name: 'part.stl', base64: 'A'.repeat(20_000) }] };
-    const encodedExport = encodeReply('EXPORT_STL', 3, bigFiles, 10_000);
+
+    const encodedPrint = encodeReply('EXPORT_PRINT', 3, bigFiles, 10_000);
+    const parsedPrint = JSON.parse(encodedPrint);
+    expect(parsedPrint.event).toBe('ERROR');
+    expect(parsedPrint.error).toContain('EXPORT_PRINT');
+    expect(parsedPrint.error).toContain('omit out_dir');
+    expect(parsedPrint.error).toContain('ids');
+    expect(parsedPrint.error).toContain('3mf');
+    expect(parsedPrint.error).not.toContain('includeFiles');
+    expect(parsedPrint.error).not.toContain('separate: true');
+    expect(parsedPrint.error).not.toContain('physics_get_scene_summary');
+
+    const encodedExport = encodeReply('EXPORT_CAST', 4, bigFiles, 10_000);
     const parsedExport = JSON.parse(encodedExport);
     expect(parsedExport.event).toBe('ERROR');
-    expect(parsedExport.error).toContain('includeFiles: false');
-    expect(parsedExport.error).toContain('separate: true');
+    expect(parsedExport.error).toContain('omit out_dir');
+    expect(parsedExport.error).not.toContain('includeFiles');
     expect(parsedExport.error).not.toContain('physics_get_scene_summary');
 
-    const encodedSim = encodeReply('ADD_SIMULATION', 4, bigFiles, 10_000);
+    const encodedSim = encodeReply('ADD_SIMULATION', 5, bigFiles, 10_000);
     const parsedSim = JSON.parse(encodedSim);
     expect(parsedSim.event).toBe('ERROR');
-    expect(parsedSim.error).toContain('includeFiles: false');
+    expect(parsedSim.error).toContain('omit out_dir');
+    expect(parsedSim.error).not.toContain('includeFiles');
   });
 
   it('handles JSON.stringify RangeError and TypeError (circular / BigInt) safely', () => {

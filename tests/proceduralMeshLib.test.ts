@@ -6,6 +6,7 @@ import {
   finalizeProceduralMesh,
   loftSpline,
   mergeMeshes,
+  revolveProfile,
   sdBox,
   sdCapsule,
   sdCone,
@@ -95,6 +96,92 @@ describe('proceduralMeshLib', () => {
     expect(integrity!.boundaryEdges).toBe(0);
     expect(integrity!.nonManifoldEdges).toBe(0);
     expect(integrity!.volume).toBeGreaterThan(0);
+  });
+
+  it('supports radial displace callback on loftSpline for 3D scales/ribs while staying watertight', () => {
+    const pts: [number, number, number][] = [
+      [0, 0, 0],
+      [0, 0, 30],
+      [20, 0, 60],
+    ];
+    const base = finalizeProceduralMesh(
+      loftSpline({ points: pts, radii: 10, segments: 48, radialSegments: 32, capEnds: true }),
+    );
+    const scaled = finalizeProceduralMesh(
+      loftSpline({
+        points: pts,
+        radii: 10,
+        segments: 48,
+        radialSegments: 32,
+        capEnds: true,
+        displace: (t, theta, _r) => 1.5 * Math.pow(Math.max(0, Math.sin(t * Math.PI * 16) * Math.cos(theta * 8)), 2),
+      }),
+    );
+    expect(scaled.stats.watertight).toBe(true);
+    expect(scaled.stats.signedVolumeMm3).toBeGreaterThan(base.stats.signedVolumeMm3);
+
+    const integrity = analyzeMesh(scaled.renderVertices, scaled.faces);
+    expect(integrity!.boundaryEdges).toBe(0);
+    expect(integrity!.nonManifoldEdges).toBe(0);
+    expect(integrity!.volume).toBeGreaterThan(0);
+  });
+
+  it('revolves 2D [r, z] profiles into watertight meshes with twist, displacement, poles, and closed loops', () => {
+    // 1. Fluted solid tamper/vase with open ends (auto-capped), twist, and sinusoidal flute displacement
+    const flutedProfile: [number, number][] = [];
+    for (let i = 0; i <= 20; i++) {
+      const u = i / 20;
+      const z = u * 80;
+      const r = 24 + 8 * Math.sin(u * Math.PI);
+      flutedProfile.push([r, z]);
+    }
+    const fluted = finalizeProceduralMesh(
+      revolveProfile({
+        profile: flutedProfile,
+        segments: 64,
+        twistDeg: 45,
+        displace: (z, theta, _r) => (z > 5 && z < 75 ? 1.8 * Math.sin(12 * theta) : 0),
+      }),
+    );
+    expect(fluted.stats.watertight).toBe(true);
+    expect(fluted.stats.signedVolumeMm3).toBeGreaterThan(100_000);
+    // Max X should exceed max base radius (32 mm) by ~1.8 mm due to flute displacement
+    expect(fluted.stats.boundingBoxMm.max[0]).toBeGreaterThan(33);
+    const flutedInt = analyzeMesh(fluted.renderVertices, fluted.faces);
+    expect(flutedInt!.boundaryEdges).toBe(0);
+    expect(flutedInt!.nonManifoldEdges).toBe(0);
+
+    // 2. Hollow planter profile starting and ending on the Z axis (r = 0 poles)
+    const planterProfile: [number, number][] = [
+      [0, 0],
+      [30, 0],
+      [38, 70],
+      [34, 70],
+      [27, 6],
+      [0, 6],
+    ];
+    const planter = finalizeProceduralMesh(
+      revolveProfile({ profile: planterProfile, segments: 48 }),
+    );
+    expect(planter.stats.watertight).toBe(true);
+    expect(planter.stats.signedVolumeMm3).toBeGreaterThan(40_000);
+    const planterInt = analyzeMesh(planter.renderVertices, planter.faces);
+    expect(planterInt!.boundaryEdges).toBe(0);
+    expect(planterInt!.nonManifoldEdges).toBe(0);
+
+    // 3. Explicit closed profile loop (ring cross-section)
+    const torusLoop: [number, number][] = [
+      [25, 0],
+      [30, 5],
+      [25, 10],
+      [20, 5],
+      [25, 0],
+    ];
+    const torus = finalizeProceduralMesh(
+      revolveProfile({ profile: torusLoop, segments: 32 }),
+    );
+    expect(torus.stats.watertight).toBe(true);
+    expect(torus.stats.signedVolumeMm3).toBeGreaterThan(5000);
   });
 
   it('extrudes concave 2D polygons and rings cleanly and unfolds with 0 mm deviation', () => {
@@ -347,5 +434,88 @@ describe('proceduralCommands MCP handlers', () => {
       ctx,
     )) as Record<string, unknown>;
     expect(badRadii.ok).toBe(false);
+
+    // Sandbox exposes revolveProfile
+    const rRev = (await proceduralCommands.RUN_MESH_SCRIPT(
+      {
+        name: 'fluted_cup',
+        code: `
+          const m = revolveProfile({
+            profile: [[20, 0], [26, 40], [24, 50]],
+            segments: 36,
+            twistDeg: 30,
+            displace: (_z, theta) => 1.2 * Math.sin(10 * theta),
+          });
+          return colorVertices(m, () => [180, 140, 100]);
+        `,
+      },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(rRev.ok).toBe(true);
+    expect(rRev.hasVertexColors).toBe(true);
+    expect((rRev.stats as { watertight: boolean }).watertight).toBe(true);
+
+    // CREATE_SDF: smooth_subtract accepts 2-element children fallback cleanly
+    const subFallback = (await proceduralCommands.CREATE_SDF(
+      {
+        name: 'sub_children_ok',
+        tree: {
+          op: 'smooth_subtract',
+          k: 2,
+          children: [
+            { type: 'box', size: [30, 30, 30] },
+            { type: 'sphere', center: [0, 0, 15], radius: 12 },
+          ],
+        },
+        resolutionMm: 4,
+      },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(subFallback.ok).toBe(true);
+    expect((subFallback.stats as { watertight: boolean }).watertight).toBe(true);
+
+    // CREATE_SDF: helpful validation errors for common schema mistakes
+    const badSubLen = (await proceduralCommands.CREATE_SDF(
+      {
+        tree: {
+          op: 'smooth_subtract',
+          k: 2,
+          children: [{ type: 'sphere', radius: 10 }],
+        },
+      },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(badSubLen.ok).toBe(false);
+    expect(String(badSubLen.error)).toMatch(/a.*b.*children.*2/i);
+
+    const badBoxHalfExtents = (await proceduralCommands.CREATE_SDF(
+      {
+        tree: { type: 'box', halfExtents: [10, 10, 10] },
+      },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(badBoxHalfExtents.ok).toBe(false);
+    expect(String(badBoxHalfExtents.error)).toMatch(/halfExtents/i);
+    expect(String(badBoxHalfExtents.error)).toMatch(/size/i);
+
+    const badCylP0 = (await proceduralCommands.CREATE_SDF(
+      {
+        tree: { type: 'cylinder', p0: [0, 0, 0], p1: [0, 0, 20], radius: 5 },
+      },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(badCylP0.ok).toBe(false);
+    expect(String(badCylP0.error)).toMatch(/p0/i);
+    expect(String(badCylP0.error)).toMatch(/a:.*b:/i);
+
+    const badCylCenter = (await proceduralCommands.CREATE_SDF(
+      {
+        tree: { type: 'cylinder', center: [0, 0, 10], height: 20, radius: 5 },
+      },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(badCylCenter.ok).toBe(false);
+    expect(String(badCylCenter.error)).toMatch(/center/i);
+    expect(String(badCylCenter.error)).toMatch(/a:.*b:/i);
   });
 });

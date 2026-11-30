@@ -37,7 +37,7 @@
 //    `maxExtruders` is snapped to the nearest colour that fits.
 // ---------------------------------------------------------------------------
 
-import { zipStore, utf8, type ZipEntry } from './zipStore';
+import { zipDeflate, utf8, type ZipEntry } from './zipStore';
 import { footprintGroups } from './footprintGroups';
 
 const CORE_NS = 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02';
@@ -88,6 +88,12 @@ export interface ThreeMfOptions {
    * filament, so more is not free.
    */
   maxExtruders?: number;
+  /**
+   * Optional explicit filament palette as sRGB hex strings (e.g. `['#2d6a4f', '#ffffff', '#0e0c0c']`).
+   * When non-empty, these exact colours become the filament slots in order (up to 32)
+   * and every triangle is assigned to the perceptually nearest slot in CIE L*a*b*.
+   */
+  palette?: string[];
   application?: string;
 }
 
@@ -246,30 +252,71 @@ function labDistSq(a: LabColor, b: LabColor): number {
   return dl * dl + da * da + db * db;
 }
 
+const SRGB_LUT_SIZE = 4096;
+const LINEAR_TO_SRGB_LUT = (() => {
+  const lut = new Uint8Array(SRGB_LUT_SIZE + 1);
+  for (let i = 0; i <= SRGB_LUT_SIZE; i++) {
+    const c = i / SRGB_LUT_SIZE;
+    const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+    lut[i] = Math.round(s * 255);
+  }
+  return lut;
+})();
+
+function linearToSrgbByteFast(value: number): number {
+  if (value <= 0) return 0;
+  if (value >= 1) return 255;
+  if (value <= 0.0031308) return Math.round(value * 12.92 * 255);
+  return LINEAR_TO_SRGB_LUT[Math.round(value * SRGB_LUT_SIZE)];
+}
+
+function srgbByteToLinear(byte: number): number {
+  const s = Math.min(255, Math.max(0, byte)) / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+/** Parses `#rrggbb`, `rrggbb`, `#rgb`, or `rgb` sRGB hex into linear RGB [0..1]. */
+function parseHexToLinearRgb(raw: string): TriangleColor {
+  const clean = raw.trim().replace(/^#/, '');
+  let r: number, g: number, b: number;
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    r = parseInt(clean.slice(0, 2), 16);
+    g = parseInt(clean.slice(2, 4), 16);
+    b = parseInt(clean.slice(4, 6), 16);
+  } else if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    r = parseInt(clean[0] + clean[0], 16);
+    g = parseInt(clean[1] + clean[1], 16);
+    b = parseInt(clean[2] + clean[2], 16);
+  } else {
+    throw new Error(`Invalid palette hex colour "${raw}" — expected #rrggbb.`);
+  }
+  return { r: srgbByteToLinear(r), g: srgbByteToLinear(g), b: srgbByteToLinear(b) };
+}
+
 /**
- * Squared CIE76 ΔE threshold separating genuinely distinct filament colours
- * (e.g. dark slate vs bone white or glowing amber, ΔE ~ 55–100) from shading
- * variations of an already-represented base colour (ΔE ~ 4–22).
+ * 5 bits per channel in sRGB (bucket width = 8 sRGB levels, ΔE ≈ 3–4) packed
+ * into a 15-bit integer. Bucketing in sRGB rather than linear RGB preserves
+ * dark colour separation (e.g. #0e0c0c eyes vs #4a3222 dark brown) while still
+ * collapsing tiny shading/quantisation jitter into one filament bucket.
  */
-const MIN_DISTINCT_LAB_DIST_SQ = 25 * 25;
-
-/** 4 bits a channel packed into an integer: two colours this close are one filament. */
 const colourKey3 = (r: number, g: number, b: number): number =>
-  (Math.round(Math.fround(r) * 15) << 8) |
-  (Math.round(Math.fround(g) * 15) << 4) |
-  Math.round(Math.fround(b) * 15);
+  ((linearToSrgbByteFast(r) >> 3) << 10) |
+  ((linearToSrgbByteFast(g) >> 3) << 5) |
+  (linearToSrgbByteFast(b) >> 3);
 
-/** 4 bits a channel: two colours this close are one filament. */
+/** 5 bits a channel in sRGB: two colours this close are one filament bucket. */
 const colourKey = (c: number[]) => colourKey3(c[0] ?? 0, c[1] ?? 0, c[2] ?? 0);
 
 /**
  * Reduces every triangle in the export to a handful of filament colours.
  *
- * Frequency-first for the dominant body colour (filament 1) and required volume
- * materials, then perceptual farthest-point selection in CIE L*a*b* with
- * logarithmic frequency weighting so small high-contrast painted accents (eyes,
- * emblems, trim, lettering) are preserved ahead of near-duplicate shades of an
- * already-represented base colour.
+ * When `explicitPalette` is provided, those exact hex colours become the slots
+ * in order. Otherwise: frequency-first for the dominant body colour (filament 1)
+ * and required volume materials, then perceptual farthest-point (max-min)
+ * selection in CIE L*a*b* with only a tiny frequency tie-breaker so small
+ * high-contrast painted accents (0.1–0.5% of triangles: eyes, emblems, trim,
+ * lettering, pattern grooves) are preserved ahead of near-duplicate base shades,
+ * and smooth gradients receive evenly spaced perceptual stops.
  *
  * Counted over triangle CORNERS, not triangles. A triangle straddling a mark's
  * edge averages to a blend of the two colours either side, and the blends were
@@ -283,21 +330,66 @@ function buildPalette(
   maxExtruders: number,
   required: number[][] = [],
   outerFirst: number[][] = [],
+  explicitPalette?: string[],
 ) {
-  interface PaletteBucket { key: number; color: TriangleColor; count: number; order: number }
+  if (explicitPalette && explicitPalette.length > 0) {
+    if (cornerColorArrays.length === 0) {
+      return { slots: [] as TriangleColor[], assignRgb: () => 0 };
+    }
+    const slots = explicitPalette.slice(0, 32).map(parseHexToLinearRgb);
+    const slotLabs = slots.map((s) => linearRgbToLab(s.r, s.g, s.b));
+    const assignRgb = (r: number, g: number, b: number) => {
+      const lab = linearRgbToLab(r, g, b);
+      let best = 0;
+      let bestDistance = Infinity;
+      for (let i = 0; i < slotLabs.length; i++) {
+        const d = labDistSq(lab, slotLabs[i]);
+        if (d < bestDistance) { bestDistance = d; best = i; }
+      }
+      return best;
+    };
+    return { slots, assignRgb };
+  }
+
+  interface PaletteBucket {
+    key: number;
+    sumR: number;
+    sumG: number;
+    sumB: number;
+    fallback: TriangleColor;
+    count: number;
+    order: number;
+  }
   const buckets = new Map<number, PaletteBucket>();
   let nextOrder = 0;
+  let totalCorners = 0;
   for (const arr of cornerColorArrays) {
     for (let i = 0; i + 2 < arr.length; i += 3) {
       const r = arr[i], g = arr[i + 1], b = arr[i + 2];
-      // Quantised to 4 bits a channel before counting, so the soft edge of a
-      // brushed mark does not register as a hundred distinct colours.
       const key = colourKey3(r, g, b);
       const bucket = buckets.get(key);
-      if (bucket) bucket.count++;
-      else buckets.set(key, { key, color: { r, g, b }, count: 1, order: nextOrder++ });
+      if (bucket) {
+        bucket.sumR += r;
+        bucket.sumG += g;
+        bucket.sumB += b;
+        bucket.count++;
+      } else {
+        buckets.set(key, {
+          key,
+          sumR: r,
+          sumG: g,
+          sumB: b,
+          fallback: { r, g, b },
+          count: 1,
+          order: nextOrder++,
+        });
+      }
+      totalCorners++;
     }
   }
+
+  const bucketColor = (b: PaletteBucket): TriangleColor =>
+    b.count > 0 ? { r: b.sumR / b.count, g: b.sumG / b.count, b: b.sumB / b.count } : b.fallback;
 
   // Seed any required volume colour that has not yet appeared in corner buckets
   // so an explicit volume material is never silently dropped.
@@ -308,7 +400,10 @@ function buildPalette(
     if (!buckets.has(key)) {
       buckets.set(key, {
         key,
-        color: { r: c[0] ?? 0, g: c[1] ?? 0, b: c[2] ?? 0 },
+        sumR: 0,
+        sumG: 0,
+        sumB: 0,
+        fallback: { r: c[0] ?? 0, g: c[1] ?? 0, b: c[2] ?? 0 },
         count: 0,
         order: nextOrder++,
       });
@@ -339,14 +434,30 @@ function buildPalette(
       chosen.push(...rest);
     } else {
       const remaining = rest.slice();
-      const labOf = (b: PaletteBucket) => linearRgbToLab(b.color.r, b.color.g, b.color.b);
+      const labOf = (b: PaletteBucket) => {
+        const c = bucketColor(b);
+        return linearRgbToLab(c.r, c.g, c.b);
+      };
       const chosenLabs: LabColor[] = chosen.map(labOf);
-      // When no volume baseColor is present (e.g. a 100%-vertex-painted mesh),
-      // seed with the dominant body colour first before farthest-point picking.
+      // Always ensure the overall dominant bucket is seeded before farthest-point
+      // picking: a 100%-vertex-painted mesh with white baseColor and 1% white
+      // accents would otherwise seed only white and pick an extreme highlight
+      // shade instead of the true dominant body colour.
       if (chosen.length === 0) {
         const dominant = remaining.shift()!;
         chosen.push(dominant);
         chosenLabs.push(labOf(dominant));
+      } else if (chosen.length < room && remaining.length > 0) {
+        const maxChosenCount = Math.max(...chosen.map((c) => c.count));
+        if (remaining[0].count > maxChosenCount) {
+          const domLab = labOf(remaining[0]);
+          const minD2ToChosen = Math.min(...chosenLabs.map((cLab) => labDistSq(domLab, cLab)));
+          if (minD2ToChosen >= 15 * 15) {
+            const dominant = remaining.shift()!;
+            chosen.push(dominant);
+            chosenLabs.push(domLab);
+          }
+        }
       }
       const remLabs: LabColor[] = remaining.map(labOf);
       const minDistSq: number[] = remLabs.map((lab) => {
@@ -357,28 +468,32 @@ function buildPalette(
         }
         return minD2;
       });
+      // Ignore 1–2 isolated stray corners on dense meshes until real painted
+      // features (>= 1 triangle = 3 corners) have claimed their slots.
+      const noiseFloor = totalCorners >= 600 ? 3 : 1;
 
       while (chosen.length < room && remaining.length > 0) {
-        let bestDistinctIdx = -1;
-        let bestDistinctScore = -1;
+        let bestSignalIdx = -1;
+        let bestSignalScore = -1;
         let bestAnyIdx = -1;
         let bestAnyScore = -1;
         for (let i = 0; i < remaining.length; i++) {
           const d2 = minDistSq[i];
-          // Deterministic k-means++ perceptual distance (ΔE²) damped by
-          // log(1 + count) so small vivid accents beat near-duplicate base
-          // shades without single-corner dust outranking real painted features.
-          const score = d2 * Math.log1p(remaining[i].count);
-          if (d2 >= MIN_DISTINCT_LAB_DIST_SQ && score > bestDistinctScore) {
-            bestDistinctScore = score;
-            bestDistinctIdx = i;
+          // Pure perceptual max-min (farthest-point in CIE L*a*b*) with a gentle
+          // frequency tie-breaker (~1% per log-decade) so a tiny high-contrast
+          // accent ALWAYS beats a near-duplicate shade variation of the base
+          // colour, and smooth gradients receive evenly spaced stops.
+          const score = d2 * (1 + 0.01 * Math.log1p(remaining[i].count));
+          if (remaining[i].count >= noiseFloor && score > bestSignalScore) {
+            bestSignalScore = score;
+            bestSignalIdx = i;
           }
           if (score > bestAnyScore) {
             bestAnyScore = score;
             bestAnyIdx = i;
           }
         }
-        const pick = bestDistinctIdx >= 0 ? bestDistinctIdx : bestAnyIdx;
+        const pick = bestSignalIdx >= 0 ? bestSignalIdx : bestAnyIdx;
         const picked = remaining.splice(pick, 1)[0];
         const pickedLab = remLabs.splice(pick, 1)[0];
         minDistSq.splice(pick, 1);
@@ -393,7 +508,7 @@ function buildPalette(
 
   const slots = chosen
     .sort((a, b) => rank(a) - rank(b) || b.count - a.count || a.order - b.order)
-    .map((b) => b.color);
+    .map(bucketColor);
   const slotLabs = slots.map((s) => linearRgbToLab(s.r, s.g, s.b));
 
   const assignRgb = (r: number, g: number, b: number) => {
@@ -776,7 +891,7 @@ function packModel(model: Uint8Array, extra: ZipEntry[] = []): Uint8Array {
     `<Relationship Id="rel0" Target="/3D/3dmodel.model" Type="${MODEL_REL}"/>` +
     '</Relationships>';
 
-  return zipStore([
+  return zipDeflate([
     { path: '[Content_Types].xml', data: utf8(contentTypes) },
     { path: '_rels/.rels', data: utf8(rels) },
     { path: '3D/3dmodel.model', data: model },
@@ -876,6 +991,7 @@ export function exportThreeMf(meshes: ThreeMfMesh[], options: ThreeMfOptions = {
     maxExtruders,
     requiredColors,
     priorityMaterials(validMeshes, validPositions, objectOf),
+    options.palette,
   );
   const slotCounts = new Array(slots.length).fill(0);
   const filamentOf = (rgb: number[]) => assignRgb(rgb[0] ?? 0.8, rgb[1] ?? 0.8, rgb[2] ?? 0.8) + 1;

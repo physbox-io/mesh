@@ -15,12 +15,13 @@
 // ---------------------------------------------------------------------------
 
 import * as THREE from 'three';
-import type { SceneGraph, SceneNode } from '../types/scene';
+import type { SceneGeom, SceneGraph, SceneNode } from '../types/scene';
 import { resolveCsgGeoms } from './csg';
 import { getNodeWorldTransform } from './laserCutExporter';
 import { uncompiledCsgWarning } from './contourSliceExporter';
 import { getGeomFrame } from './laserCutExporter';
 import { colouredGeomTriangles } from './printColours';
+import { texturedSurfaceOf } from './geomSurface';
 import { isBoughtIn } from './boughtIn';
 import { exportBinarySTL, type Triangle3D } from './moldManifold';
 import { exportThreeMf, linearToSrgbHex, type ThreeMfMesh } from './threeMfExporter';
@@ -85,6 +86,11 @@ export interface PrintExportOptions {
   /** Filaments the printer has, for a 3MF's colours: default 5 (an AMS and the external spool). */
   filaments?: number;
   /**
+   * Optional explicit filament palette as sRGB hex strings (e.g. `['#2d6a4f', '#ffffff']`).
+   * Passed through to the 3MF writer to pin exact filament slots in order.
+   */
+  palette?: string[];
+  /**
    * A generated mold's printed parts (every holder, shell, insert and insert
    * piece of a simulated mold body), each its own part, rather than leaving the
    * simulation out. They already stand the way they print.
@@ -122,6 +128,70 @@ const linear = (rgba: number[] | undefined): [number, number, number] => {
 /** One colour at every corner of `length / 3` corners. */
 const solid = (length: number, colour: number[]): number[] =>
   Array.from({ length }, (_, i) => colour[i % 3]);
+
+/**
+ * Composites surface-pattern groove/inlay colours (`textured.paint`, produced
+ * by `applySurfaceTextures` for `color` or `spec.palette`, including `custom_svg`)
+ * onto a geom's per-corner linear RGB array so 3MF export preserves pattern
+ * colours as distinct filaments.
+ */
+function applyPatternColors(
+  geom: SceneGeom,
+  halfLen: number | undefined,
+  worldMatrix: THREE.Matrix4,
+  tris: number[],
+  colors: number[] | null,
+  baseColour: [number, number, number],
+): number[] | null {
+  if (!geom.textures?.length) return colors;
+  const textured = texturedSurfaceOf(geom, halfLen);
+  if (!textured?.paint?.idx.length || !textured.regions.some((r) => r.applied)) return colors;
+  const faces = textured.faces;
+  if (faces.length * 3 !== tris.length) return colors;
+
+  const { idx, rgba } = textured.paint;
+  const paintByVertex = new Map<number, [number, number, number]>();
+  for (let k = 0; k < idx.length; k++) {
+    const a = (rgba[k * 4 + 3] ?? 255) / 255;
+    if (a < 0.5) continue;
+    paintByVertex.set(
+      idx[k],
+      linear([(rgba[k * 4] ?? 0) / 255, (rgba[k * 4 + 1] ?? 0) / 255, (rgba[k * 4 + 2] ?? 0) / 255]),
+    );
+  }
+  if (paintByVertex.size === 0) return colors;
+
+  // Detect whether `colouredGeomTriangles` flipped corners 1 & 2 (negative signed volume).
+  let flipped = false;
+  const v1 = new THREE.Vector3();
+  const v2 = new THREE.Vector3();
+  const verts = textured.vertices;
+  for (let t = 0; t + 2 < faces.length; t += 3) {
+    const f1 = faces[t + 1] * 3;
+    const f2 = faces[t + 2] * 3;
+    v1.set(verts[f1], verts[f1 + 1], verts[f1 + 2]).applyMatrix4(worldMatrix);
+    v2.set(verts[f2], verts[f2 + 1], verts[f2 + 2]).applyMatrix4(worldMatrix);
+    if (v1.distanceToSquared(v2) > 1e-16) {
+      const tx = tris[t * 3 + 3], ty = tris[t * 3 + 4], tz = tris[t * 3 + 5];
+      const d1 = (v1.x - tx) ** 2 + (v1.y - ty) ** 2 + (v1.z - tz) ** 2;
+      const d2 = (v2.x - tx) ** 2 + (v2.y - ty) ** 2 + (v2.z - tz) ** 2;
+      flipped = d2 < d1;
+      break;
+    }
+  }
+
+  const out = colors ? colors.slice() : solid(tris.length, baseColour);
+  for (let t = 0; t + 2 < faces.length; t += 3) {
+    const c0 = paintByVertex.get(faces[t]);
+    const c1 = paintByVertex.get(flipped ? faces[t + 2] : faces[t + 1]);
+    const c2 = paintByVertex.get(flipped ? faces[t + 1] : faces[t + 2]);
+    const base = t * 3;
+    if (c0) { out[base] = c0[0]; out[base + 1] = c0[1]; out[base + 2] = c0[2]; }
+    if (c1) { out[base + 3] = c1[0]; out[base + 4] = c1[1]; out[base + 5] = c1[2]; }
+    if (c2) { out[base + 6] = c2[0]; out[base + 7] = c2[1]; out[base + 8] = c2[2]; }
+  }
+  return out;
+}
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -169,13 +239,16 @@ function moldPrintableParts(node: SceneNode, bodyMatrix: THREE.Matrix4, includeP
   for (const geom of resolveCsgGeoms(node, 'render')) {
     if (geom.role === 'collision') continue;
     const frame = getGeomFrame(geom);
-    const piece = colouredGeomTriangles(geom, frame.halfLen, new THREE.Matrix4().multiplyMatrices(bodyMatrix, frame.matrix), { includePaint });
+    const worldMatrix = new THREE.Matrix4().multiplyMatrices(bodyMatrix, frame.matrix);
+    const piece = colouredGeomTriangles(geom, frame.halfLen, worldMatrix, { includePaint });
     if (!piece || !piece.tris.length) continue;
     const displayName = moldGeomDisplayName(node, geom.name);
     const { role, halfLabel } = classifyMoldPiece(displayName);
     const defaultRgba = role === 'liner' || role === 'insert' ? [0.95, 0.93, 0.82, 1] : [0.86, 0.7, 0.48, 1];
     const colour = linear(geom.rgba ?? defaultRgba);
     const tris = Array.from(piece.tris);
+    const rawColors = piece.colors ? Array.from(piece.colors) : null;
+    const colors = includePaint ? applyPatternColors(geom, frame.halfLen, worldMatrix, tris, rawColors, colour) : rawColors;
     pieces.push({
       geomName: geom.name,
       displayName,
@@ -183,7 +256,7 @@ function moldPrintableParts(node: SceneNode, bodyMatrix: THREE.Matrix4, includeP
       halfLabel,
       halfKey: halfLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
       tris,
-      colors: piece.colors ? Array.from(piece.colors) : null,
+      colors,
       colour,
       box: bounds(tris),
     });
@@ -309,14 +382,18 @@ export function printableParts(scene: SceneGraph, ids?: string[], moldParts = fa
       for (const geom of resolveCsgGeoms(node, 'render')) {
         if (geom.role === 'collision') continue;
         const frame = getGeomFrame(geom);
-        const piece = colouredGeomTriangles(geom, frame.halfLen, new THREE.Matrix4().multiplyMatrices(bodyMatrix, frame.matrix), { includePaint });
+        const worldMatrix = new THREE.Matrix4().multiplyMatrices(bodyMatrix, frame.matrix);
+        const piece = colouredGeomTriangles(geom, frame.halfLen, worldMatrix, { includePaint });
         if (!piece) continue;
         const colour = linear(geom.rgba);
+        const pieceColors = includePaint
+          ? applyPatternColors(geom, frame.halfLen, worldMatrix, piece.tris, piece.colors, colour)
+          : piece.colors;
         const key = colour.map((c) => c.toFixed(4)).join(',');
         const volume = byColour.get(key) ?? { tris: [], colors: null, colour };
         // Corner colours for the whole volume once any piece of it is painted.
-        if (piece.colors && !volume.colors) volume.colors = solid(volume.tris.length, colour);
-        if (volume.colors) for (const c of piece.colors ?? solid(piece.tris.length, colour)) volume.colors.push(c);
+        if (pieceColors && !volume.colors) volume.colors = solid(volume.tris.length, colour);
+        if (volume.colors) for (const c of pieceColors ?? solid(piece.tris.length, colour)) volume.colors.push(c);
         for (const t of piece.tris) volume.tris.push(t);
         byColour.set(key, volume);
       }
@@ -380,11 +457,15 @@ function stlBytes(mm: Float32Array, name: string): Uint8Array {
 
 const safeName = (name: string) => name.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'part';
 
-/** 4-bit-per-channel colour bucket matching threeMfExporter's palette quantiser. */
+/** 5-bit-per-channel sRGB colour bucket matching threeMfExporter's palette quantiser. */
+const linearToSrgbByte = (v: number): number => {
+  const c = Math.min(1, Math.max(0, v));
+  return Math.round((c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255);
+};
 const colourBucketKey = (c: number[]): number =>
-  (Math.round(Math.fround(c[0] ?? 0) * 15) << 8) |
-  (Math.round(Math.fround(c[1] ?? 0) * 15) << 4) |
-  Math.round(Math.fround(c[2] ?? 0) * 15);
+  ((linearToSrgbByte(c[0] ?? 0) >> 3) << 10) |
+  ((linearToSrgbByte(c[1] ?? 0) >> 3) << 5) |
+  (linearToSrgbByte(c[2] ?? 0) >> 3);
 
 function sizeFromMmSets(sets: ArrayLike<number>[]): [number, number, number] {
   const min = [Infinity, Infinity, Infinity];
@@ -501,8 +582,11 @@ export function exportPrintFiles(scene: SceneGraph, options: PrintExportOptions)
     const maxExtruders = options.filaments !== undefined
       ? options.filaments
       : Math.min(32, Math.max(5, distinctBodyColours));
-    const result = exportThreeMf(meshes, { maxExtruders });
-    if (distinctBodyColours > result.palette.length) {
+    const result = exportThreeMf(meshes, {
+      maxExtruders,
+      ...(options.palette?.length ? { palette: options.palette } : {}),
+    });
+    if (!options.palette?.length && distinctBodyColours > result.palette.length) {
       warnings.push(
         `3MF export quantized ${distinctBodyColours} distinct body colours into ${result.palette.length} filament slot${result.palette.length === 1 ? '' : 's'} (limit: ${maxExtruders}).`,
       );

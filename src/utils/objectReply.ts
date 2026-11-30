@@ -43,6 +43,61 @@ function paintSummary(paint: PaintLayer): PaintLayer {
   return { res: paint.res, idx: [], rgba: [], paintedVertices: paint.idx.length, colors } as PaintLayer;
 }
 
+const LARGE_OPTION_STRING_LIMIT = 256;
+
+/**
+ * Strips heavy serialized blobs (text outlines, rasterized `imageGrid` base64
+ * heightmaps, raw `imageData` / `dataUrl` / large `image` data URLs) from
+ * `textures[*].options` without mutating the source geom.
+ */
+function stripTextureBlobs(textures: NonNullable<SceneGeom['textures']>): NonNullable<SceneGeom['textures']> {
+  let changed = false;
+  const next = textures.map((t) => {
+    const raw = t.options as Record<string, unknown> | undefined;
+    if (!raw) return t;
+    const hasOutline = 'outline' in raw || 'outlineSig' in raw;
+    const hasImageGridKey = 'imageGrid' in raw;
+    const hasImageDataKey = 'imageData' in raw && typeof raw.imageData === 'string' && raw.imageData.length > 0;
+    const hasDataUrlKey = 'dataUrl' in raw && typeof raw.dataUrl === 'string' && raw.dataUrl.length > 0;
+    const hasLargeImage = typeof raw.image === 'string' && raw.image.length > LARGE_OPTION_STRING_LIMIT;
+    if (!hasOutline && !hasImageGridKey && !hasImageDataKey && !hasDataUrlKey && !hasLargeImage) {
+      return t;
+    }
+    changed = true;
+    const options: Record<string, unknown> = { ...raw };
+    delete options.outline;
+    delete options.outlineSig;
+    if (hasImageGridKey) {
+      const grid = options.imageGrid;
+      delete options.imageGrid;
+      if (typeof grid === 'string' && grid.length > 0) {
+        options.hasImageGrid = true;
+        options.imageGridBytes = grid.length;
+      }
+    }
+    if (hasImageDataKey) {
+      const data = options.imageData as string;
+      delete options.imageData;
+      options.hasImageData = true;
+      options.imageDataBytes = data.length;
+    }
+    if (hasDataUrlKey) {
+      const url = options.dataUrl as string;
+      delete options.dataUrl;
+      options.hasDataUrl = true;
+      options.dataUrlBytes = url.length;
+    }
+    if (hasLargeImage) {
+      const img = options.image as string;
+      delete options.image;
+      options.hasImage = true;
+      options.imageBytes = img.length;
+    }
+    return { ...t, options: options as NonNullable<typeof t.options> };
+  });
+  return changed ? next : textures;
+}
+
 export const stripMeshArrays = (node: SceneNode): SceneNode => {
   const cloned = { ...node };
   if (cloned.geoms) {
@@ -62,13 +117,10 @@ export const stripMeshArrays = (node: SceneNode): SceneNode => {
       // listed instead; the arrays come with include_meshes / get_scene,
       // beside the vertices they index.
       if (rest.paint) rest.paint = paintSummary(rest.paint);
-      // A text pattern's saved letter outlines are kilobytes of coordinates.
-      if (rest.textures?.some((t) => t.options?.outline)) {
-        rest.textures = rest.textures.map((t) => {
-          if (!t.options?.outline) return t;
-          const { outline: _outline, outlineSig: _sig, imageGrid: _grid, ...options } = t.options;
-          return { ...t, options };
-        });
+      // Strip saved text outlines and rasterized imageGrid/data-URL heightmaps
+      // (a single custom_svg/image pattern's imageGrid can be >1 MB of base64).
+      if (rest.textures?.length) {
+        rest.textures = stripTextureBlobs(rest.textures);
       }
       return rest;
     });

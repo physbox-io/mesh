@@ -334,4 +334,195 @@ describe('IMPORT_STL MCP handler with vertex-colored PLY & replaceId', () => {
     const node2 = useStore.getState().sceneGraph.nodes.find((n) => n.id === res1.nodeId);
     expect(node2?.geoms[0].paint?.rgba.slice(0, 4)).toEqual([12, 34, 56, 255]);
   });
+
+  it('keeps identical Z-grounding and XY centering when hot-swapping an off-origin PLY via replaceId', async () => {
+    const { sceneCommands } = await import('../src/hooks/mcp/sceneCommands');
+    const { useStore } = await import('../src/store/useStore');
+
+    // Build an off-origin PLY (x in [30..50], y in [40..60], z in [50..70] mm)
+    const offsetPly = [
+      'ply',
+      'format ascii 1.0',
+      `element vertex ${CUBE_VERTS_MM.length}`,
+      'property float x',
+      'property float y',
+      'property float z',
+      `element face ${CUBE_QUADS.length}`,
+      'property list uchar int vertex_indices',
+      'end_header',
+      ...CUBE_VERTS_MM.map(([x, y, z]) => `${x + 30} ${y + 40} ${z + 50}`),
+      ...CUBE_QUADS.map(([a, b, c, d]) => `4 ${a} ${b} ${c} ${d}`),
+      '',
+    ].join('\n');
+
+    const res1 = (await sceneCommands.IMPORT_STL(
+      { stlData: offsetPly, name: 'offset_cube', importMode: 'mesh', pos: [10, 20, 25] },
+      { store: useStore.getState() },
+    )) as Record<string, unknown>;
+    expect(res1.ok).toBe(true);
+
+    const node1 = useStore.getState().sceneGraph.nodes.find((n) => n.id === res1.nodeId)!;
+    const verts1 = [...(node1.geoms[0].renderVertices ?? [])];
+    const bbox1 = res1.boundingBox as { min: number[]; max: number[]; center: number[] };
+    expect(bbox1.center[0]).toBeCloseTo(0, 4);
+    expect(bbox1.center[1]).toBeCloseTo(0, 4);
+    expect(bbox1.min[2]).toBeCloseTo(0, 4);
+    expect(node1.pos).toEqual([0.01, 0.02, 0.025]);
+
+    // Hot-swap the exact same off-origin PLY via replaceId: must NOT shift world position or local vertices
+    const res2 = (await sceneCommands.IMPORT_STL(
+      { stlData: offsetPly, importMode: 'mesh', replaceId: res1.nodeId as string },
+      { store: useStore.getState() },
+    )) as Record<string, unknown>;
+    expect(res2.ok).toBe(true);
+    expect(res2.replaced).toBe(true);
+
+    const node2 = useStore.getState().sceneGraph.nodes.find((n) => n.id === res1.nodeId)!;
+    const bbox2 = res2.boundingBox as { min: number[]; max: number[]; center: number[] };
+    expect(bbox2.center[0]).toBeCloseTo(0, 4);
+    expect(bbox2.center[1]).toBeCloseTo(0, 4);
+    expect(bbox2.min[2]).toBeCloseTo(0, 4);
+    expect(node2.pos).toEqual([0.01, 0.02, 0.025]);
+    expect(node2.geoms[0].renderVertices).toEqual(verts1);
+
+    // Explicit center: false keeps raw coordinates; non-boolean center is rejected
+    const resRaw = (await sceneCommands.IMPORT_STL(
+      { stlData: offsetPly, importMode: 'mesh', replaceId: res1.nodeId as string, center: false },
+      { store: useStore.getState() },
+    )) as Record<string, unknown>;
+    expect(resRaw.ok).toBe(true);
+    const bboxRaw = resRaw.boundingBox as { min: number[]; max: number[]; center: number[] };
+    expect(bboxRaw.min[2]).toBeCloseTo(50, 3);
+
+    const resBadCenter = (await sceneCommands.IMPORT_STL(
+      { stlData: offsetPly, center: 'false' },
+      { store: useStore.getState() },
+    )) as Record<string, unknown>;
+    expect(resBadCenter.ok).toBe(false);
+  });
+
+  it('preserves geom material/physics overrides (roughness, metalness, density, friction, deformMaterial, rgba) across replaceId', async () => {
+    const { sceneCommands } = await import('../src/hooks/mcp/sceneCommands');
+    const { useStore } = await import('../src/store/useStore');
+
+    const res1 = (await sceneCommands.IMPORT_STL(
+      { stlData: makeAsciiPly(false), name: 'brass_part', importMode: 'mesh' },
+      { store: useStore.getState() },
+    )) as Record<string, unknown>;
+    expect(res1.ok).toBe(true);
+
+    // Simulate material & physics overrides applied via physics_update_object
+    const nodes = useStore.getState().sceneGraph.nodes.map((n) => {
+      if (n.id !== res1.nodeId) return n;
+      return {
+        ...n,
+        deformMaterial: 'softMetal',
+        geoms: n.geoms.map((g, i) =>
+          i === 0
+            ? ({
+                ...g,
+                roughness: 0.25,
+                metalness: 0.85,
+                density: 8500,
+                friction: [0.4, 0.005, 0.0001],
+                deformMaterial: 'softMetal',
+                rgba: [0.85, 0.65, 0.2, 1],
+              } as typeof g)
+            : g,
+        ),
+      };
+    });
+    useStore.getState().updateScene({ ...useStore.getState().sceneGraph, nodes }, true);
+
+    // 1. Replace with a plain PLY (no vertex colors): all overrides + rgba must be preserved
+    const resPlain = (await sceneCommands.IMPORT_STL(
+      { stlData: makeAsciiPly(false), importMode: 'mesh', replaceId: res1.nodeId as string },
+      { store: useStore.getState() },
+    )) as Record<string, unknown>;
+    expect(resPlain.ok).toBe(true);
+
+    const nodeAfterPlain = useStore.getState().sceneGraph.nodes.find((n) => n.id === res1.nodeId)!;
+    const geomAfterPlain = nodeAfterPlain.geoms[0] as Record<string, unknown>;
+    expect(nodeAfterPlain.deformMaterial).toBe('softMetal');
+    expect(geomAfterPlain.roughness).toBe(0.25);
+    expect(geomAfterPlain.metalness).toBe(0.85);
+    expect(geomAfterPlain.density).toBe(8500);
+    expect(geomAfterPlain.friction).toEqual([0.4, 0.005, 0.0001]);
+    expect(geomAfterPlain.deformMaterial).toBe('softMetal');
+    expect(geomAfterPlain.rgba).toEqual([0.85, 0.65, 0.2, 1]);
+
+    // 2. Replace with a vertex-colored PLY: non-color overrides stay, but old rgba is NOT carried over
+    const resColored = (await sceneCommands.IMPORT_STL(
+      { stlData: makeAsciiPly(true), importMode: 'mesh', replaceId: res1.nodeId as string },
+      { store: useStore.getState() },
+    )) as Record<string, unknown>;
+    expect(resColored.ok).toBe(true);
+    expect(resColored.hasVertexColors).toBe(true);
+
+    const nodeAfterColored = useStore.getState().sceneGraph.nodes.find((n) => n.id === res1.nodeId)!;
+    const geomAfterColored = nodeAfterColored.geoms[0] as Record<string, unknown>;
+    expect(nodeAfterColored.deformMaterial).toBe('softMetal');
+    expect(geomAfterColored.roughness).toBe(0.25);
+    expect(geomAfterColored.metalness).toBe(0.85);
+    expect(geomAfterColored.density).toBe(8500);
+    expect(geomAfterColored.friction).toEqual([0.4, 0.005, 0.0001]);
+    expect(geomAfterColored.deformMaterial).toBe('softMetal');
+    expect(geomAfterColored.rgba).toBeUndefined();
+    expect(nodeAfterColored.geoms[0].paint?.idx.length).toBe(8);
+  });
+});
+
+describe('EXPORT_PRINT palette wiring and validation', () => {
+  beforeEach(async () => {
+    const { useStore } = await import('../src/store/useStore');
+    useStore.getState().updateScene({ nodes: [] }, true);
+  });
+
+  it('passes explicit palette through EXPORT_PRINT into 3MF export and rejects invalid palette values', async () => {
+    const { sceneCommands } = await import('../src/hooks/mcp/sceneCommands');
+    const { castCommands } = await import('../src/hooks/mcp/castCommands');
+    const { useStore } = await import('../src/store/useStore');
+
+    const imported = (await sceneCommands.IMPORT_STL(
+      { stlData: makeAsciiPly(true), name: 'painted_cube', importMode: 'mesh' },
+      { store: useStore.getState() },
+    )) as Record<string, unknown>;
+    expect(imported.ok).toBe(true);
+
+    const exported = (await castCommands.EXPORT_PRINT(
+      {
+        format: '3mf',
+        ids: [imported.nodeId as string],
+        palette: ['#ff0000', '#0000ff'],
+        includeFiles: false,
+      },
+      { store: useStore.getState() },
+    )) as {
+      ok: boolean;
+      summary?: { filaments?: { extruder: number; hex: string; triangles: number }[][] };
+    };
+    expect(exported.ok).toBe(true);
+    const slots = exported.summary?.filaments?.[0];
+    expect(slots).toBeDefined();
+    expect(slots!.map((s) => s.hex.toLowerCase())).toEqual(['#ff0000', '#0000ff']);
+
+    // Validation checks
+    const badType = (await castCommands.EXPORT_PRINT(
+      { format: '3mf', palette: '#ff0000' },
+      { store: useStore.getState() },
+    )) as { ok: boolean; error?: string };
+    expect(badType.ok).toBe(false);
+
+    const badHex = (await castCommands.EXPORT_PRINT(
+      { format: '3mf', palette: ['#ff0000', 'not-a-hex'] },
+      { store: useStore.getState() },
+    )) as { ok: boolean; error?: string };
+    expect(badHex.ok).toBe(false);
+
+    const tooMany = (await castCommands.EXPORT_PRINT(
+      { format: '3mf', palette: Array.from({ length: 33 }, () => '#112233') },
+      { store: useStore.getState() },
+    )) as { ok: boolean; error?: string };
+    expect(tooMany.ok).toBe(false);
+  });
 });

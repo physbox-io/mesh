@@ -201,7 +201,9 @@ export type SdfTreeNode =
   | { op: 'intersect'; children: SdfTreeNode[] }
   | { op: 'smooth_intersect'; k?: number; children: SdfTreeNode[] }
   | { op: 'subtract'; a: SdfTreeNode; b: SdfTreeNode }
+  | { op: 'subtract'; children: [SdfTreeNode, SdfTreeNode] }
   | { op: 'smooth_subtract'; k?: number; a: SdfTreeNode; b: SdfTreeNode }
+  | { op: 'smooth_subtract'; k?: number; children: [SdfTreeNode, SdfTreeNode] }
   | { type: 'sphere'; center?: Vec3; radius: number }
   | { type: 'ellipsoid'; center?: Vec3; radii: Vec3 }
   | { type: 'box'; center?: Vec3; size: Vec3; radius?: number }
@@ -234,6 +236,37 @@ function asNonNegNum(v: unknown, fallback: number, label: string): number {
   return v;
 }
 
+function assertAllowedKeys(
+  node: Record<string, unknown>,
+  label: string,
+  allowed: readonly string[],
+  hints: Record<string, string> = {},
+): void {
+  for (const key of Object.keys(node)) {
+    if (node[key] === undefined) continue;
+    if (!allowed.includes(key)) {
+      const hint = hints[key] ? ` ${hints[key]}` : '';
+      throw new Error(
+        `Unknown key '${key}' on SDF ${label}.${hint} Allowed keys: ${allowed.join(', ')}.`,
+      );
+    }
+  }
+}
+
+const CENTER_HINTS: Record<string, string> = {
+  pos: "Use 'center: [x, y, z]' instead of 'pos'.",
+  position: "Use 'center: [x, y, z]' instead of 'position'.",
+};
+
+const ENDPOINT_HINTS = (prim: string): Record<string, string> => ({
+  p0: `'${prim}' takes 'a: [x, y, z]' and 'b: [x, y, z]' endpoints (not 'p0'/'p1').`,
+  p1: `'${prim}' takes 'a: [x, y, z]' and 'b: [x, y, z]' endpoints (not 'p0'/'p1').`,
+  start: `'${prim}' takes 'a: [x, y, z]' and 'b: [x, y, z]' endpoints (not 'start'/'end').`,
+  end: `'${prim}' takes 'a: [x, y, z]' and 'b: [x, y, z]' endpoints (not 'start'/'end').`,
+  from: `'${prim}' takes 'a: [x, y, z]' and 'b: [x, y, z]' endpoints (not 'from'/'to').`,
+  to: `'${prim}' takes 'a: [x, y, z]' and 'b: [x, y, z]' endpoints (not 'from'/'to').`,
+});
+
 export function compileSdfTree(node: unknown): CompiledSdf {
   if (!isPlainObject(node)) {
     throw new Error('SDF tree node must be a plain object.');
@@ -243,12 +276,22 @@ export function compileSdfTree(node: unknown): CompiledSdf {
   if (typeof node.op === 'string') {
     const op = node.op;
     if (op === 'union' || op === 'smooth_union' || op === 'intersect' || op === 'smooth_intersect') {
+      const isSmooth = op.startsWith('smooth_');
+      assertAllowedKeys(
+        node,
+        `op '${op}'`,
+        isSmooth ? ['op', 'children', 'k'] : ['op', 'children'],
+        {
+          a: `SDF op '${op}' takes a 'children: [...]' array (not 'a'/'b').`,
+          b: `SDF op '${op}' takes a 'children: [...]' array (not 'a'/'b').`,
+        },
+      );
       if (!Array.isArray(node.children) || node.children.length === 0) {
         throw new Error(`SDF op '${op}' requires a non-empty 'children' array.`);
       }
       const compiled = node.children.map(compileSdfTree);
       const k = asNonNegNum(node.k, 0, `${op}.k`);
-      const pad = op.startsWith('smooth_') ? k * 0.5 : 0;
+      const pad = isSmooth ? k * 0.5 : 0;
       const min: Vec3 = [
         Math.min(...compiled.map((c) => c.min[0])) - pad,
         Math.min(...compiled.map((c) => c.min[1])) - pad,
@@ -278,8 +321,37 @@ export function compileSdfTree(node: unknown): CompiledSdf {
     }
 
     if (op === 'subtract' || op === 'smooth_subtract') {
-      const a = compileSdfTree(node.a);
-      const b = compileSdfTree(node.b);
+      const isSmooth = op === 'smooth_subtract';
+      assertAllowedKeys(
+        node,
+        `op '${op}'`,
+        isSmooth ? ['op', 'a', 'b', 'children', 'k'] : ['op', 'a', 'b', 'children'],
+      );
+      let aNode: unknown;
+      let bNode: unknown;
+      if (node.a !== undefined || node.b !== undefined) {
+        if (node.a === undefined || node.b === undefined) {
+          throw new Error(
+            `SDF op '${op}' requires both 'a' and 'b' SDF node objects (or a 2-element 'children: [a, b]' array).`,
+          );
+        }
+        aNode = node.a;
+        bNode = node.b;
+      } else if (Array.isArray(node.children)) {
+        if (node.children.length !== 2) {
+          throw new Error(
+            `SDF op '${op}' requires 'a' and 'b' (or 'children' with exactly 2 elements [a, b]; got ${node.children.length}).`,
+          );
+        }
+        aNode = node.children[0];
+        bNode = node.children[1];
+      } else {
+        throw new Error(
+          `SDF op '${op}' requires 'a' and 'b' SDF node objects (or a 2-element 'children: [a, b]' array).`,
+        );
+      }
+      const a = compileSdfTree(aNode);
+      const b = compileSdfTree(bNode);
       const k = asNonNegNum(node.k, 0, `${op}.k`);
       return {
         min: a.min,
@@ -297,6 +369,10 @@ export function compileSdfTree(node: unknown): CompiledSdf {
   // Primitives
   const type = node.type;
   if (type === 'sphere') {
+    assertAllowedKeys(node, 'sphere', ['type', 'center', 'radius'], {
+      ...CENTER_HINTS,
+      r: "Use 'radius' instead of 'r'.",
+    });
     const [cx, cy, cz] = asVec3(node.center, [0, 0, 0], 'sphere.center');
     const r = asPosNum(node.radius, 'sphere.radius');
     return {
@@ -306,6 +382,12 @@ export function compileSdfTree(node: unknown): CompiledSdf {
     };
   }
   if (type === 'ellipsoid') {
+    assertAllowedKeys(node, 'ellipsoid', ['type', 'center', 'radii'], {
+      ...CENTER_HINTS,
+      radius: "Use 'radii: [rx, ry, rz]' for ellipsoid.",
+      size: "Use 'radii: [rx, ry, rz]' (semi-axes) for ellipsoid.",
+      halfExtents: "Use 'radii: [rx, ry, rz]' for ellipsoid.",
+    });
     const [cx, cy, cz] = asVec3(node.center, [0, 0, 0], 'ellipsoid.center');
     const [rx, ry, rz] = asVec3(node.radii, [10, 10, 10], 'ellipsoid.radii');
     if (!(rx > 0 && ry > 0 && rz > 0)) throw new Error('ellipsoid.radii must be positive.');
@@ -316,6 +398,14 @@ export function compileSdfTree(node: unknown): CompiledSdf {
     };
   }
   if (type === 'box') {
+    assertAllowedKeys(node, 'box', ['type', 'center', 'size', 'radius'], {
+      ...CENTER_HINTS,
+      halfExtents: "'box' takes 'size: [sx, sy, sz]' (full extents in mm, not half-extents).",
+      halfSize: "'box' takes 'size: [sx, sy, sz]' (full extents in mm, not half-extents).",
+      extents: "'box' takes 'size: [sx, sy, sz]' (full extents in mm).",
+      dimensions: "'box' takes 'size: [sx, sy, sz]' (full extents in mm).",
+      r: "Use 'radius' for box corner rounding.",
+    });
     const [cx, cy, cz] = asVec3(node.center, [0, 0, 0], 'box.center');
     const [sx, sy, sz] = asVec3(node.size, [20, 20, 20], 'box.size');
     if (!(sx > 0 && sy > 0 && sz > 0)) throw new Error('box.size must be positive full dimensions [sx, sy, sz] in mm.');
@@ -328,6 +418,10 @@ export function compileSdfTree(node: unknown): CompiledSdf {
     };
   }
   if (type === 'capsule') {
+    assertAllowedKeys(node, 'capsule', ['type', 'a', 'b', 'radius'], {
+      ...ENDPOINT_HINTS('capsule'),
+      r: "Use 'radius' instead of 'r'.",
+    });
     const [ax, ay, az] = asVec3(node.a, [0, 0, 0], 'capsule.a');
     const [bx, by, bz] = asVec3(node.b, [0, 0, 20], 'capsule.b');
     const r = asPosNum(node.radius, 'capsule.radius');
@@ -338,6 +432,13 @@ export function compileSdfTree(node: unknown): CompiledSdf {
     };
   }
   if (type === 'tapered_capsule') {
+    assertAllowedKeys(node, 'tapered_capsule', ['type', 'a', 'b', 'r1', 'r2'], {
+      ...ENDPOINT_HINTS('tapered_capsule'),
+      radius1: "Use 'r1' and 'r2' for tapered_capsule.",
+      radius2: "Use 'r1' and 'r2' for tapered_capsule.",
+      ra: "Use 'r1' and 'r2' for tapered_capsule.",
+      rb: "Use 'r1' and 'r2' for tapered_capsule.",
+    });
     const [ax, ay, az] = asVec3(node.a, [0, 0, 0], 'tapered_capsule.a');
     const [bx, by, bz] = asVec3(node.b, [0, 0, 20], 'tapered_capsule.b');
     const r1 = asPosNum(node.r1, 'tapered_capsule.r1');
@@ -350,6 +451,13 @@ export function compileSdfTree(node: unknown): CompiledSdf {
     };
   }
   if (type === 'cone') {
+    assertAllowedKeys(node, 'cone', ['type', 'a', 'b', 'r1', 'r2'], {
+      ...ENDPOINT_HINTS('cone'),
+      radius1: "Use 'r1' and 'r2' for cone.",
+      radius2: "Use 'r1' and 'r2' for cone.",
+      ra: "Use 'r1' and 'r2' for cone.",
+      rb: "Use 'r1' and 'r2' for cone.",
+    });
     const [ax, ay, az] = asVec3(node.a, [0, 0, 0], 'cone.a');
     const [bx, by, bz] = asVec3(node.b, [0, 0, 20], 'cone.b');
     const r1 = asNonNegNum(node.r1, 10, 'cone.r1');
@@ -362,6 +470,12 @@ export function compileSdfTree(node: unknown): CompiledSdf {
     };
   }
   if (type === 'cylinder') {
+    assertAllowedKeys(node, 'cylinder', ['type', 'a', 'b', 'radius'], {
+      ...ENDPOINT_HINTS('cylinder'),
+      center: "'cylinder' takes 'a: [x, y, z]' and 'b: [x, y, z]' endpoints plus 'radius' (e.g. a: [cx, cy, cz - h/2], b: [cx, cy, cz + h/2]).",
+      height: "'cylinder' takes 'a: [x, y, z]' and 'b: [x, y, z]' endpoints plus 'radius' (e.g. a: [cx, cy, cz - h/2], b: [cx, cy, cz + h/2]).",
+      r: "Use 'radius' instead of 'r'.",
+    });
     const [ax, ay, az] = asVec3(node.a, [0, 0, 0], 'cylinder.a');
     const [bx, by, bz] = asVec3(node.b, [0, 0, 20], 'cylinder.b');
     const r = asPosNum(node.radius, 'cylinder.radius');
@@ -372,6 +486,14 @@ export function compileSdfTree(node: unknown): CompiledSdf {
     };
   }
   if (type === 'torus') {
+    assertAllowedKeys(node, 'torus', ['type', 'center', 'majorRadius', 'minorRadius'], {
+      ...CENTER_HINTS,
+      R: "Use 'majorRadius' instead of 'R'.",
+      r: "Use 'minorRadius' instead of 'r'.",
+      major: "Use 'majorRadius' instead of 'major'.",
+      minor: "Use 'minorRadius' instead of 'minor'.",
+      tubeRadius: "Use 'minorRadius' instead of 'tubeRadius'.",
+    });
     const [cx, cy, cz] = asVec3(node.center, [0, 0, 0], 'torus.center');
     const majorR = asPosNum(node.majorRadius, 'torus.majorRadius');
     const minorR = asPosNum(node.minorRadius, 'torus.minorRadius');

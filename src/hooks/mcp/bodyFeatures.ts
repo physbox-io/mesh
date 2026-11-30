@@ -23,7 +23,7 @@ import {
   DEFAULT_TEXTURE_BORDER_M, DEFAULT_TEXTURE_CELL_M, type SurfaceTexture, type TextureProjection,
 } from '../../utils/surfaceTexture';
 import { geomHalfLen } from '../../utils/geomSurface';
-import { requestTexturedSurface } from '../../utils/textureClient';
+import { requestTexturedSurfaceWithStatus } from '../../utils/textureClient';
 import { Quaternion, Vector3 } from 'three';
 import type { SceneGraph, SceneNode, SceneGeom, HardwareBore, HardwareCutKind, SealType } from '../../types/scene';
 import {
@@ -522,6 +522,71 @@ export async function applyRoundEdgesToBody(targetId: string, specs: Record<stri
   };
 }
 
+/**
+ * Build a specific, actionable diagnostic message when `physics_apply_pattern`
+ * fails to lay a pattern on a face (worker timeout/error, parameterization
+ * failure, self-folding depth, or missing region).
+ */
+export function describePatternFailure(params: {
+  geom: SceneGeom;
+  texture: SurfaceTexture;
+  regionReason?: string;
+  buildError?: string | null;
+  hasSurface: boolean;
+}): string {
+  const { geom, texture, regionReason, buildError, hasSurface } = params;
+  const triCount = geom.type === 'mesh' && geom.faces?.length ? Math.floor(geom.faces.length / 3) : 0;
+  const meshDesc = triCount > 0 ? `${triCount.toLocaleString('en-US')}-triangle mesh` : `${geom.type} geom`;
+  const cellMm = Math.round((texture.cellM ?? DEFAULT_TEXTURE_CELL_M) * 10000) / 10;
+
+  if (buildError) {
+    if (/timed?\s*out/i.test(buildError)) {
+      return (
+        `${buildError} Parameterizing and refining '${texture.pattern}' on this ${meshDesc} (cellMm=${cellMm}) exceeded the 60 s build limit — ` +
+        `dense, high-curvature, or closed-loop surfaces (such as coiled tubes/splines) are expensive to unwrap and subdivide. ` +
+        `Try a coarser cellMm (e.g. 2–4 mm), limit the face with stopAtDeg or split seams with physics_knife, ` +
+        `or for dense/closed curved tubes bake displacement directly in physics_run_mesh_script using loftSpline({ ..., displace }) or revolveProfile({ ..., displace }).`
+      );
+    }
+    return (
+      `Pattern '${texture.pattern}' failed on this ${meshDesc}: ${buildError} ` +
+      `Try a coarser cellMm, limit the face with stopAtDeg or physics_knife, or use physics_run_mesh_script with loftSpline({ ..., displace }) / revolveProfile({ ..., displace }) for complex curved meshes.`
+    );
+  }
+
+  if (regionReason) {
+    if (/folded through itself/i.test(regionReason)) {
+      return (
+        `Pattern '${texture.pattern}' could not be laid on that face: ${regionReason} ` +
+        `Try a shallower depthMm, a coarser cellMm, or split the surface with physics_knife / stopAtDeg.`
+      );
+    }
+    if (/zero (area|extent)/i.test(regionReason)) {
+      return (
+        `Pattern '${texture.pattern}' could not be laid on that face: ${regionReason} ` +
+        `The face could not be parameterized/unwrapped cleanly (e.g. closed-loop, degenerate, or self-overlapping topology). ` +
+        `Try specifying projection ('planar', 'cylindrical', or 'unwrap'), splitting seams with physics_knife, or using physics_run_mesh_script with loftSpline({ ..., displace }).`
+      );
+    }
+    return regionReason;
+  }
+
+  if (!hasSurface) {
+    return (
+      `Pattern '${texture.pattern}' could not be laid on this ${meshDesc}: the surface builder returned no geometry ` +
+      `(the face may have closed-loop, high-curvature, or non-manifold topology that could not be unwrapped). ` +
+      `Try splitting seams with physics_knife, setting stopAtDeg or a coarser cellMm, ` +
+      `or using physics_run_mesh_script with loftSpline({ ..., displace }) for closed curved tubes.`
+    );
+  }
+
+  return (
+    `Pattern '${texture.pattern}' could not be laid on that face of this ${meshDesc} ` +
+    `(no matching region was produced — the face may be closed-loop, high-curvature, or self-overlapping). ` +
+    `Try splitting seams with physics_knife, limiting the region with stopAtDeg, or using physics_run_mesh_script with loftSpline({ ..., displace }).`
+  );
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function applySinglePatternToBody(targetId: string, m: Record<string, any>): Promise<Record<string, any>> {
   if (!isPlainObject(m)) return { ok: false, error: 'Pattern specification must be a plain object' };
@@ -648,7 +713,10 @@ export async function applySinglePatternToBody(targetId: string, m: Record<strin
   const index = pick.index !== undefined && pick.index < freshExisting.length ? pick.index : freshExisting.length;
   const list = [...freshExisting];
   list[index] = texture;
-  const surface = await requestTexturedSurface({ ...freshGeomAfterPrepare, textures: list }, geomHalfLen(freshGeomAfterPrepare));
+  const { surface, error: buildError } = await requestTexturedSurfaceWithStatus(
+    { ...freshGeomAfterPrepare, textures: list },
+    geomHalfLen(freshGeomAfterPrepare),
+  );
   const region = surface?.regions.find((r) => r.index === index);
   const warnings = [
     ...(surface?.warnings ?? [])
@@ -657,7 +725,17 @@ export async function applySinglePatternToBody(targetId: string, m: Record<strin
     ...(unknown.length ? [`${spec.label} has no option ${unknown.join(', ')}; it takes ${[...optionKeys].join(', ')}.`] : []),
   ];
   if (!region?.applied) {
-    return { ok: false, error: region?.reason ?? 'The pattern could not be laid on that face.', warnings };
+    return {
+      ok: false,
+      error: describePatternFailure({
+        geom: freshGeomAfterPrepare,
+        texture,
+        regionReason: region?.reason,
+        buildError,
+        hasSurface: !!surface,
+      }),
+      warnings,
+    };
   }
   if (!m.preview) {
     const latestNode = findNodeInScene(useStore.getState().sceneGraph.nodes, node.id);

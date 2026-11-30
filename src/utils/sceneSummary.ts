@@ -327,7 +327,74 @@ const mm = (v: number[] | undefined) => v?.map((x) => (typeof x === 'number' ? M
  * only until it lands, a few seconds to minutes later. Reporting "convex hull"
  * then read as the verdict; it is reported as pending instead.
  */
-export function collisionReport(node: SceneNode, opts?: { sceneHasMovable?: boolean }): Record<string, unknown> {
+const HOLES_COLLISION_WARNING =
+  'This mesh has holes in it, so its inside cannot be told from its outside — it collides as its convex hull, and any hollow in it is solid. Close the mesh to decompose it.';
+const WINDING_COLLISION_WARNING =
+  'This mesh has triangles facing both ways, so its inside cannot be told from its outside — it collides as its convex hull. Fix the winding to decompose it.';
+const DECIMATED_PROXY_WARNING =
+  'The authored mesh is watertight, but its simplified physics collider proxy could not be decomposed cleanly — it collides as its convex hull (export/print geometry is unaffected).';
+
+/** True when a mesh geom collides via a simplified/alternate collider proxy rather than its authored faces. */
+function hasColliderProxy(g: SceneGeom): boolean {
+  return Boolean(g.denseColliderOf) || (
+    Boolean(g.colliderFaces?.length) &&
+    Boolean(g.colliderVertices?.length) &&
+    (g.faces?.length ?? 0) > (g.colliderFaces?.length ?? 0)
+  );
+}
+
+/**
+ * Resolves the user-facing collision warning for a body:
+ * - Suppresses stale mass-change warnings once `node.mass` is explicitly set.
+ * - When a dense/proxy mesh's authored geometry is watertight and only its
+ *   decimated collider copy has open/non-manifold edges, avoids falsely claiming
+ *   the user's authored mesh has holes (omitting the warning on static-only
+ *   display bodies, or clarifying that the authored mesh is watertight).
+ */
+function resolveCollisionWarning(
+  node: SceneNode,
+  opts?: { sceneHasMovable?: boolean; authoredWatertight?: boolean },
+): string | undefined {
+  const raw = node.collisionWarning;
+  if (!raw) return undefined;
+  if (node.mass != null && raw.includes('Set a mass if you wanted the heavier figure')) {
+    return undefined;
+  }
+  const mentionsHoles = raw.includes('This mesh has holes in it');
+  const mentionsWinding = raw.includes('This mesh has triangles facing both ways');
+  if (!mentionsHoles && !mentionsWinding) return raw;
+
+  const proxyMeshes = solidMeshGeoms(node).filter(hasColliderProxy);
+  if (proxyMeshes.length === 0) return raw;
+
+  const authoredWatertight =
+    opts?.authoredWatertight !== undefined
+      ? opts.authoredWatertight
+      : proxyMeshes.every((g) => meshIntegrity(g).watertight === true);
+  if (!authoredWatertight) return raw;
+
+  const isStatic = (node.joints?.length ?? 0) === 0;
+  if (opts?.sceneHasMovable === false && isStatic && node.collision !== 'decompose') {
+    const stripped = raw
+      .replace(HOLES_COLLISION_WARNING, '')
+      .replace(WINDING_COLLISION_WARNING, '')
+      .trim();
+    return stripped || undefined;
+  }
+
+  let clarified = raw
+    .replace(HOLES_COLLISION_WARNING, DECIMATED_PROXY_WARNING)
+    .replace(WINDING_COLLISION_WARNING, DECIMATED_PROXY_WARNING);
+  if (clarified === raw) {
+    clarified = DECIMATED_PROXY_WARNING;
+  }
+  return clarified;
+}
+
+export function collisionReport(
+  node: SceneNode,
+  opts?: { sceneHasMovable?: boolean; authoredWatertight?: boolean },
+): Record<string, unknown> {
   if (node.cloth) return {};
   if (node.bodyForm && node.collision !== 'decompose') {
     return { collidesAs: 'body form (exact cloth SDF; hull for rigid contact)' };
@@ -344,10 +411,7 @@ export function collisionReport(node: SceneNode, opts?: { sceneHasMovable?: bool
       collisionPending: true,
     };
   }
-  const effectiveCollisionWarning =
-    node.collisionWarning && !(node.mass != null && node.collisionWarning.includes('Set a mass if you wanted the heavier figure'))
-      ? node.collisionWarning
-      : undefined;
+  const effectiveCollisionWarning = resolveCollisionWarning(node, opts);
   if (colliders.length > 0) {
     const hfields = colliders.filter(g => g.type === 'hfield' && g.hfield);
     if (hfields.length > 0 && hfields.length === colliders.length) {
@@ -650,6 +714,20 @@ export const summarizeNode = (node: SceneNode, ctx: SummaryContext): Record<stri
   const stale = ctx.stale?.has(node.id) ?? false;
   const csgPending = !!node.csgEnabled && hasBooleanOps(node) && csgHashOf(node) !== node.csgHash;
   const clothSummary = summarizeCloth(node, ctx.model, stale);
+  const listing = geomListing(node, !!ctx.full);
+  // Reuse already-computed meshIntegrity results when resolving collider-proxy
+  // warnings so dense (e.g. 950k-face) meshes are never welded/analyzed twice.
+  let authoredWatertight: boolean | undefined;
+  if (!node.csgEnabled && node.collisionWarning && Array.isArray(listing.geoms)) {
+    const proxyNames = new Set(solidMeshGeoms(node).filter(hasColliderProxy).map((g) => g.name));
+    if (proxyNames.size > 0) {
+      const summarized = listing.geoms as Array<{ name?: string; watertight?: unknown }>;
+      const matched = summarized.filter((g) => g.name !== undefined && proxyNames.has(g.name));
+      if (matched.length === proxyNames.size) {
+        authoredWatertight = matched.every((g) => g.watertight === true);
+      }
+    }
+  }
   return {
     id: node.id,
     name: node.name,
@@ -695,10 +773,10 @@ export const summarizeNode = (node: SceneNode, ctx: SummaryContext): Record<stri
         ...(node.csgError ? { error: node.csgError } : {}),
       },
     } : {}),
-    ...(node.csgEnabled ? {} : collisionReport(node, { sceneHasMovable: ctx.sceneHasMovable })),
+    ...(node.csgEnabled ? {} : collisionReport(node, { sceneHasMovable: ctx.sceneHasMovable, authoredWatertight })),
     ...(node.printPose ? { printPose: { up: node.printPose.up, spinDeg: +(node.printPose.spin * 180 / Math.PI).toFixed(2) } } : {}),
     joints: (node.joints || []).map((j) => ({ name: j.name, type: j.type })),
-    ...geomListing(node, !!ctx.full),
+    ...listing,
     children: (node.children || []).map((c) => summarizeNode(c, ctx)),
   };
 };

@@ -186,6 +186,46 @@ describe('colour and material in the 3MF', () => {
     const mixed = model3mf(exportPrintFiles(withOrange, { format: '3mf' }).files[0].bytes).model;
     expect(new Set([...mixed.matchAll(/paint_color="(\w+)"/g)].map((m) => m[1])).size).toBe(1);
   });
+
+  it('preserves surface pattern groove/inlay color (#e5c16c) as its own 3MF filament', () => {
+    const goldRgb = [0xe5 / 255, 0xc1 / 255, 0x6c / 255];
+    const patternedBox: SceneGraph = {
+      nodes: [{
+        id: 'plaque', name: 'plaque', type: 'body', pos: [0, 0, 0.05], joints: [], children: [],
+        geoms: [{
+          name: 'plaque_g',
+          type: 'box',
+          size: [0.02, 0.02, 0.005],
+          rgba: [0.15, 0.25, 0.2, 1],
+          textures: [{
+            pattern: 'fluted',
+            depthM: -0.0008,
+            cellM: 0.002,
+            borderM: 0.002,
+            seedAt: [0, 0, 0.005],
+            seedNormal: [0, 0, 1],
+            color: goldRgb,
+          }],
+        }],
+      }],
+    };
+    const result = exportPrintFiles(patternedBox, { format: '3mf', filaments: 4 });
+    expect(result.files).toHaveLength(1);
+    const palette = result.filaments?.[0] ?? [];
+    expect(palette.length).toBe(2);
+    const goldSlot = palette.find((p) => p.hex === '#e5c16c');
+    expect(goldSlot).toBeDefined();
+    expect(goldSlot!.triangles).toBeGreaterThan(0);
+
+    const { model } = model3mf(result.files[0].bytes);
+    expect(model).toContain('color="#e5c16c"');
+    expect(model).toMatch(/paint_color="(4|8)"/);
+
+    // Explicit palette override pins exact filament hexes in order.
+    const pinned = exportPrintFiles(patternedBox, { format: '3mf', palette: ['#112233', '#e5c16c'] });
+    expect(pinned.filaments?.[0].map((p) => p.hex)).toEqual(['#112233', '#e5c16c']);
+    expect(pinned.filaments?.[0][1].triangles).toBeGreaterThan(0);
+  });
 });
 
 describe('the plate', () => {

@@ -13,6 +13,8 @@ import { clearPendingDeclarativeOps, pendingDeclarativeOps, type PendingDeclarat
 import { applyDeclarativePreCsgFeatures, applyDeclarativePostCsgFeatures } from './bodyFeatures';
 import { unresolvedReferences, unresolvedReferenceWarnings } from '../../utils/unresolvedReferences';
 import { couplingWarnings } from '../../utils/sceneCouplings';
+import { sceneHasMovableBodies } from '../../utils/convexDecomposition';
+import { bodyPhysicsKey } from '../../utils/sceneSummary';
 
 /**
  * How long a scene build waits for its convex pieces before answering: long
@@ -23,6 +25,79 @@ import { couplingWarnings } from '../../utils/sceneCouplings';
  * which bodies are still pending.
  */
 const SETTLE_WAIT_FOR_COLLIDERS_MS = 3_000;
+
+function indexNodesById(nodes: readonly SceneNode[] | undefined, into = new Map<string, SceneNode>()): Map<string, SceneNode> {
+  for (const n of nodes || []) {
+    into.set(n.id, n);
+    indexNodesById(n.children, into);
+  }
+  return into;
+}
+
+function hasForcedDecompose(nodes: readonly SceneNode[] | undefined): boolean {
+  for (const n of nodes || []) {
+    if (n.collision === 'decompose') return true;
+    if (n.children?.length && hasForcedDecompose(n.children)) return true;
+  }
+  return false;
+}
+
+function nodeCollisionOrGeometryChanged(prev: SceneNode, next: SceneNode): boolean {
+  if (prev === next) return false;
+  if (bodyPhysicsKey(prev) !== bodyPhysicsKey(next)) return true;
+  if (
+    prev.collision !== next.collision ||
+    prev.collisionResolution !== next.collisionResolution ||
+    prev.collisionHulls !== next.collisionHulls ||
+    prev.scad !== next.scad ||
+    prev.csgEnabled !== next.csgEnabled ||
+    prev.csgSectors !== next.csgSectors ||
+    prev.brickwork !== next.brickwork
+  ) {
+    return true;
+  }
+  const prevGeoms = prev.geoms || [];
+  const nextGeoms = next.geoms || [];
+  if (prevGeoms.length !== nextGeoms.length) return true;
+  for (let i = 0; i < nextGeoms.length; i++) {
+    if ((prevGeoms[i].dynamic ?? null) !== (nextGeoms[i].dynamic ?? null)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether `settleScene` should block waiting on convex decomposition.
+ *
+ * Skips blocking when:
+ * - the caller explicitly opted out (`waitForColliders === false`),
+ * - the scene is static-only (`dynamic: false`, no joints/cloth/composite/sim)
+ *   and no body explicitly requests `collision: 'decompose'`, or
+ * - this is an in-place edit (not a `freshStart`) where no body's geometry,
+ *   pose, joints, or collision settings changed (e.g., material-only edits to
+ *   `deformMaterial`, `roughness`, `metalness`, or `rgba`).
+ */
+export function shouldWaitForColliders(
+  prevNodes: readonly SceneNode[] | undefined,
+  nextNodes: readonly SceneNode[],
+  opts: { waitForColliders: boolean; freshStart?: boolean; hasPendingOps?: boolean },
+): boolean {
+  if (!opts.waitForColliders) return false;
+  if (!sceneHasMovableBodies(nextNodes) && !hasForcedDecompose(nextNodes)) return false;
+  if (!opts.freshStart && !opts.hasPendingOps && prevNodes && prevNodes.length > 0) {
+    const prevById = indexNodesById(prevNodes);
+    const nextById = indexNodesById(nextNodes);
+    let anyChanged = false;
+    for (const [id, next] of nextById) {
+      const prev = prevById.get(id);
+      if (!prev || nodeCollisionOrGeometryChanged(prev, next)) {
+        anyChanged = true;
+        break;
+      }
+    }
+    if (!anyChanged) return false;
+  }
+  return true;
+}
 
 /** A body whose OpenSCAD source did not compile, and what OpenSCAD said. */
 export interface ScadFailure { id: string; name: string; error: string }
@@ -122,6 +197,8 @@ export const settleScene = async (
   } = {},
 ): Promise<{ ok: boolean; error?: string; nodeCount: number; topLevelCount: number; collisionPending?: string[]; note?: string; referenceWarnings?: string[]; couplingWarnings?: string[]; clothWarnings?: string[]; scadErrors?: ScadFailure[] }> => {
   const store = useStore.getState();
+  const prevNodes = store.sceneGraph.nodes;
+  const hasPendingOps = opsMap.size > 0;
   // Read before the store drops them: a typo in a target id did nothing, ok:true.
   const referenceWarnings = unresolvedReferenceWarnings(unresolvedReferences(nodes));
   // A freshly built/replaced scene (BUILD_SCENE/UPDATE_SCENE) is never a preset
@@ -154,9 +231,15 @@ export const settleScene = async (
     // the single build below covers it. Convex pieces get a few seconds of
     // the command's 60 s, not all of it (see SETTLE_WAIT_FOR_COLLIDERS_MS).
     // Late ones land on their own; the reply and the summary say
-    // collisionPending until they do. A caller that only added a body does not
-    // wait for them at all.
-    await compileCsgNodes(true, waitForColliders
+    // collisionPending until they do. Static-only scenes and material-only
+    // edits do not block waiting on convex decomposition.
+    const currentNodes = useStore.getState().sceneGraph.nodes;
+    const waitCollidersNow = shouldWaitForColliders(prevNodes, currentNodes, {
+      waitForColliders,
+      freshStart,
+      hasPendingOps,
+    });
+    await compileCsgNodes(true, waitCollidersNow
       ? { colliderWaitMs: SETTLE_WAIT_FOR_COLLIDERS_MS }
       : { colliders: false });
     await applyDeclarativePostCsgFeatures(nodes, opsMap);
