@@ -1650,6 +1650,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     let anyShared = false;
     // Each add-on as placed, for what its edges are sewn to (sewnOnEdges, once all are placed).
     const panelGroups = groups.length;
+    const addOnElastics: { run: number[]; cfg: { ratio?: number; stiffness?: number } }[] = [];
     const placedOn: { piece: AddOnPiece; particleOf: (local: number) => number; group: number | null; onPiece: Map<number, string> }[] = [];
     for (const piece of addOns) {
       // Its own points are new particles; its shared ones are particles already (the garment's, or an earlier add-on's).
@@ -1658,6 +1659,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const own = new Map<number, number>();
       piece.uv.forEach((_, i) => { if (!sharedAt.has(i)) own.set(i, base + own.size); });
       const particleOf = (local: number) => sharedAt.get(local) ?? own.get(local)!;
+      for (const el of piece.elasticRuns ?? []) addOnElastics.push({ run: el.locals.map(particleOf), cfg: el });
       placed.set(piece.name, particleOf);
       if (sharedAt.size) anyShared = true;
       // Tacked onto an earlier add-on (a belt over a pocket): its points, as particles now.
@@ -1792,6 +1794,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         ...(piece.pattern ? { pattern: piece.pattern } : {}),
       });
     }
+    // Elastic in a piece sewn on, once its cloth is all there.
+    for (const { run, cfg } of addOnElastics) addElasticRun(run, false, cfg);
     sewnOnEdges(groups, panelGroups, placedOn, name);
     if (settings.attached?.length) pairMirrored(groups, settings.attached, name);
     // Where an add-on runs on from the garment through shared points (a lapel

@@ -78,6 +78,8 @@ export interface HoodShape {
   ease?: number;
   /** Starts up over the part its line goes round (default true where it goes round one); off, it starts hanging from the line. */
   up?: boolean;
+  /** The face opening drawn in by elastic or a drawstring in a channel round it, to this share of its length (default 1: neither). */
+  drawn?: number;
   /** On a closed line, the share of it left between the sides' front corners (default 0.01). */
   gap?: number;
 }
@@ -121,13 +123,15 @@ export function hoodShape(line: SewOnLine, o: HoodShape = {}): GarmentAttachment
   const leftSpan: [number, number] = line.closed ? [g, mid - p] : [mid + p, 1];
   const rightSpan: [number, number] = line.closed ? [mid + p, 1 - g] : [0, mid - p];
   // Front first along its share: the outline as drawn (mirrored on the right). Back first: run the other way.
+  const drawIn = o.drawn !== undefined && o.drawn < 0.999 ? Math.max(0.25, o.drawn) : 0;
   const make = (name: string, span: [number, number], mirror: boolean, frontFirst: boolean) => {
     const drawn = side.map(([u, v]) => pt(mirror ? -u : u, v));
     const outline = frontFirst ? drawn : drawn.slice().reverse();
     const at = (k: number) => (frontFirst ? k : m - 1 - k);
     // Its seam from the nape to the top, as a stretch of its outline (which runs round from a to b).
     const seam: [number, number] = frontFirst ? [at(1), at(top)] : [at(top), at(1)];
-    return { entry: { name, along: line.along, span, sewn: (frontFirst ? [at(0), at(1)] : [at(1), at(0)]) as [number, number], outline } as GarmentAttachment, seam, upward: frontFirst };
+    const face: [number, number] = frontFirst ? [top, 0] : [m - 1, m - 1 - top];
+    return { entry: { name, along: line.along, span, sewn: (frontFirst ? [at(0), at(1)] : [at(1), at(0)]) as [number, number], outline, ...(drawIn ? { elastics: [{ edge: face, ratio: drawIn }] } : {}) } as GarmentAttachment, seam, upward: frontFirst };
   };
   const leftFrontFirst = line.closed, rightFrontFirst = !line.closed;
   const L = make(`${base}L`, leftSpan, false, leftFrontFirst), R = make(`${base}R`, rightSpan, true, rightFrontFirst);
@@ -141,6 +145,7 @@ export function hoodShape(line: SewOnLine, o: HoodShape = {}): GarmentAttachment
     const panel: GarmentAttachment = {
       name: `${base}Panel`, along: line.along, span: [mid - p, mid + p], sewn: [0, 1],
       outline: [pt(-P / 2, 0), pt(P / 2, 0), pt(P / 2, -seamLen), pt(-P / 2, -seamLen)],
+      ...(drawIn ? { elastics: [{ edge: [2, 3] as [number, number], ratio: drawIn }] } : {}),
       // Its side at its start (top to nape: 3 round to 0) to the first side's seam, its other (nape to top: 1 to 2) to the second's.
       joins: [
         { a: [3, 0], b: first.seam, reversed: first.upward, with: first.entry.name },

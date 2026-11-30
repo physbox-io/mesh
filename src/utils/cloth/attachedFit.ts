@@ -23,6 +23,8 @@ const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
 const PAST_END = 0.15;
 /** Off the garment near where it is sewn to it, metres. */
 const NEAR_SEAM = 0.003;
+/** How far each pass draws a fitted piece's point toward the middle of its neighbours. */
+const SMOOTH = 0.05;
 
 /** A limb's line, as the form frame has it, and the frame's way to the world's. */
 export interface FitLimbs {
@@ -137,13 +139,13 @@ export interface FitRelaxPiece {
  * Fitted pieces drawn toward their cut lengths, their joins (`pairs`: piece
  * and point to piece and point) closed, each point kept `clear` off the form
  * (`clearOf`: the nearest point of a surface and its outward normal) and off
- * the garment where it is not near its seam.
+ * the garment where it is not near its seam. Whether they end clear of each other.
  */
 export function relaxFitted(
   pieces: FitRelaxPiece[], pairs: [number, number, number, number][],
   clearOf: ((q: number[], reach?: number) => { p: number[]; n: number[]; h: number } | null)[], garment: ((q: number[], reach?: number) => { p: number[]; n: number[]; h: number; side: number } | null) | null,
-  clear: number, passes = 90,
-) {
+  clear: number, passes = 150,
+): boolean {
   const edges = pieces.map((pc) => {
     const out: [number, number, number][] = [], seen = new Set<number>();
     for (let t = 0; t < pc.tris.length; t += 3) for (let e = 0; e < 3; e++) {
@@ -154,6 +156,7 @@ export function relaxFitted(
     }
     return out;
   });
+  const nbrs = pieces.map((pc, k) => { const nb: number[][] = pc.start.map(() => []); for (const [a, b] of edges[k]) { nb[a].push(b); nb[b].push(a); } return nb; });
   const pushOut = () => {
     pieces.forEach((pc) => pc.start.forEach((q, i) => {
       if (pc.fixed.has(i)) return;
@@ -184,9 +187,18 @@ export function relaxFitted(
       const d = sub(pb, pa), c = (0.5 * w) / (wa + wb);
       for (let q = 0; q < 3; q++) { pa[q] += wa * c * 2 * d[q]; pb[q] -= wb * c * 2 * d[q]; }
     }
+    // Kept smooth as it is drawn (cloth bends, it does not crumple under its own
+    // lengths): drawn to its cut lengths alone, a sleeve folded through itself.
+    if (SMOOTH > 0) pieces.forEach((pc, k) => {
+      const was = pc.start.map((q) => q.slice());
+      nbrs[k].forEach((nb, i) => {
+        if (pc.fixed.has(i) || !nb.length) return;
+        for (let q = 0; q < 3; q++) { let m = 0; for (const j of nb) m += was[j][q]; pc.start[i][q] += SMOOTH * (m / nb.length - was[i][q]); }
+      });
+    });
     if (it % 6 === 5 || it === passes - 1) pushOut();
   }
-  untangle(pieces, pushOut);
+  return untangle(pieces, pushOut);
 }
 
 /** Whether segment p-q passes through triangle a-b-c (not at its ends). */
@@ -202,7 +214,7 @@ function segThroughTri(p: V3, q: V3, a: V3, b: V3, c: V3): boolean {
 }
 
 /** At most this many passes putting right fitted pieces started through themselves or each other. */
-const UNTANGLE_PASSES = 40;
+const UNTANGLE_PASSES = 120;
 
 /**
  * Fitted pieces started through themselves or each other, put right: each
@@ -210,7 +222,7 @@ const UNTANGLE_PASSES = 40;
  * corners, drawn halfway toward the mean of the points it shares a triangle
  * with (its sewn side held), and kept clear again, until nothing crosses.
  */
-function untangle(pieces: FitRelaxPiece[], keepClear: () => void) {
+export function untangle(pieces: FitRelaxPiece[], keepClear: () => void = () => {}): boolean {
   const base: number[] = [];
   let total = 0;
   for (const pc of pieces) { base.push(total); total += pc.start.length; }
@@ -241,7 +253,7 @@ function untangle(pieces: FitRelaxPiece[], keepClear: () => void) {
         if (segThroughTri(pa, pb, pos(x), pos(y), pos(z))) for (const v of [a, b, x, y, z]) hit.add(v);
       }
     }
-    if (!hit.size) return;
+    if (!hit.size) return true;
     const was = new Map([...hit].map((v) => [v, pos(v).slice()]));
     for (const v of hit) {
       if (fixed(v)) continue;
@@ -251,4 +263,5 @@ function untangle(pieces: FitRelaxPiece[], keepClear: () => void) {
     }
     keepClear();
   }
+  return false;
 }

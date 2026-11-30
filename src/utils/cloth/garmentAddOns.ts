@@ -96,6 +96,8 @@ export interface AddOnPiece {
    * detached together (garmentDetach).
    */
   source?: string;
+  /** Runs of its own points with elastic in them (GarmentAttachment.elastics): local indices in order, and how they are drawn in. */
+  elasticRuns?: { locals: number[]; ratio?: number; stiffness?: number }[];
   /** The garment line its sewn side is sewn along, when it is one (a collar's neckline, a ruffle's hem): what the pattern names that edge. */
   sewnLine?: string;
   /** The piece it is cut as the mirror image of (an insert either side): the two cut as a pair. */

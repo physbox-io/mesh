@@ -1105,7 +1105,10 @@ What to know before changing it:
   points, so the garment's edge never runs through it. `fit` starts it worn over the limb or head its
   closed line goes round (`attachedFit.ts`: the form's limb line through the loop, the piece laid along
   it, drawn to its cut lengths with its joins closed, kept clear of form and garment, untangled), or
-  straight out from a loop round none; otherwise it hangs. `sewOnShapes.ts` writes shapes as plain
+  straight out from a loop round none; otherwise it hangs, and a hung piece stretched past its cut
+  lengths is drawn to them where that leaves it clear. Pieces sewn along one line start layered (each
+  seam a layer over the last, each piece clear of those before). `elastics` on a piece draw in
+  stretches of its own outline, as a garment's do its lines. `sewOnShapes.ts` writes shapes as plain
   `attached` data sized to a line and what it goes round (a tube, a hood); `garmentSewOn.ts` measures the
   line on the built model (`ClothModel.lines`) for the editor's Sew on and MCP's SEW_ON. Pieces sewn on
   that are exact mirror images flat are cut as a pair. Another cloth body is sewn on by its ties'

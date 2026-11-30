@@ -6,7 +6,7 @@ import { detachable } from '../../../utils/cloth/garmentDetach';
 import { detachOnNode } from '../../../utils/cloth/garmentDetachNode';
 import { SEW_ON_SHAPES, sewOnNode, type SewOnShapeName } from '../../../utils/cloth/garmentSewOn';
 import { addHandle, insertOutlinePoint, moveHandle, moveOutlinePoint, panelHandles, removeHandle, removeOutlinePoint } from '../../../utils/cloth/pieceOutline';
-import { Check, Heading } from './garmentUi';
+import { Check, FieldSlider, Heading } from './garmentUi';
 import { cardCls, selectCls, smallButtonCls } from './garmentStyle';
 import { PatternPieceSvg } from './PatternPieceSvg';
 import { SewnOnFields } from './SewnOnFields';
@@ -31,6 +31,9 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [shape, setShape] = useState<SewOnShapeName>('tube');
   const [sewLine, setSewLine] = useState<string>('');
+  const [hoodUp, setHoodUp] = useState(true);
+  const [drawn, setDrawn] = useState(1);
+  const [panel, setPanel] = useState(0);
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const body = node.name || node.id;
@@ -63,7 +66,7 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const lineNow = garmentLines.includes(sewLine) ? sewLine : garmentLines.includes('neckline') ? 'neckline' : garmentLines[0] ?? '';
   const sewOn = () => {
     try {
-      const r = sewOnNode(node, useStore.getState().sceneGraph.nodes, { shape, along: lineNow }, useStore.getState().sceneGraph.fabrics);
+      const r = sewOnNode(node, useStore.getState().sceneGraph.nodes, { shape, along: lineNow, ...(shape === 'hood' ? { options: { up: hoodUp, panel, ...(drawn < 1 ? { drawn } : {}) } } : {}) }, useStore.getState().sceneGraph.fabrics);
       setProblem(null);
       setDraft(r.draft);
       setPick(r.attached[0]);
@@ -97,6 +100,13 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
         </select>
         <button type="button" className={smallButtonCls} disabled={!lineNow} onClick={sewOn} title="Sew it on: ordinary pieces sewn on, worn over what the line goes round, drawn and edited like any other">Sew on</button>
       </div>
+      {shape === 'hood' && (
+        <div className="flex flex-col gap-1.5">
+          <Check label="Up over what it goes round" tip="Starts worn up over the part of the body its line goes round; off, it hangs from the line" checked={hoodUp} onChange={setHoodUp} />
+          <FieldSlider title="Centre panel" tip="A panel this wide between the two sides, along the crown seam; 0: the sides seamed to each other" value={panel} min={0} max={0.15} step={0.005} onChange={setPanel} />
+          <FieldSlider title="Face drawn in" tip="The face opening drawn in by elastic or a drawstring to this share of its length; 100%: neither" value={drawn} min={0.5} max={1} step={0.01} unit="%" scale={100} onChange={setDrawn} />
+        </div>
+      )}
       {isPanel && (
         <>
           <PatternPieceSvg outline={outlineOf(flex!.flat)} handles={handles}

@@ -12,7 +12,7 @@ import type { ClothMaterial, FabricName, GarmentAttachment, GarmentTrim } from '
 import { wornInterpolator } from './wornShape';
 import { clothBendRigidity, fabricMaterial, meshOutline, resolveClothMaterial } from './clothMesh';
 import { heightsOver, nearestTack, SEWN_OFF, type AddOnPiece, type AddOnTack } from './garmentAddOns';
-import { fitPoint, limbThrough, relaxFitted, straightThrough, type FitLimbs, type FitRelaxPiece } from './attachedFit';
+import { fitPoint, limbThrough, relaxFitted, straightThrough, untangle, type FitLimbs, type FitRelaxPiece } from './attachedFit';
 
 type V3 = number[];
 const sub = (a: V3, b: V3) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -43,6 +43,12 @@ const LIES_WITHIN = 0.012;
 const FIT_CLEAR = 0.008;
 /** Within this of its sewn side (flat, metres), a fitted piece's points may lie on the garment they are sewn to. */
 const FIT_SEAM_NEAR = 0.03;
+/** A hung piece started stretched more than this past its cut lengths (95th percentile of its edges) is drawn to them before it starts. */
+const HUNG_STRAIN = 0.05;
+/** How much further off its line a piece's seam lies for each piece sewn along the line before it, metres: a cloth's thickness and a little. */
+const STACK_OFF = 0.0045;
+/** A piece sewn on before counts as on the same stretch where it starts this near the line there, metres. */
+const STACK_NEAR = 0.006;
 /** The share of its points that may start not quite clear, for it to start laid on all the same. */
 const STRAY = 0.03;
 
@@ -204,7 +210,7 @@ function hostSurface(x: number[][], tris: number[], normalOf: (p: number) => num
 export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string) => { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], below: AddOnPiece[] = [], clearOf: { x: number[][]; tris: number[]; normalOf: (p: number) => number[] }[] = [], turns: Map<string, number> = new Map(), hostMaterial: FabricName = 'jersey', warnings?: string[], toWorld: (p: number[]) => number[] = (p) => p, fabrics?: Record<string, ClothMaterial>, limbs?: FitLimbs): AddOnPiece[] {
   const out: AddOnPiece[] = [];
   // Pieces started worn over a body part (`fit`), drawn to their cut lengths together once all are placed.
-  const fitted: { name: string; relax: FitRelaxPiece }[] = [];
+  const fitted: { name: string; relax: FitRelaxPiece; hung?: boolean }[] = [];
   // Each piece's stretches by point, for joins between pieces, made once both are.
   const built = new Map<string, { stretch: (i: number, j: number) => number[]; n: number }>();
   let freeEdges: Map<string, number> | null = null;
@@ -290,6 +296,11 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
       const B0 = stretch(ix(jn.b[0]), ix(jn.b[1]));
       for (const [v, w] of pairByFraction(stretch(ix(jn.a[0]), ix(jn.a[1])), jn.reversed ? [...B0].reverse() : B0)) if (v !== w) selfStitches.push([v, w]);
     }
+    // Elastic or a drawstring along stretches of its own outline.
+    const elasticRuns = (a.elastics ?? []).map((el) => {
+      const ix = (v: number) => ((Math.round(v) % n) + n) % n, i = ix(el.edge[0]), j = ix(el.edge[1]);
+      return { locals: [...stretch(i, j), mesh.edgeVerts[`s${(j - 1 + n) % n}`].at(-1)!].filter((v, k, arr) => arr.indexOf(v) === k), ...(el.ratio !== undefined ? { ratio: el.ratio } : {}), ...(el.stiffness !== undefined ? { stiffness: el.stiffness } : {}) };
+    }).filter((r) => r.locals.length >= 2);
     // Which side of the sewn side the piece is on: the side a step off it,
     // along it, falls inside the outline (by most of its length). Toward the
     // outline's middle instead, a deep crescent (a peak curved to a head) was
@@ -331,7 +342,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         out.push({
           ...piece, rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}),
           ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 && !a.pressed ? { rest3 } : {}), ...(a.pressed ? { pressed: true } : {}),
-          ...(selfStitches.length ? { selfStitches } : {}), ...(trims.length ? { trims } : {}),
+          ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}), ...(trims.length ? { trims } : {}),
           source: `attached.${idx}`, ...(a.along !== undefined ? { sewnLine: a.along } : {}),
         });
       }
@@ -341,6 +352,12 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     if (!freeEdges) { freeEdges = new Map(); for (let t = 0; t < hostTris.length; t += 3) for (let e = 0; e < 3; e++) { const i = hostTris[t + e], j = hostTris[t + ((e + 1) % 3)], key = i < j ? `${i},${j}` : `${j},${i}`; freeEdges.set(key, (freeEdges.get(key) ?? 0) + 1); } }
     const free = freeEdges;
     const others = clearOf.map((o) => hostSurface(o.x, o.tris, o.normalOf));
+    // What is sewn on already, as surfaces to start clear of (a second
+    // ruffle on the same hem, a tier over a tier): the heights over the
+    // garment only see what lies over it, not what hangs past its edge.
+    const priorPieces = [...below, ...out].filter((pc) => pc.tris.length);
+    const prior = priorPieces.map((pc) => { const nrm = pieceNormals(pc.start, pc.tris); return hostSurface(pc.start, pc.tris, (i) => nrm[i]); });
+    const clearOfPrior = (q: number[]) => prior.every((o) => { const h = o(q, 0.03); return !h || Math.hypot(h.h, h.side) > LIE_OFF; });
     runs.forEach(({ run, closed }, r) => {
       // Sewn to a garment's edge, its sewn side on the edge itself, as a seam
       // turned in holds it: stood off the edge's face as on a line drawn
@@ -352,7 +369,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
       // edge's own points lay in the piece's first triangles (its sewn side
       // runs along the edge's chords at its own spacing), and every cloth
       // edge from them up the garment counted through it (a cap's peak, 120).
-      const off = onEdge ? EDGE_OFF : SEWN_OFF;
+      const offBase = onEdge ? EDGE_OFF : SEWN_OFF;
       // Round a closed line, a span may run on across its start (from 0.9 to 0.1: across the front).
       const s1 = closed && sTo < s0 ? sTo + 1 : sTo;
       const line = lineAlong(orientRun(run, closed, x), closed, x, normalOf);
@@ -376,6 +393,12 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         const name = `${a.name}${runs.length > 1 ? `_${r + 1}` : ''}${copies > 1 ? `_${k + 1}` : ''}`;
         const whole = closed && f1 - f0 + gap >= 0.999;
         const chordDir = unit(sub(line.at(f1).p, line.at(f0).p)) ?? line.at(f0).t;
+        // Over what is sewn along this stretch of the line already, a layer
+        // further off for each (two pieces' seams on one line lie one on the
+        // other); pieces sewn beside it, along other stretches, not.
+        const here = [0.1, 0.3, 0.5, 0.7, 0.9].map((t) => line.at(f0 + (f1 - f0) * t).p);
+        const sewnHere = prior.filter((o) => here.some((q) => { const h = o(q, 2 * STACK_NEAR); return !!h && Math.hypot(h.h, h.side) < STACK_NEAR; })).length;
+        const off = offBase + sewnHere * STACK_OFF;
         if (axis) {
           const start: number[][] = [], facing: number[][] = [], tacks: AddOnTack[] = [];
           // Round the whole of its line, each point round the part by its share
@@ -394,7 +417,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
           tacks.push(...tackAt.values());
           fitted.push({ name, relax: { start, uv: mesh.uv, tris: mesh.tris, fixed: onSewn, farFromSeam: new Set(mesh.uv.map((_, i) => i).filter((i) => flat[i].away > FIT_SEAM_NEAR)) } });
           const trims = trimsOf(mesh.uv);
-          out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(selfStitches.length ? { selfStitches } : {}) });
+          out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}) });
           continue;
         }
         // Where each point hangs from the line, its offset along the line
@@ -435,9 +458,9 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         // round a hem); the stretch's way on a stretch of one, so it moves as
         // one piece, undistorted.
         const outward = lineAt.map((L) => (whole ? horizontal(L.n) : unit(mean)) ?? unit(mean) ?? L.n);
-        const over = heightsOver([...below, ...out]), lie = (q: number[]) => LIE_OFF + over(q, [0, 0, 1]);
+        const over = heightsOver([...below, ...out]), lie = (q: number[], n: number[]) => LIE_OFF + over(q, n);
         // Far enough round to see a point deep inside (from a neck's side straight down is inside the chest, a long way from any surface).
-        const clearAt = (q: number[]) => { const hit = surface(q, 0.4); if (hit && hit.h <= lie(hit.p)) return false; return others.every((o) => { const h = o(q, 0.4); return !h || h.h > LIE_OFF; }); };
+        const clearAt = (q: number[]) => { const hit = surface(q, 0.4); if (hit && hit.h <= lie(hit.p, hit.n)) return false; return clearOfPrior(q) && others.every((o) => { const h = o(q, 0.4); return !h || h.h > LIE_OFF; }); };
         // First swung out about its sewn line, as little as clears it, its
         // sewn side on the line, and let fall onto the garment before it is
         // first drawn (AddOnPiece.drop). Where no swing clears it (a hood off
@@ -504,9 +527,17 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         const start = lifted ?? (swing >= 0 ? base.map((_, i) => swung(i, swing)) : base.map((b, i) => b.map((v, c) => v + outward[i][c] * clear)));
         // Its sewn side on the line where it starts there; else stitched to the line's points and sewn on over the sew time.
         const tacks: AddOnTack[] = [], stitches: { local: number; particle: number; sew: boolean }[] = [];
+        // Hung through itself (a long ruffle gathered onto a short line), put right where it crosses.
+        untangle([{ start, uv: mesh.uv, tris: mesh.tris, fixed: onSewn, farFromSeam: new Set() }]);
+        // Started stretched past its cut lengths (hung by one way for the whole of a
+        // stretch along a line that curves: a cape round the back of the
+        // neck, stretched by half): sewn on its line where it starts, and
+        // drawn to its cut lengths with the fitted ones, clear of what it hangs over.
+        const toCut = turned === undefined && !board && startStrain(start, mesh) > HUNG_STRAIN;
+        if (toCut) fitted.push({ name, hung: true, relax: { start, uv: mesh.uv, tris: mesh.tris, fixed: onSewn, farFromSeam: new Set(mesh.uv.map((_, i) => i).filter((i) => flat[i].away > FIT_SEAM_NEAR)) } });
         const tackAt = new Map<number, AddOnTack>();
         for (const i of onSewn) {
-          if (swing >= 0 || clear < 0.005) { const tk = nearestTack(lineAt[i].p, hostTris, x, normalOf, off, false, i); tackAt.set(i, tk.tack); start[i] = tk.at; }
+          if (toCut || swing >= 0 || clear < 0.005) { const tk = nearestTack(lineAt[i].p, hostTris, x, normalOf, off, false, i); tackAt.set(i, tk.tack); start[i] = tk.at; }
           else stitches.push({ local: i, particle: lineAt[i].particle, sew: true });
         }
         raiseOverLine(new Set(tackAt.keys()), (i) => f0 + (f1 - f0) * flat[i].f, start, tackAt, line.verts, closed, off);
@@ -529,7 +560,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
           if (bodyAlign < 0) facing = facing.map((f) => [-f[0], -f[1], -f[2]]);
         }
         const trims = trimsOf(mesh.uv);
-        out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(stitches.length ? { stitches } : {}), ...(swing > 1e-6 ? { drop: true } : {}), ...(selfStitches.length ? { selfStitches } : {}) });
+        out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(stitches.length ? { stitches } : {}), ...(swing > 1e-6 ? { drop: true } : {}), ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}) });
       }
     });
   }
@@ -550,8 +581,18 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
       for (const [v, w] of pc.selfStitches ?? []) pairs.push([k, v, k, w]);
       for (const j of pc.joinTo ?? []) { const kb = at.get(j.piece); if (kb !== undefined) pairs.push([k, j.local, kb, j.at]); }
     }
-    const garment = hostSurface(x, hostTris, normalOf);
-    relaxFitted(fitted.map((f) => f.relax), pairs, clearOf.map((o) => hostSurface(o.x, o.tris, o.normalOf)), garment, FIT_CLEAR);
+    const garment = hostSurface(x, hostTris, normalOf), clear = clearOf.map((o) => hostSurface(o.x, o.tris, o.normalOf));
+    // A hung piece drawn to its cut lengths alone, and left as it hung if
+    // that folds it through itself (a hood hung at its own size has nowhere
+    // to go but folds, which only the cloth itself finds).
+    for (const f of fitted) {
+      if (!f.hung) continue;
+      const was = f.relax.start.map((q) => q.slice());
+      if (!relaxFitted([f.relax], [], clear, garment, FIT_CLEAR)) f.relax.start.forEach((q, i) => { for (let k = 0; k < 3; k++) q[k] = was[i][k]; });
+    }
+    const worn = fitted.filter((f) => !f.hung), wornAt = new Map(worn.map((f, k) => [f.name, k]));
+    const wornPairs = pairs.flatMap(([ka, a, kb, b]) => { const ia = wornAt.get(fitted[ka].name), ib = wornAt.get(fitted[kb].name); return ia !== undefined && ib !== undefined ? [[ia, a, ib, b] as [number, number, number, number]] : []; });
+    if (worn.length) relaxFitted(worn.map((f) => f.relax), wornPairs, clear, garment, FIT_CLEAR);
   }
   return out;
 }
@@ -595,6 +636,28 @@ function raiseOverLine(sewnPts: Set<number>, at: (i: number) => number, start: n
       for (const e of [A, B]) { start[e] = start[e].map((q, j) => q + v.n[j] * (sag + off)); tackAt.get(e)!.offset += sag + off; }
     }
   }
+}
+
+/** How far a start is stretched past its cut lengths: the 95th percentile of its edges' stretch (squeezed, a gathered piece, counts as none). */
+function startStrain(p: number[][], mesh: { uv: number[][]; tris: number[] }): number {
+  const r: number[] = [];
+  for (let t = 0; t < mesh.tris.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = mesh.tris[t + e], b = mesh.tris[t + ((e + 1) % 3)], l = Math.hypot(mesh.uv[a][0] - mesh.uv[b][0], mesh.uv[a][1] - mesh.uv[b][1]);
+    if (l > 1e-9) r.push(Math.max(0, Math.hypot(...sub(p[a], p[b]) as [number, number, number]) / l - 1));
+  }
+  r.sort((u, v) => u - v);
+  return r[Math.floor(0.95 * (r.length - 1))] ?? 0;
+}
+
+/** A piece's normals at its points, from its triangles as they start. */
+function pieceNormals(p: number[][], tris: number[]): number[][] {
+  const n = p.map(() => [0, 0, 0]);
+  for (let t = 0; t < tris.length; t += 3) {
+    const a = tris[t], b = tris[t + 1], c = tris[t + 2], u = sub(p[b], p[a]), v = sub(p[c], p[a]);
+    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const i of [a, b, c]) for (let k = 0; k < 3; k++) n[i][k] += f[k];
+  }
+  return n.map((v) => unit(v) ?? [0, 0, 1]);
 }
 
 /** Two runs of points paired by fraction along each, every point of the longer to the nearest of the shorter: as a seam sews them. */

@@ -809,6 +809,12 @@ export interface GarmentAttachment {
    * Where the line goes round none, it hangs. Default false.
    */
   fit?: boolean;
+  /**
+   * Stretches of its outline with elastic in a casing, or a drawstring in a
+   * channel drawn up, each from one point round to another: drawn in to
+   * `ratio` of its length (default 0.75), `stiffness` its E*A in newtons.
+   */
+  elastics?: { edge: [number, number]; ratio?: number; stiffness?: number }[];
   /** Rests in the shape it starts in (`worn`), not flat: pressed, or interfaced (a collar's roll). */
   pressed?: boolean;
   /** Trims on it, each at a point of its flat outline (u, v): a buckle, buttons on a stand. */
