@@ -556,8 +556,15 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         return v;
       }
       case 'armhole': {
-        const arm = limbs[c.limb], cl = arm.path.closest(p, arm.path.jointAt);
-        return Math.hypot(x - cl.p[0], y - cl.p[1], z - cl.p[2]) - (arm.section(Math.max(0, cl.s)).w + c.extra);
+        const arm = limbs[c.limb], cl = arm.path.closest(p, arm.path.jointAt), R = arm.section(Math.max(0, cl.s)).w + c.extra;
+        // Round the arm from its root on, not round its root on every side:
+        // a ball there reached over the shoulder to the neck and cut the
+        // shoulder away (a sleeveless top's front and back met nowhere).
+        if (cl.s <= 1e-9) {
+          const o = arm.path.at(0), t = arm.path.tangent(0), sr = (x - o[0]) * t[0] + (y - o[1]) * t[1] + (z - o[2]) * t[2];
+          if (sr < 0) return Math.max(Math.hypot(x - o[0] - t[0] * sr, y - o[1] - t[1] * sr, z - o[2] - t[2] * sr) - R, -sr);
+        }
+        return Math.hypot(x - cl.p[0], y - cl.p[1], z - cl.p[2]) - R;
       }
       case 'hem': {
         if (!on(c.on, p)) return 1;
