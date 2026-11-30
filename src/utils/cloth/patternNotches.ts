@@ -121,6 +121,9 @@ export function placeNotches(pieces: NotchPiece[], skips: Set<number>[]): { k: n
       // The first side's run this one shares the most notch points with; else the one in the same order.
       let list = lists[Math.min(j, lists.length - 1)], hits = 0;
       for (const l of lists) { const h = l.filter((c) => vertexOf(c.id) >= 0).length; if (h > hits) { hits = h; list = l; } }
+      // A run too short to be notched on its own, holding none of the first side's points, takes none: a
+      // sleeve's armhole met the side seam 3 mm off its underarm, and that sliver took a copy of a notch.
+      if (!hits && fractions(r.length * 1000).length === 0) continue;
       for (const c of list) {
         const k = vertexOf(c.id);
         // Sewn face to face, the two sides run opposite ways round their pieces.
