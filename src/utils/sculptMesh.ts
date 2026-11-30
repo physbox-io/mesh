@@ -231,7 +231,7 @@ export function recomputeNormals(mesh: SculptMesh): void {
   for (let i = 0; i < vertexCount; i++) {
     const o = i * 3;
     const len = Math.hypot(normals[o], normals[o + 1], normals[o + 2]);
-    if (len > 1e-12) {
+    if (len > 1e-30) {
       normals[o] /= len;
       normals[o + 1] /= len;
       normals[o + 2] /= len;
