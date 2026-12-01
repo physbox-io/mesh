@@ -34,8 +34,8 @@ import { CAP_NEED, capEase } from './garmentFullness';
 import { profileAt, turnRound } from './edgeProfile';
 import { sculptDabs, sculptField } from './garmentSculpt';
 import { sculptDarts } from './sculptDarts';
-import { curveSlit, shellLines, surfaceCurve, trimOvershoot } from './garmentCurves';
-import type { GarmentCurve } from '../../types/cloth';
+import { curveSlit, shellLines, surfaceCurve, trimOvershoot, type ResolvedGarmentCurve } from './garmentCurves';
+import { resolveGarmentPoint } from './garmentPoint';
 import type { EdgeProfile } from '../../types/cloth';
 
 /** The most a profile lengthens its edge anywhere (none below 0). */
@@ -198,7 +198,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   }
   let H = Math.min(hMax, Math.max(Math.min(H_MIN, hMax), across / 2));
   // The silhouette as sculpted: stand-off added round points, any shape.
-  const sculpt = sculptField(draft.sculpt);
+  const sculpt = sculptField(draft.sculpt, form);
   const sculptReach = 1.25 * sculpt.most;
 
 
@@ -787,7 +787,10 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
 
   // ---- Openings.
   // A draft's plane, and where on the garment it applies.
-  const planeDist = (pl: GarmentPlane, p: number[]) => ((p[0] - pl.point[0]) * pl.normal[0] + (p[1] - pl.point[1]) * pl.normal[1] + (p[2] - pl.point[2]) * pl.normal[2]) / (Math.hypot(pl.normal[0], pl.normal[1], pl.normal[2]) || 1);
+  const planeDist = (pl: GarmentPlane, p: number[]) => {
+    const pt = resolveGarmentPoint(pl.point, form);
+    return ((p[0] - pt[0]) * pl.normal[0] + (p[1] - pt[1]) * pl.normal[1] + (p[2] - pt[2]) * pl.normal[2]) / (Math.hypot(pl.normal[0], pl.normal[1], pl.normal[2]) || 1);
+  };
   // `p` as the plan draws it (straightened), `at` where it is (whose part it is on).
   const inPlaneMask = (pl: GarmentPlane, p: number[], isFront: boolean, at = p, part?: Part) => matchesOnMask(pl.on, part ?? nearest(at), isFront, p[0])
     && (pl.front === undefined || isFront === pl.front)
@@ -973,7 +976,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   }
   const CURVE_MISS_M = 0.12;
   // ---- Lines drawn on it (GarmentCurve), laid where it is cut: on the surface lifted as it is here.
-  const liftCurve = (line: GarmentCurve): GarmentCurve => ({ ...line, points: line.points.map((p) => [p[0], p[1], p[2] + sinkAt(p)] as [number, number, number]) });
+  const liftCurve = (line: ResolvedGarmentCurve): ResolvedGarmentCurve => ({ ...line, points: line.points.map((p) => [p[0], p[1], p[2] + sinkAt(p)] as [number, number, number]) });
   // Drawn cuts, with the openings: the smaller part each cuts off taken away,
   // its edge named for it. One that cuts nothing off is left as a slit.
   const slits: { name: string; path: [number, number] }[] = [];
@@ -993,7 +996,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     lineFn(cutName(c), f);
     if (c.kind === 'plane') lineExact.set(f, (p) => -planeDist(c, straightened(p)));
   }
-  for (const line of shellLines(draft.curves)) {
+  for (const line of shellLines(draft.curves, form)) {
     if (line.kind !== 'cut') continue;
     const curve = surfaceCurve(liftCurve(line), points, tris);
     if (!curve) {
@@ -1069,7 +1072,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // Darts for what the sculpting made that cannot lie flat (sculptDarts), after the plan's own.
   const sculpted = new Map<string, number>();
   if (sculpt.most > 0) {
-    const reach = Math.max(...sculptDabs(draft.sculpt).map((d) => d.radius));
+    const reach = Math.max(...sculptDabs(draft.sculpt, form).map((d) => d.radius));
     const taken = plan.seams.flatMap((sm) => (sm.kind === 'dart' ? [sm.apex.point] : []));
     const live = (p: number[]) => sculpt.at([p[0], p[1], p[2] - sinkAt(p)]) > 0.25 * sculpt.most;
     const symmetric = (draft.sculpt ?? []).every((d) => d.mirror !== false);
@@ -1290,7 +1293,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const insertList = garmentInserts(draft, plan.autoInserts);
   let inserts: ShellInsert[] = [];
   if (insertList.length) {
-    const r = cutInserts(points, tris, seams, edges, [], insertList, () => {}, shellWarnings);
+    const r = cutInserts(points, tris, seams, edges, [], insertList, () => {}, shellWarnings, form);
     tris = r.tris; seams = r.seams; edges = r.edges; inserts = r.placed;
   }
   // Cuts leave flat triangles at T-junctions; none may reach the flattening.
@@ -1878,7 +1881,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     edges = mirrorLines(edges, true);
   }
   // Lines drawn only to mark (GarmentCurve kind 'line'): kept by name, not seams to part the panels at.
-  const markNames = new Set(shellLines(draft.curves).filter((l) => l.kind === 'line').map((l) => l.name));
+  const markNames = new Set(shellLines(draft.curves, form).filter((l) => l.kind === 'line').map((l) => l.name));
   const marks = seams.filter((sm) => markNames.has(sm.name)).map(({ name, path }) => ({ name, path }));
   seams = seams.filter((sm) => !markNames.has(sm.name));
 

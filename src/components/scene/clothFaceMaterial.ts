@@ -6,45 +6,104 @@
  */
 import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
-import type { ClothMaterialName, ClothPatternPrint } from '../../types/cloth';
+import type { ClothMaterialName, ClothPatternPrint, ResolvedFabricLook } from '../../types/cloth';
 import { acquirePrintTexture } from './clothPrintTexture';
 import { weaveTexture } from './clothWeaveTexture';
 
-/** How each fabric catches the light; a scene fabric looks like its base (clothFabrics.fabricLook). */
-const FABRIC_LOOK: Record<ClothMaterialName, { roughness: number; clearcoat?: number; sheen?: number }> = {
-  jersey: { roughness: 0.95, sheen: 0.3 },
-  rib: { roughness: 0.95, sheen: 0.35 },
-  spandex: { roughness: 0.45, clearcoat: 0.15, sheen: 0.4 },
-  woven: { roughness: 0.85 },
-  canvas: { roughness: 1 },
-  ripstop: { roughness: 0.35, clearcoat: 0.12, sheen: 0.25 },
-  shadeCloth: { roughness: 0.9 },
-  denim: { roughness: 0.9 },
-  leather: { roughness: 0.45, clearcoat: 0.5 },
-  taffeta: { roughness: 0.3, sheen: 0.5 },
-  velvet: { roughness: 1, sheen: 1 },
-  chiffon: { roughness: 0.6, sheen: 0.35 },
-  organza: { roughness: 0.35, sheen: 0.45 },
-  tulle: { roughness: 0.7, sheen: 0.2 },
-  cottonLawn: { roughness: 0.85 },
-  cottonPoplin: { roughness: 0.75, sheen: 0.1 },
-  chambray: { roughness: 0.9 },
-  linen: { roughness: 0.95 },
-  silkCharmeuse: { roughness: 0.2, sheen: 0.8 },
-  satin: { roughness: 0.15, clearcoat: 0.2, sheen: 0.7 },
-  crepe: { roughness: 0.95, sheen: 0.1 },
-  twill: { roughness: 0.9 },
-  corduroy: { roughness: 1, sheen: 0.7 },
-  woolSuiting: { roughness: 0.8, sheen: 0.15 },
-  woolMelton: { roughness: 1, sheen: 0.2 },
-  flannel: { roughness: 1, sheen: 0.3 },
-  fleece: { roughness: 1, sheen: 0.5 },
-  frenchTerry: { roughness: 0.95, sheen: 0.3 },
-  ponte: { roughness: 0.8, sheen: 0.2 },
-  fusibleWoven: { roughness: 0.8 },
-  fusibleKnit: { roughness: 0.9, sheen: 0.2 },
-  quilted: { roughness: 0.4, clearcoat: 0.15, sheen: 0.3 },
+const SPARKLE_SIZE = 128;
+const SPARKLE_TILE = 0.04; // 4 cm repeat in metres (uv1)
+const sparkleCache = new Map<number, THREE.DataTexture>();
+
+/** Deterministic hash in [0, 1) for procedural sparkle flecks. */
+const sparkleHash = (i: number, j: number) => {
+  const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453;
+  return s - Math.floor(s);
 };
+
+/**
+ * Procedural micro-glint roughness map shared across all sparkly fabrics at the
+ * same quantized intensity (20 buckets, pure DataTexture, no DOM required).
+ * Non-glint texels stay at 255 (base roughness); sparse 2×2 micro-facets drop
+ * toward mirror roughness so sequins / glitter / lurex catch sharp specular glints.
+ */
+export function sparkleRoughnessTexture(intensity: number): THREE.DataTexture {
+  const bucket = Math.max(1, Math.min(20, Math.round(intensity * 20)));
+  let tex = sparkleCache.get(bucket);
+  if (tex) return tex;
+  const s = bucket / 20;
+  const density = 0.06 + 0.14 * s;
+  const px = new Uint8Array(SPARKLE_SIZE * SPARKLE_SIZE * 4);
+  for (let j = 0; j < SPARKLE_SIZE; j++) {
+    const cj = j >> 1;
+    const row = j * SPARKLE_SIZE;
+    for (let i = 0; i < SPARKLE_SIZE; i++) {
+      const ci = i >> 1;
+      const h = sparkleHash(ci, cj);
+      let v = 255;
+      if (h < density) {
+        const strength = 1 - (h / density) * 0.35;
+        v = Math.max(12, Math.round((1 - 0.92 * s * strength) * 255));
+      }
+      const o = 4 * (row + i);
+      px[o] = v;
+      px[o + 1] = v;
+      px[o + 2] = v;
+      px[o + 3] = 255;
+    }
+  }
+  tex = new THREE.DataTexture(px, SPARKLE_SIZE, SPARKLE_SIZE, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.channel = 1;
+  tex.repeat.set(1 / SPARKLE_TILE, 1 / SPARKLE_TILE);
+  tex.needsUpdate = true;
+  sparkleCache.set(bucket, tex);
+  return tex;
+}
+
+/**
+ * Apply resolved fabric look properties (roughness, clearcoat, sheen, metalness,
+ * sparkle, transmission, pile) to a `MeshPhysicalMaterial` in place. Leaves
+ * `opacity` / `transparent` / `depthWrite` to `applyMaterialAlpha`.
+ */
+export function applyFabricLook(mat: THREE.MeshPhysicalMaterial, look: ResolvedFabricLook, weave: boolean): void {
+  const { roughness, clearcoat, sheen, metalness, sparkle, transmission, pile } = look;
+  const prevRoughnessMap = mat.roughnessMap;
+  const prevTransmission = mat.transmission > 0;
+  const prevIridescence = mat.iridescence > 0;
+  const prevClearcoat = mat.clearcoat > 0;
+  const prevSheen = mat.sheen > 0;
+
+  mat.roughness = Math.min(1, roughness + pile * 0.15 * (1 - roughness));
+  mat.metalness = metalness;
+  mat.clearcoat = Math.max(clearcoat, sparkle * 0.5);
+  mat.clearcoatRoughness = Math.max(0.05, 0.35 - 0.25 * sparkle);
+  mat.sheen = Math.max(sheen, pile);
+  mat.sheenRoughness = Math.max(0.15, 0.85 - 0.5 * pile);
+  mat.transmission = transmission;
+  mat.ior = transmission > 0 ? 1.45 : 1.5;
+  mat.thickness = transmission > 0 ? 0.002 : 0;
+  mat.iridescence = Math.min(1, sparkle * 0.65);
+  mat.iridescenceIOR = 1.6;
+  mat.roughnessMap = sparkle > 0 && weave ? sparkleRoughnessTexture(sparkle) : null;
+  if (weave) {
+    const ns = 0.6 + 0.45 * pile;
+    mat.normalScale.set(ns, ns);
+  }
+
+  if (
+    mat.roughnessMap !== prevRoughnessMap ||
+    (mat.transmission > 0) !== prevTransmission ||
+    (mat.iridescence > 0) !== prevIridescence ||
+    (mat.clearcoat > 0) !== prevClearcoat ||
+    (mat.sheen > 0) !== prevSheen
+  ) {
+    mat.needsUpdate = true;
+  }
+}
 
 function applyMaterialAlpha(mat: THREE.MeshPhysicalMaterial, alpha: number): void {
   const translucent = alpha < 1;
@@ -56,36 +115,44 @@ function applyMaterialAlpha(mat: THREE.MeshPhysicalMaterial, alpha: number): voi
 }
 
 /**
- * A face's material: made once per fabric look (`look`, and `initRgba` for
- * its first colour and opacity), its colour, opacity, print and glow updated
- * in place after.
+ * A face's material: made once per weave base (`weaveBase`, and `initRgba` for
+ * its first colour and opacity), its look, colour, opacity, print and glow
+ * updated in place after.
  */
-export function useClothFaceMaterial(look: ClothMaterialName, initRgba: number[], weave: boolean, rgba: number[], pattern: ClothPatternPrint | undefined, selected: boolean, invalidate: () => void): THREE.MeshPhysicalMaterial {
-  // The fabric's look: leather and taffeta take a shine, velvet and knits a
-  // soft sheen; one matte shading for all made a leather jacket a sweater.
-  // Memoized on the look alone so opacity edits update in place without shader teardown/recreation.
+export function useClothFaceMaterial(
+  weaveBase: ClothMaterialName,
+  look: ResolvedFabricLook,
+  initRgba: number[],
+  weave: boolean,
+  rgba: number[],
+  pattern: ClothPatternPrint | undefined,
+  selected: boolean,
+  invalidate: () => void,
+): THREE.MeshPhysicalMaterial {
+  // Memoized on the weave base alone so look and opacity edits update in place without shader teardown/recreation.
   const material = useMemo(() => {
-    const l = FABRIC_LOOK[look] ?? FABRIC_LOOK.jersey;
     const initAlpha = initRgba[3] ?? 1;
     const translucent = initAlpha < 1;
-    return new THREE.MeshPhysicalMaterial({
+    const mat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(initRgba[0], initRgba[1], initRgba[2]),
-      roughness: l.roughness,
-      clearcoat: l.clearcoat ?? 0,
-      clearcoatRoughness: 0.35,
-      sheen: l.sheen ?? 0,
-      sheenRoughness: 0.8,
       sheenColor: new THREE.Color(1, 1, 1),
       side: THREE.FrontSide,
       transparent: translucent,
       opacity: initAlpha,
       depthWrite: !translucent,
       // Its weave, where the piece has a flat pattern to lay it by.
-      ...(weave ? { normalMap: weaveTexture(look), normalScale: new THREE.Vector2(0.6, 0.6) } : {}),
+      ...(weave ? { normalMap: weaveTexture(weaveBase), normalScale: new THREE.Vector2(0.6, 0.6) } : {}),
     });
+    applyFabricLook(mat, look, weave);
+    return mat;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [look, weave]);
+  }, [weaveBase, weave]);
   useEffect(() => () => material.dispose(), [material]);
+  const { roughness, clearcoat, sheen, metalness, sparkle, transmission, pile } = look;
+  useEffect(() => {
+    applyFabricLook(material, { roughness, clearcoat, sheen, metalness, sparkle, transmission, pile }, weave);
+    invalidate();
+  }, [material, weave, roughness, clearcoat, sheen, metalness, sparkle, transmission, pile, invalidate]);
   const r = rgba[0], g = rgba[1], b = rgba[2], alpha = rgba[3] ?? 1;
   useEffect(() => {
     applyMaterialAlpha(material, alpha);

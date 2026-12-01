@@ -17,7 +17,7 @@
 
 import { holdMirrored, mirrorCloth, type MirrorCloth } from './clothMirrorSim';
 import * as THREE from 'three';
-import type { ClothModel, ClothTrim, FlatPattern } from './clothModel';
+import { chainLineRuns, sampleLineRun, type ClothModel, type ClothTieSpec, type ClothTrim, type FlatPattern } from './clothModel';
 import type { ClothPatternPrint, FabricName, InterfacingKind } from '../../types/cloth';
 import type { GarmentPieceRole } from './garments';
 import type { AeroSnapEvent, AeroVoiceTelemetry, ClothTieImpactEvent } from '../../workers/physicsWorkerProtocol';
@@ -469,11 +469,18 @@ export class ClothSim {
       this.tackW0[i] = tk.w0; this.tackW1[i] = tk.w1; this.tackW2[i] = tk.w2;
       this.tackOff[i] = tk.offset; this.tackLift[i] = tk.lift ? 1 : 0;
     }
-    // Ties to another cloth: sewn to its nearest point where the two start,
-    // the stitch closing over the sew time.
+    // Ties to another cloth: either matched along a named line (`toLine`) by arc-length
+    // correspondence, or sewn to its nearest point where the two start, closing over sewTime.
     for (const [pi, { model: m, base }] of this.pieces.entries()) {
+      const lineGroups = new Map<string, ClothTieSpec[]>();
       for (const t of m.ties) {
         if (!t.cloth) continue;
+        if (t.toLine !== undefined) {
+          const gk = t.lineGroup ?? `${t.cloth}|${t.toLine}`;
+          const grp = lineGroups.get(gk);
+          if (grp) grp.push(t); else lineGroups.set(gk, [t]);
+          continue;
+        }
         const target = this.pieces.find((q) => q.model.name === t.cloth);
         if (!target) continue;
         const i = 3 * (base + t.particle);
@@ -484,6 +491,87 @@ export class ClothSim {
           if (d < bd && target.model.invMass[j] > 0) { bd = d; best = j; }
         }
         if (best >= 0) { this.tieStitches.push({ k: S.length / 2, from: pi, to: this.pieces.indexOf(target) }); S.push(base + t.particle, target.base + best); SS.push(m.sewTime); }
+      }
+      for (const srcGroup of lineGroups.values()) {
+        const head = srcGroup[0];
+        const targetIdx = this.pieces.findIndex((q) => q.model.name === head.cloth);
+        if (targetIdx < 0) continue;
+        const target = this.pieces[targetIdx];
+        const targetLines = target.model.lines;
+        if (!targetLines?.length) {
+          this.warnings.push(`${m.name}: tie toLine '${head.toLine}' cannot bind to '${target.model.name}' (target cloth has no named lines).`);
+          continue;
+        }
+        const targetRuns = chainLineRuns(targetLines, head.toLine!);
+        if (!targetRuns.length) {
+          const available = [...new Set(targetLines.map((l) => l.name))].sort().join(', ');
+          this.warnings.push(`${m.name}: tie toLine '${head.toLine}' names no line of '${target.model.name}' (its lines: ${available}).`);
+          continue;
+        }
+        // When `toLine` matches multiple runs (e.g. `cuff` -> `cuffL`, `cuffR`), pick the run nearest the source centroid.
+        let bestRun = targetRuns[0];
+        if (targetRuns.length > 1) {
+          let sx = 0, sy = 0, sz = 0;
+          for (const t of srcGroup) { const o = 3 * (base + t.particle); sx += this.x[o]; sy += this.x[o + 1]; sz += this.x[o + 2]; }
+          sx /= srcGroup.length; sy /= srcGroup.length; sz /= srcGroup.length;
+          let bestDist = Infinity;
+          for (const tr of targetRuns) {
+            let tx = 0, ty = 0, tz = 0;
+            for (const p of tr.run) { const o = 3 * (target.base + p); tx += this.x[o]; ty += this.x[o + 1]; tz += this.x[o + 2]; }
+            tx /= tr.run.length; ty /= tr.run.length; tz /= tr.run.length;
+            const d = (tx - sx) ** 2 + (ty - sy) ** 2 + (tz - sz) ** 2;
+            if (d < bestDist) { bestDist = d; bestRun = tr; }
+          }
+        }
+        const targetPos = (p: number): [number, number, number] => {
+          const o = 3 * (target.base + p);
+          return [this.x[o], this.x[o + 1], this.x[o + 2]];
+        };
+        const tgtSamples = sampleLineRun(bestRun.run, bestRun.closed, targetPos, head.toSpan).filter((s) => target.model.invMass[s.particle] > 0);
+        if (!tgtSamples.length) continue;
+        const srcClosed = !!head.lineClosed;
+        const tgtClosed = bestRun.closed && (!head.toSpan || (head.toSpan[1] - head.toSpan[0] >= 1 - 1e-9));
+        const bothClosed = srcClosed && tgtClosed;
+        const fracDist = (a: number, b: number) => {
+          const d = Math.abs(a - b);
+          return bothClosed ? Math.min(d, 1 - d) : d;
+        };
+        const mapU = (u: number, rev: boolean) => (rev ? (bothClosed ? ((1 - u) % 1 + 1) % 1 : 1 - u) : u);
+        const closestTgt = (u: number) => {
+          let best = tgtSamples[0], bd = Infinity;
+          for (const s of tgtSamples) { const d = fracDist(s.u, u); if (d < bd) { bd = d; best = s; } }
+          return best;
+        };
+        const distCost = (rev: boolean) => {
+          let sum = 0;
+          for (const t of srcGroup) {
+            const hit = closestTgt(mapU(t.lineFraction ?? 0, rev));
+            const i = 3 * (base + t.particle), k = 3 * (target.base + hit.particle);
+            sum += (this.x[k] - this.x[i]) ** 2 + (this.x[k + 1] - this.x[i + 1]) ** 2 + (this.x[k + 2] - this.x[i + 2]) ** 2;
+          }
+          return sum;
+        };
+        const rev = head.reverse !== undefined ? head.reverse : distCost(true) < distCost(false);
+        // 1-to-1 monotonic pairing by arc-length fraction (as pairChains in clothMesh.ts):
+        // avoids 2-to-1 stitches that fight inextensible cloth edges along the seam.
+        const srcOrd = srcGroup.map((t) => ({ p: base + t.particle, u: t.lineFraction ?? 0 })).sort((a, b) => a.u - b.u);
+        const tgtOrd = tgtSamples.map((s) => ({ p: target.base + s.particle, u: mapU(s.u, rev) })).sort((a, b) => a.u - b.u);
+        const [longSide, shortSide, swap] = srcOrd.length >= tgtOrd.length ? [srcOrd, tgtOrd, false] : [tgtOrd, srcOrd, true];
+        let from = 0;
+        for (let k = 0; k < shortSide.length; k++) {
+          const r = shortSide[k];
+          const last = longSide.length - (shortSide.length - k);
+          let best = from;
+          for (let i = from; i <= last; i++) {
+            if (fracDist(longSide[i].u, r.u) < fracDist(longSide[best].u, r.u)) best = i;
+          }
+          from = best + 1;
+          const pa = swap ? r.p : longSide[best].p;
+          const pb = swap ? longSide[best].p : r.p;
+          this.tieStitches.push({ k: S.length / 2, from: pi, to: targetIdx });
+          S.push(pa, pb);
+          SS.push(m.sewTime);
+        }
       }
     }
     // Zips: every pair along each, held only where it is done up.
@@ -1293,6 +1381,8 @@ export class ClothSim {
   }
 
   private settled = false;
+  /** Warnings emitted while binding cross-cloth ties (e.g. a `toLine` naming no line on the target cloth). */
+  readonly warnings: string[] = [];
   /** Set when the settle before the first frame ran out of time (SETTLE_BUDGET_MS): why, for the cloth's warnings. */
   settleCut: string | null = null;
   /**

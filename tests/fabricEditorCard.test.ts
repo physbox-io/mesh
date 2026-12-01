@@ -23,10 +23,10 @@ const seed = (st: { getInitialState: () => object }, patch: object) => Object.as
 const form = bodyFormNode('form', 'form', {});
 const LINEN: SceneFabric = { name: 'heavy linen', base: 'linen', overrides: { arealDensity: 0.3, thickness: 0.0006 } };
 const tee = garmentNode('tee', 'tee', { garment: 'tshirt', material: 'heavy linen', pieceFabrics: [{ piece: 'frontL', material: 'woolMelton' }] }, form);
-const render = (shown: string | null, draft = {}) => {
+const render = (shown: string | null, draft = {}, draftLook = {}) => {
   seed(usePanels, { inspectorTab: 'texture' });
   seed(useStore, { sceneGraph: { nodes: [form, tee], fabrics: [LINEN] }, model: { flexes: [{ name: 'tee__frontL', vertadr: 0, vertnum: 3, elems: [0, 1, 2], rgba: [1, 1, 1, 1], material: 'woolMelton', flat: { uv: [[0, 0], [0.4, 0], [0.2, 0.6]], outline: [0, 1, 2], strain95: 0.02 } }] } });
-  seed(useFabricEditor, { shown, draft });
+  seed(useFabricEditor, { shown, draft, draftLook });
   return renderToStaticMarkup(React.createElement(InspectorCards, { node: tee, threeSceneRef: { current: null } }));
 };
 
@@ -60,5 +60,17 @@ describe('the fabric editor', () => {
     expect(html).toMatch(/value="10\.0"/);
     expect(html).toContain('Use here');
     expect(html).toContain('Reset');
+  });
+
+  it('shows surface look sliders and marks a built-in fabric changed when draftLook is edited', () => {
+    const html = render('chiffon', {}, { sparkle: 0.6 });
+    expect(html).toContain('Look');
+    expect(html).toContain('Metallic');
+    expect(html).toContain('Sparkle');
+    expect(html).toContain('Sheer');
+    expect(html).toContain('Pile');
+    expect(html).toContain('Chiffon, changed: save it under a name to use it.');
+    expect(html).toMatch(/value="60"/); // sparkle 60%
+    expect(html).toMatch(/value="55"/); // chiffon transmission 55%
   });
 });

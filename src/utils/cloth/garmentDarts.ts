@@ -14,13 +14,12 @@
  * Z-up, metres, in the form's frame; +x the wearer's left, -y the front.
  */
 
-import type { BodyFormMeasurements, BodyHeight, GarmentDart, GarmentPoint } from '../../types/cloth';
-import { bodyFormSection, bodyLandmarks } from './bodyForm';
-import { formLimbs } from './formLimbs';
+import type { BodyFormMeasurements, GarmentDart } from '../../types/cloth';
+import { bodyLandmarks } from './bodyForm';
 import { mirrorSide } from './garmentCurves';
+import { formPlace, type FormPlace } from './garmentPoint';
 
-/** A place on the form: a point, and the way out from the body there, if it says (a ray out to the garment). */
-export interface FormPlace { point: number[]; facing?: number[] }
+export { formPlace, type FormPlace };
 
 /** A dart placed on the form, as the shell cuts it. */
 export interface DartLine {
@@ -37,37 +36,6 @@ const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2
 const sub = (a: number[], b: number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const unit = (a: number[]) => { const l = Math.hypot(a[0], a[1], a[2]); return l > 1e-12 ? a.map((v) => v / l) : null; };
-
-const HEIGHT_KEY: Record<BodyHeight, 'hpsZ' | 'shoulderZ' | 'bustZ' | 'waistZ' | 'hipZ' | 'crotchZ'> = {
-  hps: 'hpsZ', shoulder: 'shoulderZ', bust: 'bustZ', waist: 'waistZ', hip: 'hipZ', crotch: 'crotchZ',
-};
-
-/** Where a GarmentPoint is on this form. */
-export function formPlace(at: GarmentPoint, form: BodyFormMeasurements): FormPlace {
-  if (Array.isArray(at)) return { point: at.slice(0, 3) };
-  const L = bodyLandmarks(form);
-  if ('landmark' in at) {
-    const o = at.offset ?? [0, 0, 0];
-    return { point: L[at.landmark].map((v, k) => v + (o[k] ?? 0)) };
-  }
-  if ('limb' in at) {
-    const limb = formLimbs(form)[at.limb];
-    const s = Math.min(limb.length, Math.max(0, (at.along === 'joint' ? limb.path.jointAt : at.along * limb.length) + (at.dAlong ?? 0)));
-    const t = limb.path.tangent(s), f = at.face, sec = limb.section(s);
-    // The face square to the limb there: out from its line to that side, to its surface.
-    const facing = unit(sub(f, t.map((v) => v * dot(f, t))));
-    if (!facing) return { point: sec.c };
-    const r = 1 / Math.hypot(dot(facing, sec.side) / sec.w, dot(facing, sec.up) / sec.h);
-    return { point: sec.c.map((v, k) => v + facing[k] * r), facing };
-  }
-  // On the body: out from its middle at that height, front or back, to its surface.
-  const z = (typeof at.z === 'number' ? at.z : L[HEIGHT_KEY[at.z]]) + (at.dz ?? 0);
-  const sec = bodyFormSection(form, Math.min(L.hpsZ, z)), n = sec.radii.length, sy = at.back ? 1 : -1, x = at.x ?? 0;
-  const radiusAt = (th: number) => { const u = ((((th / (2 * Math.PI)) % 1) + 1) % 1) * n, i = Math.floor(u), w = u - i; return sec.radii[i % n] * (1 - w) + sec.radii[(i + 1) % n] * w; };
-  let y = 0;
-  while (y < 0.5 && Math.hypot(x, y) < radiusAt(Math.atan2(sy * y, x))) y += 0.001;
-  return { point: [x, sec.centreY + sy * y, z], facing: [0, sy, 0] };
-}
 
 const mirrorPlace = (p: FormPlace): FormPlace => ({ point: [-p.point[0], p.point[1], p.point[2]], ...(p.facing ? { facing: [-p.facing[0], p.facing[1], p.facing[2]] } : {}) });
 

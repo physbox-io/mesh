@@ -10,8 +10,9 @@
  * as the garment is built: the draft keeps the line and the piece as drawn.
  */
 
-import type { GarmentAttachment, GarmentCurve } from '../../types/cloth';
+import type { BodyFormMeasurements, GarmentAttachment, GarmentCurve } from '../../types/cloth';
 import { delaunay } from './delaunay';
+import { resolveGarmentPoint, resolveWornPoints } from './garmentPoint';
 
 type V2 = [number, number];
 /** How far off a piece a line may run and still be on it, metres. */
@@ -57,8 +58,9 @@ const SLIT = 0.001;
 const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
 
 /** The line where it lies on a piece, in its flat frame: its longest run on it, and whether each end is inside it (the line ended there) or ran off it. */
-function lineOn(c: GarmentCurve, under: (q: number[]) => V2 | null): { pts: V2[]; startIn: boolean; endIn: boolean } | null {
-  const pts = c.closed ? [...c.points, c.points[0]] : c.points;
+function lineOn(c: GarmentCurve, under: (q: number[]) => V2 | null, form?: BodyFormMeasurements): { pts: V2[]; startIn: boolean; endIn: boolean } | null {
+  const resolved = c.points.map((p) => resolveGarmentPoint(p, form));
+  const pts = c.closed ? [...resolved, resolved[0]] : resolved;
   const flat: (V2 | null)[] = [];
   for (let k = 1; k < pts.length; k++) {
     const p = pts[k - 1], q = pts[k], n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) / STEP));
@@ -120,7 +122,7 @@ function onOutline(p: Piece, pts: V2[], newOf: Map<number, number>): Piece {
  * the draft's attached pieces; what comes back replaces them, a piece parted
  * in two followed by its other part (its name and the line's).
  */
-export function linesOnAttached(list: Piece[], curves: GarmentCurve[]): { list: Piece[]; done: string[] } {
+export function linesOnAttached(list: Piece[], curves: GarmentCurve[], form?: BodyFormMeasurements): { list: Piece[]; done: string[] } {
   let pieces = list.slice();
   const done: string[] = [];
   for (const c of curves) {
@@ -128,7 +130,7 @@ export function linesOnAttached(list: Piece[], curves: GarmentCurve[]): { list: 
     for (let i = 0; i < pieces.length; i++) {
       const a = pieces[i];
       if (!a.worn || a.worn.length < 3 || !(c.on === a.name || c.on.startsWith(`${a.name}_`))) continue;
-      const line = lineOn(c, flatUnder(a.worn));
+      const line = lineOn(c, flatUnder(resolveWornPoints(a.worn, form)), form);
       if (!line) continue;
       const out = a.outline, n = out.length, hits = crossings(line.pts, out);
       const retarget = (others: Piece[], to: (j: NonNullable<Piece['joins']>[number]) => NonNullable<Piece['joins']>[number] | null) =>

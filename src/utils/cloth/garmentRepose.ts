@@ -12,7 +12,7 @@
  * in the frame of the form as it now is, as it is drawn and read back.
  */
 
-import type { BodyFormMeasurements, ClothPiece, ClothPlacement, ClothPull, FormLimbName, GarmentDraft, GarmentPlane, GarmentPoint } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothPiece, ClothPlacement, ClothPull, FormLimbName, GarmentDraft, GarmentPlane, GarmentPoint, WornPoint } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { formLimbs, type FormLimb } from './formLimbs';
 import { proportions } from './formProportions';
@@ -89,30 +89,39 @@ export function reposeDraft(draft: GarmentDraft, from: BodyFormMeasurements, to:
   const Rs = reposer(from, to, ['armL', 'armR', 'head']);
   const gp = (g: GarmentPoint | undefined): GarmentPoint | undefined => (Array.isArray(g) ? P(g) : g);
   const plane = <T extends GarmentPlane>(pl: T): T => {
+    const plPt = formPlace(pl.point, from).point;
     const onList = pl.on === undefined ? [] : (Array.isArray(pl.on) ? pl.on : [pl.on]);
     const isArmOnly = onList.length > 0 && onList.every((part) => part === 'armL' || part === 'armR' || part === 'sleeveL' || part === 'sleeveR' || part === 'sleeve');
     let z = pl.z;
     if (z) {
       if (isArmOnly) {
-        const z0 = Rs.point([pl.point[0], pl.point[1], z[0]])[2];
-        const z1 = Rs.point([pl.point[0], pl.point[1], z[1]])[2];
+        const z0 = Rs.point([plPt[0], plPt[1], z[0]])[2];
+        const z1 = Rs.point([plPt[0], plPt[1], z[1]])[2];
         z = [r6(Math.min(z0, z1)), r6(Math.max(z0, z1))];
       } else {
         z = [r6(z[0] + R.dz), r6(z[1] + R.dz)];
       }
     }
     return {
-      ...pl, point: pt3(Rs.point(pl.point)), normal: Rs.direction(pl.point, pl.normal).map(r6),
+      ...pl,
+      point: Array.isArray(pl.point) ? pt3(Rs.point(pl.point)) : pl.point,
+      normal: Rs.direction(plPt, pl.normal).map(r6),
       ...(z ? { z } : {}),
     };
   };
+  const reposeWornPoint = (q: WornPoint): WornPoint => (
+    q.length === 3 && typeof q[2] !== 'number'
+      ? [q[0] as number, q[1] as number, gp(q[2] as GarmentPoint)!]
+      : [q[0] as number, q[1] as number, ...P([q[2] as number, q[3] as number, q[4] as number])]
+  );
   const out: GarmentDraft = { ...draft };
   if (typeof draft.top === 'number') out.top = r6(draft.top + R.dz);
-  if (draft.curves) out.curves = draft.curves.map((c) => ({ ...c, points: c.points.map(P) }));
-  if (draft.sculpt) out.sculpt = draft.sculpt.map((d) => ({ ...d, at: P(d.at) }));
-  if (draft.trims) out.trims = draft.trims.map((t) => (t.at ? { ...t, at: P(t.at) } : t));
+  if (draft.curves) out.curves = draft.curves.map((c) => ({ ...c, points: c.points.map((p) => gp(p)!) }));
+  if (draft.sculpt) out.sculpt = draft.sculpt.map((d) => ({ ...d, at: gp(d.at)! }));
+  if (draft.trims) out.trims = draft.trims.map((t) => (t.at ? { ...t, at: gp(t.at) } : t));
   // A piece's shape as worn goes with the body it lies on.
-  if (draft.attached?.some((a) => a.worn)) out.attached = draft.attached.map((a) => (a.worn ? { ...a, worn: a.worn.map((q) => [q[0], q[1], ...P([q[2], q[3], q[4]])]) } : a));
+  if (draft.attached?.some((a) => a.worn)) out.attached = draft.attached.map((a) => (a.worn ? { ...a, worn: a.worn.map(reposeWornPoint) } : a));
+  if (Array.isArray(draft.inserts)) out.inserts = draft.inserts.map((ins) => (ins.near ? { ...ins, near: gp(ins.near) } : ins));
   if (draft.cuts) out.cuts = draft.cuts.map(plane);
   if (draft.seams) out.seams = draft.seams.map(plane);
   if (Array.isArray(draft.darts)) {

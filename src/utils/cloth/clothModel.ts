@@ -47,6 +47,7 @@ import { sculptField } from './garmentSculpt';
 import { sculptWorn } from './wornShape';
 import { linesOnAttached } from './attachedCurves';
 import { draftLines } from './garmentCurves';
+import { resolveGarmentPoint, resolveWornPoints } from './garmentPoint';
 import { liningPieces, liningRoom, liningStart } from './garmentLining';
 import { clothMemoised } from './clothMemo';
 
@@ -153,6 +154,93 @@ export function chainLineRuns(lines: { name: string; path: number[] }[], along: 
   return out;
 }
 
+/**
+ * Orients a vertex run consistently with `orientRun` (closed: front middle -> +x;
+ * open: toward +x, or down if more vertical) and samples its vertices with
+ * normalized arc-length fractions `u` in `[0, 1]` over optional `span`.
+ */
+export function sampleLineRun(
+  run: number[],
+  closed: boolean,
+  pos: (p: number) => [number, number, number],
+  span?: [number, number],
+): { particle: number; u: number }[] {
+  if (run.length === 0) return [];
+  if (run.length === 1) return [{ particle: run[0], u: 0 }];
+  let ord: number[];
+  if (closed) {
+    let cx = 0, cy = 0, total = 0;
+    for (let k = 0; k < run.length; k++) {
+      const a = pos(run[k]), b = pos(run[(k + 1) % run.length]);
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      cx += ((a[0] + b[0]) / 2) * l; cy += ((a[1] + b[1]) / 2) * l;
+      total += l;
+    }
+    const inv = total > 1e-12 ? 1 / total : 1;
+    cx *= inv; cy *= inv;
+    const turn = (i: number) => { const p = pos(i); return Math.atan2(p[0] - cx, -(p[1] - cy)); };
+    let k0 = 0;
+    for (let k = 1; k < run.length; k++) if (Math.abs(turn(run[k])) < Math.abs(turn(run[k0]))) k0 = k;
+    const r = [...run.slice(k0), ...run.slice(0, k0)];
+    const ahead = r.findIndex((i, k) => k > 0 && Math.abs(turn(i)) > 0.2);
+    ord = ahead > 0 && turn(r[ahead]) < 0 ? [r[0], ...r.slice(1).reverse()] : r;
+  } else {
+    const a = pos(run[0]), b = pos(run[run.length - 1]);
+    const across = b[0] - a[0], down = a[2] - b[2];
+    const forward = Math.abs(across) >= Math.abs(down) ? across > 0 : down > 0;
+    ord = forward ? run : [...run].reverse();
+  }
+  const ids = closed ? [...ord, ord[0]] : ord;
+  const cum = [0];
+  for (let k = 1; k < ids.length; k++) {
+    const a = pos(ids[k - 1]), b = pos(ids[k]);
+    cum.push(cum[k - 1] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
+  }
+  const total = cum[cum.length - 1];
+  const frac = ord.map((_, k) => (total > 1e-12 ? cum[k] / total : k / Math.max(1, ord.length - 1)));
+  if (!span) return ord.map((particle, k) => ({ particle, u: frac[k] }));
+  const [s0, s1] = span;
+  if (closed) {
+    if (s1 - s0 >= 1 - 1e-9) return ord.map((particle, k) => ({ particle, u: frac[k] }));
+    const a = ((s0 % 1) + 1) % 1, b = ((s1 % 1) + 1) % 1;
+    const len = b > a ? b - a : (1 - a) + b;
+    const picked: { particle: number; u: number }[] = [];
+    for (let k = 0; k < ord.length; k++) {
+      const rel = (((frac[k] - a) % 1) + 1) % 1;
+      if (rel <= len + 1e-9) picked.push({ particle: ord[k], u: len > 1e-12 ? Math.min(1, rel / len) : 0 });
+    }
+    picked.sort((p, q) => p.u - q.u);
+    if (picked.length > 0) return picked;
+    const mid = (((a + len / 2) % 1) + 1) % 1;
+    let best = 0, bd = Infinity;
+    for (let k = 0; k < ord.length; k++) {
+      const d0 = Math.abs(frac[k] - mid), d = Math.min(d0, 1 - d0);
+      if (d < bd) { bd = d; best = k; }
+    }
+    return [{ particle: ord[best], u: 0.5 }];
+  }
+  const rev = s0 > s1;
+  const lo = Math.max(0, Math.min(1, Math.min(s0, s1)));
+  const hi = Math.max(0, Math.min(1, Math.max(s0, s1)));
+  const len = hi - lo;
+  const picked: { particle: number; u: number }[] = [];
+  for (let k = 0; k < ord.length; k++) {
+    if (frac[k] >= lo - 1e-9 && frac[k] <= hi + 1e-9) {
+      const u0 = len > 1e-12 ? Math.max(0, Math.min(1, (frac[k] - lo) / len)) : 0;
+      picked.push({ particle: ord[k], u: rev ? 1 - u0 : u0 });
+    }
+  }
+  if (rev) picked.reverse();
+  if (picked.length > 0) return picked;
+  const mid = (lo + hi) / 2;
+  let best = 0, bd = Infinity;
+  for (let k = 0; k < ord.length; k++) {
+    const d = Math.abs(frac[k] - mid);
+    if (d < bd) { bd = d; best = k; }
+  }
+  return [{ particle: ord[best], u: 0.5 }];
+}
+
 /** A trim placed on a line: at `point`, or `t` of the way on to `toward`; its row's offset, its run, and whether it ends it. */
 /** How far apart the two sides of an opening start where it is not done up, metres. */
 const OPEN_GAP = 0.001;
@@ -166,7 +254,7 @@ interface TrimPlace { trim: GarmentTrim; point: number; toward?: number; t?: num
  * points); a row of them at each of its offsets across the line. A fastened
  * zip's run ends at its top, where its slider is. Shell point indices.
  */
-function trimPoints(points: number[][], lines: { name: string; path: number[] }[], trims: GarmentTrim[], tris: number[] = []): TrimPlace[] {
+function trimPoints(points: number[][], lines: { name: string; path: number[] }[], trims: GarmentTrim[], tris: number[] = [], form?: BodyFormMeasurements): TrimPlace[] {
   let trimRuns = 0;
   const out: TrimPlace[] = [];
   // Which side of a run the cloth is on (an edge's one side; a seam's, one of
@@ -215,8 +303,9 @@ function trimPoints(points: number[][], lines: { name: string; path: number[] }[
     // One at a point: on the garment's point nearest it (a line drawn there
     // for it crossed a seam, and each side of the seam had one).
     if (trim.at) {
+      const at = resolveGarmentPoint(trim.at, form);
       let best = -1, bd = Infinity;
-      points.forEach((q, i) => { const d = (q[0] - trim.at![0]) ** 2 + (q[1] - trim.at![1]) ** 2 + (q[2] - trim.at![2]) ** 2; if (d < bd) { bd = d; best = i; } });
+      points.forEach((q, i) => { const d = (q[0] - at[0]) ** 2 + (q[1] - at[1]) ** 2 + (q[2] - at[2]) ** 2; if (d < bd) { bd = d; best = i; } });
       if (best >= 0) out.push({ trim, point: best, toward: best, t: 0, offset: 0, run: trimRuns++, end: false, closed: true });
       continue;
     }
@@ -301,10 +390,22 @@ export interface ClothTieSpec {
   particle: number;
   /** Body it is tied to (its MuJoCo name), or null for the world. */
   body: string | null;
-  /** Another cloth (its node's name) it is sewn to instead, at that cloth's nearest point. */
+  /** Another cloth (its node's name) it is sewn to instead, at that cloth's nearest point (or along `toLine`). */
   cloth: string | null;
   /** Where the point goes, in that body's frame; null to hold it where it starts. */
   anchor: number[] | null;
+  /** Named line on `cloth` to sew onto (matched via `linePicks`). */
+  toLine?: string;
+  /** Optional `[from, to]` fraction `0..1` along `toLine`. */
+  toSpan?: [number, number];
+  /** Explicit pairing direction reversal along `toLine` (auto-oriented when unset). */
+  reverse?: boolean;
+  /** Shared group key for particles belonging to one named-line tie run. */
+  lineGroup?: string;
+  /** Normalized arc-length fraction `0..1` of this particle along its source line/span. */
+  lineFraction?: number;
+  /** True when the source line run is a full closed loop (no partial span). */
+  lineClosed?: boolean;
 }
 
 export interface ClothTack {
@@ -896,7 +997,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     const wedges = openWedges(shell);
     /** Each open point's particle per wedge (the first wedge to reach it keeps the point), and the first panel in each wedge. */
     const wedgeParticle = new Map<number, Map<number, number>>(), wedgePanel = new Map<number, Map<number, number>>();
-    const trimList = trimPoints(shell.points, [...shell.edges, ...shell.seams, ...(shell.marks ?? [])], settings.trims ?? [], shell.tris);
+    const trimList = trimPoints(shell.points, [...shell.edges, ...shell.seams, ...(shell.marks ?? [])], settings.trims ?? [], shell.tris, form.bodyForm);
     const sliderDrawn = new Set<TrimPlace>();
     const pointDrawn = new Set<TrimPlace>();
     // Negative ease: the pattern cut narrower than the form, by the ease
@@ -1642,11 +1743,15 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const turns = new Map((spec.arrange ?? []).flatMap((a) => ('turn' in a ? [[a.piece, a.turn] as [string, number]] : [])));
       const attachWarnings: string[] = [];
       // Sculpting reaches a piece placed as worn too: its free cloth stood off the body as the garment's is.
-      const field = sculptField(settings.sculpt);
-      let attachedList = field.most ? settings.attached.map((a) => (a.worn ? { ...a, worn: sculptWorn(a.worn, field.at) } : a)) : settings.attached;
+      const field = sculptField(settings.sculpt, form.bodyForm);
+      let attachedList = settings.attached.map((a) => {
+        if (!a.worn) return a;
+        const resolved = resolveWornPoints(a.worn, form.bodyForm);
+        return { ...a, worn: field.most ? sculptWorn(resolved, field.at) : resolved };
+      });
       // And lines drawn on one (GarmentCurve.on) cut, seam or open it, as they do the garment's cloth.
-      const onPieces = draftLines(settings.curves).filter((c) => c.on);
-      if (onPieces.length) attachedList = linesOnAttached(attachedList, onPieces).list;
+      const onPieces = draftLines(settings.curves, form.bodyForm).filter((c) => c.on);
+      if (onPieces.length) attachedList = linesOnAttached(attachedList, onPieces, form.bodyForm).list;
       // The garment by its particles, each lip of an opening its own cloth: a
       // shell triangle at a point of an open line takes that point's particle
       // on its side (by the shell's points alone, a piece sewn along an
@@ -1656,7 +1761,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const hostTris = shell.tris.map((g, c) => { const w = wedges.wedgeOfTri.get(g)?.get(Math.floor(c / 3)); return w === undefined ? g : wedgeParticle.get(g)?.get(w) ?? g; });
       const lipsAt = (g: number) => { const at = wedgeParticle.get(g); return at && at.size > 1 ? [...new Set(at.values())] : []; };
       addOns.push(...attachedPieces(attachedList, (along) => chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along), x0, hostTris, (i) => shellNormals[shellOf.get(i) ?? i], spacing, colour, addOns,
-        [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics, fitLimbs(), lipsAt));
+        [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics, fitLimbs(), lipsAt, form.bodyForm));
       if (attachWarnings.length) warnings.push(...attachWarnings);
     }
     // Pieces let into slits the shell opened (garmentInserts): worn, their sides the slits' lips' own particles; laid out as pieces, flat beside their slit and stitched to the lips' panel copies over sewTime.
@@ -1922,14 +2027,77 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     }
     for (const t of mesh.ties) {
       const tie = spec.ties![t.tie];
+      const cum = [0];
+      if (tie.toLine !== undefined && t.verts.length > 1) {
+        for (let k = 1; k < t.verts.length; k++) {
+          const a = x0[base[t.piece] + t.verts[k - 1]], b = x0[base[t.piece] + t.verts[k]];
+          cum.push(cum[k - 1] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
+        }
+      }
+      const totalLen = cum[cum.length - 1] || 0;
       t.verts.forEach((vtx, k) => ties.push({
         name: tie.name ?? `${name} tie ${t.tie + 1}${t.verts.length > 1 ? `.${k + 1}` : ''}`,
         particle: base[t.piece] + vtx,
         body: tie.to ?? null,
         cloth: tie.toCloth ?? null,
         anchor: tie.anchor && t.verts.length === 1 ? tie.anchor.slice(0, 3) : null,
+        ...(tie.toLine !== undefined ? {
+          toLine: tie.toLine,
+          ...(tie.toSpan ? { toSpan: tie.toSpan } : {}),
+          ...(tie.reverse !== undefined ? { reverse: tie.reverse } : {}),
+          lineGroup: `${t.tie}:0`,
+          lineFraction: t.verts.length > 1 ? (totalLen > 1e-12 ? cum[k] / totalLen : k / (t.verts.length - 1)) : (tie.at ?? 0.5),
+          lineClosed: false,
+        } : {}),
       }));
     }
+  }
+  // Named-line ties (e.g. sewing across two garments along 'hem', 'waist', 'neckline', or a custom curve).
+  if (spec.ties?.some((t) => t.line !== undefined)) {
+    const posOf = (p: number): [number, number, number] => [x0[p][0], x0[p][1], x0[p][2]];
+    spec.ties.forEach((tie, ti) => {
+      if (tie.line === undefined) return;
+      if (!garmentLines?.length) {
+        warnings.push(laidOut
+          ? `ties[${ti}].line '${tie.line}': named-line ties are not supported when layout is 'pieces'.`
+          : `ties[${ti}].line '${tie.line}' names no line (this cloth has no named lines).`);
+        return;
+      }
+      const runs = chainLineRuns(garmentLines, tie.line);
+      if (!runs.length) {
+        const available = [...new Set(garmentLines.map((l) => l.name))].sort().join(', ');
+        warnings.push(`ties[${ti}].line '${tie.line}' names no line of this garment (its lines: ${available}).`);
+        return;
+      }
+      runs.forEach(({ run, closed }, runIdx) => {
+        let samples = sampleLineRun(run, closed, posOf, tie.span);
+        if (tie.at !== undefined && samples.length > 1) {
+          const want = Math.max(0, Math.min(1, tie.at));
+          let best = 0, bd = Infinity;
+          for (let k = 0; k < samples.length; k++) {
+            const d = Math.abs(samples[k].u - want);
+            if (d < bd) { bd = d; best = k; }
+          }
+          samples = [samples[best]];
+        }
+        const fullLoop = closed && (!tie.span || (tie.span[1] - tie.span[0] >= 1 - 1e-9));
+        samples.forEach(({ particle, u }, k) => ties.push({
+          name: tie.name ?? `${name} tie ${ti + 1}${samples.length > 1 ? `.${k + 1}` : ''}`,
+          particle,
+          body: tie.to ?? null,
+          cloth: tie.toCloth ?? null,
+          anchor: tie.anchor && samples.length === 1 ? tie.anchor.slice(0, 3) : null,
+          ...(tie.toLine !== undefined ? {
+            toLine: tie.toLine,
+            ...(tie.toSpan ? { toSpan: tie.toSpan } : {}),
+            ...(tie.reverse !== undefined ? { reverse: tie.reverse } : {}),
+            lineGroup: `${ti}:${runIdx}`,
+            lineFraction: u,
+            lineClosed: fullLoop,
+          } : {}),
+        }));
+      });
+    });
   }
   const [edgePairs, edgeRest, edgeMin] = edges.flat();
   const [limitPairs, limitRest] = limits.flat();

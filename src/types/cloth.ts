@@ -175,17 +175,30 @@ export interface ClothTurn {
 
 export interface ClothTie {
   name?: string;
-  piece: string;
-  edge: string;
+  /** Flat-piece tie: piece name (required unless `line` is set). */
+  piece?: string;
+  /** Flat-piece tie: edge id on `piece` (required unless `line` is set). */
+  edge?: string;
+  /** Named line on this garment/cloth (matched via `linePicks`, e.g. `'hem'`, `'waist'`, `'neckline'`, `'cuffL'`, or a custom curve name). Alternative to `piece` + `edge`. */
+  line?: string;
+  /** Optional `[from, to]` fraction `0..1` along `line` (wrapping across 0 on a closed line when `from > to`, as `GarmentAttachment.span`). */
+  span?: [number, number];
   at?: number;
   to?: string;
   anchor?: number[];
   /**
-   * Another cloth (its node's name) to sew the point to instead of a body:
-   * the nearest point of it where the two start, drawn together over the sew
-   * time. How an ornament goes on a garment.
+   * Another cloth (its node's name) to sew the point or line to instead of a body:
+   * when `toLine` is set, points along `line` (or `piece`+`edge`) are matched along
+   * that named line on `toCloth`; otherwise each point is sewn to the nearest point
+   * of `toCloth` where the two start, drawn together over the sew time.
    */
   toCloth?: string;
+  /** Named line on `toCloth` to sew onto (matched via `linePicks`). */
+  toLine?: string;
+  /** Optional `[from, to]` fraction `0..1` along `toLine` (wrapping across 0 on a closed line when `from > to`). */
+  toSpan?: [number, number];
+  /** Reverse pairing direction along `toLine` relative to `line` (when unset, auto-oriented to minimize endpoint distance). */
+  reverse?: boolean;
 }
 
 /** The built-in fabrics (utils/cloth/clothFabricData: each with its numbers, look and sources). */
@@ -199,22 +212,58 @@ export type ClothMaterialName =
 export type FabricName = ClothMaterialName | (string & {});
 
 /**
+ * How a fabric catches the light: its surface look, independent of its physics.
+ * Every field is a fraction in [0, 1].
+ */
+export interface FabricLook {
+  /** Surface roughness (0 mirror-smooth .. 1 matte). */
+  roughness?: number;
+  /** Clearcoat sheen layer (leather, satin, coated nylon). */
+  clearcoat?: number;
+  /** Grazing-angle cloth sheen (velvet, silk, knits). */
+  sheen?: number;
+  /** Metallic reflectance (lamé, metallic brocade, lurex). */
+  metalness?: number;
+  /** Micro-glint sparkle intensity (sequins, glitter, lurex threads). */
+  sparkle?: number;
+  /** Optical transmission for sheer / translucent cloth (chiffon, organza, tulle, lace). */
+  transmission?: number;
+  /** Fuzzy cut-pile depth (velvet, corduroy, fleece, faux fur). */
+  pile?: number;
+}
+
+/** A fabric's surface look in full, every property resolved to a number in [0, 1]. */
+export interface ResolvedFabricLook {
+  roughness: number;
+  clearcoat: number;
+  sheen: number;
+  metalness: number;
+  sparkle: number;
+  transmission: number;
+  pile: number;
+}
+
+/**
  * A fabric of the scene's own (SceneGraph.fabrics): a built-in one with its
- * numbers changed, under a name of its own, for any cloth or piece of the
- * scene to use by that name. Its look (weave, sheen) is its base's.
+ * numbers and/or surface look changed, under a name of its own, for any cloth
+ * or piece of the scene to use by that name. Its weave normal map comes from
+ * `base`; its surface look starts from `base`'s and applies `look`.
  */
 export interface SceneFabric {
   /** What cloth names it by: not a built-in fabric's name. */
   name: string;
-  /** The built-in fabric it starts from: every number not overridden, and its look. */
+  /** The built-in fabric it starts from: every number and look property not overridden, plus its weave. */
   base: ClothMaterialName;
   /** Its numbers changed from `base`'s, as a cloth's own `materialOverrides` (thickness in metres). */
   overrides?: Partial<ClothMaterial>;
+  /** Its surface look changed from `base`'s (roughness, clearcoat, sheen, metalness, sparkle, transmission, pile; each 0..1). */
+  look?: FabricLook;
 }
 
-/** A fabric's numbers in full, with the built-in fabric it looks like. */
+/** A fabric's numbers in full, with the built-in fabric its weave comes from and its resolved surface look. */
 export interface ResolvedFabric extends ClothMaterial {
   base: ClothMaterialName;
+  look?: ResolvedFabricLook;
 }
 
 /**
@@ -358,8 +407,8 @@ export interface GarmentTrim {
   kind: 'stud' | 'button' | 'buttonhole' | 'bead' | 'zipper' | 'buckle' | 'stitch';
   /** The line they go along. */
   along?: GarmentLine;
-  /** Instead of along a line, one at this point on the garment, metres, as the curves' points are given (a cap's button where its panels meet). */
-  at?: [number, number, number];
+  /** Instead of along a line, one at this point on the garment (a place on the form or [x, y, z] metres: a cap's button where its panels meet). */
+  at?: GarmentPoint;
   /** Between one and the next, metres; a zipper's teeth set their own. */
   spacing?: number;
   /** Across one, metres. */
@@ -514,8 +563,8 @@ export interface GarmentLapels {
  * +x the wearer's left, -y the front.
  */
 export interface GarmentPlane {
-  /** A point the plane passes through. */
-  point: number[];
+  /** A point the plane passes through (a place on the form or [x, y, z] metres). */
+  point: GarmentPoint;
   /** Its normal; a cut takes away the cloth on this side. */
   normal: number[];
   /**
@@ -559,6 +608,13 @@ export type GarmentPoint =
   | { landmark: 'bustPoint' | 'shoulderPoint' | 'armOrigin'; offset?: number[] }
   | { z: number | BodyHeight; dz?: number; x?: number; back?: boolean }
   | { limb: FormLimbName; along: number | 'joint'; dAlong?: number; face: number[] };
+
+/**
+ * One sample of where a piece sewn on lies as worn (GarmentAttachment.worn):
+ * either `[u, v, x, y, z]` in metres, or `[u, v, place]` where `place` is a
+ * GarmentPoint so the piece follows another figure or size.
+ */
+export type WornPoint = number[] | [number, number, GarmentPoint];
 
 /**
  * A dart: a wedge of cloth folded out and sewn, so a flat piece takes a
@@ -681,7 +737,7 @@ export interface GarmentEdge {
  * modelled, before it hangs.
  */
 export interface GarmentSculpt {
-  at: [number, number, number];
+  at: GarmentPoint;
   radius: number;
   /** Metres further off at the middle; negative, closer (never inside the fit it would have with no ease). */
   amount: number;
@@ -691,8 +747,9 @@ export interface GarmentSculpt {
 
 /**
  * A line drawn on a garment, any curve: its points in order on the garment
- * as modelled (the form's frame, Z up, metres), laid on its surface and
- * followed between them.
+ * as modelled (the form's frame, Z up, metres — or places on the form so
+ * it follows another figure or size), laid on its surface and followed
+ * between them.
  * - `seam`: cut and sewn back, a panel line where the pieces part (a curved
  *   yoke, a spiral, a panel no one has a name for). Ended inside a panel, it
  *   is sewn shut and opens flat as a dart.
@@ -706,7 +763,7 @@ export interface GarmentSculpt {
 export interface GarmentCurve {
   name: string;
   kind: 'seam' | 'open' | 'cut' | 'line';
-  points: [number, number, number][];
+  points: GarmentPoint[];
   /** Round to its first point again. */
   closed?: boolean;
   /** Also its mirror across the centre (x to -x), the pair named L and R. */
@@ -737,8 +794,8 @@ export interface GarmentInsert {
   ends?: [number, number];
   /** The line the slit runs along, by name (`side`, `sideL`, a drawn curve's name); a name without its L or R takes both. */
   along: string;
-  /** Where on the line its middle is: the point of the line nearest this (form frame, metres); one insert, on the run nearest. */
-  near?: number[];
+  /** Where on the line its middle is: the point of the line nearest this (a place on the form or [x, y, z] metres); one insert, on the run nearest. */
+  near?: GarmentPoint;
   /** Or as a fraction along each run of the line (0 to 1; default 0.5): one insert on each, named by side. Kept within the run. */
   at?: number;
   material?: FabricName;
@@ -798,13 +855,14 @@ export interface GarmentAttachment {
   /** More stretches of its outline sewn down onto the garment where they lie as worn (`worn`), each from one point round to another: a pocket's sides, a loop's two ends. */
   tacked?: [number, number][];
   /**
-   * Where it lies as worn: points [u, v, x, y, z], a place on its flat outline
-   * (u, v) and where that is on the form (x, y, z, the form's frame), metres.
-   * It starts so, the cloth between following (a piece detached from a collar
-   * or a pocket keeps its shape and place), instead of hung from its line; its
-   * sewn side still goes onto `along` when that is set.
+   * Where it lies as worn: points [u, v, x, y, z] or [u, v, place] (a place on
+   * its flat outline (u, v) and where that is on the form — raw metres or a
+   * GarmentPoint so it follows another figure or size). It starts so, the cloth
+   * between following (a piece detached from a collar or a pocket keeps its
+   * shape and place), instead of hung from its line; its sewn side still goes
+   * onto `along` when that is set.
    */
-  worn?: number[][];
+  worn?: WornPoint[];
   /**
    * Its mesh as it was made, when `worn` holds every point of it: triangles
    * by sample index, its outline the first samples in order. While its

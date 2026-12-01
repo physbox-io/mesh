@@ -10,8 +10,9 @@
  * Z-up, metres, in the form's frame; +x the wearer's left, -y the front.
  */
 
-import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentInsert, GarmentCurve, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
-import { mirrorSide, shellLines } from './garmentCurves';
+import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentInsert, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
+import { mirrorSide, shellLines, type ResolvedGarmentCurve } from './garmentCurves';
+import { resolveGarmentPoint } from './garmentPoint';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
 import { DRAFT_ELBOW, ELBOW_ROOM, defaultLimbGirths, formLimbs, type FormLimb, type LimbName } from './formLimbs';
 import { garmentSettings, sleeveCut, sleevePieces } from './garments';
@@ -21,6 +22,9 @@ import { lapelCuts } from './garmentCollars';
 import { edgeOf } from './edgeProfile';
 import { CAP_NEED, capEase } from './garmentFullness';
 import { diamondOutline } from './garmentInserts';
+
+type ResolvedPlane = Omit<GarmentPlane, 'point'> & { point: number[] };
+type ResolvedPlaneSeam = Omit<GarmentPlaneSeam, 'point'> & { point: number[] };
 
 /** A part of the form, or a web: a sheet strung between a limb's underside and the body's side, as a batwing is. */
 export type Part = 'skin' | LimbName | 'webL' | 'webR';
@@ -60,7 +64,7 @@ export type GarmentCut =
   /** Round where a limb leaves the body, as deep as asked past its section. */
   | { kind: 'armhole'; limb: LimbName; extra: number }
   /** Away on the normal's side of a plane, within its mask. */
-  | ({ kind: 'plane'; name?: string } & GarmentPlane);
+  | ({ kind: 'plane'; name?: string } & ResolvedPlane);
 
 /** A seam: a generic line the surface is cut through, and where. */
 export type GarmentSeam =
@@ -98,11 +102,11 @@ export type GarmentSeam =
    */
   | { kind: 'limbDart'; name: string; limb: LimbName; s: number; toward: number[] }
   /** Along a plane, within its mask; `open`: cut and left open. */
-  | ({ kind: 'plane' } & GarmentPlaneSeam)
+  | ({ kind: 'plane' } & ResolvedPlaneSeam)
   /** A dart: a slit from its apex along a line on the garment (garmentDarts). */
   | ({ kind: 'dart' } & DartLine)
   /** A curve drawn on the garment (GarmentCurve), sewn or left open; drawn cuts are cut with the openings. */
-  | { kind: 'curve'; line: GarmentCurve };
+  | { kind: 'curve'; line: ResolvedGarmentCurve };
 
 export interface GarmentPlan {
   covers: PartCover[];
@@ -198,10 +202,10 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
     // Cut round at a joint the limb is drafted bent at (an ankle), not one the pose bends.
     const joint = limb.path.jointAt + 0.006 * s;
     if ((limb.straight ?? limb.path).bend > RING_BEND && from * limb.length < joint && (d.cap || to * limb.length > joint)) seams.push({ kind: 'limbRing', name: 'joint', limb: d.over, s: joint });
-    addDraftPlanes(draft, cuts, seams);
+    addDraftPlanes(draft, form, cuts, seams);
     for (const line of draftDarts(draft, form)) seams.push({ kind: 'dart', ...line });
     seams.push(...roundDarts(draft, form));
-    addDrawnLines(draft, seams);
+    addDrawnLines(draft, form, seams);
     return { covers, cuts, seams };
   }
 
@@ -333,7 +337,7 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
     const zUnder = limbs.armL.path.at(0)[2] - d.armhole * s - standOff(Math.max(0.03, d.ease * 0.5), layer) - 0.025 * s;
     // Sloped down to under a batwing's arm, it runs on onto the web, short of the shoulder.
     const slope = batwing ? Math.min(0, (zUnder - zBust) / (0.045 * s)) : 0;
-    for (const spec of bodiceDarts(form, d.fitted, slope, (p, front) => seamedNear(draft, p, front, 0.02 * s))) {
+    for (const spec of bodiceDarts(form, d.fitted, slope, (p, front) => seamedNear(draft, form, p, front, 0.02 * s))) {
       const [line] = dartLines([spec], form);
       if (!dartNear(own, line.apex.point, 0.04 * s)) { seams.push({ kind: 'dart', ...line }); auto.push(spec); }
     }
@@ -400,11 +404,11 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
       autoInserts.push({ name: `gusset${arm.slice(3)}`, along: 'side', near, outline: diamondOutline(GUSSET_LENGTH * s, GUSSET_WIDTH * s) });
     }
   }
-  addDraftPlanes(draft, cuts, seams);
+  addDraftPlanes(draft, form, cuts, seams);
   // The draft's own darts last: one may run from any seam to its apex.
   for (const line of own) seams.push({ kind: 'dart', ...line });
   seams.push(...roundDarts(draft, form));
-  addDrawnLines(draft, seams);
+  addDrawnLines(draft, form, seams);
   return { covers, cuts, seams, ...(auto.length ? { autoDarts: auto } : {}), ...(autoInserts.length ? { autoInserts } : {}) };
 }
 
@@ -499,8 +503,8 @@ function roundDarts(draft: GarmentDraft, form: BodyFormMeasurements): GarmentSea
 }
 
 /** The lines drawn on the garment that are sewn or left open, after everything else. */
-function addDrawnLines(draft: GarmentDraft, seams: GarmentSeam[]) {
-  for (const line of shellLines(draft.curves)) if (line.kind !== 'cut') seams.push({ kind: 'curve', line });
+function addDrawnLines(draft: GarmentDraft, form: BodyFormMeasurements, seams: GarmentSeam[]) {
+  for (const line of shellLines(draft.curves, form)) if (line.kind !== 'cut') seams.push({ kind: 'curve', line });
 }
 
 /** The draft's own darts, placed on the form. */
@@ -511,8 +515,8 @@ const draftDarts = (draft: GarmentDraft, form: BodyFormMeasurements) => (Array.i
  * `p` (a point on the body), on that face: where it reaches, as the shell
  * cuts it (its `on`, `front`, `z` and `x`).
  */
-function seamedNear(draft: GarmentDraft, p: number[], front: boolean, r: number): boolean {
-  return (draft.seams ?? []).flatMap((sm) => (sm.mirror ? [sm, mirrored(sm)] : [sm])).some((sm) => {
+function seamedNear(draft: GarmentDraft, form: BodyFormMeasurements, p: number[], front: boolean, r: number): boolean {
+  return (draft.seams ?? []).map((sm) => ({ ...sm, point: resolveGarmentPoint(sm.point, form) })).flatMap((sm) => (sm.mirror ? [sm, mirrored(sm)] : [sm])).some((sm) => {
     if (!matchesOnMask(sm.on, 'skin', front, p[0])) return false;
     if (sm.front !== undefined && sm.front !== front) return false;
     if (sm.z && (p[2] < sm.z[0] || p[2] > sm.z[1])) return false;
@@ -550,7 +554,7 @@ export function matchesOnMask(on: string | string[] | undefined, part: Part, isF
 const mirrorOnToken = (t: string) => (t.endsWith('L') ? `${t.slice(0, -1)}R` : t.endsWith('R') ? `${t.slice(0, -1)}L` : t);
 
 /** A plane's mirror across the body's centre. */
-function mirrored<T extends GarmentPlane>(pl: T): T {
+function mirrored<T extends ResolvedPlane>(pl: T): T {
   const on = pl.on === undefined
     ? undefined
     : Array.isArray(pl.on)
@@ -566,12 +570,14 @@ function mirrored<T extends GarmentPlane>(pl: T): T {
 }
 
 /** The draft's own cuts and seams, after the kind's, each with its mirror image if asked (a pair named L and R). */
-function addDraftPlanes(draft: GarmentDraft, cuts: GarmentCut[], seams: GarmentSeam[]) {
-  for (const c of draft.cuts ?? []) {
+function addDraftPlanes(draft: GarmentDraft, form: BodyFormMeasurements, cuts: GarmentCut[], seams: GarmentSeam[]) {
+  for (const raw of draft.cuts ?? []) {
+    const c = { ...raw, point: resolveGarmentPoint(raw.point, form) };
     cuts.push({ kind: 'plane', ...c });
     if (c.mirror) cuts.push({ kind: 'plane', ...mirrored(c) });
   }
-  for (const sm of draft.seams ?? []) {
+  for (const raw of draft.seams ?? []) {
+    const sm = { ...raw, point: resolveGarmentPoint(raw.point, form) };
     if (!sm.mirror) { seams.push({ kind: 'plane', ...sm }); continue; }
     // Which of the pair is the wearer's left: by where it passes, else where it
     // is limited to, else the part it is on, else which way it leans. A plane

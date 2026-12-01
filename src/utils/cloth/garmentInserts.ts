@@ -12,7 +12,8 @@
  * own, replace the plan's by name, or say none (`inserts: false`).
  */
 
-import type { GarmentDraft, GarmentInsert } from '../../types/cloth';
+import type { BodyFormMeasurements, GarmentDraft, GarmentInsert } from '../../types/cloth';
+import { resolveGarmentPoint } from './garmentPoint';
 import { linePicks } from './clothNames';
 import { splitAlong } from './garmentSurface';
 import { orientRun } from './garmentAttached';
@@ -157,7 +158,7 @@ function slitFrame(ins: GarmentInsert): { local: (q: [number, number]) => [numbe
  * end at it. `seams`, `edges` and `marks` are the shell's lines to place by;
  * `carry` is told of every edge a point was let into.
  */
-export function cutInserts(points: number[][], tris: number[], seams: Line[], edges: Line[], marks: Line[], list: { ins: GarmentInsert; source: string }[], carry: (split: Map<string, number>) => void, warnings: string[]): { tris: number[]; seams: Line[]; edges: Line[]; placed: ShellInsert[] } {
+export function cutInserts(points: number[][], tris: number[], seams: Line[], edges: Line[], marks: Line[], list: { ins: GarmentInsert; source: string }[], carry: (split: Map<string, number>) => void, warnings: string[], form?: BodyFormMeasurements): { tris: number[]; seams: Line[]; edges: Line[]; placed: ShellInsert[] } {
   const placed: ShellInsert[] = [];
   for (const { ins, source } of list) {
     if (!Array.isArray(ins.outline) || ins.outline.length < 3) { warnings.push(`inserts '${ins.name}': its outline needs 3 points or more; left out.`); continue; }
@@ -169,11 +170,12 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
     for (const [, y] of poly) width = Math.max(width, Math.abs(y));
     const reach = 0.6 * Math.max(L, 2 * width);
     // Which runs it goes on: the nearest to `near`, or each.
+    const nearPt = ins.near ? resolveGarmentPoint(ins.near, form) : undefined;
     const lines = runs.map((r) => ({ ...r, line: polyline(orientRun(r.run, r.closed, points).map((i) => points[i]), r.closed) }));
-    const chosen = ins.near ? [lines.reduce((best, l) => (l.line.nearest(ins.near!).d < best.line.nearest(ins.near!).d ? l : best))] : lines;
+    const chosen = nearPt ? [lines.reduce((best, l) => (l.line.nearest(nearPt).d < best.line.nearest(nearPt).d ? l : best))] : lines;
     chosen.forEach((ln, ri) => {
       const pl = ln.line;
-      let sc = ins.near ? pl.nearest(ins.near).s : Math.max(0, Math.min(1, ins.at ?? 0.5)) * pl.length;
+      let sc = nearPt ? pl.nearest(nearPt).s : Math.max(0, Math.min(1, ins.at ?? 0.5)) * pl.length;
       // Half its length along the line each way: the slit as long along the
       // cloth as the outline between its ends, so its sides meet lips as long
       // as they are. Measured as a chord instead, a gusset across an underarm's

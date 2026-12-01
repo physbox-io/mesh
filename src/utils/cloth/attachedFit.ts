@@ -126,6 +126,13 @@ export function fitPoint(axis: FitAxis, onLine: number[], away: number, along: n
   return { p: axis.toWorld(ce.map((x, k) => x + te[k] * r * Math.sin(psi) + ui[k] * r * Math.cos(psi))), c: axis.toWorld(ce) };
 }
 
+/** The host garment's surface, for keeping attached pieces from crossing it. */
+export interface HostMesh {
+  x: number[][];
+  tris: number[];
+  normalOf: (p: number) => number[];
+}
+
 /** What a fitted piece is, for drawing it to its cut lengths with what it is joined to. */
 export interface FitRelaxPiece {
   start: number[][];
@@ -135,18 +142,21 @@ export interface FitRelaxPiece {
   fixed: Set<number>;
   /** Its points that should stay clear of the garment too (well away from where it is sewn). */
   farFromSeam: Set<number>;
+  /** Host triangle corners each tacked local vertex is joined to (not counted as a crossing). */
+  tackTris?: Map<number, number[]>;
 }
 
 /**
  * Fitted pieces drawn toward their cut lengths, their joins (`pairs`: piece
  * and point to piece and point) closed, each point kept `clear` off the form
  * (`clearOf`: the nearest point of a surface and its outward normal) and off
- * the garment where it is not near its seam. Whether they end clear of each other.
+ * the garment where it is not near its seam. Whether they end clear of each other
+ * and the host garment.
  */
 export function relaxFitted(
   pieces: FitRelaxPiece[], pairs: [number, number, number, number][],
   clearOf: ((q: number[], reach?: number) => { p: number[]; n: number[]; h: number } | null)[], garment: ((q: number[], reach?: number) => { p: number[]; n: number[]; h: number; side: number } | null) | null,
-  clear: number, passes = 150,
+  clear: number, passes = 150, host?: HostMesh,
 ): boolean {
   const edges = pieces.map((pc) => {
     const out: [number, number, number][] = [], seen = new Set<number>();
@@ -159,14 +169,18 @@ export function relaxFitted(
     return out;
   });
   const nbrs = pieces.map((pc, k) => { const nb: number[][] = pc.start.map(() => []); for (const [a, b] of edges[k]) { nb[a].push(b); nb[b].push(a); } return nb; });
-  const pushOut = () => {
-    pieces.forEach((pc) => pc.start.forEach((q, i) => {
-      if (pc.fixed.has(i)) return;
-      for (const s of clearOf) { const hit = s(q, 0.06); if (hit && hit.h < clear) for (let k = 0; k < 3; k++) q[k] = hit.p[k] + hit.n[k] * clear; }
-      // Off the garment's outside: by `clear` away from its seam, by a layer's breadth near it.
-      // Only over or under it, not out past its edge (on past a cuff, pushed off the edge, a sleeve's first rows were all drawn up to it).
-      if (garment) { const c = pc.farFromSeam.has(i) ? clear : NEAR_SEAM, hit = garment(q, 0.05); if (hit && hit.h < c && hit.side < 0.5 * c) for (let k = 0; k < 3; k++) q[k] = hit.p[k] + hit.n[k] * c; }
-    }));
+  const pushOut = (only?: Set<number>) => {
+    let base = 0;
+    pieces.forEach((pc) => {
+      pc.start.forEach((q, i) => {
+        if (pc.fixed.has(i) || (only && !only.has(base + i))) return;
+        for (const s of clearOf) { const hit = s(q, 0.06); if (hit && hit.h < clear) for (let k = 0; k < 3; k++) q[k] = hit.p[k] + hit.n[k] * clear; }
+        // Off the garment's outside: by `clear` away from its seam, by a layer's breadth near it.
+        // Only over or under it, not out past its edge (on past a cuff, pushed off the edge, a sleeve's first rows were all drawn up to it).
+        if (garment) { const c = pc.farFromSeam.has(i) ? clear : NEAR_SEAM, hit = garment(q, 0.06); if (hit && hit.h < c && hit.side < Math.max(0.004, c)) for (let k = 0; k < 3; k++) q[k] = hit.p[k] + hit.n[k] * c; }
+      });
+      base += pc.start.length;
+    });
   };
   for (let it = 0; it < passes; it++) {
     pieces.forEach((pc, k) => {
@@ -200,47 +214,101 @@ export function relaxFitted(
     });
     if (it % 6 === 5 || it === passes - 1) pushOut();
   }
-  return untangle(pieces, pushOut);
+  return untangle(pieces, pushOut, host);
 }
 
-/** Whether segment p-q passes through triangle a-b-c (not at its ends). */
+/** Whether segment p-q passes strictly through triangle a-b-c (not at its ends). */
 function segThroughTri(p: V3, q: V3, a: V3, b: V3, c: V3): boolean {
   const e1 = sub(b, a), e2 = sub(c, a), d = sub(q, p), h = cross(d, e2), det = dot(e1, h);
-  if (Math.abs(det) < 1e-14) return false;
+  if (Math.abs(det) < 1e-18) return false;
   const f = 1 / det, s0 = sub(p, a), u = f * dot(s0, h);
-  if (u < 0 || u > 1) return false;
+  if (u <= 0 || u >= 1) return false;
   const qv = cross(s0, e1), v = f * dot(d, qv);
-  if (v < 0 || u + v > 1) return false;
+  if (v <= 0 || u + v >= 1) return false;
   const t = f * dot(e2, qv);
-  return t > 1e-6 && t < 1 - 1e-6;
+  return t > 0 && t < 1;
 }
 
-/** At most this many passes putting right fitted pieces started through themselves or each other. */
+/** At most this many passes putting right fitted pieces started through themselves, each other, or the host. */
 const UNTANGLE_PASSES = 120;
+/** How far clear of a crossed host triangle plane an offending attached vertex is lifted, metres. */
+const HOST_CLEAR = 0.005;
 
 /**
- * Fitted pieces started through themselves or each other, put right: each
- * point of an edge through a triangle it is not on, and the triangle's
- * corners, drawn halfway toward the mean of the points it shares a triangle
- * with (its sewn side held), and kept clear again, until nothing crosses.
+ * Fitted pieces started through themselves, each other, or the host garment, put right:
+ * self-crossings draw offending vertices halfway toward their neighbour mean, host crossings
+ * lift offending vertices outward along the crossed host normal (its sewn side held),
+ * and kept clear again, until nothing crosses.
  */
-export function untangle(pieces: FitRelaxPiece[], keepClear: () => void = () => {}): boolean {
+export function untangle(pieces: FitRelaxPiece[], keepClear: (moved?: Set<number>) => void = () => {}, host?: HostMesh): boolean {
   const base: number[] = [];
   let total = 0;
   for (const pc of pieces) { base.push(total); total += pc.start.length; }
   const pos = (g: number) => { let k = pieces.length - 1; while (base[k] > g) k--; return pieces[k].start[g - base[k]]; };
   const fixed = (g: number) => { let k = pieces.length - 1; while (base[k] > g) k--; return pieces[k].fixed.has(g - base[k]); };
+  const tacked = new Map<number, number[]>();
+  pieces.forEach((pc, k) => { if (pc.tackTris) for (const [loc, tri] of pc.tackTris) tacked.set(base[k] + loc, tri); });
+  const tackJoined = (verts: number[], hostIds: number[]) => {
+    if (!tacked.size) return false;
+    for (const v of verts) {
+      const tr = tacked.get(v);
+      if (tr) for (const h of hostIds) if (tr.includes(h)) return true;
+    }
+    return false;
+  };
   const tris: number[] = [], nbr: Set<number>[] = Array.from({ length: total }, () => new Set());
   pieces.forEach((pc, k) => { for (let t = 0; t < pc.tris.length; t += 3) { const tr = [0, 1, 2].map((e) => base[k] + pc.tris[t + e]); tris.push(...tr); for (const a of tr) for (const b of tr) if (a !== b) nbr[a].add(b); } });
   // Points joined (one place in the end) are not crossing each other's cloth.
   const edges: [number, number][] = [];
   for (let a = 0; a < total; a++) for (const b of nbr[a]) if (a < b) edges.push([a, b]);
   const nt = tris.length / 3, cell = 0.02;
+
+  // Spatial grid & edges of host triangles near the pieces, built once since host is static.
+  const hostGrid = new Map<string, number[]>();
+  const hostEdges: [number, number][] = [];
+  const hostTriNrm: number[][] = [];
+  if (host && host.tris.length && total > 0) {
+    const pLo = [Infinity, Infinity, Infinity], pHi = [-Infinity, -Infinity, -Infinity];
+    for (let g = 0; g < total; g++) { const p = pos(g); for (let k = 0; k < 3; k++) { pLo[k] = Math.min(pLo[k], p[k]); pHi[k] = Math.max(pHi[k], p[k]); } }
+    const pad = 0.25;
+    const hEdgeSeen = new Set<string>();
+    const hnt = host.tris.length / 3;
+    for (let t = 0; t < hnt; t++) {
+      const i0 = host.tris[3 * t], i1 = host.tris[3 * t + 1], i2 = host.tris[3 * t + 2];
+      const P = [host.x[i0], host.x[i1], host.x[i2]];
+      let outside = false;
+      for (let k = 0; k < 3; k++) {
+        const lo = Math.min(P[0][k], P[1][k], P[2][k]), hi = Math.max(P[0][k], P[1][k], P[2][k]);
+        if (hi < pLo[k] - pad || lo > pHi[k] + pad) { outside = true; break; }
+      }
+      if (outside) { hostTriNrm.push([0, 0, 1]); continue; }
+      const lo = [0, 1, 2].map((k) => Math.floor(Math.min(P[0][k], P[1][k], P[2][k]) / cell));
+      const hi = [0, 1, 2].map((k) => Math.floor(Math.max(P[0][k], P[1][k], P[2][k]) / cell));
+      for (let i = lo[0]; i <= hi[0]; i++) for (let j = lo[1]; j <= hi[1]; j++) for (let k = lo[2]; k <= hi[2]; k++) {
+        const key = `${i},${j},${k}`;
+        (hostGrid.get(key) ?? hostGrid.set(key, []).get(key)!).push(t);
+      }
+      const fn = cross(sub(P[1], P[0]), sub(P[2], P[0])), fl = len(fn);
+      const avg = [0, 1, 2].map((k) => host.normalOf(i0)[k] + host.normalOf(i1)[k] + host.normalOf(i2)[k]);
+      const al = len(avg);
+      let n = fl > 1e-14 ? fn.map((v) => v / fl) : (al > 1e-12 ? avg.map((v) => v / al) : [0, 0, 1]);
+      if (dot(n, avg) < 0) n = n.map((v) => -v);
+      hostTriNrm.push(n);
+      for (const [u, v] of [[i0, i1], [i1, i2], [i2, i0]]) {
+        const key = u < v ? `${u},${v}` : `${v},${u}`;
+        if (!hEdgeSeen.has(key)) { hEdgeSeen.add(key); hostEdges.push([u, v]); }
+      }
+    }
+  }
+
   for (let it = 0; it < UNTANGLE_PASSES; it++) {
     const grid = new Map<string, number[]>();
+    const curLo = [Infinity, Infinity, Infinity], curHi = [-Infinity, -Infinity, -Infinity];
     for (let t = 0; t < nt; t++) {
       const P = [0, 1, 2].map((e) => pos(tris[3 * t + e]));
-      const lo = [0, 1, 2].map((k) => Math.floor(Math.min(P[0][k], P[1][k], P[2][k]) / cell)), hi = [0, 1, 2].map((k) => Math.floor(Math.max(P[0][k], P[1][k], P[2][k]) / cell));
+      const tLo = [0, 1, 2].map((k) => Math.min(P[0][k], P[1][k], P[2][k])), tHi = [0, 1, 2].map((k) => Math.max(P[0][k], P[1][k], P[2][k]));
+      for (let k = 0; k < 3; k++) { curLo[k] = Math.min(curLo[k], tLo[k]); curHi[k] = Math.max(curHi[k], tHi[k]); }
+      const lo = tLo.map((v) => Math.floor(v / cell)), hi = tHi.map((v) => Math.floor(v / cell));
       for (let i = lo[0]; i <= hi[0]; i++) for (let j = lo[1]; j <= hi[1]; j++) for (let k = lo[2]; k <= hi[2]; k++) { const key = `${i},${j},${k}`; (grid.get(key) ?? grid.set(key, []).get(key)!).push(t); }
     }
     const hit = new Set<number>();
@@ -255,15 +323,84 @@ export function untangle(pieces: FitRelaxPiece[], keepClear: () => void = () => 
         if (segThroughTri(pa, pb, pos(x), pos(y), pos(z))) for (const v of [a, b, x, y, z]) hit.add(v);
       }
     }
-    if (!hit.size) return true;
-    const was = new Map([...hit].map((v) => [v, pos(v).slice()]));
-    for (const v of hit) {
+    const hostPush = new Map<number, { sum: number[]; cnt: number }>();
+    const addPush = (v: number, dx: number[]) => {
+      if (fixed(v)) return;
+      const e = hostPush.get(v) ?? hostPush.set(v, { sum: [0, 0, 0], cnt: 0 }).get(v)!;
+      for (let k = 0; k < 3; k++) e.sum[k] += dx[k];
+      e.cnt++;
+    };
+    let hostCrossCount = 0;
+    if (host && hostGrid.size) {
+      // Attached edges crossing host triangles.
+      for (const [a, b] of edges) {
+        const pa = pos(a), pb = pos(b), seen = new Set<number>();
+        const lo = [0, 1, 2].map((k) => Math.floor(Math.min(pa[k], pb[k]) / cell)), hi = [0, 1, 2].map((k) => Math.floor(Math.max(pa[k], pb[k]) / cell));
+        for (let i = lo[0]; i <= hi[0]; i++) for (let j = lo[1]; j <= hi[1]; j++) for (let k = lo[2]; k <= hi[2]; k++) for (const t of hostGrid.get(`${i},${j},${k}`) ?? []) {
+          if (seen.has(t)) continue;
+          seen.add(t);
+          const i0 = host.tris[3 * t], i1 = host.tris[3 * t + 1], i2 = host.tris[3 * t + 2];
+          if (tackJoined([a, b], [i0, i1, i2])) continue;
+          if (!segThroughTri(pa, pb, host.x[i0], host.x[i1], host.x[i2])) continue;
+          hostCrossCount++;
+          const n = hostTriNrm[t], p0 = host.x[i0];
+          const ha = dot(sub(pa, p0), n), hb = dot(sub(pb, p0), n);
+          let pushed = false;
+          if (ha < HOST_CLEAR && !fixed(a)) { addPush(a, n.map((c) => c * (HOST_CLEAR - ha))); pushed = true; }
+          if (hb < HOST_CLEAR && !fixed(b)) { addPush(b, n.map((c) => c * (HOST_CLEAR - hb))); pushed = true; }
+          if (!pushed) {
+            if (!fixed(a)) addPush(a, n.map((c) => c * HOST_CLEAR));
+            if (!fixed(b)) addPush(b, n.map((c) => c * HOST_CLEAR));
+          }
+        }
+      }
+      // Host edges crossing attached triangles.
+      for (const [h0, h1] of hostEdges) {
+        const p0 = host.x[h0], p1 = host.x[h1];
+        if (Math.max(p0[0], p1[0]) < curLo[0] || Math.min(p0[0], p1[0]) > curHi[0] ||
+            Math.max(p0[1], p1[1]) < curLo[1] || Math.min(p0[1], p1[1]) > curHi[1] ||
+            Math.max(p0[2], p1[2]) < curLo[2] || Math.min(p0[2], p1[2]) > curHi[2]) continue;
+        const seen = new Set<number>();
+        const lo = [0, 1, 2].map((k) => Math.floor(Math.min(p0[k], p1[k]) / cell)), hi = [0, 1, 2].map((k) => Math.floor(Math.max(p0[k], p1[k]) / cell));
+        for (let i = lo[0]; i <= hi[0]; i++) for (let j = lo[1]; j <= hi[1]; j++) for (let k = lo[2]; k <= hi[2]; k++) for (const t of grid.get(`${i},${j},${k}`) ?? []) {
+          if (seen.has(t)) continue;
+          seen.add(t);
+          const a = tris[3 * t], b = tris[3 * t + 1], c = tris[3 * t + 2];
+          if (tackJoined([a, b, c], [h0, h1])) continue;
+          if (!segThroughTri(p0, p1, pos(a), pos(b), pos(c))) continue;
+          hostCrossCount++;
+          const n0 = host.normalOf(h0), n1 = host.normalOf(h1);
+          const nav = [n0[0] + n1[0], n0[1] + n1[1], n0[2] + n1[2]], nl = len(nav);
+          const n = nl > 1e-12 ? nav.map((v) => v / nl) : [0, 0, 1];
+          const hRef = Math.max(dot(p0, n), dot(p1, n));
+          for (const v of [a, b, c]) {
+            const hv = dot(pos(v), n);
+            if (hv < hRef + HOST_CLEAR) addPush(v, n.map((q) => q * (hRef + HOST_CLEAR - hv)));
+          }
+        }
+      }
+    }
+    if (!hit.size && !hostCrossCount) return true;
+    const smooth = new Set(hit);
+    if (it >= 10 && smooth.size) {
+      const expand = it >= 40 ? 2 : 1;
+      for (let r = 0; r < expand; r++) for (const v of [...smooth]) for (const w of nbr[v]) smooth.add(w);
+    }
+    const moved = new Set<number>();
+    const was = new Map([...smooth].map((v) => [v, pos(v).slice()]));
+    for (const v of smooth) {
       if (fixed(v)) continue;
+      moved.add(v);
       const nb = [...nbr[v]], q = pos(v), mean = [0, 0, 0];
       for (const w of nb) { const p = was.get(w) ?? pos(w); for (let k = 0; k < 3; k++) mean[k] += p[k] / nb.length; }
       for (let k = 0; k < 3; k++) q[k] = 0.5 * was.get(v)![k] + 0.5 * mean[k];
     }
-    keepClear();
+    for (const [v, { sum, cnt }] of hostPush) {
+      moved.add(v);
+      const q = pos(v);
+      for (let k = 0; k < 3; k++) q[k] += sum[k] / cnt;
+    }
+    keepClear(moved);
   }
   return false;
 }

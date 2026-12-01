@@ -7,12 +7,12 @@
  * piece using it, and its name goes on into the pattern and the yardage.
  */
 
-import type { ClothMaterial, ClothMaterialName, ClothSpec, ResolvedFabric, SceneFabric } from '../../types/cloth';
+import type { ClothMaterial, ClothMaterialName, ClothSpec, FabricLook, ResolvedFabric, ResolvedFabricLook, SceneFabric } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { CLOTH_MATERIALS, fabricMaterial, resolveClothMaterial } from './clothMesh';
-import { FABRIC_GROUPS, FABRIC_INFO, fabricLabel, type FabricGroup } from './clothFabricData';
+import { BUILT_IN_FABRIC_LOOK, FABRIC_GROUPS, FABRIC_INFO, fabricLabel, type FabricGroup } from './clothFabricData';
 
-export { fabricLabel };
+export { BUILT_IN_FABRIC_LOOK, fabricLabel };
 import { garmentFabricName } from './garments';
 
 export { garmentFabricName };
@@ -21,10 +21,27 @@ export type FabricTable = Record<string, ResolvedFabric>;
 
 export const isBuiltInFabric = (name: unknown): name is ClothMaterialName => typeof name === 'string' && Object.hasOwn(CLOTH_MATERIALS, name);
 
-/** A scene fabric's numbers in full: its base's, overridden (resolveClothMaterial's rule for bendFactor). */
+const clamp01 = (v: number | undefined, fallback = 0): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
+
+/** Resolve a fabric's surface look from a built-in base and optional overrides, all clamped to [0, 1]. */
+export function resolveBaseFabricLook(base: ClothMaterialName, override?: FabricLook): ResolvedFabricLook {
+  const b = BUILT_IN_FABRIC_LOOK[base] ?? BUILT_IN_FABRIC_LOOK.jersey;
+  return {
+    roughness: clamp01(override?.roughness, clamp01(b.roughness, 0.85)),
+    clearcoat: clamp01(override?.clearcoat, clamp01(b.clearcoat, 0)),
+    sheen: clamp01(override?.sheen, clamp01(b.sheen, 0)),
+    metalness: clamp01(override?.metalness, clamp01(b.metalness, 0)),
+    sparkle: clamp01(override?.sparkle, clamp01(b.sparkle, 0)),
+    transmission: clamp01(override?.transmission, clamp01(b.transmission, 0)),
+    pile: clamp01(override?.pile, clamp01(b.pile, 0)),
+  };
+}
+
+/** A scene fabric's numbers in full: its base's, overridden (resolveClothMaterial's rule for bendFactor), plus its resolved look. */
 export function resolveSceneFabric(f: SceneFabric): ResolvedFabric {
   const base = isBuiltInFabric(f.base) ? f.base : 'woven';
-  return { ...resolveClothMaterial(CLOTH_MATERIALS[base], f.overrides), base };
+  return { ...resolveClothMaterial(CLOTH_MATERIALS[base], f.overrides), base, look: resolveBaseFabricLook(base, f.look) };
 }
 
 /** The scene's fabrics, resolved, by name. */
@@ -39,11 +56,20 @@ export function fabricNames(fabrics?: readonly SceneFabric[]): string[] {
   return [...Object.keys(CLOTH_MATERIALS), ...(fabrics ?? []).map((f) => f.name).filter((n) => !isBuiltInFabric(n))];
 }
 
-/** The built-in fabric a fabric looks like (its weave and sheen): itself, or a scene fabric's base. */
+/** The built-in fabric a fabric's weave normal map comes from: itself, or a scene fabric's base. */
 export function fabricLook(name: string | undefined, fabrics?: readonly SceneFabric[] | FabricTable): ClothMaterialName {
   if (isBuiltInFabric(name)) return name;
   const own = Array.isArray(fabrics) ? fabrics.find((f) => f.name === name) : name != null ? (fabrics as FabricTable | undefined)?.[name] : undefined;
   return own && isBuiltInFabric(own.base) ? own.base : 'jersey';
+}
+
+/** A fabric's resolved surface look by name (built-in or scene fabric). */
+export function resolveFabricLook(name: string | undefined, fabrics?: readonly SceneFabric[] | FabricTable): ResolvedFabricLook {
+  if (isBuiltInFabric(name)) return resolveBaseFabricLook(name);
+  const own = Array.isArray(fabrics) ? fabrics.find((f) => f.name === name) : name != null ? (fabrics as FabricTable | undefined)?.[name] : undefined;
+  if (!own) return resolveBaseFabricLook('jersey');
+  const base = isBuiltInFabric(own.base) ? own.base : 'jersey';
+  return resolveBaseFabricLook(base, own.look);
 }
 
 /** A fabric's numbers by name, in a scene with these fabrics. */
@@ -116,15 +142,27 @@ export const FABRIC_LIMITS: Record<Exclude<keyof ClothMaterial, 'bending'>, { mi
   easeIn: { min: 0, max: 0.5, what: 'a fraction' },
 };
 
+/** What a fabric's surface look properties may be: each is a 0..1 fraction. */
+export const FABRIC_LOOK_LIMITS: Record<keyof FabricLook, { min: number; max: number; what: string }> = {
+  roughness: { min: 0, max: 1, what: 'a fraction' },
+  clearcoat: { min: 0, max: 1, what: 'a fraction' },
+  sheen: { min: 0, max: 1, what: 'a fraction' },
+  metalness: { min: 0, max: 1, what: 'a fraction' },
+  sparkle: { min: 0, max: 1, what: 'a fraction' },
+  transmission: { min: 0, max: 1, what: 'a fraction' },
+  pile: { min: 0, max: 1, what: 'a fraction' },
+};
+
 /**
  * A fabric definition as given (the editor's, or MCP's once its lengths are
  * metres), checked: a name of its own, a base that is a fabric (a scene
- * fabric's is taken as its base and overrides, under these), and overrides
- * that are fabric numbers in range. A null override clears that number back
- * to the base's. `existing` are the scene's fabrics as they stand.
+ * fabric's is taken as its base, overrides and look, under these), overrides
+ * that are fabric numbers in range, and look properties in [0, 1]. A null
+ * override or look field clears it back to the base's. `existing` are the
+ * scene's fabrics as they stand.
  */
 export function normalizeSceneFabric(raw: unknown, existing: readonly SceneFabric[] = []): { fabric: SceneFabric } | { error: string } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'A fabric is an object: { name, base, overrides }.' };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'A fabric is an object: { name, base, overrides, look }.' };
   const r = raw as Record<string, unknown>;
   const name = typeof r.name === 'string' ? r.name.trim() : '';
   if (!name) return { error: 'A fabric needs a name.' };
@@ -155,8 +193,29 @@ export function normalizeSceneFabric(raw: unknown, existing: readonly SceneFabri
     }
     overrides[k] = v;
   }
+  if (r.look != null && (typeof r.look !== 'object' || Array.isArray(r.look))) {
+    return { error: `Fabric '${name}': look is an object of look properties (${Object.keys(FABRIC_LOOK_LIMITS).join(', ')}).` };
+  }
+  const givenLook = (r.look ?? {}) as Record<string, unknown>;
+  const look: Record<string, number> = { ...(from?.look ?? {}), ...(r.base == null || r.base === was?.base ? (was?.look ?? {}) : {}) };
+  for (const [k, v] of Object.entries(givenLook)) {
+    const lim = FABRIC_LOOK_LIMITS[k as keyof typeof FABRIC_LOOK_LIMITS];
+    if (!lim) return { error: `Fabric '${name}': look.${k} is not a look property (${Object.keys(FABRIC_LOOK_LIMITS).join(', ')}).` };
+    if (v === null) { delete look[k]; continue; }
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < lim.min || v > lim.max) {
+      return { error: `Fabric '${name}': look.${k} is ${JSON.stringify(v)}; it is ${lim.what}, ${lim.min} to ${lim.max}.` };
+    }
+    look[k] = v;
+  }
   const base = from ? from.base : (baseName as ClothMaterialName);
-  return { fabric: { name, base, ...(Object.keys(overrides).length ? { overrides: overrides as Partial<ClothMaterial> } : {}) } };
+  return {
+    fabric: {
+      name,
+      base,
+      ...(Object.keys(overrides).length ? { overrides: overrides as Partial<ClothMaterial> } : {}),
+      ...(Object.keys(look).length ? { look: look as FabricLook } : {}),
+    },
+  };
 }
 
 /** `fabrics` with `fabric` defined in it: in place of one of its name, else at the end. */

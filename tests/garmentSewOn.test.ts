@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { clothModel, type ClothModel } from '../src/utils/cloth/clothModel';
+import { urbanCollectionPreset } from '../src/presets/urbanCollection';
 import { formLimbs } from '../src/utils/cloth/formLimbs';
 import { formFitLimbs, measureLine, sewOnEntries, sleeveFor, type SewOnRequest } from '../src/utils/cloth/garmentSewOn';
 import { piecesFromModel } from '../src/utils/cloth/patternExport';
@@ -197,6 +198,70 @@ describe('pieces hung and layered', () => {
     const { model } = await sewn('female', { garment: 'tshirt' }, [{ shape: 'hood', along: 'neckline', options: { drawn: 0.85 } }]);
     expect(crossings(model)).toBe(0);
     expect((model.elastics ?? []).length).toBeGreaterThan(0);
+  }, 600_000);
+
+  it('capes (partial & full neckline), baseball cap peak, full-around sunhat brims, peplum & cuff ruffles: 0 host and self crossings on both figures', () => {
+    // Urban collection baseball cap peak: 0 initial crossings.
+    const uNodes = urbanCollectionPreset.nodes;
+    const urbanCap = uNodes.find((n) => n.name === 'cap')!;
+    expect(crossings(clothModel(urbanCap, I, uNodes)), 'urbanCollection cap').toBe(0);
+
+    const annularBrim = (rIn: number, rOut: number, n = 24): [number, number][] => {
+      const inner: [number, number][] = [], outer: [number, number][] = [];
+      for (let k = 0; k <= n; k++) {
+        const a = -Math.PI + (2 * Math.PI * k) / n;
+        inner.push([+(rIn * Math.cos(a)).toFixed(4), +(rIn * Math.sin(a)).toFixed(4)]);
+        outer.push([+(rOut * Math.cos(a)).toFixed(4), +(rOut * Math.sin(a)).toFixed(4)]);
+      }
+      return [...inner, ...outer.reverse()];
+    };
+    const board = { thickness: 0.0015, young: 1e9, arealDensity: 0.9, give: 0, easeIn: 0 };
+    const ann = annularBrim(0.095, 0.19, 24);
+
+    for (const figure of FIGURES) {
+      const form = bodyFormNode('form', 'form', { figure });
+      // Capes: back-only [0.3, 0.7], wide back [0.2, 0.8], and full neckline across tshirt, jacket, dress.
+      for (const base of ['tshirt', 'jacket', 'dress'] as const) {
+        const backCape = garmentNode('g', 'g', {
+          garment: base,
+          attached: [{ name: 'cape', outline: [[0, 0], [0.3, 0], [0.45, -0.7], [-0.15, -0.7]], sewn: [0, 1], along: 'neckline', span: [0.3, 0.7] }],
+        }, form);
+        const mBack = clothModel(backCape, I, [form, backCape]);
+        expect(crossings(mBack), `${figure} ${base} back cape`).toBe(0);
+        expect(stretch95(mBack, /cape/), `${figure} ${base} back cape stretch`).toBeLessThan(0.12);
+
+        const fullCape = garmentNode('g', 'g', {
+          garment: base,
+          attached: [{ name: 'cape', outline: [[0, 0], [0.55, 0], [0.9, -0.7], [-0.35, -0.7]], sewn: [0, 1], along: 'neckline' }],
+        }, form);
+        expect(crossings(clothModel(fullCape, I, [form, fullCape])), `${figure} ${base} full cape`).toBe(0);
+      }
+
+      // Hat peak (partial) and full-360 sunhat brims (rect stiff, flared trap stiff & soft, annular stiff).
+      for (const [label, att] of [
+        ['hat peak stiff', { name: 'peak', outline: [[0, 0], [0.22, 0], [0.19, -0.07], [0.03, -0.07]] as [number, number][], sewn: [0, 1] as [number, number], along: 'top', span: [0.82, 0.18] as [number, number], material: 'canvas' as const, materialOverrides: board }],
+        ['sunhat brim rect stiff', { name: 'brim', outline: [[0, 0], [0.6, 0], [0.6, -0.1], [0, -0.1]] as [number, number][], sewn: [0, 1] as [number, number], along: 'top', material: 'canvas' as const, materialOverrides: board }],
+        ['sunhat brim trap stiff', { name: 'brim', outline: [[0, 0], [0.6, 0], [0.85, -0.1], [-0.25, -0.1]] as [number, number][], sewn: [0, 1] as [number, number], along: 'top', material: 'canvas' as const, materialOverrides: board }],
+        ['sunhat brim trap soft', { name: 'brim', outline: [[0, 0], [0.6, 0], [0.85, -0.1], [-0.25, -0.1]] as [number, number][], sewn: [0, 1] as [number, number], along: 'top' }],
+        ['sunhat brim annular stiff', { name: 'brim', outline: ann, sewn: [0, 24] as [number, number], along: 'top', material: 'canvas' as const, materialOverrides: board }],
+      ] as const) {
+        const hat = garmentNode('g', 'g', { garment: 'hat', material: 'canvas', ease: 0.01, from: 0.58, gores: 6, attached: [att] }, form);
+        expect(crossings(clothModel(hat, I, [form, hat])), `${figure} ${label}`).toBe(0);
+      }
+
+      // Flared peplum on hem and cuff ruffle on sleeves.
+      const peplum = garmentNode('g', 'g', {
+        garment: 'tshirt', length: 0,
+        attached: [{ name: 'peplum', outline: [[0, 0], [1.0, 0], [1.5, -0.22], [-0.5, -0.22]], sewn: [0, 1], along: 'hem' }],
+      }, form);
+      expect(crossings(clothModel(peplum, I, [form, peplum])), `${figure} peplum`).toBe(0);
+
+      const cuffRuffle = garmentNode('g', 'g', {
+        garment: 'tshirt', sleeve: 0.5,
+        attached: [{ name: 'cuffRuffle', outline: [[0, 0], [0.45, 0], [0.45, -0.08], [0, -0.08]], sewn: [0, 1], along: 'cuff' }],
+      }, form);
+      expect(crossings(clothModel(cuffRuffle, I, [form, cuffRuffle])), `${figure} cuff ruffle`).toBe(0);
+    }
   }, 600_000);
 });
 
