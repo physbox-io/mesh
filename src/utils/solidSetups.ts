@@ -1048,6 +1048,11 @@ export function generateSetups(scene: SceneGraph, asked: SolidMachiningOptions, 
     ...(plan.order.length > 1 && idxPlusZ >= 0
       ? { setupHeaderLabel: `Setup ${idxPlusZ + 1} of ${plan.order.length} — TOP UP` }
       : {}),
+    ...(plan.order.length > 1 && idxMinusZ >= 0
+      ? { setupHeaderLabelB: `Setup ${idxMinusZ + 1} of ${plan.order.length} — BOTTOM UP` }
+      : {}),
+    ...(plan.order.some((f) => f !== '+z' && f !== '-z') ? { setupHasTurnedFaces: true } : {}),
+    ...(notchFor.has('-z') ? { setupUsesDatumNotchB: true } : {}),
     up: chosen.p.up,
     sides: twoSided ? 2 : 1,
   };

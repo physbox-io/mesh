@@ -165,7 +165,7 @@ export class ToolpathWriter {
       // or V tip are cylindrical and would otherwise clip vertical walls/corners).
       const standingCylinder = this.stock.highestUnder(head.x, head.y, this.cutter.radius, FLAT_PROFILE);
       entryZ = Math.min(0, Math.max(expectedEntryZ, standing));
-      const approachZ = Math.min(this.opts.safeZ, Math.max(entryZ, standingCylinder) + 0.5);
+      const approachZ = Math.min(this.opts.safeZ, Math.max(entryZ, standingCylinder, head.z) + 0.5);
 
       /*
        * Up only as far as it takes to clear what is in the way.
@@ -343,19 +343,26 @@ export class ToolpathWriter {
     // How far above the surface each leg left its stops, to stop when a leg
     // gains nothing on the one before it the same way.
     const left: number[] = [];
+    let rampRate = 0;
     for (let leg = 0; leg < 1000; leg++) {
       const to = forward ? stops.length - 1 : 0;
       const step = forward ? 1 : -1;
       let above = 0;
       for (let k = at + step; forward ? k <= to : k >= to; k += step) {
         const seg = Math.abs(stops[k].d - stops[k - step].d);
+        const prevZ = z;
         z = Math.max(stops[k].pz, z - seg * this.leadInTan);
         // The foot of a straight step down cannot be reached at an angle from
         // its top, and need not be: the pass drops down it itself, at the
         // plunge rate, as `squareUpWalls` laid it out.
         if (seg > 1e-9) above += z - stops[k].pz;
+        // Flat stretches along a ramp leg (already on the surface, no Z descent)
+        // run at the cutting feedrate rather than crawling at the plunge rate.
+        const segRate = seg > 1e-9 && prevZ - z <= 1e-6 && returnRate > 0 ? returnRate : rate;
         this.cutTo(stops[k].x, stops[k].y, z);
-        this.gcode.push(`G1 X${f(stops[k].x)} Y${f(stops[k].y)} Z${f(z)} F${Math.round(rate)}`);
+        const fWord = segRate !== rampRate ? ` F${Math.round(segRate)}` : '';
+        this.gcode.push(`G1 X${f(stops[k].x)} Y${f(stops[k].y)} Z${f(z)}${fWord}`);
+        rampRate = segRate;
       }
       at = to;
       forward = !forward;
@@ -395,7 +402,7 @@ export class ToolpathWriter {
      * straight down at the plunge rate.
      */
     let stated = false;
-    let rateNow = rate;
+    let rateNow = rampRate || rate;
     let zNow = z;
     let xNow = stops[at].x, yNow = stops[at].y;
     const feedTo = (x: number, y: number, zz: number, want: number) => {

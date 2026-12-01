@@ -179,6 +179,12 @@ export interface SolidMachiningOptions extends Omit<ReliefCarveOptions, ReliefOn
   tabKeepOut?: { minX: number; maxX: number; minY: number; maxY: number }[];
   /** Optional header label when called as part of a multi-setup plan (e.g. "Setup 2 of 2 — TOP UP"). */
   setupHeaderLabel?: string;
+  /** Optional header label for side B (`-z`) in a multi-setup plan (e.g. "Setup 3 of 3 — BOTTOM UP"). */
+  setupHeaderLabelB?: string;
+  /** True when the multi-setup plan includes turned side faces between/around `+z` and `-z`. */
+  setupHasTurnedFaces?: boolean;
+  /** True when side B (`-z`) zeroes X/Y off a datum notch instead of keeping side A's work origin. */
+  setupUsesDatumNotchB?: boolean;
 }
 
 /** A cube of waste cut out of one corner of the block from the top. mm, setup 1's frame. */
@@ -1396,6 +1402,11 @@ function generateSolidSides(
   const sideCount = twoSided ? 2 : 1;
   for (let s = 0; s < sideCount; s++) {
     const side: 'A' | 'B' = s === 0 ? 'A' : 'B';
+    const uniqueNotchLines = [...new Set(
+      (opts.datumNotches ?? []).map(
+        (n) => `; Datum notch : ${f(n.x1 - n.x0)} mm cube out of the corner at X${f(n.x0)}-${f(n.x1)} Y${f(n.y0)}-${f(n.y1)}, the zero for a turned setup`
+      )
+    )];
     const header =
       side === 'A'
         ? [
@@ -1405,23 +1416,33 @@ function generateSolidSides(
                 ? '; Solid part machining — SIDE A of 2'
                 : '; Solid part machining — one side',
             ...common,
-            ...(twoSided
-              ? [
-                  `; Then        : flip the block over LEFT TO RIGHT (about the Y axis)${
-                    pins.length ? ' and drop it back onto the pins' : ', re-zero X and Y on the new near-left corner'
-                  }, re-zero Z on the new top face, and run side B`,
-                ]
-              : [`; Through cut : ${f(opts.throughCutMm)} mm into the spoilboard`]),
-            ...(opts.datumNotches ?? []).map(
-              (n) => `; Datum notch : ${f(n.x1 - n.x0)} mm cube out of the corner at X${f(n.x0)}-${f(n.x1)} Y${f(n.y0)}-${f(n.y1)}, the zero for a turned setup`
-            ),
+            ...(opts.setupHasTurnedFaces
+              ? ['; Then        : follow the next setup in the multi-setup plan and re-zero as directed on its setup card']
+              : twoSided
+                ? [
+                    `; Then        : flip the block over LEFT TO RIGHT (about the Y axis)${
+                      pins.length ? ' and drop it back onto the pins' : ', re-zero X and Y on the new near-left corner'
+                    }, re-zero Z on the new top face, and run side B`,
+                  ]
+                : [`; Through cut : ${f(opts.throughCutMm)} mm into the spoilboard`]),
+            ...uniqueNotchLines,
           ]
         : [
-            '; Solid part machining — SIDE B of 2',
+            opts.setupHeaderLabelB
+              ? `; Solid part machining — ${opts.setupHeaderLabelB}`
+              : '; Solid part machining — SIDE B of 2',
             ...common,
-            `; Setup       : side A already cut; block flipped LEFT TO RIGHT${
-              pins.length ? ' onto the registration pins' : ''
-            }, Z zeroed on this face. Do not re-zero X or Y${pins.length ? '' : ' unless the stock was cut to size'}.`,
+            opts.setupUsesDatumNotchB || opts.setupHasTurnedFaces
+              ? `; Setup       : bottom face (-Z) up; ${
+                  opts.setupUsesDatumNotchB
+                    ? 're-zero X and Y on the datum notch walls'
+                    : pins.length
+                      ? 'seat the block onto the registration pins'
+                      : 're-zero X and Y on the near-left corner of the block'
+                }, and re-zero Z on this top face.`
+              : `; Setup       : side A already cut; block flipped LEFT TO RIGHT${
+                  pins.length ? ' onto the registration pins' : ''
+                }, Z zeroed on this face. Do not re-zero X or Y${pins.length ? '' : ' unless the stock was cut to size'}.`,
           ];
 
     let prelude: string[] | undefined;
@@ -1445,6 +1466,11 @@ function generateSolidSides(
     for (let k = 0; k < surface.z.length; k++) deepest = Math.max(deepest, -surface.z[k]);
     // Past the half only by more than the surface's own float rounding.
     const depth = deepest > depthA + 1e-3 ? deepest : depthA;
+    if (opts.toolStickoutMm > 0 && depth > opts.toolStickoutMm + 1e-3) {
+      warnings.push(
+        `Side ${side} cut depth (${f(depth)} mm) exceeds tool stickout (${f(opts.toolStickoutMm)} mm) — the collet nut will hit the stock. Fit the cutter with at least ${f(depth + 2)} mm stickout or reduce cut depth.`
+      );
+    }
     // Side B stands turned left to right, so what is gone from its face is mirrored.
     const cutsBeforeSide = side === 'A' ? (opts.earlierCuts ?? []) : (opts.earlierCutsB ?? opts.earlierCuts ?? []);
     const touchOff = {

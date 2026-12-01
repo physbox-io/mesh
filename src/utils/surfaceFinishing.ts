@@ -119,11 +119,14 @@ export function finishSurface(
       if (lost > worst) worst = lost;
     }
     if (carved > 0 && blocked / carved > 0.02) {
-      const flutes = opts.finishingFluteLengthMm > 0
+      const explicitFlutes = opts.finishingFluteLengthMm > 0;
+      const flutes = explicitFlutes
         ? opts.finishingFluteLengthMm
         : finishBody[0]?.aboveTipMm ?? 0;
       warnings.push(
-        `Shank/holder clearance lifted the ${opts.finishingToolDiaMm} mm toolpath over ${((100 * blocked) / carved).toFixed(0)}% of the ${noun} (up to ${worst.toFixed(1)} mm above the surface; assumed ${flutes.toFixed(1)} mm reach). Set Flute Length in Advanced to your bit's actual cutting length, use a longer-reach bit, or disable shank clearance.`
+        explicitFlutes
+          ? `Shank/holder clearance lifted the ${opts.finishingToolDiaMm} mm toolpath over ${((100 * blocked) / carved).toFixed(0)}% of the ${noun} (up to ${worst.toFixed(1)} mm above the surface; ${flutes.toFixed(1)} mm flute length). Use a longer-reach bit or disable shank clearance.`
+          : `Shank/holder clearance lifted the ${opts.finishingToolDiaMm} mm toolpath over ${((100 * blocked) / carved).toFixed(0)}% of the ${noun} (up to ${worst.toFixed(1)} mm above the surface; assumed ${flutes.toFixed(1)} mm reach). Set Flute Length in Advanced to your bit's actual cutting length, use a longer-reach bit, or disable shank clearance.`
       );
     }
   }
@@ -710,14 +713,16 @@ export function finishSurface(
             }
 
             let rate = link ? linkRate : 0;
+            let last = pass[0];
             for (let i = 1; i < pass.length; i++) {
               const p = pass[i];
-              const prev = pass[i - 1];
-              const drop = p.z < prev.z - 1e-6 && Math.hypot(p.x - prev.x, p.y - prev.y) < 1e-6;
+              if (Math.hypot(p.x - last.x, p.y - last.y, p.z - last.z) < 1e-4) continue;
+              const drop = p.z < last.z - 1e-6 && Math.hypot(p.x - last.x, p.y - last.y) < 1e-6;
               const want = drop ? opts.finishingPlungeRate : opts.finishingFeedrate;
               w.cutTo(p.x, p.y, p.z);
               w.gcode.push(`G1 X${f(p.x)} Y${f(p.y)} Z${f(p.z)}${want !== rate ? ` F${Math.round(want)}` : ''}`);
               rate = want;
+              last = p;
             }
             down = true;
             w.segments.push({
@@ -955,14 +960,16 @@ export function finishSurface(
           // stated the feed already.
           // A link that ended on a drop left the plunge rate set.
           let rate = link ? linkRate : 0;
+          let last = pass[0];
           for (let i = 1; i < pass.length; i++) {
             const p = pass[i];
-            const prev = pass[i - 1];
-            const drop = p.z < prev.z - 1e-6 && Math.hypot(p.x - prev.x, p.y - prev.y) < 1e-6;
+            if (Math.hypot(p.x - last.x, p.y - last.y, p.z - last.z) < 1e-4) continue;
+            const drop = p.z < last.z - 1e-6 && Math.hypot(p.x - last.x, p.y - last.y) < 1e-6;
             const want = drop ? opts.finishingPlungeRate : opts.finishingFeedrate;
             w.cutTo(p.x, p.y, p.z);
             w.gcode.push(`G1 X${f(p.x)} Y${f(p.y)} Z${f(p.z)}${want !== rate ? ` F${Math.round(want)}` : ''}`);
             rate = want;
+            last = p;
           }
           down = true;
 

@@ -220,10 +220,12 @@ export function generateReliefCarveGcode(
     res *= shrink;
     cols = Math.ceil(stockW / res) + 1;
     rows = Math.ceil(stockD / res) + 1;
-    warnings.push(
-      `Surface sampled every ${res.toFixed(2)} mm — the stock is too large to sample at the ` +
-        `${stepover.toFixed(2)} mm stepover. Detail finer than that is smoothed out.`
-    );
+    if (res.toFixed(2) !== stepover.toFixed(2)) {
+      warnings.push(
+        `Surface sampled every ${res.toFixed(2)} mm — the stock is too large to sample at the ` +
+          `${stepover.toFixed(2)} mm stepover. Detail finer than that is smoothed out.`
+      );
+    }
   }
 
   // Puts the model on the stock at a plan scale and a height scale, and

@@ -236,7 +236,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
         spindleRpm: settled.spindleRpm,
         cutFeedrate: settled.finishingFeedrate,
         plungeRate: settled.finishingPlungeRate,
-        depthMm: settled.carveDepthMm,
+        depthMm: result.reliefDepthMm ?? settled.carveDepthMm,
       }),
     });
   };
@@ -401,12 +401,12 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
                 className="lg:col-span-2"
                 hintAlign="end"
                 label="Cut Through"
-                hint="Leave 1 mm keeps the board whole under the deepest cut. Through cuts the model's holes right through the stock and 0.3 mm into the spoilboard."
+                hint="Keep Base stops inside the stock under the deepest cut (at least 1 mm in Fill mode, or whatever stock remains in True Size). Through cuts the model's holes right through the stock and 0.3 mm into the spoilboard."
               >
                 <Segmented
                   value={(options.cutThroughMm ?? 0) > 0 ? 'through' : 'leave'}
                   onChange={(v) => set('cutThroughMm', v === 'through' ? 0.3 : 0)}
-                  options={[['leave', 'Leave 1 mm'], ['through', 'Through']] as const}
+                  options={[['leave', 'Keep Base'], ['through', 'Through']] as const}
                 />
               </Field>
 
