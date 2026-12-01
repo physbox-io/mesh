@@ -1351,6 +1351,16 @@ export interface SceneGraph {
    */
   simFidelity?: 'standard' | 'print';
   /**
+   * How imperfectly this scene is built when simulated: from 'off' (exact CAD
+   * perfection, the default) through workshop tolerances to 'poorly_handmade'
+   * (crooked joints, flimsy welds, misshapen parts, material flaws, and weak
+   * garment seams). Applied non-destructively at compile/sim time; authored
+   * geometry and fabrication exports are never modified.
+   */
+  badlyMade?: BadlyMadeLevel;
+  /** Deterministic RNG seed for `badlyMade` perturbations (default 1). */
+  badlyMadeSeed?: number;
+  /**
    * Pictures pinned in the viewport to model from - a photo of the thing being
    * copied, a drawing, a sketch. Drawn only: they take no part in the physics,
    * any export, the DFM checks or picking. See utils/referenceImages.ts.
@@ -1385,6 +1395,24 @@ export type BackgroundId =
   | 'workbench'
   | 'coffee_table';
 
+/** Spectrum of dynamic base-excitation shaking applied to the world. */
+export type ShakeLevel =
+  | 'off'
+  | 'symmetry'
+  | 'tremor'
+  | 'bump'
+  | 'quake_minor'
+  | 'quake_strong'
+  | 'richter_max';
+
+/** Spectrum of build imperfection ("badly-madeness") applied non-destructively. */
+export type BadlyMadeLevel =
+  | 'off'
+  | 'workshop'
+  | 'handbuilt'
+  | 'sloppy'
+  | 'poorly_handmade';
+
 /** The world a scene runs in. Metres, seconds, kg/m³. */
 export interface SceneEnvironment {
   gravityZ: number;
@@ -1398,6 +1426,8 @@ export interface SceneEnvironment {
   background: BackgroundId;
   /** World Z height (m) of the free water surface, or null when dry (default). */
   waterLevel: number | null;
+  /** Base-excitation shake level ('off' by default). */
+  shake: ShakeLevel;
 }
 
 /** Which drawing view a reference image faces, and so which plane it lies in. */

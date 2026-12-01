@@ -11,6 +11,8 @@ export const DOCS_TABS = [
     { id: 'sound', label: '🔊 Sound & Acoustics' },
     { id: 'friction', label: '🛷 Friction Controls' },
     { id: 'breaking', label: '💔 Breaking & Denting' },
+    { id: 'realism', label: '🫨 Shake & Build Quality' },
+    { id: 'environment', label: '🌍 Environment & Display' },
     { id: 'water', label: '💧 Container Water' },
     { id: 'balance', label: '⚖️ Balance & Ballast' },
   ]},

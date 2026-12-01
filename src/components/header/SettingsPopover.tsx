@@ -1,7 +1,9 @@
-import { Settings, X } from 'lucide-react';
+import { Dices, Settings, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import type { BackgroundId } from '../../types/scene';
+import type { BackgroundId, BadlyMadeLevel, ShakeLevel } from '../../types/scene';
 import { BACKGROUND_OPTIONS } from '../../store/sceneEnvironment';
+import { SHAKE_PROFILES } from '../../utils/shakeSignal';
+import { BADLY_MADE_PROFILES } from '../../utils/imperfection';
 import { useStore } from '../../store/useStore';
 import { getPhysicsWorkerClient } from '../../store/physicsEngine';
 import { useSoundStore } from '../../store/soundStore';
@@ -10,7 +12,6 @@ import { useViewQuality } from '../../store/viewQualityStore';
 import { SliderValue } from '../SliderValue';
 import { RangeInput } from '../RangeInput';
 import { DocsInfoButton } from '../docs/DocsInfoButton';
-import { MIN_MAX_TOKENS, MAX_MAX_TOKENS } from '../../utils/llmSettings';
 import { useLlmSettings } from '../../hooks/useLlmSettings';
 
 /**
@@ -35,13 +36,17 @@ function SettingsPopoverBody({ llm }: { llm: ReturnType<typeof useLlmSettings> }
   const toggleSound = useSoundStore((s) => s.toggleSound);
   const simFidelity = useStore((s) => s.sceneGraph.simFidelity ?? 'standard');
   const setSimFidelity = useStore((s) => s.setSimFidelity);
+  const badlyMade = useStore((s) => s.sceneGraph.badlyMade ?? 'off');
+  const badlyMadeSeed = useStore((s) => s.sceneGraph.badlyMadeSeed ?? 1);
+  const setBadlyMade = useStore((s) => s.setBadlyMade);
+  const rerollBadlyMadeSeed = useStore((s) => s.rerollBadlyMadeSeed);
   const highFidelity = simFidelity === 'print';
   const {
     setSettingsOpen,
-    gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, background, setEnvironment,
+    gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, background, shake, setEnvironment,
   } = useStore(useShallow((s) => ({
     setSettingsOpen: s.setSettingsOpen,
-    gravityZ: s.gravityZ, windX: s.windX, windY: s.windY, windGusting: s.windGusting, density: s.density, floorFriction: s.floorFriction, floorBounce: s.floorBounce, background: s.background, setEnvironment: s.setEnvironment,
+    gravityZ: s.gravityZ, windX: s.windX, windY: s.windY, windGusting: s.windGusting, density: s.density, floorFriction: s.floorFriction, floorBounce: s.floorBounce, background: s.background, shake: s.shake, setEnvironment: s.setEnvironment,
   })));
   return (
     /* Anchored to the settings button on a desktop. Below `lg` there is
@@ -55,7 +60,10 @@ function SettingsPopoverBody({ llm }: { llm: ReturnType<typeof useLlmSettings> }
       </h3>
       <div className="flex flex-col gap-4 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] pr-2 min-h-0">
         <div className="flex items-center justify-between gap-2">
-          <span id="hiResLabel" className="text-xs font-medium text-slate-500 dark:text-slate-400" title="Antialiasing, tone mapping and smoother curves. Turn off if the viewport is slow.">Hi-Res</span>
+          <span className="flex items-center gap-1.5">
+            <span id="hiResLabel" className="text-xs font-medium text-slate-500 dark:text-slate-400" title="Antialiasing, tone mapping and smoother curves. Turn off if the viewport is slow.">Hi-Res</span>
+            <DocsInfoButton tab="environment" />
+          </span>
           <button
             type="button"
             role="switch"
@@ -145,7 +153,10 @@ function SettingsPopoverBody({ llm }: { llm: ReturnType<typeof useLlmSettings> }
           <RangeInput min="-10" max="10" step="0.1" value={windY} onChange={(v) => setEnvironment({windY: v})} className="w-full accent-blue-500 cursor-pointer" />
         </div>
         <div className="flex items-center justify-between gap-2">
-          <span id="windGustingLabel" className="text-xs font-medium text-slate-500 dark:text-slate-400" title="Vary wind speed and crosswind with turbulent gusts instead of a steady constant breeze.">Wind Gusting</span>
+          <span className="flex items-center gap-1.5">
+            <span id="windGustingLabel" className="text-xs font-medium text-slate-500 dark:text-slate-400" title="Vary wind speed and crosswind with turbulent gusts instead of a steady constant breeze.">Wind Gusting</span>
+            <DocsInfoButton tab="environment" />
+          </span>
           <button
             type="button"
             role="switch"
@@ -186,6 +197,68 @@ function SettingsPopoverBody({ llm }: { llm: ReturnType<typeof useLlmSettings> }
           >
             <span className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform ${highFidelity ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
           </button>
+        </div>
+        <div className="flex flex-col gap-1">
+          <span className="flex items-center gap-1.5">
+            <label
+              htmlFor="envShake"
+              className="text-xs font-medium text-slate-500 dark:text-slate-400"
+              title="Apply base-excitation shaking to the world: from a super-light symmetry breaker (tips balls off ropes) up to Max Richter Scale."
+            >
+              Shake
+            </label>
+            <DocsInfoButton tab="realism" />
+          </span>
+          <select
+            id="envShake"
+            value={shake}
+            onChange={(e) => setEnvironment({ shake: e.target.value as ShakeLevel })}
+            title={SHAKE_PROFILES.find((o) => o.id === shake)?.description}
+            className="w-full px-2 py-1.5 text-xs border border-slate-200 dark:border-slate-800 rounded bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 shadow-inner focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+          >
+            {SHAKE_PROFILES.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-1">
+            <span className="flex items-center gap-1.5">
+              <label
+                htmlFor="envBadlyMade"
+                className="text-xs font-medium text-slate-500 dark:text-slate-400"
+                title="Simulate imperfect construction: crooked assembly, flimsy joints, part tolerances, material flaws, and fragile garment seams. Never alters exported CAD geometry."
+              >
+                Build Quality
+              </label>
+              <DocsInfoButton tab="realism" />
+            </span>
+            {badlyMade !== 'off' && (
+              <button
+                type="button"
+                onClick={rerollBadlyMadeSeed}
+                title={`Re-roll random build flaws (current seed #${badlyMadeSeed})`}
+                className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                <Dices className="w-3 h-3" /> #{badlyMadeSeed}
+              </button>
+            )}
+          </div>
+          <select
+            id="envBadlyMade"
+            value={badlyMade}
+            onChange={(e) => setBadlyMade(e.target.value as BadlyMadeLevel)}
+            title={BADLY_MADE_PROFILES.find((o) => o.id === badlyMade)?.description}
+            className="w-full px-2 py-1.5 text-xs border border-slate-200 dark:border-slate-800 rounded bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 shadow-inner focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+          >
+            {BADLY_MADE_PROFILES.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
         <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex flex-col gap-2.5">
           <div className="flex flex-col gap-1">
@@ -253,24 +326,6 @@ function SettingsPopoverBody({ llm }: { llm: ReturnType<typeof useLlmSettings> }
                 )}
               </optgroup>
             </select>
-          </div>
-          <div className="flex flex-col gap-1">
-            <label htmlFor="copilotMaxTokens" className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center justify-between gap-1">
-              <span>📏 Copilot Max Response Tokens</span>
-              <span className="font-mono normal-case tracking-normal text-slate-600 dark:text-slate-300">{llm.settingsMaxTokens.toLocaleString()}</span>
-            </label>
-            <RangeInput
-              id="copilotMaxTokens"
-              min={MIN_MAX_TOKENS}
-              max={MAX_MAX_TOKENS}
-              step={1000}
-              value={llm.settingsMaxTokens}
-              onChange={llm.setMaxTokens}
-              className="w-full accent-blue-500 cursor-pointer"
-            />
-            <p className="text-[9px] text-slate-400 dark:text-slate-500 leading-snug">
-              Output budget for one copilot reply. Raise this if scene changes come back cut off; lower it to cut cost and latency.
-            </p>
           </div>
         </div>
       </div>

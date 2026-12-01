@@ -201,6 +201,7 @@ export const sceneCommands: McpCommands = {
     const result: HeadlessResult = await client.runHeadless(xml, sceneGraph, ticks, stride, impacts.judge, {
       contacts: !sections || sections.has('contacts'),
       waterLevel,
+      shake: useStore.getState().shake,
     });
     if (stillPending.length > 0) {
       result.warnings = [
@@ -854,6 +855,8 @@ export const sceneCommands: McpCommands = {
     if (Array.isArray(rawScene)) {
       sceneFields = {
         ...(current.simFidelity ? { simFidelity: current.simFidelity } : {}),
+        ...(current.badlyMade ? { badlyMade: current.badlyMade } : {}),
+        ...(current.badlyMadeSeed !== undefined ? { badlyMadeSeed: current.badlyMadeSeed } : {}),
         ...(current.referenceImages?.length ? { referenceImages: current.referenceImages } : {}),
         ...(current.brickwork ? { brickwork: current.brickwork } : {}),
         // The scene's own fabrics, which the new bodies may name.

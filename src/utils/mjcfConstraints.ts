@@ -1,4 +1,5 @@
-import type { SceneNode, SceneJoint } from '../types/scene';
+import type { BadlyMadeLevel, SceneNode, SceneJoint } from '../types/scene';
+import { badlyMadeProfileOf, flimsyConstraintAttrs } from './imperfection';
 import { quatRotateVecInv, type QuatWXYZ } from './sceneTree';
 import type { buildBreakModel } from './breakModel';
 import { RIGID_COUPLING, jointCouplingXml } from './jointCoupling';
@@ -127,7 +128,10 @@ const actuatorXml = (j: SceneJoint): string => {
  * friction on a coupled joint moves to where the chain feels it — so it must
  * run on the compile's own copy, and before the bodies are emitted.
  */
-export function constraintsXml(nodes: SceneNode[], breaks: ReturnType<typeof buildBreakModel>) {
+export function constraintsXml(nodes: SceneNode[], breaks: ReturnType<typeof buildBreakModel>, badlyMade?: BadlyMadeLevel) {
+  const imp = badlyMadeProfileOf(badlyMade);
+  const flimsyWeld = flimsyConstraintAttrs(imp.jointFlimsiness, 0.004);
+  const flimsyPin = flimsyConstraintAttrs(imp.jointFlimsiness, 0.002);
   const { actuators, welds, crumpleLocks, connects, bodyOf, jointsByName } = gather(nodes);
   // Every body's rest pose, world frame.
   const poses = restPoses(nodes);
@@ -178,7 +182,9 @@ export function constraintsXml(nodes: SceneNode[], breaks: ReturnType<typeof bui
     if (w.bodyId && (w.targetId === w.bodyId || target?.id === w.bodyId)) return;
     // A bolted joint: stiff, where the default weld lets a 3 kg drawer sag
     // millimetres onto what is under it. Only when asked for.
-    const stiff = w.rigid ? ' solref="0.004 1" solimp="0.99 0.999 0.0002 0.5 2"' : '';
+    const stiff = flimsyWeld
+      ? ` solref="${flimsyWeld.solref}" solimp="${flimsyWeld.solimp}"`
+      : w.rigid ? ' solref="0.004 1" solimp="0.99 0.999 0.0002 0.5 2"' : '';
     // Held at the welded part, not at the target's origin. MuJoCo's default
     // anchor is body2's origin, and a weld held there lets a small part far
     // from it swing round it: a 20 g knob welded to a drawer fell 165 mm in
@@ -211,7 +217,10 @@ export function constraintsXml(nodes: SceneNode[], breaks: ReturnType<typeof bui
       c.anchor[1] - body1Pos[1],
       c.anchor[2] - body1Pos[2],
     ]);
-    equalities += `\n    <connect name="connect_constraint_${i + 1}" body1="${xmlAttr(c.bodyName)}"${body2} anchor="${localAnchor.map(v => v.toFixed(6)).join(' ')}" ${RIGID_COUPLING} />`;
+    const pinAttrs = flimsyPin
+      ? `solref="${flimsyPin.solref}" solimp="${flimsyPin.solimp}"`
+      : RIGID_COUPLING;
+    equalities += `\n    <connect name="connect_constraint_${i + 1}" body1="${xmlAttr(c.bodyName)}"${body2} anchor="${localAnchor.map(v => v.toFixed(6)).join(' ')}" ${pinAttrs} />`;
   });
 
   for (const line of breaks.equality) equalities += `\n    ${line}`;
