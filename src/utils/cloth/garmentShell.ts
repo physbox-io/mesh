@@ -845,6 +845,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       // As the surface is read (fieldPoint): off the grid, whose nodes need not lie the same either side, a shell the same both sides read up to half a millimetre apart.
       const mu = m(u);
       field = Math.max(field, Math.abs(fieldPoint(mu[0], mu[1], mu[2]) - fieldPoint(u[0], u[1], u[2])));
+      // Once either side differs past what is the same, it is not: the rest need not be read.
+      if (field > SAME_SURFACE || drafted > SAME_SIDES) break;
     }
     sameSides = field <= SAME_SURFACE && drafted <= SAME_SIDES;
   }

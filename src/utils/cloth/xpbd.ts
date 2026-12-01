@@ -578,6 +578,7 @@ export class ClothSim {
     const boards: Board[] = [];
     for (const pc of this.pieces) for (const b of pc.model.boards ?? []) boards.push({ ...b, particles: b.particles.map((q) => pc.base + q) });
     this.boards = new BoardShapes(boards, this.n);
+    this.boards.seams(this.tackP, this.tackA, this.tackB, this.tackC, this.tackW0, this.tackW1, this.tackW2);
     this.clearBudget = new Float64Array(n); this.nearest = sh(new Float64Array(n)); this.skip = new Uint8Array(n); this.activeCollideIdx = sh(new Int32Array(n));
     this.colGen = sh(new Int32Array(colliders.length));
     this.colLip = sh(Float64Array.from(colliders, (c) => colliderLipschitz(c)));

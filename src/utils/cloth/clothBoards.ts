@@ -5,7 +5,11 @@
  * triangles), and the whole board, are matched to the flat pattern by the
  * best rotation, and each point goes to the average of where they put it.
  * Points held by something else (tacked where the board is sewn on) are
- * matched to, not moved: moved, the tacks pulled back and it went unstable.
+ * moved with what holds them: the board far stiffer than the cloth it is
+ * sewn to, the seam's cloth follows it (seams()). Moved alone, the tacks
+ * pulled them back and it went unstable; matched to and never moved, the
+ * board's sewn edge went wherever the soft cloth took it, and a cap's band,
+ * a millimetre uneven, kinked its peak's corner (minAdjDot 0.57).
  *
  * Why: the solver passes over the cloth a few times a step, point to point,
  * which holds a soft cloth but not a board. A peak sewn level to a cap's band
@@ -43,6 +47,11 @@ export class BoardShapes {
   private held: Uint8Array;
   private A = new Float64Array(9);
   private R = new Float64Array(9);
+  /** Each held point's tacks into cloth: [host a, b, c] and their weights (seams()). */
+  private seamOf = new Map<number, { tri: number[]; bary: number[] }[]>();
+  private carry: Float64Array | null = null;
+  private carryW: Float64Array | null = null;
+  private carried: number[] = [];
 
   constructor(boards: Board[], n: number) {
     const members = new Set<number>();
@@ -82,6 +91,26 @@ export class BoardShapes {
   }
 
   get active() { return this.clusters.length > 0; }
+
+  /**
+   * The tacks holding boards' points to cloth (point, then the host
+   * triangle's three and their weights): a held point the board moves takes
+   * its host's points with it, so the tack still holds and the cloth there
+   * follows the board. Hosts on a board themselves are left to their own.
+   */
+  seams(p: ArrayLike<number>, a: ArrayLike<number>, b: ArrayLike<number>, c: ArrayLike<number>, w0: ArrayLike<number>, w1: ArrayLike<number>, w2: ArrayLike<number>) {
+    const onBoard = new Uint8Array(this.held.length);
+    for (const cl of this.clusters) for (const i of cl.ids) onBoard[i] = 1;
+    this.seamOf.clear();
+    for (let k = 0; k < p.length; k++) {
+      if (!this.held[p[k]]) continue;
+      const tri = [a[k], b[k], c[k]];
+      if (tri.some((v) => onBoard[v])) continue;
+      (this.seamOf.get(p[k]) ?? this.seamOf.set(p[k], []).get(p[k])!).push({ tri, bary: [w0[k], w1[k], w2[k]] });
+    }
+    this.carry = new Float64Array(3 * this.held.length);
+    this.carryW = new Float64Array(this.held.length);
+  }
 
   /** Snapshot cluster quaternions for state preservation across worker rebuilds. */
   quats(): Float64Array {
@@ -175,10 +204,37 @@ export class BoardShapes {
         count[i] += blend;
       }
     }
+    const { seamOf, carry, carryW, carried } = this;
     for (let k = 0; k < members.length; k++) {
       const i = members[k];
-      if (!w[i] || !count[i] || this.held[i]) continue;
-      x[3 * i] = goal[3 * i] / count[i]; x[3 * i + 1] = goal[3 * i + 1] / count[i]; x[3 * i + 2] = goal[3 * i + 2] / count[i];
+      if (!w[i] || !count[i]) continue;
+      const gx = goal[3 * i] / count[i], gy = goal[3 * i + 1] / count[i], gz = goal[3 * i + 2] / count[i];
+      if (this.held[i]) {
+        // Sewn into cloth: moved, and its host's points by as much, each by
+        // the share of it the tacks give them (none, it stays as held).
+        const sm = seamOf.get(i);
+        if (!sm || !carry || !carryW) continue;
+        const dx = gx - x[3 * i], dy = gy - x[3 * i + 1], dz = gz - x[3 * i + 2];
+        let moved = false;
+        for (const { tri, bary } of sm) for (let e = 0; e < 3; e++) {
+          const v = tri[e], bw = bary[e];
+          if (!w[v] || bw <= 0) continue;
+          if (!carryW[v]) carried.push(v);
+          carry[3 * v] += bw * dx; carry[3 * v + 1] += bw * dy; carry[3 * v + 2] += bw * dz; carryW[v] += bw;
+          moved = true;
+        }
+        if (moved) { x[3 * i] = gx; x[3 * i + 1] = gy; x[3 * i + 2] = gz; }
+        continue;
+      }
+      x[3 * i] = gx; x[3 * i + 1] = gy; x[3 * i + 2] = gz;
+    }
+    if (carry && carryW) {
+      for (const v of carried) {
+        const f = 1 / carryW[v];
+        x[3 * v] += carry[3 * v] * f; x[3 * v + 1] += carry[3 * v + 1] * f; x[3 * v + 2] += carry[3 * v + 2] * f;
+        carry[3 * v] = carry[3 * v + 1] = carry[3 * v + 2] = 0; carryW[v] = 0;
+      }
+      carried.length = 0;
     }
   }
 }
