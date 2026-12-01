@@ -89,6 +89,63 @@ interface Knife { x: number; d: number; dir: 1 | -1; r: number; L: number; sigma
 const UNPRESS = 0.15, UNPRESSED_SET = 0;
 const sub = (a: number[], b: number[]) => [a[0] - b[0], a[1] - b[1]] as V2;
 
+/**
+ * Where along the seam each point of a flat piece lies: its slash, harmonic
+ * over the piece (cotangent weights), held to `fixed` (the seam's own points
+ * at their arc length, the side seams leaving its ends at theirs) and free
+ * elsewhere. The nearest point on the seam cannot say: a point half a metre
+ * down a skirt reads the seam's direction there, and a dip of 0.4 mm across
+ * a few centimetres of it (a form's lumbar hollow at a yoke) turned the slash
+ * 24 mrad, a centimetre aside at the hem, and the hem's points came out of
+ * order across a pleat, folded through each other. A slash is drawn on the
+ * pattern from the seam to the hem; what the seam does finer than the piece
+ * is long dies out a little way down, as a harmonic function's ripples do.
+ */
+function slashes(uv: number[][], tris: number[], fixed: Map<number, number>, guess: number[]): number[] {
+  const n = uv.length;
+  const nbr: Map<number, number>[] = Array.from({ length: n }, () => new Map());
+  for (let t = 0; t < tris.length; t += 3) {
+    for (let e = 0; e < 3; e++) {
+      const i = tris[t + e], j = tris[t + ((e + 1) % 3)], o = tris[t + ((e + 2) % 3)];
+      const a = sub(uv[i], uv[o]), b = sub(uv[j], uv[o]);
+      const cross = Math.abs(a[0] * b[1] - a[1] * b[0]);
+      // Half the cotangent of the angle across, kept positive (an obtuse
+      // angle's negative weight can put a point outside its neighbours' range).
+      const wt = Math.max(1e-3, (0.5 * (a[0] * b[0] + a[1] * b[1])) / Math.max(cross, 1e-18));
+      nbr[i].set(j, (nbr[i].get(j) ?? 0) + wt); nbr[j].set(i, (nbr[j].get(i) ?? 0) + wt);
+    }
+  }
+  const x = Float64Array.from(guess);
+  for (const [i, v] of fixed) x[i] = v;
+  const free = Array.from({ length: n }, (_, i) => i).filter((i) => !fixed.has(i));
+  if (!free.length) return Array.from(x);
+  // Conjugate gradients on the free points, the fixed ones on the right.
+  const diag = new Float64Array(n);
+  for (let i = 0; i < n; i++) for (const w of nbr[i].values()) diag[i] += w;
+  const r = new Float64Array(n), p = new Float64Array(n), Ap = new Float64Array(n);
+  const A = (v: Float64Array, out: Float64Array) => {
+    for (const i of free) { let acc = diag[i] * v[i]; for (const [j, w] of nbr[i]) if (!fixed.has(j)) acc -= w * v[j]; out[i] = acc; }
+  };
+  A(x, Ap);
+  let rr = 0, scale = 1;
+  for (const i of free) { let b = 0; for (const [j, w] of nbr[i]) if (fixed.has(j)) b += w * x[j]; r[i] = b - Ap[i]; p[i] = r[i]; rr += r[i] * r[i]; }
+  for (const v of fixed.values()) scale = Math.max(scale, Math.abs(v));
+  const tol = (1e-12 * scale) ** 2 * free.length;
+  for (let it = 0; it < 4 * free.length && rr > tol; it++) {
+    A(p, Ap);
+    let pAp = 0;
+    for (const i of free) pAp += p[i] * Ap[i];
+    if (!(pAp > 0)) break;
+    const alpha = rr / pAp;
+    let rr2 = 0;
+    for (const i of free) { x[i] += alpha * p[i]; r[i] -= alpha * Ap[i]; rr2 += r[i] * r[i]; }
+    const beta = rr2 / rr;
+    rr = rr2;
+    for (const i of free) p[i] = r[i] + beta * p[i];
+  }
+  return Array.from(x);
+}
+
 /** Nearest point on a polyline extended straight past both ends: its arc parameter, and the point. */
 function project(pts: V2[], at: number[], q: number[]): { s: number; p: V2 } {
   let best = Infinity, bs = 0, bp: V2 = [pts[0][0], pts[0][1]];
@@ -400,8 +457,13 @@ export function spreadPanel(shell: GarmentShell, k: number, piece: FlatPiece, si
   };
   // Each point of the piece, spread: the same offset from the seam, at its sigma.
   // Faded (keep < 1), it moves only that share of the way.
-  const fwd = uv.map((q) => {
-    const { s: x, p } = project(W, s, q);
+  // Each point's slash (slashes): held at the seam's points and along the side seams leaving its ends.
+  const fixedS = new Map<number, number>();
+  run.forEach((l, i) => fixedS.set(l, s[i]));
+  for (const i of sideOf) if (!fixedS.has(outline[i])) fixedS.set(outline[i], proj[i].x);
+  const slashS = slashes(uv, tris, fixedS, uv.map((q) => project(W, s, q).s));
+  const fwd = uv.map((q, l) => {
+    const x = slashS[l], p = pointAt(W, s, x);
     const sigma = sigmaOf(x), w = pointAt(Wp, atp, sigma), off: V2 = [q[0] - p[0], q[1] - p[1]], k = keep(Math.hypot(off[0], off[1]));
     return { s: x, sigma, off, k, at: [q[0] + k * (w[0] + off[0] - q[0]), q[1] + k * (w[1] + off[1] - q[1])] as V2 };
   });
