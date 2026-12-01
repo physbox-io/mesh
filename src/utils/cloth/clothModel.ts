@@ -725,7 +725,9 @@ function sewnOnEdges(groups: ClothRenderGroup[], panels: number, placed: { piece
       if (with_.size) { const other = [...with_].sort()[0]; return { line: [piece.name, other].sort().join('/'), sewn: true, to: [other] }; }
       return {};
     });
-    f.ids = piece.uv.map((_, l) => idOf.get(particleOf(l)) ?? -1);
+    const stitchId = new Map<number, number>();
+    for (const st of piece.stitches ?? []) if (idOf.has(st.particle) && !stitchId.has(st.local)) stitchId.set(st.local, idOf.get(st.particle)!);
+    f.ids = piece.uv.map((_, l) => idOf.get(particleOf(l)) ?? stitchId.get(l) ?? -1);
   }
 }
 
@@ -1657,9 +1659,47 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics, fitLimbs(), lipsAt));
       if (attachWarnings.length) warnings.push(...attachWarnings);
     }
-    // Pieces let into slits the shell opened (garmentInserts): their sides the slits' lips' own particles.
-    if (shell.inserts?.length && !asPieces) addOns.push(...insertPieces(shell.inserts, (along) => chainLineRuns(shell.edges, along), (along) => new Set([...shell.seams, ...shell.edges, ...(shell.marks ?? [])].filter((l) => linePicks(l.name, along)).flatMap((l) => l.path)), x0, tris, (i) => shellNormals[i], spacing, colour, toWorld, warnings));
-    else if (shell.inserts?.length) warnings.push(`inserts: laid out as pieces, ${shell.inserts.map((i) => i.name).join(', ')} not placed.`);
+    // Pieces let into slits the shell opened (garmentInserts): worn, their sides the slits' lips' own particles; laid out as pieces, flat beside their slit and stitched to the lips' panel copies over sewTime.
+    if (shell.inserts?.length) {
+      const lipParticles = asPieces ? (() => {
+        const edgeKey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+        const edgeOwner = new Map<string, [number, number][]>();
+        hostPanels.forEach((hp, k) => {
+          const wp = wornPanels[k];
+          for (let t = 0; t < wp.tris.length; t += 3) {
+            const c = [wp.tris[t], wp.tris[t + 1], wp.tris[t + 2]];
+            for (let e = 0; e < 3; e++) {
+              const la = c[e], lb = c[(e + 1) % 3], ga = wp.particles[la], gb = wp.particles[lb];
+              if (ga < 0 || gb < 0) continue;
+              const kk = edgeKey(ga, gb);
+              const list = edgeOwner.get(kk) ?? edgeOwner.set(kk, []).get(kk)!;
+              list.push([ga, hp.particles[la]], [gb, hp.particles[lb]]);
+            }
+          }
+        });
+        return (lip: number[]) => {
+          const out = new Map<number, number[]>();
+          const add = (g: number, p: number) => {
+            const list = out.get(g) ?? out.set(g, []).get(g)!;
+            if (!list.includes(p)) list.push(p);
+          };
+          for (let k = 1; k < lip.length; k++) {
+            const entries = edgeOwner.get(edgeKey(lip[k - 1], lip[k]));
+            if (entries) for (const [g, p] of entries) add(g, p);
+          }
+          for (const g of lip) if (!out.has(g)) for (const p of copies.get(g) ?? []) add(g, p);
+          return out;
+        };
+      })() : undefined;
+      const insertX = asPieces ? shell.points.map(toWorld) : x0;
+      addOns.push(...insertPieces(
+        shell.inserts,
+        (along) => chainLineRuns(shell.edges, along),
+        (along) => new Set([...shell.seams, ...shell.edges, ...(shell.marks ?? [])].filter((l) => linePicks(l.name, along)).flatMap((l) => l.path)),
+        insertX, asPieces ? [] : tris, (i) => shellNormals[i], spacing, colour, toWorld, warnings,
+        lipParticles ? { standOff: PIECE_STAND_OFF, lipParticles } : undefined,
+      ));
+    }
     overlayTrisStart = tris.length;
     // Which way each particle's cloth faces out, from the triangles placed so
     // far (the garment's, then each add-on's as it is placed): what a piece's

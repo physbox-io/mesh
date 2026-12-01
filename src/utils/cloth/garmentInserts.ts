@@ -424,9 +424,13 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
  * Each insert as a piece: its outline meshed, its two sides between its
  * ends the slit's two lips' own particles (`runsOf` the shell's edges by
  * name, as particles), each side's points spaced as the lip's by length
- * along both; started on the cloth it replaces, drawn to its cut lengths. In world coordinates (`x`, `normalOf` the way the cloth faces out, by particle; `toWorld` the form frame's).
+ * along both; started on the cloth it replaces, drawn to its cut lengths.
+ * When `laidOut` is given (`layout: 'pieces'`), each insert is placed flat
+ * beside its slit (stood off along the slit's outward normal) and stitched
+ * to the host panels' lip particles over `sewTime` instead of sharing them.
+ * In world coordinates (`x`, `normalOf` the way the cloth faces out, by particle; `toWorld` the form frame's).
  */
-export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { run: number[]; closed: boolean }[], lineOf: (name: string) => Set<number>, x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], toWorld: (p: number[]) => number[], warnings: string[]): AddOnPiece[] {
+export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { run: number[]; closed: boolean }[], lineOf: (name: string) => Set<number>, x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], toWorld: (p: number[]) => number[], warnings: string[], laidOut?: { standOff: number; lipParticles: (lip: number[]) => Map<number, number[]> }): AddOnPiece[] {
   const out: AddOnPiece[] = [];
   for (const pi of placed) {
     // Laid face down, cut from its outline mirrored, so it is laid face up.
@@ -540,6 +544,36 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
         if (!mids.size) break;
       }
     }
+    const nn = [0, 0, 0];
+    for (const p of run) { const q = normalOf(p); for (let c = 0; c < 3; c++) nn[c] += q[c]; }
+    const out3 = unit(nn);
+    const meta = {
+      name: pi.name, source: pi.source, sewnLine: pi.name,
+      rgba: ins.rgba ?? colour, ...(ins.rgba ? {} : { tint: 1 }), ...(ins.material ? { material: ins.material } : {}),
+      ...(ins.pattern ? { pattern: ins.pattern } : {}), ...(ins.materialOverrides ? { materialOverrides: ins.materialOverrides } : {}),
+      uv: mesh.uv, tris: mesh.tris, outline: ins.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)),
+      tacks: [], strain95: 0,
+    };
+    if (laidOut) {
+      // Laid out as a flat piece: rigid in the slit's frame (t, bv), stood off along the slit's outward normal, and stitched to the panels' lip particles over sewTime.
+      const mid = e0.map((v, c) => (v + e1[c]) / 2 + out3[c] * laidOut.standOff);
+      const halfL = frame.length / 2;
+      const start = mesh.uv.map((q) => {
+        const [lx, ly] = frame.local(q as [number, number]);
+        return mid.map((v, c) => v + t[c] * (lx - halfL) + bv[c] * ly);
+      });
+      const lipMap = new Map<number, Set<number>>();
+      for (const { lip } of sewnEdges) {
+        for (const [g, ps] of laidOut.lipParticles(lip)) {
+          const set = lipMap.get(g) ?? lipMap.set(g, new Set()).get(g)!;
+          for (const p of ps) set.add(p);
+        }
+      }
+      const stitches: { local: number; particle: number; sew: boolean }[] = [];
+      for (const [local, g] of shared) for (const particle of lipMap.get(g) ?? []) stitches.push({ local, particle, sew: true });
+      out.push({ ...meta, start, facing: mesh.uv.map(() => out3), stitches });
+      continue;
+    }
     // Started where the cloth it replaces was: each point at the same place
     // in the outline's frame on the opening's cloth (from the nearest few of
     // it, and of its sewn points, on the lips where the outline puts them).
@@ -571,9 +605,7 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     // lip's edges grazing); and wider than its opening, standing out of it,
     // the middle most, so it is drawn to its cut lengths one way, not folded
     // through itself.
-    const nn = [0, 0, 0];
-    for (const p of run) { const q = normalOf(p); for (let c = 0; c < 3; c++) nn[c] += q[c]; }
-    const out3 = unit(nn), sewnUv = [...shared.keys()].map((l) => mesh.uv[l]);
+    const sewnUv = [...shared.keys()].map((l) => mesh.uv[l]);
     const edgeDist = mesh.uv.map((q) => sewnUv.reduce((m2, r2) => Math.min(m2, Math.hypot(q[0] - r2[0], q[1] - r2[1])), Infinity));
     const deepest = Math.max(1e-9, ...edgeDist), excess = Math.max(0, 1 - pi.narrowed);
     const rise = 0.5 * Math.sqrt(2 * width0(ins) * 2 * width0(ins) * excess);
@@ -601,13 +633,7 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     // only moving), and laid to its cut lengths again between.
     if (bestN && untangleStart(best!, mesh.tris, shared, hostNear, x, relax)) warnings.push(`inserts '${pi.name}': starts through the cloth beside it; it is untangled as the scene starts.`);
     for (let l = 0; l < start.length; l++) start[l] = best![l];
-    out.push({
-      name: pi.name, source: pi.source, sewnLine: pi.name,
-      rgba: ins.rgba ?? colour, ...(ins.rgba ? {} : { tint: 1 }), ...(ins.material ? { material: ins.material } : {}),
-      ...(ins.pattern ? { pattern: ins.pattern } : {}), ...(ins.materialOverrides ? { materialOverrides: ins.materialOverrides } : {}),
-      uv: mesh.uv, tris: mesh.tris, outline: ins.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)),
-      start, tacks: [], shared: [...shared].map(([local, particle]) => ({ local, particle })), strain95: 0,
-    });
+    out.push({ ...meta, start, shared: [...shared].map(([local, particle]) => ({ local, particle })) });
   }
   // Pairs cut alike either side: the one's outline the other's, mirrored names.
   for (const p of out) {
