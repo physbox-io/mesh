@@ -1536,21 +1536,6 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       // Loops the belt brings (none asked for of their own) come off with it.
       for (const p of beltPieces(b, loopCount, paths, shell.tris, wornPanels, hostPanels, x0, wornX, wornNormal, spacing, colour, !!beltSpec && !asPieces, addOns)) addOns.push(p.source === 'beltLoops' && settings.beltLoops === undefined ? { ...p, source: 'belt' } : p);
     }
-    // Button stands: the lapping front run on over the other along a buttoned opening.
-    if (!asPieces) {
-      for (const trim of settings.trims ?? []) {
-        if (trim.kind !== 'button' || !trim.along || standWidth(trim) <= 0) continue;
-        const buttons = new Set(trimList.filter((t) => t.trim === trim).map((t) => t.point));
-        for (const { run } of chainLineRuns(shell.seams.filter((sm) => sm.open), trim.along)) {
-          const holders = hostPanels.map((_, k) => k).filter((k) => wornPanels[k].particles.includes(run[Math.floor(run.length / 2)]));
-          const overK = holders.find((k) => panelSide[k] === (trim.lap ?? 'right')), underK = holders.find((k) => panelSide[k] !== (trim.lap ?? 'right'));
-          if (overK === undefined || underK === undefined) continue;
-          const stand = standPiece(`stand_${hostPanels[overK].name}`, run, hostPanels[overK], hostPanels[underK], wornPanels[overK].particles, wornPanels[underK].particles, standWidth(trim), buttons, { ...trim, size: trim.size ?? TRIM_DEFAULTS.button.size, rgba: trim.rgba ?? TRIM_DEFAULTS.button.rgba }, doneUp(trim) > 0, x0);
-          if (stand) { stand.rgba = colour; stand.tint = 1; stand.source = `trims.${(settings.trims ?? []).indexOf(trim)}.stand=0`; addOns.push(stand); }
-        }
-      }
-    }
-    reseatHeld();
     // Lapels turned back off the fronts' roll lines (on the front however it
     // lies: worn, or laid out flat as a piece), and a collar round the
     // neckline (worn only: its neck edge is the neckline's own points).
@@ -1612,6 +1597,26 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       }
       letDown(lapels.map((l) => l.piece));
     }
+    // Button stands: the lapping front run on over the other along a buttoned
+    // opening. Made once the lapels are: where a lapel turns back from the
+    // break, the stand's top ends on its front edge.
+    if (!asPieces) {
+      for (const trim of settings.trims ?? []) {
+        if (trim.kind !== 'button' || !trim.along || standWidth(trim) <= 0) continue;
+        const buttons = new Set(trimList.filter((t) => t.trim === trim).map((t) => t.point));
+        for (const { run } of chainLineRuns(shell.seams.filter((sm) => sm.open), trim.along)) {
+          const holders = hostPanels.map((_, k) => k).filter((k) => wornPanels[k].particles.includes(run[Math.floor(run.length / 2)]));
+          const overK = holders.find((k) => panelSide[k] === (trim.lap ?? 'right')), underK = holders.find((k) => panelSide[k] !== (trim.lap ?? 'right'));
+          if (overK === undefined || underK === undefined) continue;
+          const stand = standPiece(`stand_${hostPanels[overK].name}`, run, hostPanels[overK], hostPanels[underK], wornPanels[overK].particles, wornPanels[underK].particles, standWidth(trim), buttons, { ...trim, size: trim.size ?? TRIM_DEFAULTS.button.size, rgba: trim.rgba ?? TRIM_DEFAULTS.button.rgba }, doneUp(trim) > 0, x0,
+            (across) => warnings.push(`trims[${(settings.trims ?? []).indexOf(trim)}].stand ${standWidth(trim)} m laps past the edge of the front under it, which is about ${across.toFixed(2)} m across from the opening at its narrowest; a stand laps over that front only.`),
+            addOns.filter((pc) => pc.joinPanel === hostPanels[underK].name));
+          if (stand) { stand.rgba = colour; stand.tint = 1; stand.source = `trims.${(settings.trims ?? []).indexOf(trim)}.stand=0`; addOns.push(stand); }
+        }
+      }
+    }
+    // Linings and facings held where the shell is, once a stand has moved the over front's edge.
+    reseatHeld();
     // Cloth of any shape sewn on along its lines (worn: its sewn side is the line's own points).
     if (settings.attached?.length && !asPieces) {
       // The form as well as the garment to start clear of: hung past the garment's edge, a piece starts by the body.
