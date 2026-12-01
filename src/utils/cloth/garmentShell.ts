@@ -1824,7 +1824,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // Up the piece as it is cut: along the limb's drafted line.
     const t = limb ? (draftedLimbs.get(part)?.straight ?? limb.path).tangent(alongLimb(part, c)) : null;
     const upAxis = t ? (t[2] <= 0 ? [-t[0], -t[1], -t[2]] : t) : [0, 0, 1];
-    return { base, cx: c[0], gore: cover.names === 'gore', sideAlways: cover.names === 'frontBackSide', tris: p, upAxis };
+    return { base, cx: c[0], cz: c[2], gore: cover.names === 'gore', sideAlways: cover.names === 'frontBackSide', tris: p, upAxis };
   });
   const count = (key: string, list: string[]) => list.filter((n) => n === key).length;
   const bases = named.map((q) => q.base);
@@ -1835,8 +1835,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // front cut from the neck down one leg: its other half, mostly body, is
   // frontR, not front).
   const sided = named.map((q) => (!q.gore && (q.sideAlways || (count(q.base, bases) >= 2 && Math.abs(q.cx) >= 0.02 && bothSides(q.base))) ? `${q.base}${q.cx > 0 ? 'L' : 'R'}` : q.base));
-  // Numbered from the middle out (a centre back before a side back), gores round.
-  const rank = named.map((_, k) => k).sort((a, b) => (named[a].gore ? a - b : Math.abs(named[a].cx) - Math.abs(named[b].cx)));
+  // Numbered from the middle out (a centre back before a side back), gores
+  // round; those as far out (both across the middle: a bodice and its skirt)
+  // from the top down. Not by the order their triangles come in: settled as
+  // a half and mirrored, a dress's bodice and skirt swapped numbers.
+  const outFrom = (k: number) => (Math.abs(named[k].cx) < 0.02 ? 0 : Math.abs(named[k].cx));
+  const rank = named.map((_, k) => k).sort((a, b) => (named[a].gore ? a - b : outFrom(a) - outFrom(b) || named[b].cz - named[a].cz));
   const used = new Map<string, number>(), number = new Array<number>(named.length);
   for (const k of rank) { const n = (used.get(sided[k]) ?? 0) + 1; used.set(sided[k], n); number[k] = n; }
   const panels = named.map((q, k) => ({ name: q.gore || count(sided[k], sided) > 1 ? `${sided[k]}${number[k]}` : sided[k], tris: q.tris, upAxis: q.upAxis }));
