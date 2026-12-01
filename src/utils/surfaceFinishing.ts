@@ -235,7 +235,7 @@ export function finishSurface(
           ...(opts.roughingEnabled && job.scrap !== undefined
             ? {
                 skipFloorAt: (x: number, y: number) =>
-                  materialLevelAt(x, y) <= floorZ + 0.05,
+                  materialLevelAt(x, y) <= floorZ + Math.max(0.5, opts.roughingAllowanceMm) + 0.5,
               }
             : {}),
         }
@@ -361,7 +361,7 @@ export function finishSurface(
         if (
           opts.roughingEnabled &&
           job.scrap?.(pt.x, pt.y) &&
-          materialLevelAt(pt.x, pt.y) <= z + 0.05
+          materialLevelAt(pt.x, pt.y) <= z + Math.max(0.5, opts.roughingAllowanceMm) + 0.5
         ) {
           return { x: pt.x, y: pt.y, z: 0 };
         }
@@ -462,7 +462,7 @@ export function finishSurface(
           const targetZ = Math.min(0, Math.max(floorZ, pt.z));
           let needsRest = false;
           let standingZ = -Infinity;
-          if (targetZ < -1e-6 && !job.scrap?.(pt.x, pt.y)) {
+          if (targetZ < -1e-6 && !(outsideRoughWin(pt.x, pt.y) && job.scrap?.(pt.x, pt.y))) {
             const outside = outsideRoughWin(pt.x, pt.y);
             const rad = outside ? finishRad : restCheckRad;
             standingZ = Math.min(0, w.stock.highestUnder(pt.x, pt.y, rad, w.cutter.profile));
