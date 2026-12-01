@@ -129,6 +129,7 @@ export function finishSurface(
   }
 
   let finishingRasterLines = 0;
+  let restCleanupPasses = 0;
   // How much depth one sweep of the raster is allowed to take. With roughing on
   // there is only the allowance left to remove, so the whole surface comes off
   // in one sweep. With roughing off the finishing tool is clearing the entire
@@ -412,6 +413,16 @@ export function finishSurface(
     const restRuns: RestRun[] = [];
     for (let g = 0; g < placed.length; g++) {
       for (let k = 0; k < placed[g].length; k++) {
+        // Non-flat waterlines already step down top-to-bottom by `stepover`.
+        // When `stepover <= restStepdown`, the main waterline pass clears steep
+        // flanks safely without duplicating stacked contours in rest-cleanup.
+        if (
+          placedLevels[g][k] !== undefined &&
+          opts.finishingToolType !== 'flat' &&
+          stepover <= restStepdown + 1e-6
+        ) {
+          continue;
+        }
         const plan = placed[g][k];
         let stretch: RestPt[] = [];
         let startIdx = 0;
@@ -455,7 +466,14 @@ export function finishSurface(
             const outside = outsideRoughWin(pt.x, pt.y);
             const rad = outside ? finishRad : restCheckRad;
             standingZ = Math.min(0, w.stock.highestUnder(pt.x, pt.y, rad, w.cutter.profile));
-            needsRest = standingZ - targetZ > restThreshold;
+            // Inside the roughing window, distinguish genuine unroughed corners
+            // and narrow valleys (where the larger roughing cutter could not
+            // reach, so `materialLevelAt` stays high) from normal roughing
+            // Z-layer stair steps on sloped flanks (where roughing did reach).
+            const unroughedDepth = outside
+              ? standingZ - targetZ
+              : Math.min(standingZ, materialLevelAt(pt.x, pt.y)) - targetZ;
+            needsRest = unroughedDepth > restThreshold;
           }
           if (needsRest) {
             if (stretch.length === 0) startIdx = i;
@@ -643,7 +661,7 @@ export function finishSurface(
             if (!cuts) continue;
 
             let pass = simplifyPass(squareUpWalls(sub), PATH_SIMPLIFY_MM);
-            finishingRasterLines++;
+            restCleanupPasses++;
             const head = pass[0];
 
             // Link directly across the surface when close and within the rest stepdown.
@@ -964,7 +982,7 @@ export function finishSurface(
     prevLimit = limit;
   }
 
-  if (finishingRasterLines === 0) {
+  if (finishingRasterLines === 0 && restCleanupPasses === 0) {
     return { error: 'The chosen stock and stepover produced no finishing passes.' };
   }
   return { finishingRasterLines };

@@ -184,6 +184,67 @@ describe('Bug 1: Finishing rest-layering prevents full-depth plunges in unroughe
     );
     expect(maxCutAxis).toBeLessThan(2.5);
   });
+
+  it('sloped organic relief (3.175 mm rough -> 2 mm ball-nose finish) does not re-slice waterlines or roughing stair steps', () => {
+    // 40 x 19 x 12 mm ellipsoidal relief with steep ~70-degree flanks on 50 x 30 x 14 mm hardwood stock.
+    const rx = 20, ry = 9.5, rz = 12;
+    const rings = 12, segs = 24;
+    const pts: number[][] = [];
+    const faces: number[] = [];
+    // Bottom center (0) and top apex (1)
+    pts.push([0, 0, 0], [0, 0, rz]);
+    for (let r = 1; r <= rings; r++) {
+      const phi = (r / rings) * (Math.PI / 2); // 0 at apex -> pi/2 at base
+      const sinP = Math.sin(phi), cosP = Math.cos(phi);
+      for (let s = 0; s < segs; s++) {
+        const th = (s / segs) * Math.PI * 2;
+        pts.push([rx * sinP * Math.cos(th), ry * sinP * Math.sin(th), rz * cosP]);
+      }
+    }
+    const idx = (r: number, s: number) => 2 + (r - 1) * segs + (s % segs);
+    for (let s = 0; s < segs; s++) {
+      faces.push(1, idx(1, s), idx(1, s + 1)); // apex fan
+      faces.push(0, idx(rings, s + 1), idx(rings, s)); // base cap
+    }
+    for (let r = 1; r < rings; r++) {
+      for (let s = 0; s < segs; s++) {
+        const a = idx(r, s), b = idx(r, s + 1), c = idx(r + 1, s + 1), d = idx(r + 1, s);
+        faces.push(a, d, c, a, c, b);
+      }
+    }
+    const renderVertices = pts.flatMap(([x, y, z]) => [x / 1000, y / 1000, z / 1000]);
+    const vertices = pts.flatMap(([x, y, z]) => [x / 1000, z / 1000, -y / 1000]);
+    const dome = body([{ type: 'mesh', size: [1], renderVertices, vertices, faces }]);
+
+    const base = {
+      ...DEFAULT_RELIEF_OPTIONS,
+      stockWidthMm: 50,
+      stockDepthMm: 30,
+      stockThicknessMm: 14,
+      fitMode: 'manual' as const,
+      scalePercent: 100,
+      verticalScaleMode: 'model' as const,
+      backgroundMode: 'skip' as const,
+      material: 'hardwood' as const,
+      roughingEnabled: true,
+      finishingEnabled: true,
+      finishingToolDiaMm: 2.0,
+      finishingToolType: 'ball_nose' as const,
+      finishingStrategy: 'hybrid' as const,
+    };
+
+    const bigRough = generateReliefCarveGcode(dome, { ...base, roughingToolDiaMm: 3.175 });
+    const sameRough = generateReliefCarveGcode(dome, { ...base, roughingToolDiaMm: 2.0 });
+    expect(bigRough.success, bigRough.error).toBe(true);
+    expect(sameRough.success, sameRough.error).toBe(true);
+
+    // Switching from 2 mm to 3.175 mm roughing must not inflate finishing passes or time.
+    expect(bigRough.finishingRasterLines).toBeLessThanOrEqual(Math.ceil(sameRough.finishingRasterLines * 1.2));
+    const bigFinishSec = bigRough.estimatedTimeSeconds - bigRough.roughingTimeSeconds;
+    const sameFinishSec = sameRough.estimatedTimeSeconds - sameRough.roughingTimeSeconds;
+    expect(bigFinishSec).toBeLessThanOrEqual(sameFinishSec * 1.25);
+    expect(bigRough.estimatedTimeSeconds).toBeLessThan(sameRough.estimatedTimeSeconds);
+  });
 });
 
 describe('Bug 2: reliefOptionsFor parses finishingVBitAngleDeg and triggers rederive', () => {
