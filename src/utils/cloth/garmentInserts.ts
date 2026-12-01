@@ -18,6 +18,7 @@ import { splitAlong } from './garmentSurface';
 import { orientRun } from './garmentAttached';
 import { meshOutline } from './clothMesh';
 import type { AddOnPiece } from './garmentAddOns';
+import { contourStep, edgeStep, findCrossings, regionStep, untangleMesh } from './clothUntangle';
 
 type V3 = number[];
 type Line = { name: string; path: number[]; open?: boolean };
@@ -272,26 +273,30 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
       // would cut (the zero of `f` across each triangle), a few times; only
       // where the opening is closed round, not run out past an edge.
       const gu = new Map<number, number>(), gv = new Map<number, number>(), fv = new Map<number, number>();
+      // And each side as wide again as makes its own lip so (the cloth either side of a seam lies differently: a flared skirt's front and back).
       let k = 1, offSlit = offSlitAt(1);
+      const wide = new Map<number, number>([[1, 1], [-1, 1]]);
       const evaluate = () => {
         offSlit = offSlitAt(k);
         for (const i of cand) {
           if (!side.has(i)) { fv.set(i, R); continue; }
           const o = offSlit(points[i]);
           gu.set(i, o.u); gv.set(i, (side.get(i)! || 1) * o.d);
-          fv.set(i, k * polygonDistance([o.u, gv.get(i)!], poly));
+          fv.set(i, k * polygonDistance([o.u, gv.get(i)! / wide.get(side.get(i)! || 1)!], poly));
         }
       };
       evaluate();
       // What its sides sewn to the lips come to (at a line's end, not what lies across that end: a godet's base).
       const across0 = (q: number[]) => (endSign > 0 ? q[0] >= L * (1 - 1e-6) : endSign < 0 ? q[0] <= L * 1e-6 : false);
       const [i0s, i1s] = insertEnds(ins), stretch = (fwd: boolean) => { let len = 0; for (let q = i0s; q !== i1s; q = (q + (fwd ? 1 : -1) + poly.length) % poly.length) { const r2 = poly[(q + (fwd ? 1 : -1) + poly.length) % poly.length]; if (!(across0(r2) && across0(poly[q]))) len += Math.hypot(r2[0] - poly[q][0], r2[1] - poly[q][1]); } return len; };
-      const want = stretch(true) + stretch(false);
+      const fwdSide = (() => { let y = 0; for (let q = i0s; q !== i1s; q = (q + 1) % poly.length) y += poly[q][1]; return y + poly[i1s][1] >= 0 ? 1 : -1; })();
+      const wantSide = new Map<number, number>([[fwdSide, stretch(true)], [-fwdSide, stretch(false)]]), want = stretch(true) + stretch(false);
       for (let it = 0; it < 4; it++) {
         // Closed round, or run out past the line's end it was asked for at: not past any other edge.
         const inside1 = ln.closed || ((endSign < 0 || mid1(k * h) - k * h > 0.01) && (endSign > 0 || mid1(k * h) + k * h < pl.length - 0.01));
         if (!inside1) break;
         let got = 0;
+        const gotSide = new Map<number, number>([[1, 0], [-1, 0]]);
         for (let q = 0; q < tris.length; q += 3) {
           const c = [tris[q], tris[q + 1], tris[q + 2]];
           if (!c.every((i) => gu.has(i))) continue;
@@ -300,12 +305,14 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
             const a1 = c[e], b1 = c[(e + 1) % 3], fa = fv.get(a1)!, fb = fv.get(b1)!;
             if ((fa < 0) !== (fb < 0)) { const w = fa / (fa - fb); hits.push(points[a1].map((v, m) => v + (points[b1][m] - v) * w)); }
           }
-          if (hits.length === 2) got += dist(hits[0], hits[1]);
+          if (hits.length === 2) { const l1 = dist(hits[0], hits[1]), sd1 = c.reduce((acc, i) => acc + gv.get(i)!, 0) >= 0 ? 1 : -1; got += l1; gotSide.set(sd1, gotSide.get(sd1)! + l1); }
         }
         if (got < 0.5 * want) break;
         const ratio = want / got;
-        if (Math.abs(ratio - 1) < 0.02) break;
+        const sides1 = [1, -1].map((sd1) => (gotSide.get(sd1)! > 0.25 * wantSide.get(sd1)! ? wantSide.get(sd1)! / gotSide.get(sd1)! / ratio : 1));
+        if (Math.abs(ratio - 1) < 0.02 && sides1.every((r1) => Math.abs(r1 - 1) < 0.03)) break;
         k = Math.max(0.4, Math.min(1.5, k * ratio));
+        [1, -1].forEach((sd1, j1) => wide.set(sd1, Math.max(0.5, Math.min(2, wide.get(sd1)! * sides1[j1]))));
         evaluate();
       }
       // Between points (where a cut crosses an edge): where it is off the slit
@@ -322,7 +329,7 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
         }
         if (a2 < 0 || !side.has(a2)) return R;
         const o = offSlit(p);
-        return k * polygonDistance([o.u, (side.get(a2) || 1) * o.d], poly);
+        return k * polygonDistance([o.u, ((side.get(a2) || 1) * o.d) / wide.get(side.get(a2) || 1)!], poly);
       };
       const near = (p: number[]) => dist(p, mid) < R;
       const locked = new Set<number>();
@@ -363,12 +370,31 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
           for (const o of byEdge.get(kk) ?? []) if (!gone.has(o) && inside(o)) { gone.add(o); stack.push(o); }
         }
       }
+      // A triangle left with all three corners on the opening's edge (in the
+      // point of a V) is in it: left, its sewn piece's triangle there lay on
+      // it, through it.
+      {
+        const edgeOf = new Set<number>();
+        for (const q of gone) for (let e = 0; e < 3; e++) edgeOf.add(tris[3 * q + e]);
+        for (let more = true; more;) {
+          more = false;
+          for (let q = 0; q < tris.length / 3; q++) {
+            if (gone.has(q) || ![0, 1, 2].every((e) => edgeOf.has(tris[3 * q + e]))) continue;
+            if (![0, 1, 2].some((e) => (byEdge.get(key(tris[3 * q + e], tris[3 * q + ((e + 1) % 3)])) ?? []).some((o) => gone.has(o)))) continue;
+            gone.add(q); more = true;
+          }
+        }
+      }
       const kept: number[] = [], taken = new Set<number>();
       for (let q = 0; q < tris.length / 3; q++) if (!gone.has(q)) kept.push(tris[3 * q], tris[3 * q + 1], tris[3 * q + 2]); else for (let e = 0; e < 3; e++) taken.add(tris[3 * q + e]);
-      const patch = [...taken].filter((i) => gu.has(i)).map((i) => ({ at: [gu.get(i)!, gv.get(i)!] as [number, number], p: points[i].slice() }));
+      const patch = [...taken].filter((i) => gu.has(i)).map((i) => ({ at: [gu.get(i)!, gv.get(i)! / wide.get(side.get(i)! || 1)!] as [number, number], p: points[i].slice() }));
       tris = kept;
       // Named by side where one entry made more than one.
-      const name = chosen.length > 1 ? `${ins.name}${chosen.filter((o) => o !== ln).some((o) => Math.sign(o.line.at(o.line.length / 2)[0]) !== Math.sign(mid[0])) ? (mid[0] > 0 ? 'L' : 'R') : `_${ri + 1}`}` : ins.name;
+      // Named by side where one entry made more than one, numbered where more than one is on a side.
+      const sideOf = (o: typeof ln) => Math.sign(o.line.at(o.line.length / 2)[0]);
+      const sameSide = chosen.filter((o) => sideOf(o) === sideOf(ln)), bySide = chosen.some((o) => sideOf(o) !== sideOf(ln));
+      const name = chosen.length < 2 ? ins.name : `${ins.name}${bySide ? (sideOf(ln) > 0 ? 'L' : 'R') : ''}${sameSide.length > 1 ? `_${sameSide.indexOf(ln) + 1}` : ''}`;
+      void ri;
       // The lines as they are now: a seam through it ends at it, its edge named for it.
       const uses = new Map<number, number>();
       for (let q = 0; q < tris.length; q += 3) for (let e = 0; e < 3; e++) { const kk = key(tris[q + e], tris[q + ((e + 1) % 3)]); uses.set(kk, (uses.get(kk) ?? 0) + 1); }
@@ -400,7 +426,7 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
  * name, as particles), each side's points spaced as the lip's by length
  * along both; started on the cloth it replaces, drawn to its cut lengths. In world coordinates (`x`, `normalOf` the way the cloth faces out, by particle; `toWorld` the form frame's).
  */
-export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], toWorld: (p: number[]) => number[], warnings: string[]): AddOnPiece[] {
+export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { run: number[]; closed: boolean }[], lineOf: (name: string) => Set<number>, x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], toWorld: (p: number[]) => number[], warnings: string[]): AddOnPiece[] {
   const out: AddOnPiece[] = [];
   for (const pi of placed) {
     // Laid face down, cut from its outline mirrored, so it is laid face up.
@@ -410,7 +436,11 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     if (!runs.length) { warnings.push(`inserts '${pi.name}': its slit has no edge to sew to; left out.`); continue; }
     const { run, closed } = runs[0];
     const e0 = toWorld(pi.ends[0]), e1 = toWorld(pi.ends[1]);
-    const nearestOn = (q: V3) => run.reduce((best, p, k) => (dist(x[p], q) < dist(x[run[best]], q) ? k : best), 0);
+    // The slit's ends on its opening: where the line it runs along meets it
+    // (by nearest alone, a godet's point was taken a point along one lip, and
+    // its point folded over there).
+    const onLine = lineOf(pi.spec.along), meets = run.map((_, k) => k).filter((k) => onLine.has(run[k]));
+    const nearestOn = (q: V3) => (meets.length ? meets : run.map((_, k) => k)).reduce((best, k) => (dist(x[run[k]], q) < dist(x[run[best]], q) ? k : best), (meets.length ? meets : [0])[0]);
     const k0 = nearestOn(e0), k1 = nearestOn(e1), m = run.length;
     // The lips, each from the slit's first end: round a closed opening to its other end both ways; an open one (run out past an edge) each way from it.
     let lips: number[][];
@@ -551,18 +581,25 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     // itself (the first of a few that does): its middle may stand out the way
     // the cloth about it bends back over it.
     const laid = start.map((q) => q.slice());
-    const layAt = (inward: number, up: number) => {
-      const st = laid.map((q, l) => { if (shared.has(l)) return q.slice(); const by = -inward + up * Math.sqrt(edgeDist[l] / deepest); return q.map((v, c) => v + out3[c] * by); });
+    // Or laid flat in the slit's frame and drawn to its cut lengths from there (at a narrow point, the cloth it replaces folds it).
+    const flatLaid = mesh.uv.map((q, l) => (shared.has(l) ? x[shared.get(l)!].slice() : (() => { const [lx, ly] = frame.local(q as [number, number]); return e0.map((v, c) => v + t[c] * lx + bv[c] * ly); })()));
+    relax(flatLaid);
+    const layAt = (inward: number, up: number, from = laid) => {
+      const st = from.map((q, l) => { if (shared.has(l)) return q.slice(); const by = -inward + up * Math.sqrt(edgeDist[l] / deepest); return q.map((v, c) => v + out3[c] * by); });
       if (up > 0 || inward !== SET_IN) relax(st);
       return st;
     };
     const hostNear = nearTris(hostTris, x, laid);
     let best: number[][] | null = null, bestN = Infinity;
-    for (const [inward, up] of [[SET_IN, rise], [2 * SET_IN, rise], [SET_IN, rise + 0.004], [-SET_IN, rise], [4 * SET_IN, rise], [SET_IN, rise + 0.01]]) {
-      const st = layAt(inward, up), nCross = startCrossings(st, mesh.tris, shared, hostNear, x);
+    for (const [inward, up, fromFlat] of [[SET_IN, rise, 0], [2 * SET_IN, rise, 0], [SET_IN, rise + 0.004, 0], [-SET_IN, rise, 0], [4 * SET_IN, rise, 0], [SET_IN, rise + 0.01, 0], [SET_IN, rise, 1], [-SET_IN, rise, 1], [4 * SET_IN, rise, 1]]) {
+      const st = layAt(inward, up, fromFlat ? flatLaid : laid), nCross = startCrossings(st, mesh.tris, shared, hostNear, x);
       if (nCross < bestN) { bestN = nCross; best = st; }
       if (!nCross) break;
     }
+    // Any left through the cloth or itself (folded at a narrow point) drawn
+    // out as the solver untangles cloth (its contours shrunk, its own points
+    // only moving), and laid to its cut lengths again between.
+    if (bestN && untangleStart(best!, mesh.tris, shared, hostNear, x, relax)) warnings.push(`inserts '${pi.name}': starts through the cloth beside it; it is untangled as the scene starts.`);
     for (let l = 0; l < start.length; l++) start[l] = best![l];
     out.push({
       name: pi.name, source: pi.source, sewnLine: pi.name,
@@ -625,4 +662,31 @@ function startCrossings(st: number[][], tris: number[], shared: Map<number, numb
   test(edgesOf(own), all);
   test(edgesOf(hostNear), own);
   return n;
+}
+
+/** An insert's start untangled where it is through the host's cloth near it or itself: the solver's contour shrinking, the host and its sewn points held. Returns the crossings left. */
+function untangleStart(st: number[][], tris: number[], shared: Map<number, number>, hostNear: number[], x: number[][], relax: (s: number[][]) => void): number {
+  // Local particles: its own points, then the host's near it.
+  const host = new Map<number, number>(), n0 = st.length;
+  const idOf = (l: number) => { const p = shared.get(l); if (p === undefined) return l; let h = host.get(p); if (h === undefined) { h = n0 + host.size; host.set(p, h); } return h; };
+  const T: number[] = tris.map(idOf);
+  for (const p of hostNear) { if (!host.has(p)) host.set(p, n0 + host.size); }
+  for (const p of hostNear) T.push(host.get(p)!);
+  const n = n0 + host.size, X = new Float64Array(3 * n), w = new Float64Array(n);
+  const write = () => { for (let l = 0; l < n0; l++) if (!shared.has(l)) for (let c = 0; c < 3; c++) X[3 * l + c] = st[l][c]; };
+  for (const [p, h] of host) for (let c = 0; c < 3; c++) X[3 * h + c] = x[p][c];
+  for (let l = 0; l < n0; l++) { w[l] = shared.has(l) ? 0 : 1; if (shared.has(l)) for (let c = 0; c < 3; c++) X[3 * l + c] = x[shared.get(l)!][c]; }
+  write();
+  const m = untangleMesh(n, Int32Array.from(T), []);
+  const dx = new Float64Array(3 * n), count = new Float64Array(n);
+  let crossings = findCrossings(X, m);
+  const modes = [contourStep, regionStep, edgeStep];
+  for (let it = 0, mode = 0; it < 300 && crossings.length && mode < modes.length; it++) {
+    if (!modes[mode](X, w, m, crossings, 0.001, dx, count)) { mode++; continue; }
+    for (let k = 0; k < 3 * n0; k++) X[k] += dx[k];
+    if (it % 10 === 9) { for (let l = 0; l < n0; l++) if (!shared.has(l)) st[l] = [X[3 * l], X[3 * l + 1], X[3 * l + 2]]; relax(st); write(); }
+    crossings = findCrossings(X, m);
+  }
+  for (let l = 0; l < n0; l++) if (!shared.has(l)) st[l] = [X[3 * l], X[3 * l + 1], X[3 * l + 2]];
+  return crossings.length;
 }

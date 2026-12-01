@@ -385,12 +385,11 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // A cut-on sleeve's underarm, a saddle between arm and side, cannot lie flat
   // in a fabric that does not give: a diamond gusset let into the side seam
   // there (garmentInserts), cut flat, the bodices then flat without the saddle.
-  // Not under a deep one (a dolman, a batwing: armhole past 0.05, as cut-on
-  // sleeves were told before there was a cut to choose), its web a sheet
-  // strung from arm to side, no saddle: a gown's bodices lie at 2.5 / 4.1% as
-  // they are, and a gusset there started folded through itself.
+  // Deep under the arm too (a dolman, a batwing gown): the hollows either
+  // side of its web are a saddle as well (a long woven dolman's front lay
+  // flat at 5.4% without, 4.8% with; a gown's 3.8-4.0%, 3.6-3.8%).
   const autoInserts: GarmentInsert[] = [];
-  if (d.inserts !== false && mat.give < CAP_NEED && d.armhole <= 0.05) {
+  if (d.inserts !== false && mat.give < CAP_NEED) {
     for (const arm of ['armL', 'armR'] as const) {
       if (arm === 'armL' ? !cutOnL : !cutOnR) continue;
       // At the top of the side seam under the arm: below the arm's root as
@@ -411,12 +410,12 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
 
 /**
  * A cut-on sleeve's underarm gusset, at a 1.75 m figure: along the side seam,
- * and across. Measured flat (strain95, a woven t-shirt, male / female): without, the
- * bodices 5.1-5.3 / 5.8-7.2%; 120 x 100 mm 3.9-4.2 / 3.5-3.7%; 100 x 80
- * 3.9-4.1 / 4.1-4.5%; 140 x 100 4.3-4.5 / 3.6-3.8%; 160 x 120 and larger,
- * its end reaching a short sleeve's cuff, 5.0-5.4 on the male.
+ * and across (a square set on its point). 120 x 120 mm, each lip opened to
+ * its own side's length (strain95, a woven t-shirt, male / female): 3.7 /
+ * 3.9-4.6%; 120 x 100 4.1 / 4.2-5.1%; 100 x 100 4.1 / 4.4-5.4%; without,
+ * 5.1-5.3 / 5.8-7.2%. Longer, its end reached a short sleeve's cuff.
  */
-export const GUSSET_LENGTH = 0.12, GUSSET_WIDTH = 0.1;
+export const GUSSET_LENGTH = 0.12, GUSSET_WIDTH = 0.12;
 
 /**
  * A leg's flare (GarmentDraft.flare: round the hem over round the thigh):

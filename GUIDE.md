@@ -1084,10 +1084,11 @@ What to know before changing it:
   the lip's own particles, spaced by length and its corners at the opening's, the rest started on the cloth
   it replaces and drawn to its cut lengths. The opening is scaled until each lip is as long over the cloth as
   the side sewn to it (laid at the outline's own size round an underarm, the lips came out a third longer and
-  the garment rode up 5 cm). The plan gives a woven cut-on sleeve (give under `CAP_NEED`) with a shallow
-  underarm (`armhole` up to 0.05) a diamond gusset at the top of each side seam (`autoInserts`); the bodices
-  then lie flat within 5% (a woven t-shirt's 3.5-4.8%, against 5.1-7.2% without), and draped it hangs as
-  without (hem within a millimetre). `inserts: false` drops the plan's; a draft insert of the same name
+  the garment rode up 5 cm). The plan gives a woven cut-on sleeve (give under `CAP_NEED`), kimono or
+  dolman, a 120 mm square gusset on point at the top of each side seam (`autoInserts`); the bodices then lie
+  flat within 5% (a woven t-shirt's 3.7-4.6%, against 5.1-7.2% without; a long dolman's 4.0-4.8%), and
+  draped it hangs as without (hem within a few millimetres). Each lip is opened to its own side's length;
+  the insert's start is untangled from the cloth round it as the solver untangles cloth. `inserts: false` drops the plan's; a draft insert of the same name
   replaces it, and detaching (`inserts`) lists them in the draft.
 - **Editor.** A cloth body uses the inspector's tabs: Main (kind, fabric, lengths, sleeves, pattern
   export), Shape (edges, collar and lapels, darts, gathers and pleats, sculpt, drawn lines), Texture

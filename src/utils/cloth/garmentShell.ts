@@ -1173,6 +1173,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // the elbow; the same pattern whatever the pose.
   const easeOf = new Map<number[], { reach: number[][]; dir: number[] }>();
   // A knit gives over the elbow as it is (as at the cap: garmentFullness.capEase): no ease cut in.
+  // Not a sleeve cut on (in one with the bodice, as a kimono's is): cut
+  // straight and worn bent, as a real one is. Eased there, the woven long
+  // kimono's front lay flat at 5.3-6.1% on an 80 degree elbow, 4.7% without.
   const elbowEased = fab.give < CAP_NEED;
   // The lines a point over a limb is carried between, each turning on the
   // radius the tube round the limb is modelled on (as `limbs`): the posed
@@ -1192,7 +1195,11 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     return carryLines.get(part)!;
   };
   const cut = points.map((p) => {
-    const part = nearest(p), drafted = draftedLimbs.get(part), l = drafted ?? (part === 'skin' || part === 'webL' || part === 'webR' ? undefined : rawLimbs[part]);
+    // A web is cut as the limb it is strung from (a cut-on sleeve's
+    // underarm, as drafted on the straight arm): left as posed, a dolman's
+    // web over a bent elbow was cut bent, and its front lay flat at 5.6%.
+    const near0 = nearest(p), part = covers.get(near0)?.web?.limb ?? near0;
+    const drafted = draftedLimbs.get(part), l = drafted ?? (part === 'skin' || part === 'webL' || part === 'webR' ? undefined : rawLimbs[part]);
     if (!l) return p.slice();
     const ls = linesOf(part, l)!, line = drafted ? ls.line : ls.posed;
     const cl = ls.posed.closest(p, l.length + 0.2);
@@ -1201,7 +1208,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const u = Math.min(1, Math.max(0, cl.s / ((DRAFT_BLEND * form.height) / 1.75))), w = u * u * (3 - 2 * u);
     const at = drafted ? [0, 1, 2].map((k) => p[k] + (c[k] + v[k] - p[k]) * w) : p.slice();
     // Where it would be with the limb bent to its room: carried from the drafted line onto that one.
-    if (elbowEased && l.room && ls.reach && cl.s > l.room.at - ls.width) {
+    if (elbowEased && l.room && ls.reach && cl.s > l.room.at - ls.width && covers.get(part)?.names !== 'frontBack') {
       // From where it is cut, on the drafted line, and at the distance off it
       // the sleeve is drafted to stand (the limb's own size and the cover's
       // stand-off), not where it is worn: the same whatever the pose (a shell

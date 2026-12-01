@@ -1519,7 +1519,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       if (attachWarnings.length) warnings.push(...attachWarnings);
     }
     // Pieces let into slits the shell opened (garmentInserts): their sides the slits' lips' own particles.
-    if (shell.inserts?.length && !asPieces) addOns.push(...insertPieces(shell.inserts, (along) => chainLineRuns(shell.edges, along), x0, tris, (i) => shellNormals[i], spacing, colour, toWorld, warnings));
+    if (shell.inserts?.length && !asPieces) addOns.push(...insertPieces(shell.inserts, (along) => chainLineRuns(shell.edges, along), (along) => new Set([...shell.seams, ...shell.edges, ...(shell.marks ?? [])].filter((l) => linePicks(l.name, along)).flatMap((l) => l.path)), x0, tris, (i) => shellNormals[i], spacing, colour, toWorld, warnings));
     else if (shell.inserts?.length) warnings.push(`inserts: laid out as pieces, ${shell.inserts.map((i) => i.name).join(', ')} not placed.`);
     overlayTrisStart = tris.length;
     // Which way each particle's cloth faces out, from the triangles placed so

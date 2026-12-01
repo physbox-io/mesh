@@ -6,8 +6,10 @@
 //
 // A woven cut-on sleeve's underarm is a saddle no flat piece can be: without
 // a gusset its bodices lay flat at 5.1-5.3% (male) and 5.8-7.2% (female),
-// past a woven's 5%; with the plan's diamond gusset at the top of each side
-// seam, 3.9-4.1% and 4.0-4.8%, the gusset flat by construction. Draped, it
+// past a woven's 5%; with the plan's square gusset on point at the top of
+// each side seam, 3.7% and 3.9-4.6%, the gusset flat by construction; a long
+// sleeve over a bent elbow (drafted on the straight arm) and a deep dolman's,
+// 3.6-4.8%. Draped, it
 // hangs as the kimono without: its hem 2 mm higher, its strain p99 3.1%
 // against 2.6% (opened at the outline's own size, the lips were a third
 // longer than the gusset's sides, it drew them in, and the hem rose 5 cm).
@@ -43,16 +45,16 @@ function modelled(d: GarmentDraft, figure: 'male' | 'female' = 'male') {
 const lines = (p: PatternPiece) => new Set((p.edges ?? []).map((e) => e.line));
 
 describe('an insert let into a slit', () => {
-  it('a woven cut-on sleeve gets a diamond gusset each side; a knit, a set-in sleeve or inserts: false none', () => {
+  it('a woven cut-on sleeve, kimono or dolman, gets a gusset each side; a knit, a set-in sleeve or inserts: false none', () => {
     const form = clampBodyForm({});
     expect(garmentPlan(woven, form).autoInserts?.map((a) => a.name)).toEqual(['gussetL', 'gussetR']);
     expect(garmentPlan({ ...woven, sleeveCutR: 'setIn' }, form).autoInserts?.map((a) => a.name)).toEqual(['gussetL']);
     expect(garmentPlan({ garment: 'tshirt', sleeveCut: 'cutOn' }, form).autoInserts).toBeUndefined();
     expect(garmentPlan({ garment: 'tshirt', material: 'woven' }, form).autoInserts).toBeUndefined();
     expect(garmentPlan({ ...woven, inserts: false }, form).autoInserts).toBeUndefined();
-    // Nor a deep one (a dolman, a batwing gown): its web a sheet from arm to side, no saddle.
-    expect(garmentPlan({ ...woven, armhole: 0.12 }, form).autoInserts).toBeUndefined();
-    expect(garmentPlan({ garment: 'gown' }, form).autoInserts).toBeUndefined();
+    // A deep one too (a dolman, a batwing gown): the hollows either side of its web are a saddle as well.
+    expect(garmentPlan({ ...woven, armhole: 0.12 }, form).autoInserts?.length).toBe(2);
+    expect(garmentPlan({ garment: 'gown' }, form).autoInserts?.length).toBe(2);
   });
 
   it('is checked at the door, kept through a change of kind, and detached to the draft to edit', () => {
@@ -89,7 +91,13 @@ describe('an insert let into a slit', () => {
         for (const body of ['front', 'back']) expect(lines(pieces.find((p) => p.name === body)!).has(n), `${figure} ${body} ${n}`).toBe(true);
       }
     }
-  }, 600_000);
+    // Long, over a bent elbow (cut as drafted on the straight arm), and deep under the arm (a dolman): flat, clear.
+    for (const figure of ['male', 'female'] as const) for (const d of [{ ...woven, sleeve: 0.55 }, { ...woven, sleeve: 0.55, armhole: 0.15 }] as GarmentDraft[]) {
+      const at = `${figure} ${JSON.stringify(d)}`, { pieces, crossings } = modelled(d, figure);
+      expect(crossings, at).toBe(0);
+      for (const p of pieces) expect(p.strain95, `${at} ${p.name}`).toBeLessThan(0.05);
+    }
+  }, 900_000);
 
   it('in the pattern: the gussets a mirrored pair cut 2, notched alike to the bodices', () => {
     const { pieces } = modelled(woven);
@@ -106,6 +114,7 @@ describe('an insert let into a slit', () => {
   it('any shape on any line: a godet up from a skirt\'s hem (its base free), a crotch gusset in a trouser\'s centre seam', () => {
     for (const figure of ['male', 'female'] as const) {
       const godet = modelled({ garment: 'skirt', inserts: [{ name: 'godet', along: 'side', at: 1, outline: [[0, 0], [0.25, -0.1], [0.25, 0], [0.25, 0.1]], ends: [0, 2] }] }, figure);
+      expect(godet.crossings, `${figure} godet`).toBe(0);
       expect(godet.pieces.map((p) => p.name).sort(), figure).toEqual(['back', 'front', 'godetL', 'godetR']);
       const gp = godet.pieces.find((p) => p.name === 'godetL')!;
       // Sewn up both sides to the front and back, its base past the hem left free.
@@ -116,7 +125,11 @@ describe('an insert let into a slit', () => {
       const crotch = modelled({ garment: 'trousers', inserts: [{ name: 'gusset', along: 'centre', near: [0, 0, 0.75], outline: [[0, 0], [0.06, -0.04], [0.12, 0], [0.06, 0.04]] }] }, figure);
       expect(crotch.crossings, `${figure} crotch`).toBe(0);
       expect(crotch.pieces.some((p) => p.name === 'gusset'), figure).toBe(true);
-      for (const p of [...godet.pieces, ...crotch.pieces]) expect(p.strain95, `${figure} ${p.name}`).toBeLessThan(0.05);
+      // A gusset of one's own, replacing the plan's on one side of a short dolman.
+      const hand = modelled({ ...woven, armhole: 0.12, inserts: [{ name: 'gussetL', along: 'side', near: [0.2, 0, 1.15], outline: [[0, 0], [0.06, -0.05], [0.12, 0], [0.06, 0.05]] }] }, figure);
+      expect(hand.crossings, `${figure} hand`).toBe(0);
+      expect(hand.pieces.map((p) => p.name).sort(), figure).toEqual(['back', 'front', 'gussetL', 'gussetR']);
+      for (const p of [...godet.pieces, ...crotch.pieces, ...hand.pieces]) expect(p.strain95, `${figure} ${p.name}`).toBeLessThan(0.05);
     }
   }, 600_000);
 
