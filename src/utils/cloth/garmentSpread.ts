@@ -520,6 +520,7 @@ export function spreadPanel(shell: GarmentShell, k: number, piece: FlatPiece, si
   if (gather) for (let i = 0; i <= 64; i++) deepest = Math.max(deepest, waveAt(0)((i / 64) * period)[1]);
   else for (const f of folds) deepest = Math.max(deepest, 4 * f.r);
   const rampDepth = Math.max(1.5 * spacing, 3 * deepest);
+  const foldLength = folds.reduce((a, f) => Math.max(a, f.L), 0);
   // At the seam a layer out, over the panel it is sewn to: laid on the seam,
   // its new points lay on that panel's edge, their edges along its triangles,
   // and read as through them. Where that panel is spread too, with new points
@@ -561,7 +562,14 @@ export function spreadPanel(shell: GarmentShell, k: number, piece: FlatPiece, si
     // the strip was cut at the one s, and the layers came out up to half a
     // mesh step out of place, stretched by up to 45%.)
     const base = pointAt(W, s, (1 - k) * sFlat + k * f.x);
-    const y = k * f.y * (atSeam + (1 - atSeam) * ramp) + (ramp < 1 ? seamLift(at3(base).x) * (1 - ramp) : 0);
+    // Out from the garment: a gather's waves shrink with its spread, but a
+    // pleat's layers are the cloth's thickness apart however short the fold
+    // (a tuck spread to a point narrows, its cloth no thinner), easing flat
+    // only where what is left of the fold is under a mesh step long. Scaled
+    // down with the spread, the layers came closer than the chord of a
+    // triangle sags across a curved back, and started through each other.
+    const u2 = Math.min(1, (k * foldLength) / spacing), layered = gather ? k : u2 * u2 * (3 - 2 * u2);
+    const y = layered * f.y * (atSeam + (1 - atSeam) * ramp) + (ramp < 1 ? seamLift(at3(base).x) * (1 - ramp) : 0);
     const { x, n } = at3([base[0] + off[0], base[1] + off[1]]);
     start.push([x[0] + n[0] * y, x[1] + n[1] * y, x[2] + n[2] * y]);
     normal.push(n);
