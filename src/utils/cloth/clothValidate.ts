@@ -236,6 +236,25 @@ function specProblems(cloth: Record<string, unknown>, at: string): string[] {
     list(out, `${w}.trims`, p.trims, (t, tw) => oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS));
   });
   list(out, `${at}.fasten`, cloth.fasten, (f, w) => { if (isObj(f.trim)) oneOf(out, `${w}.trim.kind`, f.trim.kind, TRIM_KINDS); });
+  list(out, `${at}.ties`, cloth.ties, (t, w) => {
+    const hasPiece = typeof t.piece === 'string' && t.piece.length > 0;
+    const hasEdge = typeof t.edge === 'string' && t.edge.length > 0;
+    const hasLine = typeof t.line === 'string' && t.line.length > 0;
+    if (!hasLine && (!hasPiece || !hasEdge)) {
+      out.push(`${w} needs either \`line\` (named line on this cloth) or both \`piece\` and \`edge\`.`);
+    }
+    if (t.line != null && (typeof t.line !== 'string' || !t.line)) out.push(`${w}.line must be a non-empty line name.`);
+    if (t.toLine != null && (typeof t.toLine !== 'string' || !t.toLine)) out.push(`${w}.toLine must be a non-empty line name.`);
+    if (t.toLine != null && (typeof t.toCloth !== 'string' || !t.toCloth)) out.push(`${w}.toLine requires \`toCloth\` naming the target cloth.`);
+    for (const k of ['span', 'toSpan'] as const) {
+      const s = t[k];
+      if (s != null && (!Array.isArray(s) || s.length !== 2 || s.some((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1))) {
+        out.push(`${w}.${k} must be [from, to] fractions between 0 and 1.`);
+      }
+    }
+    if (t.reverse != null && typeof t.reverse !== 'boolean') out.push(`${w}.reverse must be a boolean.`);
+    finite(out, `${w}.at`, t.at);
+  });
   for (const k of ['garment', 'draft'] as const) {
     const g = cloth[k];
     if (g == null) continue;

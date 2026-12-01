@@ -61,7 +61,10 @@ const PIECE: UnitTable<ClothPiece> = {
 };
 const EDGE: UnitTable<{ id: string; pts: number[][] }> = { id: 'text', pts: 'len' };
 
-const TIE: UnitTable<ClothTie> = { name: 'text', piece: 'text', edge: 'text', at: 'fraction', to: 'text', anchor: 'len', toCloth: 'text' };
+const TIE: UnitTable<ClothTie> = {
+  name: 'text', piece: 'text', edge: 'text', line: 'text', span: 'fraction', at: 'fraction',
+  to: 'text', anchor: 'len', toCloth: 'text', toLine: 'text', toSpan: 'fraction', reverse: 'flag',
+};
 const ELASTIC: UnitTable<ClothElastic> = { name: 'text', along: 'refs', ratio: 'ratio', length: 'len', stiffness: 'newtons' };
 const ARRANGE: UnitTable<ClothPull | ClothTurn> = { piece: 'text', at: 'len', to: 'len', via: 'len', turn: 'deg' };
 const POINT: UnitTable<ClothPoint> = { piece: 'text', at: 'len' };

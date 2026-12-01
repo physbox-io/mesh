@@ -303,7 +303,7 @@ export function buildClothWorld(
   // Settled before it is first drawn: a paused scene shows the cloth at rest, not as modelled.
   if (!deferSettle) sim.settleNow();
   const pose = () => sim.setPoses(bodyPose, geomPose);
-  const warnings = [...failed, ...models.flatMap((m) => (m.warnings ?? []).map((w) => `${m.name}: ${w}`))];
+  const warnings = [...failed, ...models.flatMap((m) => (m.warnings ?? []).map((w) => `${m.name}: ${w}`)), ...sim.warnings];
   if (sim.settleCut) warnings.push(sim.settleCut);
   return {
     sim, keys, models, zipsAsked, formBuilds, warnings, pose,

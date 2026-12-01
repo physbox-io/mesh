@@ -175,17 +175,30 @@ export interface ClothTurn {
 
 export interface ClothTie {
   name?: string;
-  piece: string;
-  edge: string;
+  /** Flat-piece tie: piece name (required unless `line` is set). */
+  piece?: string;
+  /** Flat-piece tie: edge id on `piece` (required unless `line` is set). */
+  edge?: string;
+  /** Named line on this garment/cloth (matched via `linePicks`, e.g. `'hem'`, `'waist'`, `'neckline'`, `'cuffL'`, or a custom curve name). Alternative to `piece` + `edge`. */
+  line?: string;
+  /** Optional `[from, to]` fraction `0..1` along `line` (wrapping across 0 on a closed line when `from > to`, as `GarmentAttachment.span`). */
+  span?: [number, number];
   at?: number;
   to?: string;
   anchor?: number[];
   /**
-   * Another cloth (its node's name) to sew the point to instead of a body:
-   * the nearest point of it where the two start, drawn together over the sew
-   * time. How an ornament goes on a garment.
+   * Another cloth (its node's name) to sew the point or line to instead of a body:
+   * when `toLine` is set, points along `line` (or `piece`+`edge`) are matched along
+   * that named line on `toCloth`; otherwise each point is sewn to the nearest point
+   * of `toCloth` where the two start, drawn together over the sew time.
    */
   toCloth?: string;
+  /** Named line on `toCloth` to sew onto (matched via `linePicks`). */
+  toLine?: string;
+  /** Optional `[from, to]` fraction `0..1` along `toLine` (wrapping across 0 on a closed line when `from > to`). */
+  toSpan?: [number, number];
+  /** Reverse pairing direction along `toLine` relative to `line` (when unset, auto-oriented to minimize endpoint distance). */
+  reverse?: boolean;
 }
 
 /** The built-in fabrics (utils/cloth/clothFabricData: each with its numbers, look and sources). */

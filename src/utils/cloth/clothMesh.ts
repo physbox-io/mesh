@@ -512,6 +512,8 @@ export function meshCloth(spec: ClothSpec): ClothMesh {
   });
   const ties: ClothMesh['ties'] = [];
   (spec.ties ?? []).forEach((t, tie) => {
+    if (t.line !== undefined && (!t.piece || !t.edge)) return;
+    if (!t.piece || !t.edge) throw new Error(`tie ${tie + 1} needs piece and edge (or line)`);
     const m = pieces[t.piece];
     if (!m) throw new Error(`tie names piece "${t.piece}", which this cloth does not have`);
     const ev = m.edgeVerts[t.edge];
