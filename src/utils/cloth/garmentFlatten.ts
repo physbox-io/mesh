@@ -461,10 +461,10 @@ interface EasedTri { t: number; ease: number; dir: V2 }
 const EASE_BAND = 0.03;
 
 /**
- * A piece's lengthening (an elbow's ease) is laid by bands along it this
- * long, metres, each the most it needs bar outliers, smoothed over
- * LENGTHEN_SMOOTH either way; and tapered to what its seams ease in over
- * LENGTHEN_TAPER in from them. Measured on a woven jacket's sleeve at 80
+ * A piece's lengthening (an elbow's ease) is measured by columns across it
+ * and bands along it this wide, metres, each smoothed over LENGTHEN_SMOOTH
+ * either way; and tapered to what its seams ease in over LENGTHEN_TAPER in
+ * from them. Measured on a woven jacket's sleeve at 80
  * degrees, flat strain95: 4.5% laid band by band, along the limb and capped
  * at the seam's own triangles; 3.8% along the piece as it lies flat, laid
  * again on it lengthened, smoothed 2 cm and tapered over 3. Smoothed 10 cm and
@@ -499,7 +499,8 @@ const LENGTHEN_ARAP = 3;
  * is as long that way as the longest it is at any of them; a piece can carry
  * that only changing straight across it (more along its back edge than its
  * front, as a sleeve's back is cut longer than its front), so it is laid as
- * the least such line that gives every point what it needs, its seams taking
+ * the least such line that gives every column across it what it needs in all
+ * (a slash spread at the elbow), its seams taking
  * in no more than the fabric eases (`seam`) and a dart the rest.
  */
 export interface PanelLengthen {
@@ -564,32 +565,50 @@ export function flattenPanel(name: string, shellPoints: number[][], shellTris: n
     longer.set(t / 3, { by: Math.max(0, by), dir });
   }
   if (lengthen && longer.size) {
-    // What each point needs (the most of the triangles round it), as it lies
-    // flat without it: across the piece (u) and along it (v). Laid straight
-    // across it: nothing at the edge on the side that needs least, rising
-    // through the middle of what needs most to the far edge (a sleeve's back
-    // cut longer than its front), along it as much as is needed there (the
-    // most of each band but its few outliers, the crook of a sharp bend).
-    const need = new Float64Array(P.length);
-    for (const [t, L] of longer) for (let j = 0; j < 3; j++) { const i = tris[3 * t + j]; need[i] = Math.max(need[i], L.by); }
+    // Laid as a cutter slashes and spreads a sleeve at the elbow: what the
+    // piece needs, as it lies flat without it (across it u, along it v), added
+    // as length along it that changes straight across it (a wedge opened along
+    // the slash, the back edge spread most), so it lies flat exactly; spread
+    // along it as the need is. Each column across the piece needs as much
+    // added length as its triangles need in all (each its stretch times its
+    // length along the piece): the wedge is the least straight line across
+    // that gives every column what it needs (the upper hull's tangent at the
+    // piece's middle), and none where that falls below nothing (its hinge).
+    // Whole columns, not the few points that need most: those (the crook of a
+    // sharp bend, a cut whose section is not round) moved with the pose, and
+    // the wedge laid through them with it, 1.3-1.5 times as wide.
     const plainUv = layOn ?? flattenPanel(name, shellPoints, shellTris, panelTris, seamPaths, arapIters, upAxis, edgeEase).uv;
     const u = plainUv.map((q) => q[0]), v = plainUv.map((q) => q[1]);
     let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
     for (let i = 0; i < P.length; i++) { uMin = Math.min(uMin, u[i]); uMax = Math.max(uMax, u[i]); vMin = Math.min(vMin, v[i]); vMax = Math.max(vMax, v[i]); }
-    const nb = Math.max(2, Math.ceil((vMax - vMin) / LENGTHEN_BAND));
-    const bandOf = (y: number) => Math.min(nb - 1, Math.max(0, ((y - vMin) / (vMax - vMin || 1)) * nb - 0.5));
-    const inBand: number[][] = Array.from({ length: nb }, () => []);
-    for (let i = 0; i < P.length; i++) if (need[i] > 0) inBand[Math.round(bandOf(v[i]))].push(need[i]);
-    const raw = inBand.map((l) => { if (!l.length) return 0; l.sort((x, y) => x - y); return l[Math.floor(0.9 * (l.length - 1))]; });
+    const nb = Math.max(2, Math.ceil((vMax - vMin) / LENGTHEN_BAND)), nc = Math.max(2, Math.ceil((uMax - uMin) / LENGTHEN_BAND));
+    const bh = (vMax - vMin || 1) / nb, cw = (uMax - uMin || 1) / nc;
+    // Added area by column (u) and band (v): each triangle's stretch times its flat area.
+    const col = new Float64Array(nc), row = new Float64Array(nb);
+    for (const [t, L] of longer) {
+      const c = [tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]];
+      const area = Math.abs((u[c[1]] - u[c[0]]) * (v[c[2]] - v[c[0]]) - (u[c[2]] - u[c[0]]) * (v[c[1]] - v[c[0]])) / 2;
+      const cu = (u[c[0]] + u[c[1]] + u[c[2]]) / 3, cv = (v[c[0]] + v[c[1]] + v[c[2]]) / 3;
+      col[Math.min(nc - 1, Math.max(0, Math.floor((cu - uMin) / cw)))] += L.by * area;
+      row[Math.min(nb - 1, Math.max(0, Math.floor((cv - vMin) / bh)))] += L.by * area;
+    }
+    // The wedge: added length W(u) = a + b u over each column's own.
+    // Each column's smoothed over LENGTHEN_SMOOTH either way, as the bands are: a column a triangle wide caught whole triangles or none.
     const SM = Math.round(LENGTHEN_SMOOTH / LENGTHEN_BAND);
-    const band = raw.map((_, k) => { let a = 0, w = 0; for (let q = -SM; q <= SM; q++) { const r = raw[k + q]; if (r === undefined) continue; const ww = SM + 1 - Math.abs(q); a += r * ww; w += ww; } return a / w; });
-    const most = (y: number) => { const f = bandOf(y), k = Math.floor(f), w = f - k; return band[k] * (1 - w) + band[Math.min(nb - 1, k + 1)] * w; };
-    // Where across it the most is needed: the middle of the points that need most.
-    const ranked = [...need.keys()].filter((i) => need[i] > 0).sort((x, y) => need[y] - need[x]);
-    const top = ranked.slice(0, Math.max(1, Math.ceil(ranked.length * 0.05))).map((i) => u[i]).sort((x, y) => x - y);
-    const uPeak = top.length ? top[Math.floor(top.length / 2)] : (uMin + uMax) / 2;
-    const uFrom = uPeak - uMin > uMax - uPeak ? uMin : uMax, span = uPeak - uFrom;
-    const by = Array.from({ length: P.length }, (_, i) => (Math.abs(span) > 1e-9 ? most(v[i]) * Math.max(0, (u[i] - uFrom) / span) : 0));
+    const smooth = (xs: Float64Array) => Array.from(xs, (_, k) => { let a = 0, w = 0; for (let q = -SM; q <= SM; q++) { const r = xs[k + q]; if (r === undefined) continue; const ww = SM + 1 - Math.abs(q); a += r * ww; w += ww; } return a / w; });
+    const cu = Array.from({ length: nc }, (_, j) => uMin + (j + 0.5) * cw), ce = smooth(col).map((x) => x / cw);
+    const mid = (uMin + uMax) / 2;
+    let wa = Math.max(...ce), wb = 0;
+    for (let i = 0; i < nc; i++) for (let j = i + 1; j < nc; j++) {
+      const b = (ce[j] - ce[i]) / (cu[j] - cu[i]), a = ce[i] - b * cu[i];
+      if (a + b * mid >= wa + wb * mid) continue;
+      if (ce.every((e, k) => a + b * cu[k] >= e - 1e-12)) { wa = a; wb = b; }
+    }
+    // Along the piece as the need is: what share of a column's added length each band takes.
+    const sm = smooth(row);
+    const total = sm.reduce((a, x) => a + x, 0) * bh;
+    const share = (y: number) => { const f = Math.min(nb - 1, Math.max(0, (y - vMin) / bh - 0.5)), k = Math.floor(f), w = f - k; return (sm[k] * (1 - w) + sm[Math.min(nb - 1, k + 1)] * w) / (total || 1); };
+    const by = Array.from({ length: P.length }, (_, i) => Math.max(0, wa + wb * u[i]) * share(v[i]));
     // Along its seams no more than the fabric eases in: what is more, the dart there takes up.
     const rim = new Set<number>();
     {
