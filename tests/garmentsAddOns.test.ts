@@ -10,6 +10,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
+import { bodyFormSection } from '../src/utils/cloth/bodyForm';
 import { CLOTH_THICKNESS } from '../src/utils/cloth/xpbd';
 import { CLOTH_MATERIALS } from '../src/utils/cloth/clothMesh';
 import { ballgownPreset, tailoredOutfitPreset } from '../src/presets/clothPresets';
@@ -148,6 +149,7 @@ describe('elastics, negative ease, pockets, and belts on garments', () => {
     }
     const rim = new Set<number>();
     for (const [k, ts] of byEdge) if (ts.length < 2) for (const v of k.split(',')) rim.add(Number(v));
+    const formM = tailoredOutfitPreset.nodes.find((nd) => nd.bodyForm)!.bodyForm!;
     const sum = (ts: number[]) => ts.reduce((acc, t) => [acc[0] + fn[t][0], acc[1] + fn[t][1], acc[2] + fn[t][2]], [0, 0, 0]);
     for (const grp of jeans.groups) {
       for (const p of grp.particles) {
@@ -181,7 +183,15 @@ describe('elastics, negative ease, pockets, and belts on garments', () => {
             : zero.length === 1 ? (() => { const [i, j] = [0, 1, 2].filter((k) => k !== zero[0]).map((k) => ids[k]), ts = byEdge.get(ek(i, j))!; return ts.length === 2 ? sum(ts) : null; })()
             : (() => { const v = ids[[0, 1, 2].find((k) => !zero.includes(k))!]; return rim.has(v) ? null : sum(byPoint.get(v)!); })();
           // Off the cloth's edge (the open front, the hem) a side is not defined, only how far.
-          bestSd = n ? Math.sign((cx - px) * n[0] + (cy - py) * n[1] + (cz - pz) * n[2] || 1) * d : d;
+          // The side the cloth's outside is on, as a layer round the body: away
+          // from the body's middle. Turned over (a knit's front edge rolled,
+          // the button stand folded under at the lowest button), a face winds
+          // the other way: there, with the jeans 1.4-2 cm behind both fronts
+          // (y -0.110 against -0.124 to -0.130, z 0.841) and nothing crossed,
+          // its own normal read them as 2.1 cm in front.
+          const outX = cx, outY = cy - bodyFormSection(formM, cz).centreY;
+          const no = n && n[0] * outX + n[1] * outY < 0 ? [-n[0], -n[1], -n[2]] : n;
+          bestSd = no ? Math.sign((cx - px) * no[0] + (cy - py) * no[1] + (cz - pz) * no[2] || 1) * d : d;
         }
         expect(bestSd, grp.name).toBeGreaterThan(CLOTH_THICKNESS);
       }
