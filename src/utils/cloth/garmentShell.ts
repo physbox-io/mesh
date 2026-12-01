@@ -378,6 +378,58 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
 
   // ---- The garment's surface: where the distance to what it covers is its ease.
   const rest = restOff(layer);
+  /**
+   * Where two parts meet (an armpit, a groin), the hollow between them
+   * spanned as one part's own hollows are (`bridge`: a woven spans a 40 mm
+   * ball's dip, a knit follows further in): the two parts closed together by
+   * that ball where they meet, each read as the plane it is there (its
+   * distance and the way it grows). In the crease the ball rests on both, and
+   * a point in the wedge it spans between them is that much nearer the cloth;
+   * where two parts meet nearly flat (a shoulder's top) the wedge is a sliver
+   * and nothing changes. Not a closing of the two meshes together: that
+   * closes the gap between an arm and the side it hangs by into a web however
+   * far down it runs, where a ball resting on both planes of a gap facing each
+   * other has no wedge to fill. Read sharp, the armhole lay in the crease
+   * between arm and side, its underarm 2 cm higher than the cloth spans it and
+   * its sleeve cap too shallow for the armhole it is eased into.
+   */
+  const partGrad = (ci: number, x: number, y: number, z: number) => {
+    const e = 0.5 * H, g = partSdfs[ci];
+    const v = [sampleGridXYZ(grid, g, x + e, y, z) - sampleGridXYZ(grid, g, x - e, y, z), sampleGridXYZ(grid, g, x, y + e, z) - sampleGridXYZ(grid, g, x, y - e, z), sampleGridXYZ(grid, g, x, y, z + e) - sampleGridXYZ(grid, g, x, y, z - e)];
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : null;
+  };
+  // `own`: read on that part's surface (as fieldPoint's `only`), bridged to the others it meets.
+  const bridged = (d: ArrayLike<number>, hung: number, x: number, y: number, z: number, own = -1) => {
+    if (own >= 0) hung = d[own];
+    if (bridge <= 0 || hung >= bridge) return hung;
+    let near = own;
+    if (near < 0) for (let ci = 0; ci < nCovers; ci++) if (d[ci] === hung) { near = ci; break; }
+    let out = hung, n1: number[] | null | undefined;
+    for (let ci = 0; ci < nCovers; ci++) {
+      if (ci === near || d[ci] - hung >= bridge) continue;
+      if (n1 === undefined) n1 = partGrad(near, x, y, z);
+      const n2 = partGrad(ci, x, y, z);
+      if (!n1 || !n2) continue;
+      const c = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2], det = 1 - c * c;
+      if (det < 1e-4) continue;
+      // From the ball's centre (a and b both the bridge): in the wedge between
+      // the planes' inward normals, the ball's edge is the closed surface.
+      const va = hung - bridge, vb = d[ci] - bridge;
+      const al = (-va + c * vb) / det, be = (-vb + c * va) / det;
+      if (al < 0 || be < 0) continue;
+      const len = Math.sqrt(Math.max(0, (va * va + vb * vb - 2 * c * va * vb) / det));
+      // Only over the join itself: within a bridge of where the two parts
+      // meet (their planes' line), fading out by twice it. Two tubes sewn
+      // together there, apart below: the cloth spans the join, and a hollow
+      // running on past it between them (an arm hanging by the side, a
+      // narrow V that a ball rests far down) stays open.
+      const apex = Math.sqrt(Math.max(0, (hung * hung + d[ci] * d[ci] - 2 * c * hung * d[ci]) / det));
+      const t = Math.min(1, Math.max(0, (2 * bridge - apex) / bridge)), w = t * t * (3 - 2 * t);
+      if (w > 0) out = Math.min(out, hung - (hung - Math.min(hung, bridge - len)) * w);
+    }
+    return out;
+  };
   const legsApart = covers.has('legL') && covers.has('legR');
   const crotchTop = legsApart ? L.crotchZ - Math.max(covers.get('legL')!.off, covers.get('legR')!.off) : -Infinity;
   /**
@@ -479,7 +531,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         }
         // Sculpted out, or in no closer than resting on what it covers.
         const off = esum / wsum, more = sculpt.at(p);
-        field[idx] = hung - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
+        field[idx] = bridged(dArr, hung, px, yj, zUp) - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
       }
     }
   }
@@ -579,7 +631,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       wsum += w; esum += w * partOff(plan.covers[ci], q);
     }
     const off = esum / wsum, more = sculpt.at([px, py, pz]);
-    const v = (only >= 0 ? ds[only] : hung) - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
+    const v = bridged(ds, hung, px, py, sink > 0 ? zUp : pz, only) - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
     return legsApart ? Math.max(v, apart(px, pz)) : v;
   };
   /** The field off its grid: enough to size triangles by and to tell the two sides alike. */
