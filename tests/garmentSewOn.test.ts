@@ -228,3 +228,84 @@ describe('a hooded top drapes', () => {
     expect(Math.max(...hood.map((p) => r.sim.x[3 * p + 2]))).toBeGreaterThan(crown - 0.03);
   }, 900_000);
 });
+
+/**
+ * Which lip of an opening a piece's seam is held by: its tacks' triangles by
+ * the side of the line their lip's points are on (`side` of a triangle's
+ * middle from a point, + one way), and its stitches to the garment likewise.
+ * A point of an open line is a pair, one per lip, each on the edge of its own.
+ */
+function lipsHolding(m: ClothModel, piece: string, side: (c: number[], p: number[]) => number) {
+  const g = m.groups.find((q) => q.name.endsWith(`__${piece}`))!;
+  const own = new Set(g.particles), garment = new Set(m.groups.filter((q) => q !== g).flatMap((q) => q.particles));
+  const adj = new Map<number, number[]>(), real = new Set<string>(), key = (t: number[]) => [...t].sort((a, b) => a - b).join(',');
+  for (let t = 0; t < m.tris.length; t += 3) {
+    const tr = [m.tris[t], m.tris[t + 1], m.tris[t + 2]];
+    if (!tr.every((p) => garment.has(p))) continue;
+    real.add(key(tr));
+    for (const p of tr) (adj.get(p) ?? adj.set(p, []).get(p)!).push(t);
+  }
+  const mid = (t: number) => [0, 1, 2].map((k) => (P(m, m.tris[t])[k] + P(m, m.tris[t + 1])[k] + P(m, m.tris[t + 2])[k]) / 3);
+  // +1 or -1 where all its cloth is to one side, 0 where it is on both.
+  const sideOf = (p: number) => { let lo = 0, hi = 0; for (const t of adj.get(p) ?? []) if (side(mid(t), P(m, p)) > 0) hi++; else lo++; return lo && hi ? 0 : hi ? 1 : -1; };
+  // The lips' points: on a free edge, with a point of the other lip within 15 mm.
+  const use = new Map<string, number>();
+  for (const ts of adj.values()) for (const t of ts) for (let e = 0; e < 3; e++) { const k = key([m.tris[t + e], m.tris[t + ((e + 1) % 3)]]); use.set(k, (use.get(k) ?? 0) + 1); }
+  const edge = [...new Set([...use].filter(([, c]) => c === 3).flatMap(([k]) => k.split(',').map(Number)))];
+  const lip = new Map<number, number>();
+  for (const a of edge) for (const b of edge) if (a < b && Math.hypot(...P(m, a).map((v, k) => v - P(m, b)[k])) < 0.015 && sideOf(a) * sideOf(b) === -1) { lip.set(a, sideOf(a)); lip.set(b, sideOf(b)); }
+  const tacks = { plus: 0, minus: 0, both: 0, notCloth: 0 };
+  for (const tk of (m.tacks ?? []).filter((t) => own.has(t.particle))) {
+    const s = new Set(tk.tri.filter((p) => lip.has(p)).map((p) => lip.get(p)!));
+    if (s.size > 1) tacks.both++; else if (s.has(1)) tacks.plus++; else if (s.has(-1)) tacks.minus++;
+    if (!real.has(key(tk.tri))) tacks.notCloth++;
+  }
+  const stitched = { plus: 0, minus: 0 };
+  for (let k = 0; k < m.stitches.length; k += 2) {
+    const a = m.stitches[k], b = m.stitches[k + 1], o = own.has(a) && !own.has(b) ? b : own.has(b) && !own.has(a) ? a : -1;
+    if (lip.get(o) === 1) stitched.plus++; else if (lip.get(o) === -1) stitched.minus++;
+  }
+  // Where its own cloth lies: points of it off the line to either side.
+  const off = g.particles.map((p) => side(P(m, p), [0, 0, 0]));
+  return { tacks, stitched, cloth: { plus: off.filter((v) => v > 0.003).length, minus: off.filter((v) => v < -0.003).length } };
+}
+
+describe('a piece sewn along an opening', () => {
+  // A line left open (a jacket's front, a slit cut in, an open curve) has two
+  // lips. Sewn by the garment's points alone, a piece took whichever lip each
+  // point was first given and was tacked to triangles across both, many of
+  // them no triangle of the cloth at all, and nothing said so (a jacket
+  // front's strip: 14 of 41 tacks on no triangle; a slit's flap: 4 on the
+  // upper lip, 9 on the lower, 9 on no triangle; a back vent's strip: 1, 13,
+  // 7 across both, 15 on no triangle). Laid off a line running down, a
+  // piece's cloth also went to one side and the other by turns (the vent's:
+  // 3 points one side, 7 the other). Now each is sewn to one lip, the one it
+  // laps over the opening from unless `lip` names one, or both, and a `lip`
+  // on a line with one side says so.
+  it('on one lip, the one it laps from or the one named, or both; its cloth to one side', () => {
+    const form = bodyFormNode('form', 'form', { figure: 'female' });
+    const strip = (name: string, w: number, h: number, along: string, lip?: string) => ({ name, outline: [[0, 0], [w, 0], [w, -h], [0, -h]] as [number, number][], sewn: [0, 1] as [number, number], along, ...(lip ? { lip } : {}) });
+    const slit = [{ name: 'slit', kind: 'cut', points: [[-0.08, 0.2, 1.2], [0.08, 0.2, 1.2]] }];
+    const across = (c: number[], p: number[]) => c[0] - p[0], up = (c: number[], p: number[]) => c[2] - p[2];
+    const model = (d: object) => { const g = garmentNode('g', 'g', d as GarmentDraft, form); return clothModel(g, I, [form, g]); };
+    // Down a jacket's front: its cloth to the wearer's right, over the opening, from the left lip; or on the right lip, named.
+    const front = lipsHolding(model({ garment: 'jacket', attached: [strip('placket', 0.4, 0.04, 'opening')] }), 'placket', across);
+    expect(front.tacks).toEqual({ plus: 41, minus: 0, both: 0, notCloth: 0 });
+    expect(front.cloth.plus).toBe(0);
+    const right = lipsHolding(model({ garment: 'jacket', attached: [strip('placket', 0.4, 0.04, 'opening', 'right')] }), 'placket', across);
+    expect(right.tacks).toEqual({ plus: 0, minus: 41, both: 0, notCloth: 0 });
+    // A flap on a slit across the back: on its upper lip, hanging over it; on the lower, named; on both, the slit sewn shut along it.
+    const flap = (lip?: string) => lipsHolding(model({ garment: 'tshirt', curves: slit, attached: [strip('flap', 0.14, 0.05, 'slit', lip)] }), 'flap', up);
+    expect(flap().tacks).toEqual({ plus: 13, minus: 0, both: 0, notCloth: 0 });
+    expect(flap('below').tacks).toEqual({ plus: 0, minus: 13, both: 0, notCloth: 0 });
+    const both = flap('both');
+    expect(both.tacks).toEqual({ plus: 13, minus: 0, both: 0, notCloth: 0 });
+    expect(both.stitched.minus).toBeGreaterThan(5);
+    // Down an open curve on the back: its cloth all to the wearer's left, from the right lip.
+    const vent = lipsHolding(model({ garment: 'tshirt', curves: [{ name: 'vent', kind: 'open', points: [[0, 0.2, 1.3], [0, 0.2, 1.05]] }], attached: [strip('ruff', 0.2, 0.04, 'vent')] }), 'ruff', across);
+    expect(vent.tacks).toEqual({ plus: 0, minus: 21, both: 0, notCloth: 0 });
+    expect(vent.cloth.minus).toBe(0);
+    // A lip named on a line with one side: said, and sewn along it as it is.
+    expect(model({ garment: 'skirt', attached: [strip('r', 1, 0.04, 'hem', 'above')] }).warnings?.some((w) => /lip 'above'.*not an opening/.test(w))).toBe(true);
+  }, 600_000);
+});

@@ -1640,8 +1640,16 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       // And lines drawn on one (GarmentCurve.on) cut, seam or open it, as they do the garment's cloth.
       const onPieces = draftLines(settings.curves).filter((c) => c.on);
       if (onPieces.length) attachedList = linesOnAttached(attachedList, onPieces).list;
-      addOns.push(...attachedPieces(attachedList, (along) => chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along), x0, shell.tris, (i) => shellNormals[i], spacing, colour, addOns,
-        [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics, fitLimbs()));
+      // The garment by its particles, each lip of an opening its own cloth: a
+      // shell triangle at a point of an open line takes that point's particle
+      // on its side (by the shell's points alone, a piece sewn along an
+      // opening was tacked to triangles across both lips).
+      const shellOf = new Map<number, number>();
+      for (const [g, at] of wedgeParticle) for (const p of at.values()) shellOf.set(p, g);
+      const hostTris = shell.tris.map((g, c) => { const w = wedges.wedgeOfTri.get(g)?.get(Math.floor(c / 3)); return w === undefined ? g : wedgeParticle.get(g)?.get(w) ?? g; });
+      const lipsAt = (g: number) => { const at = wedgeParticle.get(g); return at && at.size > 1 ? [...new Set(at.values())] : []; };
+      addOns.push(...attachedPieces(attachedList, (along) => chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along), x0, hostTris, (i) => shellNormals[shellOf.get(i) ?? i], spacing, colour, addOns,
+        [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics, fitLimbs(), lipsAt));
       if (attachWarnings.length) warnings.push(...attachWarnings);
     }
     // Pieces let into slits the shell opened (garmentInserts): their sides the slits' lips' own particles.

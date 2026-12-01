@@ -1,6 +1,6 @@
 import { SettledColorInput } from '../../SettledInputs';
 import type { SceneNode } from '../../../types/scene';
-import type { GarmentAttachment } from '../../../types/cloth';
+import type { AttachLip, GarmentAttachment } from '../../../types/cloth';
 import type { useClothPieces } from './useGarmentDraft';
 import { FabricSelect } from './FabricSelect';
 import { Check, FieldSlider } from './garmentUi';
@@ -24,6 +24,9 @@ export function SewnOnFields({ node, index, pieces }: { node: SceneNode; index: 
   // The garment's lines, as its panels' edges name them.
   const lines = [...new Set(pieces.filter((p) => !p.flat?.source).flatMap((p) => (p.flat?.edges ?? []).map((e) => e.line).filter((l): l is string => !!l)))].sort();
   const span = a.span ?? [0, 1];
+  // Whether its line is an opening (two lips), as its panels' edges say: a name without its L or R takes both.
+  const picks = (l: string) => !!a.along && (l === a.along || ((l.endsWith('L') || l.endsWith('R')) && l.slice(0, -1) === a.along));
+  const onOpening = pieces.some((p) => !p.flat?.source && (p.flat?.edges ?? []).some((e) => e.open && !!e.line && picks(e.line)));
   return (
     <div className="flex flex-col gap-1.5">
       <div className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1.5 items-center">
@@ -41,6 +44,17 @@ export function SewnOnFields({ node, index, pieces }: { node: SceneNode; index: 
           {a.worn && <option value="">Where it lies</option>}
           {[...new Set([...lines, ...(a.along ? [a.along] : [])])].map((l) => <option key={l} value={l}>along {l}</option>)}
         </select>
+        {a.along && (onOpening || a.lip) && (
+          <>
+            <span className={labelCls}>Lip</span>
+            <select className={selectCls} value={a.lip ?? ''} title="Which lip of the opening it is sewn to; by default the one away from its own cloth, so it laps over the opening"
+              onChange={(e) => (e.target.value ? patch({ lip: e.target.value as AttachLip }) : unset('lip'))}>
+              <option value="">Laps over it</option>
+              {(['left', 'right', 'above', 'below', 'front', 'back'] as const).map((l) => <option key={l} value={l}>{l === 'left' || l === 'right' ? `wearer's ${l}` : l}</option>)}
+              <option value="both">Both (closes it)</option>
+            </select>
+          </>
+        )}
         <span className={labelCls}>Fabric</span>
         <div className="flex items-center gap-1.5">
           <FabricSelect className={`${selectCls} flex-1`} value={a.material ?? ''} inherit="Garment's" title="Its fabric; the garment's unless set" onChange={(m) => (m ? patch({ material: m }) : unset('material'))} />
