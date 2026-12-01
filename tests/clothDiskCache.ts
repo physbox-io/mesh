@@ -6,10 +6,13 @@
 // The key is a SHA-256 over the function's name, its arguments (as
 // structured clone writes them, typed arrays and all), the source of the
 // module that computes it and of every module it imports, transitively, the
-// dependency lockfile, and the Node/V8 version: an edit to any file the
-// result could depend on makes a new key, so nothing has to be cleared by
-// hand. The stored value is its structured-clone bytes, so it reads back bit
-// for bit as computed (the same copy a worker would have got).
+// dependency lockfile, the Node/V8 version, and relevant environment variables
+// (any `process.env` var referenced in the import closure plus `MESH_*`,
+// `CLOTH_*`, and `GARMENT_*` probe vars, excluding the cache's own control
+// vars): an edit to any file or probe env var the result could depend on makes
+// a new key, so nothing has to be cleared by hand. The stored value is its
+// structured-clone bytes, so it reads back bit for bit as computed (the same
+// copy a worker would have got).
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -25,7 +28,18 @@ export const DEFAULT_CACHE_DIR = process.env.MESH_CLOTH_CACHE_DIR || path.join(R
 /** Each test file's counts, written by the setup file, summed by the global setup. */
 export const statsDir = (dir: string = DEFAULT_CACHE_DIR) => path.join(dir, '.stats');
 /** Bumped when the stored format or the keying changes. */
-const FORMAT = 1;
+const FORMAT = 2;
+
+/** Cache's own control env vars: changing them never invalidates cached entries. */
+const CACHE_CONTROL_ENV_VARS = new Set([
+  'MESH_CLOTH_CACHE',
+  'MESH_CLOTH_CACHE_DIR',
+  'MESH_CLOTH_CACHE_MB',
+  'MESH_CLOTH_CACHE_REPORT',
+]);
+
+/** Env var prefixes used by cloth/mesh probes. */
+const PROBE_ENV_PREFIXES = ['MESH_', 'CLOTH_', 'GARMENT_'] as const;
 
 /** Each memoised function's module: whose import closure its key hashes. */
 const ENTRIES: Record<string, string> = {
@@ -70,7 +84,39 @@ export function importClosure(entry: string): string[] {
   return [...seen].sort();
 }
 
+/** Statically extract `process.env` variable names referenced in JS/TS source. */
+export function extractEnvVarsFromSource(src: string): string[] {
+  const names = new Set<string>();
+  for (const m of src.matchAll(/\bprocess\.env(?:\?\.|\.)([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    names.add(m[1]);
+  }
+  for (const m of src.matchAll(/\bprocess\.env(?:\?\.)?\[\s*['"]([^'"]+)['"]\s*\]/g)) {
+    names.add(m[1]);
+  }
+  for (const m of src.matchAll(/\{([^{}]+)\}\s*=\s*process\.env\b/g)) {
+    for (const part of m[1].split(',')) {
+      const id = /^\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s*[:=]|$)/.exec(part);
+      if (id) names.add(id[1]);
+    }
+  }
+  return [...names].sort();
+}
+
+/** Extract all `process.env` variable names referenced across a list of source files. */
+export function extractEnvVarsFromFiles(files: readonly string[]): string[] {
+  const names = new Set<string>();
+  for (const f of files) {
+    if (!/\.(ts|tsx|js|mjs)$/.test(f)) continue;
+    let src: string;
+    try { src = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    for (const v of extractEnvVarsFromSource(src)) names.add(v);
+  }
+  return [...names].sort();
+}
+
 const sourceHashes = new Map<string, string>();
+const closureEnvVars = new Map<string, string[]>();
+
 /** The hash of what computes `name`: its module's import closure, the lockfile, this file, and the runtime. */
 export function sourceHash(name: string): string | null {
   const hit = sourceHashes.get(name);
@@ -79,7 +125,23 @@ export function sourceHash(name: string): string | null {
   if (!entry) return null;
   const h = crypto.createHash('sha256');
   h.update(`format ${FORMAT}\nnode ${process.versions.node} v8 ${process.versions.v8}\n`);
-  for (const f of [...importClosure(entry), path.join(ROOT, 'package-lock.json'), HERE]) {
+  const closure = importClosure(entry);
+  const envNames = new Set<string>();
+  for (const f of closure) {
+    h.update(path.relative(ROOT, f));
+    h.update('\0');
+    try {
+      const buf = fs.readFileSync(f);
+      h.update(buf);
+      if (/\.(ts|tsx|js|mjs)$/.test(f)) {
+        for (const v of extractEnvVarsFromSource(buf.toString('utf8'))) envNames.add(v);
+      }
+    } catch {
+      h.update('missing');
+    }
+    h.update('\0');
+  }
+  for (const f of [path.join(ROOT, 'package-lock.json'), HERE]) {
     h.update(path.relative(ROOT, f));
     h.update('\0');
     try { h.update(fs.readFileSync(f)); } catch { h.update('missing'); }
@@ -87,7 +149,38 @@ export function sourceHash(name: string): string | null {
   }
   const out = h.digest('hex');
   sourceHashes.set(name, out);
+  closureEnvVars.set(name, [...envNames].sort());
   return out;
+}
+
+/** Cached list of `process.env` variable names statically referenced in `name`'s import closure. */
+export function referencedEnvVars(name: string): string[] {
+  if (!closureEnvVars.has(name)) sourceHash(name);
+  return closureEnvVars.get(name) ?? [];
+}
+
+/**
+ * Deterministic SHA-256 over the relevant environment variables for a call:
+ * `referencedNames` plus any currently-set `MESH_*`, `CLOTH_*`, or `GARMENT_*`
+ * env vars, excluding the cache's own control variables.
+ * Distinguishes unset (`undefined` / absent) from empty string `''`.
+ */
+export function envHash(
+  referencedNames: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const names = new Set<string>(referencedNames);
+  for (const k of Object.keys(env)) {
+    if (PROBE_ENV_PREFIXES.some((p) => k.startsWith(p))) names.add(k);
+  }
+  for (const k of CACHE_CONTROL_ENV_VARS) names.delete(k);
+  const h = crypto.createHash('sha256');
+  for (const k of [...names].sort()) {
+    const val = Object.prototype.hasOwnProperty.call(env, k) ? env[k] : undefined;
+    if (val === undefined) continue;
+    h.update(`${k.length}:${k}=${val.length}:${val}\0`);
+  }
+  return h.digest('hex');
 }
 
 /**
@@ -158,6 +251,31 @@ function canonical(root: unknown): Buffer {
 export interface CacheStats { hits: number; misses: number; uncacheable: number; hitMs: number; missMs: number; bytesRead: number; bytesWritten: number; byName: Record<string, { hits: number; misses: number }> }
 export const newStats = (): CacheStats => ({ hits: 0, misses: 0, uncacheable: 0, hitMs: 0, missMs: 0, bytesRead: 0, bytesWritten: 0, byName: {} });
 
+/** Compute the full content-addressed cache key for `name(args)` under `env` (computed per call). */
+export function cacheKey(
+  name: string,
+  args: readonly unknown[],
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const src = sourceHash(name);
+  if (!src) return null;
+  const envDigest = envHash(referencedEnvVars(name), env);
+  try {
+    return crypto
+      .createHash('sha256')
+      .update(name)
+      .update('\0')
+      .update(src)
+      .update('\0')
+      .update(envDigest)
+      .update('\0')
+      .update(canonical(args))
+      .digest('hex');
+  } catch {
+    return null; // arguments that are not data (a function): not kept
+  }
+}
+
 /** A ClothMemo over files in `dir`, counting into `stats`. */
 export function diskClothMemo(dir: string = DEFAULT_CACHE_DIR, stats: CacheStats = newStats()): ClothMemo {
   fs.mkdirSync(dir, { recursive: true });
@@ -166,15 +284,7 @@ export function diskClothMemo(dir: string = DEFAULT_CACHE_DIR, stats: CacheStats
     if (hit) s.hits++; else s.misses++;
   };
   return <T>(name: string, args: readonly unknown[], compute: () => T, revive?: (stored: unknown) => T): T => {
-    const src = sourceHash(name);
-    let key: string | null = null;
-    if (src) {
-      try {
-        key = crypto.createHash('sha256').update(name).update('\0').update(src).update('\0').update(canonical(args)).digest('hex');
-      } catch {
-        key = null; // arguments that are not data (a function): not kept
-      }
-    }
+    const key = cacheKey(name, args);
     if (!key) { stats.uncacheable++; return compute(); }
     const file = path.join(dir, key.slice(0, 2), `${key}.bin`);
     const t0 = performance.now();

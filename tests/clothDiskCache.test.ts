@@ -9,7 +9,17 @@ import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { SceneNode } from '../src/types/scene';
 import { PRESETS } from '../src/presets/presetScenes';
-import { diskClothMemo, importClosure, newStats, pruneCache, type CacheStats } from './clothDiskCache';
+import {
+  cacheKey,
+  diskClothMemo,
+  envHash,
+  extractEnvVarsFromFiles,
+  extractEnvVarsFromSource,
+  importClosure,
+  newStats,
+  pruneCache,
+  type CacheStats,
+} from './clothDiskCache';
 
 /**
  * Where two values first differ, bit for bit (every number by Object.is, so
@@ -115,5 +125,174 @@ describe('cloth disk cache', () => {
     } finally {
       fs.rmSync(d, { recursive: true, force: true });
     }
+  });
+
+  describe('env-var keying', () => {
+    function withEnv(overrides: Record<string, string | undefined>, fn: () => void) {
+      const prev = new Map<string, string | undefined>();
+      for (const k of Object.keys(overrides)) {
+        prev.set(k, Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : undefined);
+        const next = overrides[k];
+        if (next === undefined) delete process.env[k];
+        else process.env[k] = next;
+      }
+      try {
+        fn();
+      } finally {
+        for (const [k, v] of prev) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    }
+
+    it('changes the cache key and causes a cache miss when MESH_*, CLOTH_*, or GARMENT_* env vars change', () => {
+      const d = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-cloth-env-'));
+      try {
+        const stats = newStats();
+        const memo = diskClothMemo(d, stats);
+        const args = ['probe-arg', 42] as const;
+
+        withEnv({ MESH_TEST_PROBE: undefined, CLOTH_TEST_PROBE: undefined, GARMENT_TEST_PROBE: undefined }, () => {
+          const kBase = cacheKey('clothModel', args);
+          expect(kBase).not.toBeNull();
+
+          let calls = 0;
+          const v0 = memo('clothModel', args, () => ({ call: ++calls, tag: 'base' }));
+          const v0Warm = memo('clothModel', args, () => ({ call: ++calls, tag: 'should-not-run' }));
+          expect(v0Warm).toEqual(v0);
+          expect(calls).toBe(1);
+          expect(stats.hits).toBe(1);
+          expect(stats.misses).toBe(1);
+
+          // Setting MESH_* mutates the key immediately in the same process and misses the cache.
+          process.env.MESH_TEST_PROBE = 'alpha';
+          const kMeshA = cacheKey('clothModel', args);
+          expect(kMeshA).not.toBe(kBase);
+          const vMeshA = memo('clothModel', args, () => ({ call: ++calls, tag: 'mesh-a' }));
+          expect(vMeshA).toEqual({ call: 2, tag: 'mesh-a' });
+          expect(stats.misses).toBe(2);
+
+          // Changing MESH_* value produces another distinct key and misses again.
+          process.env.MESH_TEST_PROBE = 'beta';
+          const kMeshB = cacheKey('clothModel', args);
+          expect(kMeshB).not.toBe(kMeshA);
+          const vMeshB = memo('clothModel', args, () => ({ call: ++calls, tag: 'mesh-b' }));
+          expect(vMeshB).toEqual({ call: 3, tag: 'mesh-b' });
+          expect(stats.misses).toBe(3);
+
+          // Changing CLOTH_* and GARMENT_* also produce distinct keys.
+          process.env.CLOTH_TEST_PROBE = '1';
+          const kCloth = cacheKey('clothModel', args);
+          expect(kCloth).not.toBe(kMeshB);
+
+          process.env.GARMENT_TEST_PROBE = '2';
+          const kGarment = cacheKey('clothModel', args);
+          expect(kGarment).not.toBe(kCloth);
+
+          // Restoring previous env hits the previously cached entry.
+          delete process.env.CLOTH_TEST_PROBE;
+          delete process.env.GARMENT_TEST_PROBE;
+          process.env.MESH_TEST_PROBE = 'alpha';
+          const vMeshAWarm = memo('clothModel', args, () => ({ call: ++calls, tag: 'stale' }));
+          expect(vMeshAWarm).toEqual({ call: 2, tag: 'mesh-a' });
+          expect(calls).toBe(3);
+          expect(stats.hits).toBe(2);
+        });
+      } finally {
+        fs.rmSync(d, { recursive: true, force: true });
+      }
+    });
+
+    it('distinguishes unset env vars from empty string', () => {
+      const args = ['empty-vs-unset'] as const;
+      const kUnset = cacheKey('clothModel', args, {});
+      const kUndefined = cacheKey('clothModel', args, { MESH_EMPTY_TEST: undefined });
+      const kEmpty = cacheKey('clothModel', args, { MESH_EMPTY_TEST: '' });
+      const kNonEmpty = cacheKey('clothModel', args, { MESH_EMPTY_TEST: '0' });
+
+      expect(kUnset).toBe(kUndefined);
+      expect(kEmpty).not.toBe(kUnset);
+      expect(kNonEmpty).not.toBe(kEmpty);
+      expect(kNonEmpty).not.toBe(kUnset);
+
+      // Also verify for explicitly referenced env vars.
+      const hRefUnset = envHash(['CUSTOM_FLAG'], {});
+      const hRefEmpty = envHash(['CUSTOM_FLAG'], { CUSTOM_FLAG: '' });
+      const hRefSet = envHash(['CUSTOM_FLAG'], { CUSTOM_FLAG: '1' });
+      expect(hRefEmpty).not.toBe(hRefUnset);
+      expect(hRefSet).not.toBe(hRefEmpty);
+    });
+
+    it('ignores cache-control env vars', () => {
+      const args = ['cache-control'] as const;
+      const kBase = cacheKey('clothModel', args, {});
+      const kWithControls = cacheKey('clothModel', args, {
+        MESH_CLOTH_CACHE: '0',
+        MESH_CLOTH_CACHE_DIR: '/tmp/other-cache',
+        MESH_CLOTH_CACHE_MB: '512',
+        MESH_CLOTH_CACHE_REPORT: '1',
+      });
+      expect(kWithControls).toBe(kBase);
+    });
+
+    it('ignores unrelated env vars', () => {
+      const args = ['unrelated'] as const;
+      const kBase = cacheKey('clothModel', args, {});
+      const kUnrelated = cacheKey('clothModel', args, {
+        UNRELATED_TEST_VAR_XYZ: 'hello',
+        ANOTHER_RANDOM_ENV: 'world',
+      });
+      expect(kUnrelated).toBe(kBase);
+    });
+
+    it('extracts process.env references from source files in an import closure and hashes them', () => {
+      const sample = [
+        'const a = process.env.FOO_VAR;',
+        'const b = process.env?.OPT_VAR;',
+        "const c = process.env['BAR_VAR'];",
+        'const d = process.env["BAZ_VAR"];',
+        "const e = process.env?.['QUX_VAR'];",
+        'const { DESTRUCT_A, DESTRUCT_B = "1", DESTRUCT_C: alias, ...rest } = process.env;',
+      ].join('\n');
+      expect(extractEnvVarsFromSource(sample)).toEqual([
+        'BAR_VAR',
+        'BAZ_VAR',
+        'DESTRUCT_A',
+        'DESTRUCT_B',
+        'DESTRUCT_C',
+        'FOO_VAR',
+        'OPT_VAR',
+        'QUX_VAR',
+      ]);
+
+      // Temp fixture with a 2-file import closure to verify end-to-end extraction + envHash sensitivity.
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mesh-cloth-env-closure-'));
+      try {
+        const entryFile = path.join(tmp, 'entry.ts');
+        const depFile = path.join(tmp, 'dep.ts');
+        fs.writeFileSync(depFile, "export const b = process.env['DEP_BAR'];\n");
+        fs.writeFileSync(entryFile, "import { b } from './dep';\nexport const a = process.env.ENTRY_FOO || b;\n");
+
+        const closure = importClosure(entryFile);
+        expect(closure).toContain(entryFile);
+        expect(closure).toContain(depFile);
+
+        const extracted = extractEnvVarsFromFiles(closure);
+        expect(extracted).toEqual(['DEP_BAR', 'ENTRY_FOO']);
+
+        const hBase = envHash(extracted, {});
+        const hFoo = envHash(extracted, { ENTRY_FOO: '1' });
+        const hBar = envHash(extracted, { DEP_BAR: '2' });
+        const hUnrelated = envHash(extracted, { UNRELATED_TEST_VAR_XYZ: '3' });
+
+        expect(hFoo).not.toBe(hBase);
+        expect(hBar).not.toBe(hBase);
+        expect(hBar).not.toBe(hFoo);
+        expect(hUnrelated).toBe(hBase);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
   });
 });
