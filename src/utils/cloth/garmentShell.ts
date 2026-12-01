@@ -980,6 +980,18 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // Drawn cuts, with the openings: the smaller part each cuts off taken away,
   // its edge named for it. One that cuts nothing off is left as a slit.
   const slits: { name: string; path: [number, number] }[] = [];
+  // Lines drafted on the middle (x = 0): a centre seam, a body's front
+  // opening, a plane through it square to it, a curve whose every drafted
+  // point is on it. Each is cut along x itself, and kept whole through the
+  // halving and mirroring below, by its name: a curve cut along its
+  // projected path wandered 1.7 mm either side of the middle, and the
+  // halving broke it in three. A name also cut off the middle (two lines
+  // drawn under one name) is not.
+  const middleNames = new Set<string>(), offMiddle = new Set<string>();
+  const onMiddle = (name: string) => middleNames.has(name) && !offMiddle.has(name);
+  const drawnOnMiddle = (line: { points: number[][] }) => line.points.every((p) => p[0] === 0);
+  // x, signed as the curve's own cut is (its lips' sides as it names them).
+  const middleCut = (f: (p: number[]) => number, path: number[][]) => { const q = path[Math.floor(path.length / 2)], s = f([q[0] + 0.01, q[1], q[2]]) > 0 ? 1 : -1; return (p: number[]) => s * p[0]; };
   // The function each named line was cut along (zero on it), to put its points back on it once all are cut.
   const lineFns = new Map<string, ((p: number[]) => number)[]>();
   const lineFn = (name: string, f: (p: number[]) => number) => { const l = lineFns.get(name); if (l) l.push(f); else lineFns.set(name, [f]); };
@@ -1006,14 +1018,15 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     if ((curve.minControlDist ?? 0) > CURVE_MISS_M) {
       shellWarnings.push(`curves '${line.name}' (cut): control points missed all garment panels (nearest surface ${Math.round((curve.minControlDist ?? 0) * 1000)} mm away).`);
     }
-    const slit = curveSlit(curve);
-    lineFn(line.name, slit.f);
+    const slit = curveSlit(curve), middle = drawnOnMiddle(line), sf = middle ? middleCut(slit.f, curve.path) : slit.f;
+    lineFn(line.name, sf);
     const locked = new Set<number>(edges.flatMap((e) => e.path));
-    const r = splitAlong(points, tris, slit.f, (c, corners) => slit.where(c, corners), locked);
+    const r = splitAlong(points, tris, sf, (c, corners) => slit.where(c, corners), locked);
     if (r.edges.length === 0) {
       shellWarnings.push(`curves '${line.name}' (cut): produced zero split edges on the garment.`);
       continue;
     }
+    (middle ? middleNames : offMiddle).add(line.name);
     tris = r.tris;
     edges = carryThrough(edges, r.split);
     const parts = splitPanels(points.length, tris, r.edges);
@@ -1108,10 +1121,11 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     for (const s of seams) { locked.add(s.path[0]); locked.add(s.path[1]); }
     for (const e of edges) { locked.add(e.path[0]); locked.add(e.path[1]); }
 
-    const runSeam = (name: string, f: (p: number[]) => number, where: (c: number[], corners: number[][], t: number) => boolean, open?: boolean, ends?: ((p: number[]) => number)[]) => {
+    const runSeam = (name: string, f: (p: number[]) => number, where: (c: number[], corners: number[][], t: number) => boolean, open?: boolean, ends?: ((p: number[]) => number)[], middle = false) => {
       lineFn(name, f);
       for (const e of ends ?? []) lineEnd(name, e);
       const r = splitAlong(points, tris, f, where, locked);
+      (middle ? middleNames : offMiddle).add(name);
       tris = r.tris;
       seams = carryThrough(seams, r.split);
       edges = carryThrough(edges, r.split);
@@ -1123,7 +1137,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         runSeam('side', frontBlend, (_, __, t) => inParts(sm.on, t));
         break;
       case 'centre':
-        runSeam('centre', (p) => p[0], () => true);
+        runSeam('centre', (p) => p[0], () => true, false, undefined, true);
         break;
       case 'frontOpening': {
         const limb = sm.on.length === 1 ? limbOf(sm.on[0]) : null;
@@ -1132,6 +1146,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
           (p) => (limb ? p[0] - limb.section(Math.min(limb.length, Math.max(0, alongLimb(sm.on[0], p)))).c[0] : p[0]),
           (c, _, t) => inParts(sm.on, t) && (triFront[t] || c[1] < (limb ? limb.section(Math.min(limb.length, Math.max(0, alongLimb(sm.on[0], c)))).c[1] : centreY(c[2]))),
           true,
+          undefined,
+          !limb,
         );
         break;
       }
@@ -1222,9 +1238,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         runSeam(sm.name, (p) => alongLimb(sm.limb, p) - sm.s, (c, _, t) => triPart[t] === sm.limb && quarter(c), false, [(c) => { const v = offRoot(limb, c); return v[0] * sm.toward[0] + v[1] * sm.toward[1] + v[2] * sm.toward[2]; }]);
         break;
       }
-      case 'plane':
-        runSeam(sm.name, (p) => planeDist(sm, straightened(p)), (c, _, t) => inPlaneMask(sm, straightened(c), triFront[t], c, triPart[t]), sm.open);
+      case 'plane': {
+        // Through the middle, square to it (a centre-back seam): along x itself.
+        const middle = sm.point[0] === 0 && sm.normal[0] !== 0 && sm.normal[1] === 0 && sm.normal[2] === 0, sx = Math.sign(sm.normal[0]);
+        runSeam(sm.name, middle ? (p) => sx * p[0] : (p) => planeDist(sm, straightened(p)), (c, _, t) => inPlaneMask(sm, straightened(c), triFront[t], c, triPart[t]), sm.open, undefined, middle);
         break;
+      }
       case 'curve': {
         const lines = [...seams, ...edges];
         const curve = surfaceCurve(liftCurve(sm.line), points, tris, lines.flatMap((x) => x.path.map((i) => points[i])));
@@ -1235,9 +1254,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         if ((curve.minControlDist ?? 0) > CURVE_MISS_M) {
           shellWarnings.push(`curves '${sm.line.name}' (${sm.line.kind}): control points missed all garment panels (nearest surface ${Math.round((curve.minControlDist ?? 0) * 1000)} mm away).`);
         }
-        const slit = curveSlit(curve);
+        const slit = curveSlit(curve), middle = drawnOnMiddle(sm.line);
         const beforeCount = seams.filter((x) => x.name === sm.line.name).length;
-        runSeam(sm.line.name, slit.f, (c, corners) => slit.where(c, corners), sm.line.kind === 'open');
+        runSeam(sm.line.name, middle ? middleCut(slit.f, curve.path) : slit.f, (c, corners) => slit.where(c, corners), sm.line.kind === 'open', undefined, middle);
         // What ran on past a seam it was drawn to, off again.
         const anchored = new Set<number>();
         for (const x of seams) if (x.name !== sm.line.name) for (const i of x.path) anchored.add(i);
@@ -1447,7 +1466,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     for (const l of [...seams, ...edges]) {
       // On the middle (a centre seam, cut a little off it where it met a locked point), not a side's.
       const [a, b] = l.path.map((q) => points[q]), mx = (a[0] + b[0]) / 2;
-      if (Math.abs(mx) < 0.25 * H) continue;
+      if (onMiddle(l.name) || Math.abs(mx) < 0.25 * H) continue;
       const k = `${mx > 0 ? '+' : '-'}${l.name}`;
       len.set(k, (len.get(k) ?? 0) + Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
     }
@@ -1462,6 +1481,10 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   if (sameSides) {
     const segMid = (l: { path: number[] }) => [0, 1, 2].map((k) => (points[l.path[0]][k] + points[l.path[1]][k]) / 2);
     wholeSegs = [...seams.map((l) => ({ l, edge: false })), ...edges.map((l) => ({ l, edge: true }))].map(({ l, edge }) => ({ name: l.name, open: !!(l as { open?: boolean }).open, edge, mid: segMid(l) })).filter((w) => w.mid[0] < 0);
+    // A line drafted on the middle on it exactly, so it is the half's whole
+    // (cut through a point of another line, it took that point where it was,
+    // up to 5 mm off).
+    for (const l of [...seams, ...edges]) if (onMiddle(l.name)) for (const q of l.path) points[q][0] = 0;
     const locked = new Set<number>([...seams, ...edges].flatMap((l) => l.path));
     // Nor a point beside two on the middle: moved onto it, their triangle would lie on it.
     for (let t = 0; t < tris.length; t += 3) {
@@ -1840,7 +1863,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   if (wholeSegs) {
     const isMiddle = (l: { name: string }) => l.name === MIDDLE;
     const axis = new Set<number>();
-    for (const l of [...seams, ...edges]) if (isMiddle(l) || l.path.every((q) => Math.abs(points[q][0]) < 1e-4)) for (const q of l.path) axis.add(q);
+    for (const l of [...seams, ...edges]) if (isMiddle(l) || onMiddle(l.name)) for (const q of l.path) axis.add(q);
     // A point settled over the middle (by the gap between two legs, closing
     // at the crotch, it was put on the other leg's wall) is put back on its
     // own side: the surface is the same either side, so its image is on it.
