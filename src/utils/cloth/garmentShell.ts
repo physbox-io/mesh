@@ -129,6 +129,8 @@ const SAME_SIDES = 5e-4;
 const SAME_SURFACE = 1e-3;
 /** Shell area, m^2, past which low-curvature regions coarsen toward cloth spacing. */
 const COARSEN_FROM_M2 = 4;
+/** Within this distance (metres) of a covered body part, sweeping shells stay at grid spacing `H` so triangles draping onto tight joints (e.g. bent knees) do not coarsen into long chords that cut through the body. */
+const COARSEN_BODY_CLEAR = 0.1;
 
 export interface GarmentShellOptions {
   /** The grid's cell at most, metres (default H_MAX): finer to check what the shell converges to. */
@@ -693,7 +695,11 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // and its collar and stand, tacked a millimetre apart, cross each other on a
   // shell coarsened by even 6%. A gown with a train (6.2 m^2) is what this is for.
   const maxEdge = fineArea > COARSEN_FROM_M2 ? Math.min(0.036, hMax * Math.sqrt(fineArea / 2.5)) : hMax;
-  const want = fine.points.map((p) => curvatureSize(fieldGrid, p, H, H, maxEdge));
+  const nearBody = (p: number[]) => {
+    for (let ci = 0; ci < nCovers; ci++) if (sampleGridXYZ(grid, partSdfs[ci], p[0], p[1], p[2]) < COARSEN_BODY_CLEAR) return true;
+    return false;
+  };
+  const want = fine.points.map((p) => curvatureSize(fieldGrid, p, H, H, maxEdge > hMax && nearBody(p) ? H : maxEdge));
   {
     const nbr: number[][] = fine.points.map(() => []);
     for (let t = 0; t < fine.tris.length; t += 3) for (let e = 0; e < 3; e++) nbr[fine.tris[t + e]].push(fine.tris[t + ((e + 1) % 3)]);
