@@ -397,6 +397,16 @@ export interface CollarContext {
   panelUv: (name: string, shellPoint: number) => number[] | undefined;
   /** The garment's colour, the collar's unless it has its own. */
   colour: number[];
+  /**
+   * Where the collar is modelled is not where it starts (a garment modelled
+   * lifted by its hang, let down after): its pieces moved from one to the
+   * other, and the garment's particles where it starts. The collar is put
+   * right where it starts, last; put right where it was modelled and then
+   * let down, a shawl's folded tip, its columns let down a millimetre apart,
+   * went through itself again.
+   */
+  letDown?: (pieces: AddOnPiece[]) => void;
+  startX?: number[][];
 }
 
 /** Where a collar column's neck point is: a garment particle, or an earlier add-on's point. */
@@ -826,6 +836,8 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
    * on it again and tacked where it now lies. The neck row stays.
    */
   const settle = (parts: { pc: Part; i0: number; i1: number; j0: number; j1: number }[]) => {
+    ctx.letDown?.(parts.map((pt) => pt.pc));
+    const gx = ctx.startX ?? ctx.x;
     const W: V3[] = new Array(n * rows), owners: { pc: Part; l: number }[][] = Array.from({ length: n * rows }, () => []);
     for (const { pc, i0, i1, j0, j1 } of parts) {
       const sharedHere = new Set((pc.shared ?? []).map((q) => q.local));
@@ -841,14 +853,14 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
       if (v % rows === 0) return undefined;
       const own = owners[v].find(({ pc, l }) => pc.kept.has(l));
       const tk = own && tackOf(own.pc, own.l);
-      return own ? nearestTack(q, ctx.tris, ctx.x, ctx.worldNormal, tk?.offset ?? LAYER_OFF, true, own.l).at : q;
+      return own ? nearestTack(q, ctx.tris, gx, ctx.worldNormal, tk?.offset ?? LAYER_OFF, true, own.l).at : q;
     });
     for (let v = 0; v < W.length; v++) {
       if (len(sub(W[v], was[v])) < 1e-12) continue;
       for (const { pc, l } of owners[v]) {
         pc.start[l] = W[v];
         const k = pc.tacks.findIndex((t) => t.local === l);
-        if (k >= 0) pc.tacks[k] = nearestTack(W[v], ctx.tris, ctx.x, ctx.worldNormal, pc.tacks[k].offset, true, l).tack;
+        if (k >= 0) pc.tacks[k] = nearestTack(W[v], ctx.tris, gx, ctx.worldNormal, pc.tacks[k].offset, true, l).tack;
       }
     }
   };

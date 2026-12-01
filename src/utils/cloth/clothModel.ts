@@ -1586,14 +1586,14 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         const ctx = {
           points: shellUp, tris: shell.tris, normals: vertexNormals(shellUp, shell.tris, new THREE.Matrix4()), form: form.bodyForm!,
           toWorld, fromWorld: (p: number[]) => { w.set(p[0], p[1], p[2]).applyMatrix4(inverse); return [w.x, w.y, w.z]; },
-          x: xUp, worldNormal: (i: number) => shellNormals[i], spacing, lapels, colour, room: restOff(standLayer),
+          x: xUp, worldNormal: (i: number) => shellNormals[i], spacing, lapels, colour, room: restOff(standLayer), letDown, startX: x0,
           panelPoints: (nm: string) => new Set(wornPanels.find((pn) => pn.name === nm)?.particles ?? []),
           panelUv: (nm: string, g: number) => { const pn = wornPanels.find((q) => q.name === nm), l = pn ? pn.particles.indexOf(g) : -1; return l >= 0 ? pn!.uv[l] : undefined; },
         };
         const necks = chainLineRuns(shell.edges, 'neckline');
         necks.forEach(({ run, closed }, k) => {
+          // Let down as it is put right, last (ctx.letDown).
           const made = collarPieces(settings.collar ?? {}, run, closed, ctx, necks.length > 1 ? `${k + 1}` : '', shawl);
-          letDown(made);
           // A shawl's collar is its lapels run on round the neck: it comes off with them.
           for (const p of made) { p.source = shawl ? 'lapels' : 'collar'; p.sewnLine = 'neckline'; }
           addOns.push(...made);
