@@ -855,7 +855,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // Where a line ends short of any other (a dart's point): zero there.
   const lineEnds = new Map<string, ((p: number[]) => number)[]>();
   const lineEnd = (name: string, f: (p: number[]) => number) => { const l = lineEnds.get(name); if (l) l.push(f); else lineEnds.set(name, [f]); };
-  for (const c of plan.cuts) lineFn(cutName(c), (p) => cutValue(c, p));
+  // A plane's line lies on the plane: its window (z, x, front, on) says where
+  // it cuts, not where the line is. Read through the window, a point at the
+  // window's edge (a roll line's top, where it meets the neckline at zr) was
+  // settled by differences across it, and each pass moved it off the line.
+  const lineExact = new Map<(p: number[]) => number, (p: number[]) => number>();
+  for (const c of plan.cuts) {
+    const f = (p: number[]) => cutValue(c, p);
+    lineFn(cutName(c), f);
+    if (c.kind === 'plane') lineExact.set(f, (p) => -planeDist(c, straightened(p)));
+  }
   for (const line of shellLines(draft.curves)) {
     if (line.kind !== 'cut') continue;
     const curve = surfaceCurve(liftCurve(line), points, tris);
@@ -1363,9 +1372,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       for (const n of names) {
         const list = lineFns.get(n);
         if (!list?.length) continue;
-        let best = list[0], bv = Math.abs(list[0](p));
-        for (const f of list.slice(1)) { const v = Math.abs(f(p)); if (v < bv) { bv = v; best = f; } }
-        if (!fns.includes(best)) fns.push(best);
+        // The line it is on by its cut as windowed; outside every window (by a hair), the nearest by its own.
+        const by = (f: (q: number[]) => number) => [Math.abs(f(p)), Math.abs((lineExact.get(f) ?? f)(p))];
+        let best = list[0], bv = by(list[0]);
+        for (const f of list.slice(1)) { const v = by(f); if (v[0] < bv[0] || (v[0] === bv[0] && v[1] < bv[1])) { bv = v; best = f; } }
+        const use = lineExact.get(best) ?? best;
+        if (!fns.includes(use)) fns.push(use);
       }
       // A line's end on nothing else (a dart's point): there, exactly.
       const only = [...names];
