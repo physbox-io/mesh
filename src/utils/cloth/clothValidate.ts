@@ -13,7 +13,7 @@
  */
 
 import type {
-  ClothMaterialName, ClothSpec, FormLimbName, GarmentCurve, GarmentEdge, GarmentFullness, GarmentKind, GarmentRod, GarmentTrim,
+  BodyHeight, ClothMaterialName, ClothSpec, FormLimbName, GarmentCurve, GarmentEdge, GarmentFullness, GarmentKind, GarmentRod, GarmentTrim,
 } from '../../types/cloth';
 import { CLOTH_MATERIALS } from './clothMesh';
 import { GARMENT_DEFAULTS, SLEEVE_CUTS } from './garments';
@@ -29,6 +29,8 @@ export const FULLNESS_KINDS = all<NonNullable<GarmentFullness['kind']>>({ ease: 
 export const EDGE_ALONG = all<GarmentEdge['along']>({ neckline: true, hem: true, top: true, cuff: true, end: true });
 export const CURVE_KINDS = all<GarmentCurve['kind']>({ seam: true, open: true, cut: true, line: true });
 export const FORM_LIMBS = all<FormLimbName>({ armL: true, armR: true, legL: true, legR: true, head: true });
+export const BODY_HEIGHTS = all<BodyHeight>({ hps: true, shoulder: true, bust: true, waist: true, hip: true, crotch: true });
+export const POINT_LANDMARKS = all<'bustPoint' | 'shoulderPoint' | 'armOrigin'>({ bustPoint: true, shoulderPoint: true, armOrigin: true });
 
 type Problems = string[];
 
@@ -44,6 +46,57 @@ function oneOf(out: Problems, where: string, value: unknown, allowed: readonly s
 function finite(out: Problems, where: string, value: unknown): void {
   if (value == null) return;
   if (typeof value !== 'number' || !Number.isFinite(value)) out.push(`${where} is ${JSON.stringify(value)}, not a finite number.`);
+}
+
+const isVec3 = (v: unknown): boolean => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x));
+
+/** A GarmentPoint: [x, y, z] or one of the body-relative place objects ({ landmark }, { z }, { limb, along, face }). */
+function checkGarmentPoint(out: Problems, where: string, value: unknown): void {
+  if (value == null) return;
+  if (Array.isArray(value)) {
+    if (!isVec3(value)) out.push(`${where} must be [x, y, z] or a place on the body ({ z }, { landmark }, or { limb, along, face }).`);
+    return;
+  }
+  if (!isObj(value)) {
+    out.push(`${where} must be [x, y, z] or a place on the body ({ z }, { landmark }, or { limb, along, face }).`);
+    return;
+  }
+  if ('landmark' in value) {
+    oneOf(out, `${where}.landmark`, value.landmark, POINT_LANDMARKS);
+    if (value.offset != null && !isVec3(value.offset)) out.push(`${where}.offset must be [dx, dy, dz].`);
+    return;
+  }
+  if ('limb' in value) {
+    oneOf(out, `${where}.limb`, value.limb, FORM_LIMBS);
+    if (value.along !== 'joint' && (typeof value.along !== 'number' || !Number.isFinite(value.along))) {
+      out.push(`${where}.along must be a fraction (0..1) or 'joint'.`);
+    }
+    finite(out, `${where}.dAlong`, value.dAlong);
+    if (!isVec3(value.face)) out.push(`${where}.face must be a direction [x, y, z].`);
+    return;
+  }
+  if ('z' in value) {
+    const z = value.z;
+    if (!(typeof z === 'number' && Number.isFinite(z)) && !(typeof z === 'string' && (BODY_HEIGHTS as readonly string[]).includes(z))) {
+      out.push(`${where}.z is ${JSON.stringify(z)}: use a height or one of: ${BODY_HEIGHTS.join(', ')}.`);
+    }
+    finite(out, `${where}.dz`, value.dz);
+    finite(out, `${where}.x`, value.x);
+    if (value.back != null && typeof value.back !== 'boolean') out.push(`${where}.back must be true or false.`);
+    return;
+  }
+  out.push(`${where} must be [x, y, z] or a place on the body ({ z }, { landmark }, or { limb, along, face }).`);
+}
+
+function checkWornPoint(out: Problems, where: string, q: unknown): boolean {
+  if (!Array.isArray(q)) return false;
+  if (q.length === 5 && q.every((v) => typeof v === 'number' && Number.isFinite(v))) return true;
+  if (q.length === 3 && typeof q[0] === 'number' && Number.isFinite(q[0]) && typeof q[1] === 'number' && Number.isFinite(q[1])) {
+    const before = out.length;
+    checkGarmentPoint(out, `${where}[2]`, q[2]);
+    return out.length === before;
+  }
+  return false;
 }
 
 /** A list field: unset, or an array of plain objects, each checked by `each`. */
@@ -73,7 +126,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   oneOf(out, `${at}.over`, g.over, FORM_LIMBS);
   for (const k of ['sleeveCut', 'sleeveCutL', 'sleeveCutR']) oneOf(out, `${at}.${k}`, g[k], SLEEVE_CUTS);
   if (g.sleevePieces != null && g.sleevePieces !== 1 && g.sleevePieces !== 2) out.push(`${at}.sleevePieces is ${JSON.stringify(g.sleevePieces)}: use 1 (one piece, an underarm seam) or 2 (a top and under sleeve), or leave it unset.`);
-  list(out, `${at}.trims`, g.trims, (t, w) => { oneOf(out, `${w}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${w}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); oneOf(out, `${w}.lap`, t.lap, ['left', 'right']); finite(out, `${w}.spacing`, t.spacing); finite(out, `${w}.size`, t.size); });
+  list(out, `${at}.trims`, g.trims, (t, w) => { oneOf(out, `${w}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${w}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); oneOf(out, `${w}.lap`, t.lap, ['left', 'right']); finite(out, `${w}.spacing`, t.spacing); finite(out, `${w}.size`, t.size); checkGarmentPoint(out, `${w}.at`, t.at); });
   list(out, `${at}.rods`, g.rods, (r, w) => oneOf(out, `${w}.kind`, r.kind, ROD_KINDS));
   list(out, `${at}.fullness`, g.fullness, (f, w) => {
     oneOf(out, `${w}.kind`, f.kind, FULLNESS_KINDS);
@@ -82,11 +135,25 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     finite(out, `${w}.ratio`, f.ratio);
   });
   list(out, `${at}.edges`, g.edges, (e, w) => { oneOf(out, `${w}.along`, e.along, EDGE_ALONG); oneOf(out, `${w}.side`, e.side, ['front', 'back']); });
-  list(out, `${at}.curves`, g.curves, (c, w) => oneOf(out, `${w}.kind`, c.kind, CURVE_KINDS));
+  list(out, `${at}.curves`, g.curves, (c, w) => {
+    oneOf(out, `${w}.kind`, c.kind, CURVE_KINDS);
+    if (Array.isArray(c.points)) c.points.forEach((pt, i) => checkGarmentPoint(out, `${w}.points[${i}]`, pt));
+  });
   list(out, `${at}.attached`, g.attached, (a, w) => {
     material(out, w, a.material);
     if (a.along == null && a.worn == null) out.push(`${w} needs \`along\` (the line it is sewn along) or \`worn\` (where it lies, sewn on there).`);
-    if (a.worn != null && (!Array.isArray(a.worn) || a.worn.some((q) => !Array.isArray(q) || q.length !== 5 || q.some((v) => typeof v !== 'number' || !Number.isFinite(v))))) out.push(`${w}.worn must be points [u, v, x, y, z].`);
+    if (a.worn != null) {
+      if (!Array.isArray(a.worn)) {
+        out.push(`${w}.worn must be points [u, v, x, y, z] or [u, v, place].`);
+      } else {
+        let bad = false;
+        a.worn.forEach((q, i) => {
+          const before = out.length;
+          if (!checkWornPoint(out, `${w}.worn[${i}]`, q) && out.length === before) bad = true;
+        });
+        if (bad) out.push(`${w}.worn must be points [u, v, x, y, z] or [u, v, place].`);
+      }
+    }
     if (a.wornTris != null && (!Array.isArray(a.worn) || !Array.isArray(a.wornTris) || a.wornTris.length % 3 !== 0 || a.wornTris.some((i) => !Number.isInteger(i) || i < 0 || i >= (a.worn as unknown[]).length))) out.push(`${w}.wornTris must be triangles of its worn points, three indices each.`);
     list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); });
   });
@@ -97,7 +164,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     const pts = Array.isArray(a.outline) && a.outline.length >= 3 && a.outline.every((q) => Array.isArray(q) && q.length === 2 && q.every((c) => typeof c === 'number' && Number.isFinite(c)));
     if (!pts) out.push(`${w}.outline must be 3 or more points [u, v], metres.`);
     if (a.ends != null && (!Array.isArray(a.ends) || a.ends.length !== 2 || a.ends.some((i) => !Number.isInteger(i)) || a.ends[0] === a.ends[1])) out.push(`${w}.ends must be two different outline point indices.`);
-    if (a.near != null && (!Array.isArray(a.near) || a.near.length !== 3 || a.near.some((v) => typeof v !== 'number' || !Number.isFinite(v)))) out.push(`${w}.near must be a point [x, y, z].`);
+    checkGarmentPoint(out, `${w}.near`, a.near);
     finite(out, `${w}.at`, a.at);
   });
   list(out, `${at}.outlines`, g.outlines, (o, w) => {
@@ -122,10 +189,10 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); face(f.inside, `${w}.inside`); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pockets`, g.pockets, () => {});
   list(out, `${at}.elastics`, g.elastics, () => {});
-  list(out, `${at}.sculpt`, g.sculpt, () => {});
-  list(out, `${at}.cuts`, g.cuts, () => {});
-  list(out, `${at}.seams`, g.seams, () => {});
-  if (g.darts != null && typeof g.darts !== 'boolean') list(out, `${at}.darts`, g.darts, () => {});
+  list(out, `${at}.sculpt`, g.sculpt, (d, w) => checkGarmentPoint(out, `${w}.at`, d.at));
+  list(out, `${at}.cuts`, g.cuts, (pl, w) => checkGarmentPoint(out, `${w}.point`, pl.point));
+  list(out, `${at}.seams`, g.seams, (pl, w) => checkGarmentPoint(out, `${w}.point`, pl.point));
+  if (g.darts != null && typeof g.darts !== 'boolean') list(out, `${at}.darts`, g.darts, (d, w) => { checkGarmentPoint(out, `${w}.apex`, d.apex); checkGarmentPoint(out, `${w}.to`, d.to); });
   if (g.collar != null) {
     if (!isObj(g.collar)) out.push(`${at}.collar must be an object.`);
     else { material(out, `${at}.collar`, g.collar.material); for (const k of ['stand', 'standFront', 'fall', 'point', 'round']) finite(out, `${at}.collar.${k}`, g.collar[k]); }

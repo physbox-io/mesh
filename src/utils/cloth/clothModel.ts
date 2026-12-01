@@ -47,6 +47,7 @@ import { sculptField } from './garmentSculpt';
 import { sculptWorn } from './wornShape';
 import { linesOnAttached } from './attachedCurves';
 import { draftLines } from './garmentCurves';
+import { resolveGarmentPoint, resolveWornPoints } from './garmentPoint';
 import { liningPieces, liningRoom, liningStart } from './garmentLining';
 import { clothMemoised } from './clothMemo';
 
@@ -166,7 +167,7 @@ interface TrimPlace { trim: GarmentTrim; point: number; toward?: number; t?: num
  * points); a row of them at each of its offsets across the line. A fastened
  * zip's run ends at its top, where its slider is. Shell point indices.
  */
-function trimPoints(points: number[][], lines: { name: string; path: number[] }[], trims: GarmentTrim[], tris: number[] = []): TrimPlace[] {
+function trimPoints(points: number[][], lines: { name: string; path: number[] }[], trims: GarmentTrim[], tris: number[] = [], form?: BodyFormMeasurements): TrimPlace[] {
   let trimRuns = 0;
   const out: TrimPlace[] = [];
   // Which side of a run the cloth is on (an edge's one side; a seam's, one of
@@ -215,8 +216,9 @@ function trimPoints(points: number[][], lines: { name: string; path: number[] }[
     // One at a point: on the garment's point nearest it (a line drawn there
     // for it crossed a seam, and each side of the seam had one).
     if (trim.at) {
+      const at = resolveGarmentPoint(trim.at, form);
       let best = -1, bd = Infinity;
-      points.forEach((q, i) => { const d = (q[0] - trim.at![0]) ** 2 + (q[1] - trim.at![1]) ** 2 + (q[2] - trim.at![2]) ** 2; if (d < bd) { bd = d; best = i; } });
+      points.forEach((q, i) => { const d = (q[0] - at[0]) ** 2 + (q[1] - at[1]) ** 2 + (q[2] - at[2]) ** 2; if (d < bd) { bd = d; best = i; } });
       if (best >= 0) out.push({ trim, point: best, toward: best, t: 0, offset: 0, run: trimRuns++, end: false, closed: true });
       continue;
     }
@@ -894,7 +896,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     const wedges = openWedges(shell);
     /** Each open point's particle per wedge (the first wedge to reach it keeps the point), and the first panel in each wedge. */
     const wedgeParticle = new Map<number, Map<number, number>>(), wedgePanel = new Map<number, Map<number, number>>();
-    const trimList = trimPoints(shell.points, [...shell.edges, ...shell.seams, ...(shell.marks ?? [])], settings.trims ?? [], shell.tris);
+    const trimList = trimPoints(shell.points, [...shell.edges, ...shell.seams, ...(shell.marks ?? [])], settings.trims ?? [], shell.tris, form.bodyForm);
     const sliderDrawn = new Set<TrimPlace>();
     const pointDrawn = new Set<TrimPlace>();
     // Negative ease: the pattern cut narrower than the form, by the ease
@@ -1623,13 +1625,17 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const turns = new Map((spec.arrange ?? []).flatMap((a) => ('turn' in a ? [[a.piece, a.turn] as [string, number]] : [])));
       const attachWarnings: string[] = [];
       // Sculpting reaches a piece placed as worn too: its free cloth stood off the body as the garment's is.
-      const field = sculptField(settings.sculpt);
-      let attachedList = field.most ? settings.attached.map((a) => (a.worn ? { ...a, worn: sculptWorn(a.worn, field.at) } : a)) : settings.attached;
+      const field = sculptField(settings.sculpt, form.bodyForm);
+      let attachedList = settings.attached.map((a) => {
+        if (!a.worn) return a;
+        const resolved = resolveWornPoints(a.worn, form.bodyForm);
+        return { ...a, worn: field.most ? sculptWorn(resolved, field.at) : resolved };
+      });
       // And lines drawn on one (GarmentCurve.on) cut, seam or open it, as they do the garment's cloth.
-      const onPieces = draftLines(settings.curves).filter((c) => c.on);
-      if (onPieces.length) attachedList = linesOnAttached(attachedList, onPieces).list;
+      const onPieces = draftLines(settings.curves, form.bodyForm).filter((c) => c.on);
+      if (onPieces.length) attachedList = linesOnAttached(attachedList, onPieces, form.bodyForm).list;
       addOns.push(...attachedPieces(attachedList, (along) => chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along), x0, shell.tris, (i) => shellNormals[i], spacing, colour, addOns,
-        [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics, fitLimbs()));
+        [{ x: formPts, tris: formTris, normalOf: (i) => formNormals[i] }], turns, materialName, attachWarnings, toWorld, fabrics, fitLimbs(), form.bodyForm));
       if (attachWarnings.length) warnings.push(...attachWarnings);
     }
     // Pieces let into slits the shell opened (garmentInserts): their sides the slits' lips' own particles.

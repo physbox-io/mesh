@@ -182,7 +182,7 @@ export function detachPieces(draft: GarmentDraft, model: Pick<ClothModel, 'group
   }
   const x = (p: number) => [model.x0[3 * p], model.x0[3 * p + 1], model.x0[3 * p + 2]];
   const settings = garmentSettings(draft);
-  const sculpt = sculptField(draft.sculpt);
+  const sculpt = sculptField(draft.sculpt, form);
   const used = new Set((draft.attached ?? []).map((a) => a.name));
   const made: GarmentAttachment[] = [];
   const nameOf = new Map<Unit, string>();

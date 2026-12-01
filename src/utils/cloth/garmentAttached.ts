@@ -8,7 +8,8 @@
  */
 
 import { BOARD_STIFFNESS } from './clothBoards';
-import type { ClothMaterial, FabricName, GarmentAttachment, GarmentTrim } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, FabricName, GarmentAttachment, GarmentTrim } from '../../types/cloth';
+import { resolveWornPoints } from './garmentPoint';
 import { wornInterpolator } from './wornShape';
 import { clothBendRigidity, fabricMaterial, meshOutline, resolveClothMaterial } from './clothMesh';
 import { heightsOver, nearestTack, SEWN_OFF, type AddOnPiece, type AddOnTack } from './garmentAddOns';
@@ -209,7 +210,7 @@ function hostSurface(x: number[][], tris: number[], normalOf: (p: number) => num
  * clear of (the body the garment is on), `turns` how far a piece (by name)
  * is turned about its line as it is arranged (ClothTurn), degrees.
  */
-export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string) => { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], below: AddOnPiece[] = [], clearOf: { x: number[][]; tris: number[]; normalOf: (p: number) => number[] }[] = [], turns: Map<string, number> = new Map(), hostMaterial: FabricName = 'jersey', warnings?: string[], toWorld: (p: number[]) => number[] = (p) => p, fabrics?: Record<string, ClothMaterial>, limbs?: FitLimbs): AddOnPiece[] {
+export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string) => { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], below: AddOnPiece[] = [], clearOf: { x: number[][]; tris: number[]; normalOf: (p: number) => number[] }[] = [], turns: Map<string, number> = new Map(), hostMaterial: FabricName = 'jersey', warnings?: string[], toWorld: (p: number[]) => number[] = (p) => p, fabrics?: Record<string, ClothMaterial>, limbs?: FitLimbs, form?: BodyFormMeasurements): AddOnPiece[] {
   const out: AddOnPiece[] = [];
   // Pieces started worn over a body part (`fit`), drawn to their cut lengths together once all are placed.
   const fitted: { name: string; relax: FitRelaxPiece; hung?: boolean; fallback?: { start: number[][]; stitches: { local: number; particle: number; sew: boolean }[] } }[] = [];
@@ -339,7 +340,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     });
     // Where it lies as worn (a piece detached from what made it): started so, sewn on there.
     if (worn) {
-      const piece = wornPiece(a, idx, mesh, n, onSewn, stretch, runs, x, hostTris, normalOf, surface, toWorld, warnings);
+      const piece = wornPiece(a, idx, mesh, n, onSewn, stretch, runs, x, hostTris, normalOf, surface, toWorld, warnings, form);
       if (piece) {
         const trims = trimsOf(mesh.uv);
         out.push({
@@ -837,9 +838,9 @@ function roundLine(a: GarmentAttachment, n: number, stretch: (i: number, j: numb
 function wornPiece(
   a: GarmentAttachment, idx: number, mesh: { uv: number[][]; tris: number[]; edgeVerts: Record<string, number[]> }, n: number, onSewn: Set<number>,
   stretch: (i: number, j: number) => number[], runs: { run: number[]; closed: boolean }[], x: number[][], hostTris: number[], normalOf: (p: number) => number[],
-  surface: ReturnType<typeof hostSurface>, toWorld: (p: number[]) => number[], warnings?: string[],
+  surface: ReturnType<typeof hostSurface>, toWorld: (p: number[]) => number[], warnings?: string[], form?: BodyFormMeasurements,
 ): AddOnPiece | null {
-  const at = wornInterpolator(a.worn!.map((q) => [q[0], q[1], ...toWorld([q[2], q[3], q[4]])]));
+  const at = wornInterpolator(resolveWornPoints(a.worn!, form).map((q) => [q[0], q[1], ...toWorld([q[2], q[3], q[4]])]));
   if (!at) { warnings?.push(`attached[${idx}] '${a.name}': worn needs three points or more, not all in a line; it was not placed.`); return null; }
   const start = mesh.uv.map((q) => at(q));
   const ix = (v: number) => ((Math.round(v) % n) + n) % n;

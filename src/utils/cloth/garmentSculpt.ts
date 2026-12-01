@@ -1,4 +1,8 @@
-import type { GarmentSculpt } from '../../types/cloth';
+import type { BodyFormMeasurements, GarmentSculpt } from '../../types/cloth';
+import { resolveGarmentPoint } from './garmentPoint';
+
+/** A sculpt dab with `at` resolved to [x, y, z] metres. */
+export type ResolvedGarmentSculpt = Omit<GarmentSculpt, 'at'> & { at: [number, number, number] };
 
 /**
  * A garment's sculpted stand-off (GarmentDraft.sculpt) as a field: how much
@@ -14,9 +18,9 @@ export interface SculptField {
 
 const NONE: SculptField = { at: () => 0, most: 0 };
 
-/** The dabs that do anything. */
-export function sculptDabs(list: GarmentSculpt[] | undefined): GarmentSculpt[] {
-  return (list ?? []).filter((d) => d.radius > 0 && d.amount);
+/** The dabs that do anything, with GarmentPoint centres resolved. */
+export function sculptDabs(list: GarmentSculpt[] | undefined, form?: BodyFormMeasurements): ResolvedGarmentSculpt[] {
+  return (list ?? []).filter((d) => d.radius > 0 && d.amount).map((d) => ({ ...d, at: resolveGarmentPoint(d.at, form) }));
 }
 
 /**
@@ -24,21 +28,21 @@ export function sculptDabs(list: GarmentSculpt[] | undefined): GarmentSculpt[] {
  * radius. Mirrored, the nearer of it and its mirror: one dab either side,
  * not two at the centre where they overlap.
  */
-function reachOf(d: GarmentSculpt, p: number[]): number {
+function reachOf(d: ResolvedGarmentSculpt, p: number[]): number {
   const r2 = d.radius * d.radius, dy = (p[1] - d.at[1]) ** 2 + (p[2] - d.at[2]) ** 2;
   let q = ((p[0] - d.at[0]) ** 2 + dy) / r2;
   if (d.mirror !== false) q = Math.min(q, ((p[0] + d.at[0]) ** 2 + dy) / r2);
   return q < 1 ? (1 - q) * (1 - q) : 0;
 }
 
-export function sculptField(list: GarmentSculpt[] | undefined): SculptField {
-  const dabs = sculptDabs(list);
+export function sculptField(list: GarmentSculpt[] | undefined, form?: BodyFormMeasurements): SculptField {
+  const dabs = sculptDabs(list, form);
   if (!dabs.length) return NONE;
   // Cap cell size so one wide dab never collapses hundreds of fine stroke dabs into a single bucket,
   // and use integer spatial keys to avoid allocating millions of strings during grid evaluation.
   const cell = Math.max(0.01, Math.min(0.05, Math.max(...dabs.map((d) => d.radius))));
   const key = (i: number, j: number, k: number) => ((i + 1024) * 2048 + (j + 1024)) * 2048 + (k + 1024);
-  const buckets = new Map<number, GarmentSculpt[]>();
+  const buckets = new Map<number, ResolvedGarmentSculpt[]>();
   for (const d of dabs) {
     const keys = new Set<number>();
     for (const x of d.mirror !== false ? [d.at[0], -d.at[0]] : [d.at[0]]) {

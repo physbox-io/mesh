@@ -8,7 +8,11 @@
  * Pure: points and triangles in.
  */
 
-import type { GarmentCurve } from '../../types/cloth';
+import type { BodyFormMeasurements, GarmentCurve } from '../../types/cloth';
+import { resolveGarmentPoint } from './garmentPoint';
+
+/** A curve with all GarmentPoint control points resolved to concrete [x, y, z] metres. */
+export type ResolvedGarmentCurve = Omit<GarmentCurve, 'points'> & { points: [number, number, number][] };
 
 const sub = (a: number[], b: number[]) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -36,20 +40,22 @@ export function mirrorSide(key: number[]): 'L' | 'R' | null {
 }
 
 /** The lines drawn on the garment's own cloth (not on a piece sewn on: GarmentCurve.on), each with its mirror. */
-export const shellLines = (lines: GarmentCurve[] | undefined): GarmentCurve[] => draftLines(lines).filter((l) => !l.on);
+export const shellLines = (lines: GarmentCurve[] | undefined, form?: BodyFormMeasurements): ResolvedGarmentCurve[] => draftLines(lines, form).filter((l) => !l.on);
 
-/** Each line, and its mirror (named L and R) where it has one. */
-export function draftLines(lines: GarmentCurve[] | undefined): GarmentCurve[] {
+/** Each line, with GarmentPoint control points resolved, and its mirror (named L and R) where it has one. */
+export function draftLines(lines: GarmentCurve[] | undefined, form?: BodyFormMeasurements): ResolvedGarmentCurve[] {
   return (lines ?? []).flatMap((l) => {
     if (l.points.length < 2) return [];
-    if (!l.mirror) return [l];
+    const pts = l.points.map((p) => resolveGarmentPoint(p, form));
+    const resolved: ResolvedGarmentCurve = { ...l, points: pts };
+    if (!l.mirror) return [resolved];
     // Its side by where it lies on the whole, else point by point (a curve across the centre); its own mirror image, one line.
-    const side = mirrorSide([l.points.reduce((a, p) => a + p[0], 0), ...l.points.map((p) => p[0])]);
-    if (!side) return [l];
+    const side = mirrorSide([pts.reduce((a, p) => a + p[0], 0), ...pts.map((p) => p[0])]);
+    if (!side) return [resolved];
     // On a piece sewn on, the mirror is on its pair (pocket_frontL's on pocket_frontR).
     const onMirror = l.on && /[LR]$/.test(l.on) ? `${l.on.slice(0, -1)}${l.on.endsWith('L') ? 'R' : 'L'}` : l.on;
-    const m: GarmentCurve = { ...l, points: l.points.map((p) => [-p[0], p[1], p[2]] as [number, number, number]), ...(onMirror ? { on: onMirror } : {}) };
-    return [{ ...l, name: `${l.name}${side}` }, { ...m, name: `${l.name}${side === 'L' ? 'R' : 'L'}` }];
+    const m: ResolvedGarmentCurve = { ...resolved, points: pts.map((p) => [-p[0], p[1], p[2]] as [number, number, number]), ...(onMirror ? { on: onMirror } : {}) };
+    return [{ ...resolved, name: `${l.name}${side}` }, { ...m, name: `${l.name}${side === 'L' ? 'R' : 'L'}` }];
   });
 }
 
@@ -114,9 +120,9 @@ function project(pts: number[][], points: number[][], tris: number[]): { p: numb
  * already) and a little past, so a line drawn to a seam meets it (the bit
  * past it is taken off again: trimOvershoot).
  */
-export function surfaceCurve(line: GarmentCurve, points: number[][], tris: number[], stops: number[][] = []): SurfaceCurve | null {
+export function surfaceCurve(line: GarmentCurve, points: number[][], tris: number[], stops: number[][] = [], form?: BodyFormMeasurements): SurfaceCurve | null {
   const closed = !!line.closed;
-  const raw = line.points.map((p) => [p[0], p[1], p[2]]);
+  const raw = line.points.map((p) => resolveGarmentPoint(p, form));
   // Finely along the drawn line first (its points may be far apart), then onto the surface.
   const fine: number[][] = [];
   const segs = closed ? raw.length : raw.length - 1;

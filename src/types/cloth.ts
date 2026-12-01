@@ -394,8 +394,8 @@ export interface GarmentTrim {
   kind: 'stud' | 'button' | 'buttonhole' | 'bead' | 'zipper' | 'buckle' | 'stitch';
   /** The line they go along. */
   along?: GarmentLine;
-  /** Instead of along a line, one at this point on the garment, metres, as the curves' points are given (a cap's button where its panels meet). */
-  at?: [number, number, number];
+  /** Instead of along a line, one at this point on the garment (a place on the form or [x, y, z] metres: a cap's button where its panels meet). */
+  at?: GarmentPoint;
   /** Between one and the next, metres; a zipper's teeth set their own. */
   spacing?: number;
   /** Across one, metres. */
@@ -550,8 +550,8 @@ export interface GarmentLapels {
  * +x the wearer's left, -y the front.
  */
 export interface GarmentPlane {
-  /** A point the plane passes through. */
-  point: number[];
+  /** A point the plane passes through (a place on the form or [x, y, z] metres). */
+  point: GarmentPoint;
   /** Its normal; a cut takes away the cloth on this side. */
   normal: number[];
   /**
@@ -595,6 +595,13 @@ export type GarmentPoint =
   | { landmark: 'bustPoint' | 'shoulderPoint' | 'armOrigin'; offset?: number[] }
   | { z: number | BodyHeight; dz?: number; x?: number; back?: boolean }
   | { limb: FormLimbName; along: number | 'joint'; dAlong?: number; face: number[] };
+
+/**
+ * One sample of where a piece sewn on lies as worn (GarmentAttachment.worn):
+ * either `[u, v, x, y, z]` in metres, or `[u, v, place]` where `place` is a
+ * GarmentPoint so the piece follows another figure or size.
+ */
+export type WornPoint = number[] | [number, number, GarmentPoint];
 
 /**
  * A dart: a wedge of cloth folded out and sewn, so a flat piece takes a
@@ -717,7 +724,7 @@ export interface GarmentEdge {
  * modelled, before it hangs.
  */
 export interface GarmentSculpt {
-  at: [number, number, number];
+  at: GarmentPoint;
   radius: number;
   /** Metres further off at the middle; negative, closer (never inside the fit it would have with no ease). */
   amount: number;
@@ -727,8 +734,9 @@ export interface GarmentSculpt {
 
 /**
  * A line drawn on a garment, any curve: its points in order on the garment
- * as modelled (the form's frame, Z up, metres), laid on its surface and
- * followed between them.
+ * as modelled (the form's frame, Z up, metres — or places on the form so
+ * it follows another figure or size), laid on its surface and followed
+ * between them.
  * - `seam`: cut and sewn back, a panel line where the pieces part (a curved
  *   yoke, a spiral, a panel no one has a name for). Ended inside a panel, it
  *   is sewn shut and opens flat as a dart.
@@ -742,7 +750,7 @@ export interface GarmentSculpt {
 export interface GarmentCurve {
   name: string;
   kind: 'seam' | 'open' | 'cut' | 'line';
-  points: [number, number, number][];
+  points: GarmentPoint[];
   /** Round to its first point again. */
   closed?: boolean;
   /** Also its mirror across the centre (x to -x), the pair named L and R. */
@@ -773,8 +781,8 @@ export interface GarmentInsert {
   ends?: [number, number];
   /** The line the slit runs along, by name (`side`, `sideL`, a drawn curve's name); a name without its L or R takes both. */
   along: string;
-  /** Where on the line its middle is: the point of the line nearest this (form frame, metres); one insert, on the run nearest. */
-  near?: number[];
+  /** Where on the line its middle is: the point of the line nearest this (a place on the form or [x, y, z] metres); one insert, on the run nearest. */
+  near?: GarmentPoint;
   /** Or as a fraction along each run of the line (0 to 1; default 0.5): one insert on each, named by side. Kept within the run. */
   at?: number;
   material?: FabricName;
@@ -823,13 +831,14 @@ export interface GarmentAttachment {
   /** More stretches of its outline sewn down onto the garment where they lie as worn (`worn`), each from one point round to another: a pocket's sides, a loop's two ends. */
   tacked?: [number, number][];
   /**
-   * Where it lies as worn: points [u, v, x, y, z], a place on its flat outline
-   * (u, v) and where that is on the form (x, y, z, the form's frame), metres.
-   * It starts so, the cloth between following (a piece detached from a collar
-   * or a pocket keeps its shape and place), instead of hung from its line; its
-   * sewn side still goes onto `along` when that is set.
+   * Where it lies as worn: points [u, v, x, y, z] or [u, v, place] (a place on
+   * its flat outline (u, v) and where that is on the form — raw metres or a
+   * GarmentPoint so it follows another figure or size). It starts so, the cloth
+   * between following (a piece detached from a collar or a pocket keeps its
+   * shape and place), instead of hung from its line; its sewn side still goes
+   * onto `along` when that is set.
    */
-  worn?: number[][];
+  worn?: WornPoint[];
   /**
    * Its mesh as it was made, when `worn` holds every point of it: triangles
    * by sample index, its outline the first samples in order. While its
