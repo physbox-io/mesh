@@ -21,6 +21,8 @@ const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
 
 /** How much of a point's offset past an end of the sewn stretch it starts turned round the limb by. */
 const PAST_END = 0.15;
+/** How far out from its seam a pushed-back piece's far point is drawn to, past its fold, metres. */
+const PUSHED_OFF = 0.05;
 /** Off the garment near where it is sewn to it, metres. */
 const NEAR_SEAM = 0.003;
 /** How far each pass draws a fitted piece's point toward the middle of its neighbours. */
@@ -264,4 +266,53 @@ export function untangle(pieces: FitRelaxPiece[], keepClear: () => void = () => 
     keepClear();
   }
   return false;
+}
+
+/**
+ * Pieces worn over their part pushed back over the line they are sewn to
+ * (GarmentAttachment.pushedBack), as a hand pushes a hood back: each one's
+ * point furthest the way it goes from its seam drawn back over the seam on the
+ * side it leans to, to where it would lie folded back about it (as far the
+ * other side), before the scene starts; the cloth follows as it does, and settles.
+ * `groups` the model's, `tacks` its held tacks (a fitted piece's seam), `x`
+ * its particles (world, flat).
+ */
+export function pushedBackPulls(
+  groups: { particles: number[]; flat?: { source?: string } }[], tacks: { particle: number; lift?: boolean }[], x: ArrayLike<number>, entries: Set<number>,
+): { particle: number; to: number[]; via?: number[][] }[] {
+  const tacked = new Set(tacks.filter((t) => !t.lift).map((t) => t.particle));
+  const P = (i: number) => [x[3 * i], x[3 * i + 1], x[3 * i + 2]];
+  const out: { particle: number; to: number[]; via?: number[][] }[] = [];
+  for (const g of groups) {
+    const m = g.flat?.source?.match(/^attached\.(\d+)$/);
+    if (!m || !entries.has(Number(m[1]))) continue;
+    const seam = g.particles.filter((p) => tacked.has(p)).map(P);
+    if (seam.length < 2) continue;
+    const mid = [0, 1, 2].map((k) => seam.reduce((s, q) => s + q[k], 0) / seam.length);
+    // Its far point: furthest the way it goes from its seam (a hood's crown, over the head).
+    const free = g.particles.filter((p) => !tacked.has(p));
+    if (!free.length) continue;
+    const cen = [0, 1, 2].map((k) => free.reduce((acc, p) => acc + x[3 * p + k], 0) / free.length), goes = sub(cen, mid), gl = len(goes) || 1;
+    let far = -1, best = -Infinity;
+    for (const p of free) { const d = dot(sub(P(p), mid), goes) / gl; if (d > best) { best = d; far = p; } }
+    // Turned back about the seam on the side it leans to (a hood's nape, behind the neck).
+    const lean = sub(P(far), mid);
+    lean[2] = 0;
+    let root = seam[0], rb = -Infinity;
+    for (const sp of seam) { const d = dot(sub(sp, mid), lean); if (d > rb) { rb = d; root = sp; } }
+    if (far < 0) continue;
+    // Out from the seam's middle, level: the side of the line the piece goes over to.
+    const outv = sub(root, mid);
+    outv[2] = 0;
+    const ol = len(outv) || 1, o = outv.map((v) => v / ol);
+    // Held by that point, as a hand takes a hood by its crown: back from where
+    // it is, clear of what it is over, round behind the seam, then down past it
+    // as far as it was up, a little off what it lies on. (Drawn straight to its
+    // place, a hood's crown went through the back of the head; held by several
+    // points at once, the solver crawled.)
+    const q = P(far), rel = sub(q, root), r = len(rel);
+    const via = [q.map((v, c) => v + o[c] * r * 0.6), root.map((v, c) => v + o[c] * r * 0.9 + rel[c] * 0.3)];
+    out.push({ particle: far, to: root.map((v, c) => v - rel[c] + o[c] * PUSHED_OFF), via });
+  }
+  return out;
 }

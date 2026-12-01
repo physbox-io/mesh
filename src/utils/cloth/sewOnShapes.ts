@@ -76,7 +76,7 @@ export interface HoodShape {
   face?: number;
   /** Room round the part, metres (default 0.03). */
   ease?: number;
-  /** Starts up over the part its line goes round (default true where it goes round one); off, it starts hanging from the line. */
+  /** Worn up over the part its line goes round (default true); off, put on up and pushed back over the line before the scene starts. Round no part, it hangs from the line. */
   up?: boolean;
   /** The face opening drawn in by elastic or a drawstring in a channel round it, to this share of its length (default 1: neither). */
   drawn?: number;
@@ -137,7 +137,6 @@ export function hoodShape(line: SewOnLine, o: HoodShape = {}): GarmentAttachment
   const L = make(`${base}L`, leftSpan, false, leftFrontFirst), R = make(`${base}R`, rightSpan, true, rightFrontFirst);
   // Which side comes first along the line: at the start of the middle share.
   const [first, second] = line.closed ? [L, R] : [R, L];
-  const fit = (o.up ?? true) && !!part;
   const out: GarmentAttachment[] = [];
   if (P > 1e-4) {
     let seamLen = 0;
@@ -158,5 +157,6 @@ export function hoodShape(line: SewOnLine, o: HoodShape = {}): GarmentAttachment
     first.entry.joins = [{ a: first.seam, b: second.seam, reversed: first.upward !== second.upward, with: second.entry.name }];
     out.push(first.entry, second.entry);
   }
-  return fit ? out.map((e) => ({ ...e, fit: true })) : out;
+  // Down: put on up, then pushed back over the line, as a hood is taken down.
+  return part ? out.map((e) => ({ ...e, fit: true, ...((o.up ?? true) ? {} : { pushedBack: true }) })) : out;
 }

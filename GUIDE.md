@@ -1109,7 +1109,10 @@ What to know before changing it:
   lengths is drawn to them where that leaves it clear. Pieces sewn along one line start layered (each
   seam a layer over the last, each piece clear of those before). `elastics` on a piece draw in
   stretches of its own outline, as a garment's do its lines. `sewOnShapes.ts` writes shapes as plain
-  `attached` data sized to a line and what it goes round (a tube, a hood); `garmentSewOn.ts` measures the
+  `attached` data sized to a line and what it goes round (a tube, a hood); `sewOnSleeve.ts` takes a
+  set-in sleeve off the garment modelled with its own sleeves (the engine's cap, ease and elbow room),
+  as `worn` entries sewn along the line; `pushedBack` puts a fitted piece on, then pulls it back over its
+  line in the solver's pre-start phase (a hood down); `garmentSewOn.ts` measures the
   line on the built model (`ClothModel.lines`) for the editor's Sew on and MCP's SEW_ON. Pieces sewn on
   that are exact mirror images flat are cut as a pair. Another cloth body is sewn on by its ties'
   `toCloth` (each point to the nearest of the other cloth where they start).

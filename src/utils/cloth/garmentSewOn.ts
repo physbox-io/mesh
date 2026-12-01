@@ -17,17 +17,21 @@ import { formLimbs, LIMB_NAMES, type FormLimb } from './formLimbs';
 import { limbThrough, type FitLimbs } from './attachedFit';
 import { hoodShape, tubeShape, type HoodShape, type SewOnLine, type TubeShape } from './sewOnShapes';
 import type { BodyFormMeasurements } from '../../types/cloth';
+import { sleevedDraft, sleeveEntries, type SleeveShape } from './sewOnSleeve';
+import { clothModel } from './clothModel';
+import { modelClothAside } from './clothModelClient';
+import { garmentSettings } from './garments';
 
 /** The shapes there are to sew on. */
-export const SEW_ON_SHAPES = ['tube', 'hood'] as const;
+export const SEW_ON_SHAPES = ['sleeve', 'tube', 'hood'] as const;
 export type SewOnShapeName = (typeof SEW_ON_SHAPES)[number];
 
 export interface SewOnRequest {
   shape: SewOnShapeName;
   /** The garment line it goes on (an edge, a seam, a drawn curve), naming one line. */
   along: string;
-  /** The shape's own settings (TubeShape, HoodShape); unset, its defaults. */
-  options?: TubeShape | HoodShape;
+  /** The shape's own settings (SleeveShape, TubeShape, HoodShape); unset, its defaults. */
+  options?: SleeveShape | TubeShape | HoodShape;
 }
 
 /** The form's limbs in the garment's world, for finding the one a line goes round. */
@@ -78,16 +82,39 @@ export function measureLine(model: Pick<ClothModel, 'lines' | 'x0'>, along: stri
 
 /** The shape's entries for a measured line, named clear of what the draft has. */
 export function sewOnEntries(draft: GarmentDraft, line: SewOnLine, req: SewOnRequest): GarmentAttachment[] {
-  const taken = new Set((draft.attached ?? []).map((a) => a.name));
-  const base = (req.options as { name?: string } | undefined)?.name ?? req.shape;
-  let name = base;
-  for (let k = 2; [name, `${name}L`, `${name}R`, `${name}Panel`].some((q) => taken.has(q)); k++) name = `${base}${k}`;
+  const name = freeName(draft, (req.options as { name?: string } | undefined)?.name ?? req.shape);
   const o = { ...req.options, name };
   return req.shape === 'hood' ? hoodShape(line, o as HoodShape) : tubeShape(line, o as TubeShape);
 }
 
-/** Sews the shape on: the draft with its entries added, and their names. */
-export function sewOnNode(node: SceneNode, scene: SceneNode[], req: SewOnRequest, fabrics?: readonly SceneFabric[]): { draft: GarmentDraft; attached: string[] } {
+/** A name for a new entry clear of what the draft has. */
+function freeName(draft: GarmentDraft, base: string): string {
+  const taken = new Set((draft.attached ?? []).map((a) => a.name));
+  let name = base;
+  for (let k = 2; [name, `${name}L`, `${name}R`, `${name}Panel`, `${name}Top`, `${name}Under`].some((q) => taken.has(q)); k++) name = `${base}${k}`;
+  return name;
+}
+
+/**
+ * A set-in sleeve for the arm `line` goes round, as the engine drafts one:
+ * the garment modelled with its own sleeves (`model` does it: off the main
+ * thread in the app), and that arm's sleeve pieces taken off it, sewn along
+ * the line. Null where the line goes round no arm.
+ */
+export async function sleeveFor(node: SceneNode, line: SewOnLine, o: SleeveShape, world: THREE.Matrix4,
+  model: (n: SceneNode) => Promise<ClothModel | null>): Promise<GarmentAttachment[] | null> {
+  const draft = node.cloth!.garment!, arm = line.part?.name;
+  if (arm !== 'armL' && arm !== 'armR') return null;
+  const sleeved: SceneNode = { ...node, cloth: { ...node.cloth!, garment: sleevedDraft(draft, o, garmentSettings(draft).sleeve) } };
+  const m = await model(sleeved);
+  if (!m) throw new Error('the sleeve could not be drafted: try again once the garment is built.');
+  const inverse = world.clone().invert(), w = new THREE.Vector3();
+  const made = sleeveEntries(m, arm === 'armL' ? 'L' : 'R', line.along, freeName(draft, o.name ?? 'sleeve'), (p) => { w.set(p[0], p[1], p[2]).applyMatrix4(inverse); return [w.x, w.y, w.z]; });
+  return made.length ? made : null;
+}
+
+/** Sews the shape on: the draft with its entries added, and their names. A sleeve round no arm is a tube. */
+export async function sewOnNode(node: SceneNode, scene: SceneNode[], req: SewOnRequest, fabrics?: readonly SceneFabric[]): Promise<{ draft: GarmentDraft; attached: string[] }> {
   const draft = node.cloth?.garment;
   if (!draft) throw new Error(`'${node.name || node.id}' is not a garment.`);
   if (!(SEW_ON_SHAPES as readonly string[]).includes(req.shape)) throw new Error(`Unknown shape '${req.shape}': one of ${SEW_ON_SHAPES.join(', ')}.`);
@@ -96,7 +123,9 @@ export function sewOnNode(node: SceneNode, scene: SceneNode[], req: SewOnRequest
   if (!form) throw new Error(`the garment '${node.name || node.id}' is fitted to '${draft.fitTo}', which is not a body form here.`);
   const model = modelForReadBack(node, scene, fabrics);
   if (!model) throw new Error(`'${node.name || node.id}' is still being modelled: sew on again once it is built.`);
-  const line = measureLine(model, req.along, formFitLimbs(form, clothWorldMatrix(scene, node)), req.shape === 'hood');
-  const made = sewOnEntries(draft, line, req);
+  const world = clothWorldMatrix(scene, node);
+  const line = measureLine(model, req.along, formFitLimbs(form, world), req.shape !== 'tube');
+  const aside = (n: SceneNode) => (typeof Worker !== 'undefined' ? modelClothAside(n, world.elements.slice(), scene) : Promise.resolve(clothModel(n, world, scene)));
+  const made = (req.shape === 'sleeve' ? await sleeveFor(node, line, (req.options ?? {}) as SleeveShape, world, aside) : null) ?? sewOnEntries(draft, line, req.shape === 'sleeve' ? { ...req, shape: 'tube' } : req);
   return { draft: { ...draft, attached: [...(draft.attached ?? []), ...made] }, attached: made.map((a) => a.name) };
 }

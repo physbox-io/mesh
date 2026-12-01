@@ -12,7 +12,7 @@ import { findNodeInScene, type Msg } from './bridgeUtils';
 import type { McpCommands } from './types';
 
 /** A shape's settings that are lengths: mm over MCP, metres in the draft. */
-const SEW_ON_LENGTHS = ['length', 'end', 'ease', 'height', 'depth', 'panel', 'face'];
+const SEW_ON_LENGTHS = ['length', 'end', 'ease', 'height', 'depth', 'panel', 'face', 'cuff'];
 
 export const garmentCommands: McpCommands = {
   SEW_ON: async (msg, { store, toId }) => {
@@ -23,7 +23,7 @@ export const garmentCommands: McpCommands = {
     if (!node?.cloth?.garment) throw new Error(`No garment with id '${targetId}'`);
     const o: Record<string, unknown> = { ...(options ?? {}) };
     for (const k of SEW_ON_LENGTHS) if (typeof o[k] === 'number') o[k] = (o[k] as number) / 1000;
-    const r = sewOnNode(node, store.sceneGraph.nodes, { shape, along, options: o }, store.sceneGraph.fabrics);
+    const r = await sewOnNode(node, store.sceneGraph.nodes, { shape, along, options: o }, store.sceneGraph.fabrics);
     store.updateNode(node.id, { cloth: { ...node.cloth, garment: r.draft } });
     const cloth = clothWarningsFor([node.name || node.id]);
     return { ok: true, attached: r.attached, ...(cloth.length ? { clothWarnings: cloth } : {}) };

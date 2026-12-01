@@ -29,11 +29,12 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const pieces = useClothPieces(node).filter((p) => p.flat);
   const [pick, setPick] = useState<string>('');
   const [problem, setProblem] = useState<string | null>(null);
-  const [shape, setShape] = useState<SewOnShapeName>('tube');
+  const [shape, setShape] = useState<SewOnShapeName>('sleeve');
   const [sewLine, setSewLine] = useState<string>('');
   const [hoodUp, setHoodUp] = useState(true);
   const [drawn, setDrawn] = useState(1);
   const [panel, setPanel] = useState(0);
+  const [sleeveLen, setSleeveLen] = useState(0.6);
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const body = node.name || node.id;
@@ -64,9 +65,9 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const curveNames = (draft.curves ?? []).filter((c) => !c.on && c.kind !== 'seam').flatMap((c) => (c.mirror ? [`${c.name}L`, `${c.name}R`] : [c.name]));
   const garmentLines = [...new Set([...pieces.filter((p) => !p.flat?.source).flatMap((p) => (p.flat?.edges ?? []).map((e) => e.line).filter((l): l is string => !!l)), ...curveNames])].sort();
   const lineNow = garmentLines.includes(sewLine) ? sewLine : garmentLines.includes('neckline') ? 'neckline' : garmentLines[0] ?? '';
-  const sewOn = () => {
+  const sewOn = async () => {
     try {
-      const r = sewOnNode(node, useStore.getState().sceneGraph.nodes, { shape, along: lineNow, ...(shape === 'hood' ? { options: { up: hoodUp, panel, ...(drawn < 1 ? { drawn } : {}) } } : {}) }, useStore.getState().sceneGraph.fabrics);
+      const r = await sewOnNode(node, useStore.getState().sceneGraph.nodes, { shape, along: lineNow, ...(shape === 'hood' ? { options: { up: hoodUp, panel, ...(drawn < 1 ? { drawn } : {}) } } : shape === 'sleeve' ? { options: { length: sleeveLen } } : {}) }, useStore.getState().sceneGraph.fabrics);
       setProblem(null);
       setDraft(r.draft);
       setPick(r.attached[0]);
@@ -92,14 +93,17 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
         <button type="button" className={smallButtonCls} onClick={addPiece} title="A new piece of cloth sewn on: a strip along the hem to begin with; draw its outline and say where it is sewn">Add piece</button>
       </div>
       <div className="flex items-center gap-1.5">
-        <select className={selectCls} value={shape} onChange={(e) => setShape(e.target.value as SewOnShapeName)} title="A shape to sew on, sized to the line and to the part of the body it goes round: a tube (a sleeve, a leg), a hood (two sides seamed over the crown)">
+        <select className={selectCls} value={shape} onChange={(e) => setShape(e.target.value as SewOnShapeName)} title="A shape to sew on, sized to the line and to the part of the body it goes round: a set-in sleeve, a tube, a hood (two sides seamed over the crown)">
           {SEW_ON_SHAPES.map((k) => <option key={k} value={k}>{k}</option>)}
         </select>
         <select className={`${selectCls} flex-1`} value={lineNow} onChange={(e) => setSewLine(e.target.value)} title="The garment line it is sewn along: an edge, a seam, a drawn curve (a closed cut is an opening)">
           {garmentLines.map((l) => <option key={l} value={l}>on {l}</option>)}
         </select>
-        <button type="button" className={smallButtonCls} disabled={!lineNow} onClick={sewOn} title="Sew it on: ordinary pieces sewn on, worn over what the line goes round, drawn and edited like any other">Sew on</button>
+        <button type="button" className={smallButtonCls} disabled={!lineNow} onClick={() => void sewOn()} title="Sew it on: ordinary pieces sewn on, worn over what the line goes round, drawn and edited like any other">Sew on</button>
       </div>
+      {shape === 'sleeve' && (
+        <FieldSlider title="Sleeve length" tip="From the shoulder down the arm; a set-in sleeve drafted as the garment's own (its cap fitted to the armhole, its elbow room), or a tube round a line that goes round no arm" value={sleeveLen} min={0.1} max={0.8} step={0.01} onChange={setSleeveLen} />
+      )}
       {shape === 'hood' && (
         <div className="flex flex-col gap-1.5">
           <Check label="Up over what it goes round" tip="Starts worn up over the part of the body its line goes round; off, it hangs from the line" checked={hoodUp} onChange={setHoodUp} />

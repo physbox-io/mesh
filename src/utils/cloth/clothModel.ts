@@ -36,7 +36,7 @@ import { bodyFormGeoms, bodyLandmarks } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces } from './garmentAttached';
 import { insertPieces } from './garmentInserts';
-import type { FitLimbs } from './attachedFit';
+import { pushedBackPulls, type FitLimbs } from './attachedFit';
 import { formLimbs, LIMB_NAMES } from './formLimbs';
 import { collarPieces, lapelPieces } from './garmentCollars';
 import { fullSides, panelEdgeEase } from './garmentFullness';
@@ -1905,6 +1905,9 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     const pt = pointOf(pl);
     if (pt) pulls.push({ particle: pt.group.particles[pt.local], to: toWorld(pl.to), ...(pl.via?.length ? { via: pl.via.map(toWorld) } : {}) });
   }
+  // Pieces worn over their part and pushed back over their line (GarmentAttachment.pushedBack: a hood down), as a hand pushes them.
+  const pushed = new Set((spec.garment?.attached ?? []).flatMap((a, k) => (a.pushedBack && a.fit ? [k] : [])));
+  if (pushed.size) pulls.push(...pushedBackPulls(groups, tacks, x, pushed));
   if (!fitTo && ties.length) {
     const findFitTo = (list: SceneNode[], target: string): string | undefined => {
       for (const sn of list) {

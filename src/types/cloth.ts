@@ -809,6 +809,8 @@ export interface GarmentAttachment {
    * Where the line goes round none, it hangs. Default false.
    */
   fit?: boolean;
+  /** Worn over its part (`fit`), then pushed back over its line before the scene starts, as a hand pushes a hood back, and let fall. Default false. */
+  pushedBack?: boolean;
   /**
    * Stretches of its outline with elastic in a casing, or a drawstring in a
    * channel drawn up, each from one point round to another: drawn in to

@@ -37,6 +37,8 @@ const LIFT_MAX = 0.06;
  * sewn on; 50 and 150 laid on).
  */
 const LAY_ON = false;
+/** How far from its seam (flat, metres) a piece placed as worn follows its seam onto its line. */
+const SEAM_FOLLOW = 0.06;
 /** How far off the garment a point of a piece that lies on it (`lies`) may be and still be held there, metres. */
 const LIES_WITHIN = 0.012;
 /** How far off the body a piece worn over a part of it (`fit`) is kept as it starts, metres. */
@@ -765,6 +767,42 @@ function nearestOnRun(q: number[], run: number[], closed: boolean, x: number[][]
 }
 
 /**
+ * Where a worn piece's sewn side goes round a closed line, if it goes round
+ * the whole of it (as long as most of it): each of its points by its share of
+ * the side's flat length, from where its first point is nearest, the way its
+ * points run round. Null otherwise.
+ */
+function roundLine(a: GarmentAttachment, n: number, stretch: (i: number, j: number) => number[], uv: number[][], start: number[][], run: number[], x: number[][]): Map<number, number[]> | null {
+  const ix = (v: number) => ((Math.round(v) % n) + n) % n, [i0, i1] = (a.sewn ?? [0, 1]).map(ix);
+  if (i0 === i1) return null;
+  const side = stretch(i0, i1), cum = [0];
+  for (let k = 1; k < side.length; k++) cum.push(cum[k - 1] + Math.hypot(uv[side[k]][0] - uv[side[k - 1]][0], uv[side[k]][1] - uv[side[k - 1]][1]));
+  const S = cum[cum.length - 1], pts = [...run, run[0]].map((p) => x[p]), arc = [0];
+  for (let k = 1; k < pts.length; k++) arc.push(arc[k - 1] + Math.hypot(...sub(pts[k], pts[k - 1]) as [number, number, number]));
+  const L = arc[arc.length - 1];
+  if (S < 0.8 * L || L < 1e-6) return null;
+  const arcOf = (q: number[]) => {
+    let best = { s: 0, d: Infinity };
+    for (let k = 1; k < pts.length; k++) {
+      const ab = sub(pts[k], pts[k - 1]), l2 = dot(ab, ab), t = l2 > 1e-14 ? Math.max(0, Math.min(1, dot(sub(q, pts[k - 1]), ab) / l2)) : 0;
+      const d = Math.hypot(...sub(q, pts[k - 1].map((v, c) => v + ab[c] * t)) as [number, number, number]);
+      if (d < best.d) best = { s: arc[k - 1] + t * (arc[k] - arc[k - 1]), d };
+    }
+    return best.s;
+  };
+  const at = (s0: number) => {
+    const s = ((s0 % L) + L) % L;
+    let k = 1;
+    while (k < arc.length - 1 && arc[k] < s) k++;
+    const t = (s - arc[k - 1]) / Math.max(1e-12, arc[k] - arc[k - 1]);
+    return pts[k - 1].map((v, c) => v + (pts[k][c] - v) * t);
+  };
+  const s0 = arcOf(start[side[0]]), q = side[Math.floor(side.length / 4)], sq = arcOf(start[q]), fq = cum[Math.floor(side.length / 4)] / S;
+  const fwd = ((((sq - s0) % L) + L) % L) / L, way = Math.abs(fwd - fq) <= Math.abs(1 - fwd - fq) ? 1 : -1;
+  return new Map(side.map((p, k) => [p, at(s0 + way * (cum[k] / S) * L)]));
+}
+
+/**
  * A piece placed as worn (GarmentAttachment.worn): each point where the
  * samples put it; its sewn side onto its line where nearest it (`along`),
  * or onto the garment under it; its `tacked` stretches onto the garment
@@ -793,10 +831,37 @@ function wornPiece(
   let onEdge = !!run;
   if (run) for (let k = 1; k < run.run.length && onEdge; k++) { const i = run.run[k - 1], j = run.run[k]; onEdge = freeEdge.get(i < j ? `${i},${j}` : `${j},${i}`) === 1; }
   const tacks: AddOnTack[] = [];
+  const moved = new Map<number, number[]>();
+  // Round the whole of a closed line (a sleeve's cap round its armhole), its
+  // sewn side laid round it evenly by its length, from where it starts: each
+  // point to its nearest, several came to one point where the line turns,
+  // and the cloth between them folded to nothing.
+  const evenly = run && run.closed ? roundLine(a, n, stretch, mesh.uv, start, run.run, x) : null;
   for (const i of onSewn) {
-    const q = run ? nearestOnRun(start[i], run.run, run.closed, x).p : start[i];
+    const q = evenly?.get(i) ?? (run ? nearestOnRun(start[i], run.run, run.closed, x).p : start[i]);
     const tk = nearestTack(q, hostTris, x, normalOf, run && onEdge ? EDGE_OFF : SEWN_OFF, false, i);
-    tacks.push(tk.tack); start[i] = tk.at;
+    tacks.push(tk.tack); moved.set(i, sub(tk.at, start[i])); start[i] = tk.at;
+  }
+  // The cloth by its seam follows its seam onto the line, less further from
+  // it (a sleeve drafted for an armhole a little off this one): moved alone,
+  // the seam drew its first rows through the garment beside it.
+  if (moved.size) {
+    const seam = [...moved.keys()];
+    mesh.uv.forEach((u, j) => {
+      if (onSewn.has(j)) return;
+      let best = seam[0], bd = Infinity;
+      for (const i of seam) { const d = Math.hypot(mesh.uv[i][0] - u[0], mesh.uv[i][1] - u[1]); if (d < bd) { bd = d; best = i; } }
+      const t = Math.max(0, 1 - bd / SEAM_FOLLOW), w = t * t * (3 - 2 * t), m = moved.get(best)!;
+      if (w > 0) start[j] = start[j].map((v, k) => v + m[k] * w);
+    });
+    // Off the garment's outside where it now lies over it, and put right where it crosses itself.
+    const keep = () => mesh.uv.forEach((_, j) => {
+      if (onSewn.has(j)) return;
+      const hit = surface(start[j], 0.03);
+      if (hit && hit.h < SEWN_OFF && hit.side < 0.5 * SEWN_OFF && hit.h > -0.02) start[j] = hit.p.map((v, k) => v + hit.n[k] * SEWN_OFF);
+    });
+    keep();
+    untangle([{ start, uv: mesh.uv, tris: mesh.tris, fixed: onSewn, farFromSeam: new Set() }], keep);
   }
   for (const i of tackedPts) {
     if (onSewn.has(i)) continue;
