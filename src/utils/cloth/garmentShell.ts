@@ -2040,8 +2040,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       // stand-off), not where it is worn: the same whatever the pose (a shell
       // modelled over a bent elbow stands further off its outside).
       const cd = line.closest(at, l.length + 0.2), vd = [at[0] - cd.p[0], at[1] - cd.p[1], at[2] - cd.p[2]], vl = Math.hypot(vd[0], vd[1], vd[2]);
-      const sec = l.section(cd.s), rd = Math.max(sec.w, sec.h) + (covers.get(part)?.off ?? 0), vn = vl > 1e-9 ? vd.map((x) => (x / vl) * rd) : vd, v0 = line.carry(vn, cd.s, 0);
-      easeOf.set(p, { reach: ls.reach.map((r) => { const rc = r.at(cd.s), rv = r.carry(v0, 0, cd.s); return [0, 1, 2].map((k) => at[k] + (rc[k] + rv[k] - cd.p[k] - vn[k]) * w); }), dir: line.tangent(cd.s) });
+      // Measured on the tube the sleeve is drafted on (the limb's size and the
+      // cover's stand-off) at the point's own angle round the line: how much
+      // longer that line is over the joint bent to each room than drafted,
+      // laid along the line (rigid wherever the limb is: the forearm needs none).
+      const t = line.tangent(cd.s), s0 = l.room.at - ls.width, s1 = Math.min(cd.s, l.room.at + ls.width), u0 = line.carry(vl > 1e-9 ? vd.map((x) => x / vl) : vd, cd.s, 0);
+      const off = covers.get(part)?.off ?? 0, tube = (path: LimbPath, q: number) => { const sq = l.section(q), r = Math.max(sq.w, sq.h) + off, c0 = path.at(q), cv = path.carry(u0, 0, q); return [c0[0] + cv[0] * r, c0[1] + cv[1] * r, c0[2] + cv[2] * r]; };
+      const n = Math.max(0, Math.ceil((s1 - s0) / 0.005)), hs = n ? (s1 - s0) / n : 0;
+      const arc = (path: LimbPath) => { let acc = 0, prev = tube(path, s0); for (let k = 1; k <= n; k++) { const q = tube(path, s0 + k * hs); acc += Math.hypot(q[0] - prev[0], q[1] - prev[1], q[2] - prev[2]); prev = q; } return acc; };
+      const base = arc(line);
+      easeOf.set(p, { reach: ls.reach.map((r) => { const by = (arc(r) - base) * w; return [0, 1, 2].map((k) => at[k] + t[k] * by); }), dir: t });
     }
     return at;
   });
