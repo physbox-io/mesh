@@ -1251,8 +1251,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
           const was = nrm(tris[t2], tris[t2 + 1], tris[t2 + 2]), n1 = nrm(x, d, apex), n2 = nrm(d, y, apex);
           const dot = (p: number[], q: number[]) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
           if (dot(was, n1) > 0 && dot(was, n2) > 0) {
+            // Its edges' owners kept as they now are: read as they were, a later
+            // flip made the edge this one did again, and two triangles one.
+            const unown = (o: number) => { for (let e = 0; e < 3; e++) { const ek = key(tris[o + e], tris[o + ((e + 1) % 3)]), l = owners.get(ek); if (!l) continue; const i = l.indexOf(o); if (i >= 0) l.splice(i, 1); if (!l.length) owners.delete(ek); } };
+            const own = (o: number) => { for (let e = 0; e < 3; e++) { const ek = key(tris[o + e], tris[o + ((e + 1) % 3)]); (owners.get(ek) ?? owners.set(ek, []).get(ek)!).push(o); } };
+            unown(t); unown(t2);
             tris[t] = x; tris[t + 1] = d; tris[t + 2] = apex;
             tris[t2] = d; tris[t2 + 1] = y; tris[t2 + 2] = apex;
+            own(t); own(t2);
             claimed.add(t); claimed.add(t2);
             continue;
           }
@@ -1622,6 +1628,17 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
           const nrm = (x: number[][]) => { const u = [x[1][0] - x[0][0], x[1][1] - x[0][1], x[1][2] - x[0][2]], w = [x[2][0] - x[0][0], x[2][1] - x[0][1], x[2][2] - x[0][2]]; return [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]; };
           const n0 = nrm(before), n1 = nrm(after);
           if (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] <= 0) over = true;
+        }
+        // Nor where two triangles become one (the link condition: the points
+        // beside both are only those across the triangles they share). Merged
+        // so, a sleeve's underarm corner kept a triangle twice over, its edges
+        // four triangles' each, and the piece could not be laid flat.
+        if (!over) {
+          const nbr = (q: number) => { const out = new Set<number>(); for (let t = 0; t < tris.length; t += 3) { const v = [root(tris[t]), root(tris[t + 1]), root(tris[t + 2])]; if (v.includes(q)) for (const x of v) if (x !== q) out.add(x); } return out; };
+          const shared = new Set<number>();
+          for (let t = 0; t < tris.length; t += 3) { const v = [root(tris[t]), root(tris[t + 1]), root(tris[t + 2])]; if (v.includes(gone) && v.includes(kept)) for (const x of v) if (x !== gone && x !== kept) shared.add(x); }
+          const ng = nbr(gone), nk = nbr(kept);
+          for (const x of ng) if (x !== kept && nk.has(x) && !shared.has(x)) { over = true; break; }
         }
         if (!over) into.set(gone, kept);
       }
