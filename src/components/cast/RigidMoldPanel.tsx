@@ -607,19 +607,34 @@ export const RigidMoldPanel: React.FC<RigidMoldPanelProps> = ({ scene, material,
                   title={`Liner dissolves in ${pair.solvent}`}
                   className="text-xs px-2 py-1 rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700"
                 >
-                  {LINER_PAIRS.map((p) => (
-                    <option key={p.id} value={p.id}>{p.label} ({p.waterSoluble ? 'water' : p.liner.name === 'PVB' ? 'IPA' : 'limonene'})</option>
-                  ))}
+                  {LINER_PAIRS.map((p) => {
+                    const blocked = Boolean(matSpec.waterBased && p.waterSoluble);
+                    return (
+                      <option key={p.id} value={p.id} disabled={blocked}>
+                        {p.label} ({p.waterSoluble ? 'water' : p.liner.name === 'PVB' ? 'IPA' : 'limonene'}){blocked ? ' — dissolves in water-based cast' : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               )}
             </div>
             {options.dissolvableLiner && (
-              <div className="pl-6">
+              <div className="pl-6 grid grid-cols-[1fr_auto] gap-2 items-end">
                 <Field label="Print As" hint="One print: shell and liner together, two filaments. Holder + insert: four single-filament prints; the insert dissolves from every side.">
                   <Segmented
                     value={options.linerConstruction ?? 'combined'}
                     onChange={(v) => set('linerConstruction', v)}
                     options={[['combined', 'One print'], ['insert', 'Holder + insert']] as const}
+                  />
+                </Field>
+                <Field label="Skin (mm)" hint="Minimum soluble liner thickness around the cavity." hintAlign="end">
+                  <NumberInput
+                    min={0.6}
+                    max={4.0}
+                    step={0.2}
+                    value={options.linerSkinMm ?? DEFAULT_LINER_SKIN_MM}
+                    onChange={(v) => set('linerSkinMm', v ?? DEFAULT_LINER_SKIN_MM)}
+                    className={`${inputClass} w-20`}
                   />
                 </Field>
               </div>
@@ -828,7 +843,15 @@ export const RigidMoldPanel: React.FC<RigidMoldPanelProps> = ({ scene, material,
                     className={inputClass}
                   />
                 </Field>
-                <Field label="Tolerance" hint="Clearance offset added to female sockets for 3D printer fit." hintAlign="end">
+                <Field
+                  label="Tolerance"
+                  hint={
+                    options.dissolvableLiner && options.linerConstruction === 'insert'
+                      ? 'Clearance offset added to registration sockets and the holder-to-insert pocket for 3D printer fit.'
+                      : 'Clearance offset added to female sockets for 3D printer fit.'
+                  }
+                  hintAlign="end"
+                >
                   <NumberInput
                     min={0.1}
                     max={1.0}

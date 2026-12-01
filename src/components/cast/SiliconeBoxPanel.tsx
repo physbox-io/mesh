@@ -142,20 +142,33 @@ export const SiliconeBoxPanel: React.FC<SiliconeBoxPanelProps> = ({ onClose, ids
         />
         <MaterialNotes notes={castMaterialWarnings(material, partVolumeMl, { pla: false })} />
 
-        <label
-          className="block space-y-1 text-xs"
-          title="Splits the sleeve across the middle of its long edges with a labyrinth seam seal and two sliding dovetail C-clips, so cured silicone peels out sideways without tearing."
-        >
-          <span className={labelClass}>Printed sleeve</span>
-          <select
-            value={options.splitSleeve ? 'split' : 'solid'}
-            onChange={(e) => set('splitSleeve', e.target.value === 'split')}
-            className={inputClass}
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Makes a printed pour box to cast a flexible silicone mold around this part. To cast the part itself in silicone, use <strong>Rigid Mold</strong>.
+        </p>
+        <div className="grid grid-cols-2 gap-3">
+          <label
+            className="block space-y-1 text-xs"
+            title="Splits the sleeve across the middle of its long edges with a labyrinth seam seal and two sliding dovetail C-clips, so cured silicone peels out sideways without tearing."
           >
-            <option value="split">Separable (2 halves + sliding clips)</option>
-            <option value="solid">One-piece sleeve</option>
-          </select>
-        </label>
+            <span className={labelClass}>Printed sleeve</span>
+            <select
+              value={options.splitSleeve ? 'split' : 'solid'}
+              onChange={(e) => set('splitSleeve', e.target.value === 'split')}
+              className={inputClass}
+            >
+              <option value="split">Separable (2 halves + clips)</option>
+              <option value="solid">One-piece sleeve</option>
+            </select>
+          </label>
+          <label className="block space-y-1 text-xs" title="Silicone poured into this box to form the mold.">
+            <span className={labelClass}>Mold silicone</span>
+            <select value={options.silicone} onChange={(e) => set('silicone', e.target.value as SiliconeId)} className={inputClass}>
+              {SILICONES.map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
+            </select>
+          </label>
+        </div>
 
         {failure ? (
           <p className="text-red-600 dark:text-red-400">{failure}</p>
@@ -207,14 +220,6 @@ export const SiliconeBoxPanel: React.FC<SiliconeBoxPanelProps> = ({ onClose, ids
               <option value="fit">Fit to master</option>
               <option value="round">Round</option>
               <option value="box">Box</option>
-            </select>
-          </label>
-          <label className="space-y-1 text-xs">
-            <span className={labelClass}>Silicone</span>
-            <select value={options.silicone} onChange={(e) => set('silicone', e.target.value as SiliconeId)} className={inputClass}>
-              {SILICONES.map((m) => (
-                <option key={m.id} value={m.id}>{m.label}</option>
-              ))}
             </select>
           </label>
           <label className="space-y-1 text-xs" title="A hole through the silicone above the master, made by a printed pin. A pour hole is poured through with the mold standing as it was made; a wick or fixing hole is plugged while the mold is poured through the master's foot.">

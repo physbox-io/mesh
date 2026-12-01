@@ -141,26 +141,43 @@ export const PatternPanel: React.FC<{
             draftDeg={bakedDraftDeg > 0 ? bakedDraftDeg : options.draftDeg}
             onDraft={(v) => set('draftDeg', v)}
             draftLocked={bakedDraftDeg > 0}
-            draftHint={lostPla
-              ? 'Taper on the printed pattern. A burnt-out pattern never draws, so it needs none. The model is left as it is.'
-              : 'Taper on the printed pattern, so it pulls out of the sand. 1 to 3° is usual. The model is left as it is.'}
+            draftFixedReason={lostPla ? 'Lost PLA burns out of the investment, so the pattern needs no draft.' : undefined}
+            draftHint="Taper on the printed pattern, so it pulls out of the sand. 1 to 3° is usual. The model is left as it is."
           />
           {!lostPla && (
-            <Field
-              label="Cope + Drag height (mm)"
-              hint="Total closed height of your two-part sand flask, assuming cope and drag are equal height (e.g. 100 mm for two 50 mm frames). Sizes the printed sprue flush with the top of the cope so you can strike off flat, and warns if the part needs a deeper flask. Clear (0) to size from the part."
-            >
-              <NumberInput
-                step={5}
-                min={0}
-                max={600}
-                allowEmpty
-                placeholder="auto"
-                value={options.copeDragHeightMm || null}
-                onChange={(v) => set('copeDragHeightMm', v ?? 0)}
-                className={inputClass}
-              />
-            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field
+                label="Cope + Drag height (mm)"
+                hint="Total closed height of your two-part sand flask, assuming cope and drag are equal height (e.g. 100 mm for two 50 mm frames). Sizes the printed sprue flush with the top of the cope so you can strike off flat, and warns if the part needs a deeper flask. Clear (0) to size from the part."
+              >
+                <NumberInput
+                  step={5}
+                  min={0}
+                  max={600}
+                  allowEmpty
+                  placeholder="auto"
+                  value={options.copeDragHeightMm || null}
+                  onChange={(v) => set('copeDragHeightMm', v ?? 0)}
+                  className={inputClass}
+                />
+              </Field>
+              <Field
+                label="Parting plane (mm)"
+                hint="Height above the part's base where the cope and drag meet. Leave empty for automatic selection (minimizes undercuts)."
+                hintAlign="end"
+              >
+                <NumberInput
+                  step={1}
+                  min={0}
+                  max={500}
+                  allowEmpty
+                  placeholder={summary ? `${round1(summary.partingFromBaseMm)} (auto)` : 'auto'}
+                  value={options.partingFromBaseMm === 'auto' ? null : options.partingFromBaseMm}
+                  onChange={(v) => set('partingFromBaseMm', v === undefined || v === null ? 'auto' : v)}
+                  className={inputClass}
+                />
+              </Field>
+            </div>
           )}
           {summary && (
             <div className="rounded-lg bg-slate-100 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 px-2.5 py-2 space-y-1">
@@ -352,7 +369,7 @@ export const PatternPanel: React.FC<{
         <div className={sectionClass}>
           <h3 className={sectionTitleClass}>{lostPla ? 'The Lost-PLA Flow' : 'The Sand Flow'}</h3>
           <ol className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed list-none">
-            {patternSteps(summary, options.addGating, lostPla).map((step, i) => (
+            {patternSteps(summary, options.addGating, lostPla, bakedDraftDeg > 0 || Boolean(summary?.edgesMm && (summary.edgesMm.chamferMm > 0 || summary.edgesMm.filletMm > 0))).map((step, i) => (
               <li key={i} className="flex items-start gap-2.5">
                 <span className="flex-shrink-0 w-5 h-5 rounded-full bg-orange-500/15 text-orange-700 dark:text-orange-400 text-[10px] font-bold flex items-center justify-center mt-px">
                   {i + 1}

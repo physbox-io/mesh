@@ -181,7 +181,7 @@ export const castCommands: McpCommands = {
     if (metal !== undefined && metal !== null && (typeof metal !== 'string' || !CAST_METALS.some((m) => m.id === metal))) {
       return {
         ok: false,
-        error: `metal is one of ${CAST_METALS.map((m) => m.id).join(', ')}. For concrete, plaster, resin, or silicone molds, use physics_make_pour_box(out_dir=...) and physics_add_simulation(kind='mold_cast', method='silicone', cast_material=...).`,
+        error: `metal is one of ${CAST_METALS.map((m) => m.id).join(', ')}. For epoxy, silicone, plaster, concrete, or wax rigid & dissolvable-liner molds, use physics_add_simulation(kind='mold', cast_material=..., dissolvable_liner=true, out_dir=...); for silicone pour boxes, use physics_make_pour_box(out_dir=...).`,
       };
     }
     if (msg.method !== undefined && msg.method !== null && msg.method !== 'sand' && msg.method !== 'lost-pla') {

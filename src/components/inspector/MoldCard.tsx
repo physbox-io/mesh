@@ -56,7 +56,11 @@ export function MoldCard({ node }: { node: SceneNode }) {
       <button
         type="button"
         onClick={() => openPour(true)}
-        title="Pour into this mold: closed, poured through its sprue, with the air in it. The same as Cast on the bottom bar."
+        title={
+          mold.laidOpen
+            ? 'Pour into this mold: closed, poured through its sprue, with the air in it. The same as Cast on the bottom bar.'
+            : 'Pour into this open mold from the top. The same as Cast on the bottom bar.'
+        }
         className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded border border-orange-200 dark:border-orange-900/60 bg-white dark:bg-slate-800 text-xs font-semibold text-orange-600 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/40 shadow-sm cursor-pointer"
       >
         <Flame className="w-3.5 h-3.5" />

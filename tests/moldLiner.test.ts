@@ -164,7 +164,10 @@ describe('PVA-lined mold', () => {
     expect(castMaterialCheck('concrete', 10).error).toBe(WATER_BASED_REFUSAL);
     expect(castMaterialCheck('epoxy', 150).warnings).toHaveLength(0);
     expect(castMaterialCheck('epoxy', 250).warnings[0]).toMatch(/60 °C/);
-    expect(castMaterialCheck('platinum', 900)).toEqual({ warnings: [] });
+    const platCheck = castMaterialCheck('platinum', 900);
+    expect(platCheck.error).toBeUndefined();
+    expect(platCheck.warnings[0]).toMatch(/cure inhibition/i);
+    expect(platCheck.warnings[0]).not.toMatch(/60 °C/);
     expect(castMaterialCheck('aluminium', 10).error).toBe(METAL_REFUSAL);
   });
 

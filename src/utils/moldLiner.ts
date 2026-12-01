@@ -71,6 +71,12 @@ export const DEFAULT_LINER_SKIN_MM = 1.2;
 export type LinerConstruction = 'combined' | 'insert';
 /** Gap between an insert and its holder's pocket, all round, mm. */
 export const INSERT_CLEARANCE_MM = 0.25;
+/** Effective insert-to-holder clearance, tracking the user's tolerance setting (defaults to INSERT_CLEARANCE_MM). */
+export function insertClearanceFor(pinToleranceMm?: number): number {
+  return typeof pinToleranceMm === 'number' && Number.isFinite(pinToleranceMm) && pinToleranceMm > 0
+    ? pinToleranceMm
+    : INSERT_CLEARANCE_MM;
+}
 /** The seal: a tongue on the lid's shell and a groove for it on the cavity half's, mm. */
 export const SEAL_TONGUE_W_MM = 1.2;
 export const SEAL_TONGUE_H_MM = 1.0;
@@ -445,7 +451,11 @@ function withoutCrumbs(wasm: ManifoldToplevel, m: Manifold): Manifold {
     for (const p of pieces) p.delete();
     return m;
   }
-  const kept = pieces.filter((p) => p.volume() >= CRUMB_MM3);
+  const vols = pieces.map((p) => p.volume());
+  const maxVol = Math.max(...vols);
+  // Drop tiny sliver crumbs (< CRUMB_MM3) as well as isolated corner specks
+  // (< 15 mm³ and < 0.5% of the main liner body) that detach at steep scallops.
+  const kept = pieces.filter((_, i) => vols[i] >= CRUMB_MM3 && !(vols[i] < 15 && vols[i] < maxVol * 0.005));
   const out = wasm.Manifold.compose(kept.length ? kept : pieces);
   for (const p of pieces) p.delete();
   m.delete();
@@ -761,7 +771,8 @@ function buildHalfPair(
   let liner: Manifold;
   let face: CrossSection;
   if (ctx.construction === 'insert') {
-    const floorLimit = Math.max(ctx.skinMm, blockHeight - MIN_FLOOR_MM - INSERT_CLEARANCE_MM);
+    const insertClearance = insertClearanceFor(ctx.opts.pinToleranceMm);
+    const floorLimit = Math.max(ctx.skinMm, blockHeight - MIN_FLOOR_MM - insertClearance);
     const nonThrough = sleeveColumnDepth({ ...features, channels: [] }, grid, blockHeight, ctx.skinMm);
     const cavityRaw = envelope.map((d, i) => Math.min(floorLimit, Math.max(d, nonThrough[i])));
     if (landingFoot) stampFootprint(cavityRaw, grid, landingFoot, Math.min(floorLimit, ctx.skinMm));
@@ -875,7 +886,7 @@ function buildHalfPair(
           let rawBridge = new wasm.CrossSection(barPolys, 'Positive');
           if (features.pins.length > 0) {
             const pinKeepout = new wasm.CrossSection(
-              features.pins.map((p) => circlePoly(p.x, p.y, p.baseR + INSERT_CLEARANCE_MM + 0.6, 32)),
+              features.pins.map((p) => circlePoly(p.x, p.y, p.baseR + insertClearance + 0.6, 32)),
               'Positive',
             );
             rawBridge = replace2(rawBridge, rawBridge.subtract(pinKeepout));
@@ -924,7 +935,7 @@ function buildHalfPair(
 
       const shapeParts: Manifold[] = [];
       const pocketParts: Manifold[] = [];
-      const pocketTop = topCs.offset(INSERT_CLEARANCE_MM, 'Round');
+      const pocketTop = topCs.offset(insertClearance, 'Round');
 
       if (lipMm >= 0.6) {
         const nSteps = Math.max(4, Math.ceil(lipMm / 0.15));
@@ -956,7 +967,7 @@ function buildHalfPair(
         const zTop0 = -blockHeight + lipMm;
         shapeParts.push(wasm.Manifold.extrude(topCs, ENVELOPE_TOP - zTop0).translate([0, 0, zTop0]));
 
-        const backClear = INSERT_CLEARANCE_MM + 0.20;
+        const backClear = insertClearance + 0.20;
         const p0 = botCs.offset(backClear, 'Round').intersect(pocketTop);
         if (!p0.isEmpty()) {
           pocketParts.push(wasm.Manifold.extrude(p0, blockHeight + 2 + ENVELOPE_TOP).translate([0, 0, -blockHeight - 2]));
@@ -966,7 +977,7 @@ function buildHalfPair(
         for (let s = 1; s < nSteps; s++) {
           const frac = s / nSteps;
           const z0 = -blockHeight + frac * pocketSpanZ;
-          const off = backClear + frac * (lipMm + INSERT_CLEARANCE_MM - backClear);
+          const off = backClear + frac * (lipMm + insertClearance - backClear);
           const ps = botCs.offset(off, 'Round').intersect(pocketTop);
           if (!ps.isEmpty()) {
             pocketParts.push(wasm.Manifold.extrude(ps, ENVELOPE_TOP - z0).translate([0, 0, z0]));
@@ -990,8 +1001,8 @@ function buildHalfPair(
           shapeParts.push(
             wasm.Manifold.cylinder(1.0 - zSleeve, v.r + ctx.skinMm, v.r + ctx.skinMm, 24, false).translate([v.x, v.y, zSleeve]),
           );
-          const z0 = zSleeve - INSERT_CLEARANCE_MM;
-          const rClear = v.r + ctx.skinMm + INSERT_CLEARANCE_MM;
+          const z0 = zSleeve - insertClearance;
+          const rClear = v.r + ctx.skinMm + insertClearance;
           pocketParts.push(
             wasm.Manifold.cylinder(1.0 - z0 + ENVELOPE_TOP, rClear, rClear, 32, false).translate([v.x, v.y, z0]),
           );
@@ -1042,9 +1053,36 @@ function buildHalfPair(
         if (outer !== boreCol) boreCol.delete();
       }
 
+      // Clip sleeves to floorLimit so deep runner/bore sleeves cannot poke past
+      // the pocket floor into the rigid holder, and derive the pocket from the
+      // full XY projection of the actual insert body so the holder never pinches
+      // the insert on thin walls or slanted heightfield sides.
+      let clippedSleeves: Manifold | null = null;
+      if (sleeves) {
+        const rawClipBox = wasm.Manifold.cube(
+          [moldWidthMm * 4, moldDepthMm * 4, floorLimit + ENVELOPE_TOP + 2],
+          false,
+        );
+        const sleeveClipBox = rawClipBox.translate([-moldWidthMm * 2, -moldDepthMm * 2, -floorLimit]);
+        rawClipBox.delete();
+        clippedSleeves = sleeves.intersect(sleeveClipBox);
+        clippedSleeves.numTri();
+        sleeveClipBox.delete();
+      }
+      const mainParts: Manifold[] = [];
+      if (outer) mainParts.push(outer);
+      if (clippedSleeves) mainParts.push(clippedSleeves);
+      const mainShape = mainParts.length > 1
+        ? wasm.Manifold.union(mainParts)
+        : mainParts[0] ?? null;
+      if (mainShape) mainShape.numTri();
+      const mainInBlock = mainShape ? mainShape.intersect(block) : null;
+      if (mainInBlock) mainInBlock.numTri();
+      if (mainShape && mainShape !== outer && mainShape !== clippedSleeves) mainShape.delete();
+      clippedSleeves?.delete();
+
       const shapeParts: Manifold[] = [];
-      if (outer) shapeParts.push(outer);
-      if (sleeves) shapeParts.push(sleeves);
+      if (mainInBlock) shapeParts.push(mainInBlock);
       if (landing) shapeParts.push(landing);
       const shape = shapeParts.length > 1
         ? wasm.Manifold.union(shapeParts)
@@ -1052,7 +1090,7 @@ function buildHalfPair(
       shape.numTri();
       const inBlock = shape.intersect(block);
       inBlock.numTri();
-      if (shape !== outer && shape !== sleeves && shape !== landing) shape.delete();
+      if (shape !== mainInBlock && shape !== landing) shape.delete();
       const minBlindBackMm = Math.max(1.2, ctx.skinMm);
       const blindFloorLimit = baseDepth > 0
         ? Math.max(0.4, baseDepth - minBlindBackMm)
@@ -1074,29 +1112,32 @@ function buildHalfPair(
       inBlock.delete();
 
       const pocketParts: Manifold[] = [];
-      if (outer && baseDepth > 0) {
-        let outerFace = outer.slice(0);
-        if (boreFoot && !boreFoot.isEmpty()) outerFace = replace2(outerFace, outerFace.add(boreFoot));
-        if (!outerFace.isEmpty()) {
-          const grownFace = outerFace.offset(INSERT_CLEARANCE_MM, 'Round');
-          const pDepth = baseDepth + INSERT_CLEARANCE_MM;
-          pocketParts.push(wasm.Manifold.extrude(grownFace, pDepth + ENVELOPE_TOP).translate([0, 0, -pDepth]));
+      if (mainInBlock && !mainInBlock.isEmpty()) {
+        const mainProj = mainInBlock.project();
+        const mainMinZ = mainInBlock.boundingBox().min[2];
+        if (!mainProj.isEmpty() && mainMinZ < 0) {
+          const grownFace = mainProj.offset(insertClearance, 'Round');
+          const pDepth = Math.max(baseDepth, -mainMinZ) + insertClearance;
+          const rawPocket = wasm.Manifold.extrude(grownFace, pDepth + ENVELOPE_TOP);
+          pocketParts.push(rawPocket.translate([0, 0, -pDepth]));
+          rawPocket.delete();
           grownFace.delete();
         }
-        outerFace.delete();
+        mainProj.delete();
       }
+      mainInBlock?.delete();
       for (const v of features.topVents ?? []) {
         if (v.zRoof < -0.1 && v.zRoof > -blockHeight + 0.5) {
-          const z0 = v.zRoof - 0.3 - ctx.skinMm - INSERT_CLEARANCE_MM;
-          const rClear = v.r + ctx.skinMm + INSERT_CLEARANCE_MM;
+          const z0 = v.zRoof - 0.3 - ctx.skinMm - insertClearance;
+          const rClear = v.r + ctx.skinMm + insertClearance;
           pocketParts.push(
             wasm.Manifold.cylinder(1.0 - z0 + ENVELOPE_TOP, rClear, rClear, 32, false).translate([v.x, v.y, z0]),
           );
         }
       }
       if (landingFoot) {
-        const grownLanding = landingFoot.offset(INSERT_CLEARANCE_MM, 'Round');
-        const deep = ctx.skinMm + INSERT_CLEARANCE_MM;
+        const grownLanding = landingFoot.offset(insertClearance, 'Round');
+        const deep = ctx.skinMm + insertClearance;
         pocketParts.push(wasm.Manifold.extrude(grownLanding, deep + ENVELOPE_TOP).translate([0, 0, -deep]));
         grownLanding.delete();
       }
@@ -1808,11 +1849,17 @@ export function linerSteps(o: {
   flaredChannels?: boolean;
   /** In 'combined' mode, whether undercuts, a buried runner or flared cones lock the shell onto the casting. */
   shellLocked?: boolean;
+  /** Whether the mold has a pour funnel/sprue. */
+  hasSprue?: boolean;
+  /** Whether the mold has any vent channels. */
+  hasVents?: boolean;
 }): string[] {
   const { pair, construction, clamshell, sealed } = o;
   const insert = construction === 'insert';
   const shell = pair.shell.name;
   const sol = pair.liner.name;
+  const hasSprue = o.hasSprue ?? clamshell;
+  const hasVents = o.hasVents ?? clamshell;
   const combinedDemold = o.flaredChannels
     ? `Unclamp, then snip or drill any flared sprue and vent plugs flush with the back of the ${shell} shell so they cannot rivet the lid on. Pull the ${shell} shell off along the pull if it slides free; if an undercut or bottom runner locks it on, soak the whole mold in ${pair.solvent} so the solvent works in from the open seam until the shell lets go.`
     : o.shellLocked
@@ -1832,10 +1879,14 @@ export function linerSteps(o: {
       : `Wipe a thin film of mold release or petroleum jelly over the top face and round the rim. The cavity needs none: the ${sol} dissolves.`,
     ...(clamshell
       ? [
-          `Close the halves${sealed ? ' with the tongue in its groove' : ''} and clamp them: binder clips round the edge, or at least ${o.clampG} g on the lid. Once the pour reaches the funnel it can lift a lid that is only taped, and resin gets into the seam.`,
+          `Close the halves${sealed ? ' with the tongue in its groove' : ''} and clamp them: binder clips round the edge, or at least ${o.clampG} g on the lid. Once the pour reaches the funnel it can lift a lid that is only taped, and the pour gets into the seam.`,
         ]
       : []),
-    `Pour the ${o.castLabel} slowly into the funnel until it shows at every vent, then leave it to cure.`,
+    !clamshell || !hasSprue
+      ? `Pour the ${o.castLabel} slowly into the open cavity until level with the rim, then leave it to cure.`
+      : hasVents
+        ? `Pour the ${o.castLabel} slowly into the funnel until it shows at every vent, then leave it to cure.`
+        : `Pour the ${o.castLabel} slowly into the funnel until the cavity is full, then leave it to cure.`,
     insert
       ? `Unclamp, lift the holder off and push the ${clamshell ? 'inserts' : 'insert'} out with the casting inside. The holder is reusable.`
       : combinedDemold,
@@ -1885,8 +1936,9 @@ export function buildLinerMold(ctx: LinerContext): MoldExportResult | { error: s
     return fail(material.error);
   }
   const construction: LinerConstruction = ctx.construction ?? 'combined';
+  const insertClearance = insertClearanceFor(opts.pinToleranceMm);
   const notes = [...warnings, ...material.warnings];
-  const minFloorNeed = ctx.skinMm + MIN_FLOOR_MM + (construction === 'insert' ? INSERT_CLEARANCE_MM : 0);
+  const minFloorNeed = ctx.skinMm + MIN_FLOOR_MM + (construction === 'insert' ? insertClearance : 0);
   if (opts.baseThicknessMm < minFloorNeed) {
     notes.push(
       `The ${opts.baseThicknessMm} mm floor leaves under ${MIN_FLOOR_MM} mm of ${pair.shell.name} below a ${ctx.skinMm} mm ${construction === 'insert' ? 'insert and its clearance' : 'liner'}; ` +
@@ -1895,7 +1947,7 @@ export function buildLinerMold(ctx: LinerContext): MoldExportResult | { error: s
   }
   const minShellWallMm = 1.2;
   const gridPadMm = Math.hypot(ctx.grid.stepX, ctx.grid.stepY) / 2;
-  const minWallNeed = ctx.skinMm + (construction === 'insert' ? INSERT_CLEARANCE_MM : 0) + gridPadMm + minShellWallMm;
+  const minWallNeed = ctx.skinMm + (construction === 'insert' ? insertClearance : 0) + gridPadMm + minShellWallMm;
   if (opts.wallMarginMm < minWallNeed) {
     notes.push(
       `The ${opts.wallMarginMm} mm wall margin leaves under ${minShellWallMm} mm of ${pair.shell.name} outside a ${ctx.skinMm} mm ${construction === 'insert' ? 'insert and its clearance' : 'liner'}; ` +
@@ -2234,6 +2286,8 @@ export function buildLinerMold(ctx: LinerContext): MoldExportResult | { error: s
       ...(roofsLeft ? { roofsLeft } : {}),
       ...(flaredChannels ? { flaredChannels } : {}),
       ...(shellLocked ? { shellLocked } : {}),
+      hasSprue: Boolean(ctx.setup.features?.sprue),
+      hasVents: Boolean(ctx.setup.features?.vents.length),
     }),
   };
 

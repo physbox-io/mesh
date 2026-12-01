@@ -231,7 +231,7 @@ export interface PeakVent {
  * of air on a gear sculpture's face), and no more than `max` are kept, the
  * deepest first.
  */
-export function planPeakVents(spans: PourSpans, grid: Grid, minProminenceMm = 0.5, max = 24, minPocketMm3 = 3): PeakVent[] {
+export function planPeakVents(spans: PourSpans, grid: Grid, minProminenceMm = 0.5, max = 24, minPocketMm3 = 3, minSpacingMm = 0): PeakVent[] {
   const { cols, rows, stepX, stepY, halfW, halfD } = grid;
   const dz = Math.min(stepX, stepY);
   let zMin = Infinity, zMax = -Infinity;
@@ -314,6 +314,26 @@ export function planPeakVents(spans: PourSpans, grid: Grid, minProminenceMm = 0.
     peaks.push({ x: top.x, y: top.y, z: top.z, prominenceMm: top.z - zMin });
   }
   peaks.sort((a, b) => b.prominenceMm - a.prominenceMm);
+  if (minSpacingMm > 0) {
+    const deduped: PeakVent[] = [];
+    const minDistSq = minSpacingMm * minSpacingMm;
+    for (const p of peaks) {
+      let tooClose = false;
+      for (const kept of deduped) {
+        const dx = p.x - kept.x;
+        const dy = p.y - kept.y;
+        if (dx * dx + dy * dy < minDistSq) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) {
+        deduped.push(p);
+        if (deduped.length >= max) break;
+      }
+    }
+    return deduped;
+  }
   return peaks.slice(0, max);
 }
 
