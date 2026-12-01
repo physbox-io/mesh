@@ -98,7 +98,24 @@ export interface LapelBuilt {
 export function lapelPieces(lapels: GarmentLapels, runs: number[][], hostPanels: HostPanel[], wornPanels: HostPanel[], x: number[][], spacing: number): LapelBuilt[] {
   const o = { ...LAPEL_DEFAULTS, ...given(lapels) };
   const out: LapelBuilt[] = [];
-  for (const run0 of runs) {
+  // A run through more than one panel (the two roll lines meeting at the
+  // foot of the opening, cut to its point) is one per panel, each with the
+  // point they share.
+  const perPanel = runs.flatMap((run) => {
+    const out: number[][] = [];
+    let cur: number[] = [], k = -1;
+    for (const g of run) {
+      if (k >= 0 && wornPanels[k].particles.includes(g)) { cur.push(g); continue; }
+      if (cur.length) out.push(cur);
+      const last = cur[cur.length - 1];
+      k = wornPanels.findIndex((p) => p.particles.includes(g) && (last === undefined || p.particles.includes(last)));
+      if (k < 0) k = wornPanels.findIndex((p) => p.particles.includes(g));
+      cur = last !== undefined && k >= 0 && wornPanels[k].particles.includes(last) ? [last, g] : [g];
+    }
+    if (cur.length) out.push(cur);
+    return out;
+  });
+  for (const run0 of perPanel) {
     if (run0.length < 3) continue;
     const k = wornPanels.findIndex((p) => run0.every((g) => p.particles.includes(g)));
     if (k < 0) continue;

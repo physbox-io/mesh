@@ -441,13 +441,21 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // opening from nothing to wide enough for the grid to keep it.
   if (pairedLegs) {
     const zc = Math.max(Math.min(zWeb, L.crotchZ), L.crotchZ / 2) - 2 * H, g = 1.5 * H;
-    for (let k = 0; k < nz; k++) {
+    // Only legs that meet somewhere below it: legs that stay apart are left
+    // as they are (shaved by it, a pair of jeans' inner hems moved its
+    // pockets). Slotted only where they meet, row by row, the inner walls
+    // came out ragged and a palazzo's fronts lay flat at 6.2%, not 3.7%.
+    let meet = false;
+    for (let k = 0; k < nz && !meet; k++) {
+      if (grid.min[2] + k * H >= zc - 0.5 * H) break;
+      for (let j = 0; j < ny && !meet; j++) meet = field[(k * ny + j) * nx + midI] < 0;
+    }
+    for (let k = 0; k < nz && meet; k++) {
       const z = grid.min[2] + k * H, half = Math.min(g, zc - z);
       if (half <= 0) continue;
-      for (let i = 0; i < nx; i++) {
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
         const ax = Math.abs(grid.min[0] + i * H);
-        if (ax >= half) continue;
-        for (let j = 0; j < ny; j++) { const idx = (k * ny + j) * nx + i; field[idx] = Math.max(field[idx], half - ax); }
+        if (ax < half) { const idx = (k * ny + j) * nx + i; field[idx] = Math.max(field[idx], half - ax); }
       }
     }
   }
@@ -574,16 +582,25 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     }
   };
   // A shaped edge (GarmentEdge) cut across triangles a quarter the size, so
-  // its corners keep their points (a V's tip came out 2 cm short); and a cut
-  // bounded by its mask's heights or sides, which has corners too (a bib and
-  // its straps: a strap a couple of triangles across came out unlike its
-  // mirror image).
-  const shaped = plan.cuts.filter((c) => ('profile' in c && c.profile) || (c.kind === 'neckline' && (c.shapeFront || c.shapeBack)) || (c.kind === 'plane' && (c.x || c.z)));
-  if (shaped.length) {
-    // Midpoints stay on the chords: the points are lifted by their sink here,
-    // off the field, and a chord of a 2 cm edge strays well under a millimetre.
-    tris = refineNear(points, tris, (p) => shaped.reduce((v, c) => Math.min(v, cutValue(c, p)), 1));
-  }
+  // its corners keep their points (a V's tip came out 2 cm short).
+  const shaped = plan.cuts.filter((c) => ('profile' in c && c.profile) || (c.kind === 'neckline' && (c.shapeFront || c.shapeBack)));
+  // And round the corners of a cut bounded by its mask, where its plane
+  // meets the mask's bounds (a strap a couple of triangles across, cut at a
+  // bib's corner, came out unlike its mirror image). Only round them: refined
+  // all along, a lapel's roll line put its fronts out of the collars' bounds.
+  const cornered = plan.cuts.filter((c): c is Extract<GarmentCut, { kind: 'plane' }> => c.kind === 'plane' && !!(c.x || c.z || c.front !== undefined));
+  const cornerValue = (p: number[]) => cornered.reduce((v, c) => {
+    const q = straightened(p), cy = centreY(q[2]);
+    let bound = Infinity;
+    if (c.x) bound = Math.min(bound, Math.abs(q[0] - c.x[0]), Math.abs(q[0] - c.x[1]));
+    if (c.z) bound = Math.min(bound, Math.abs(q[2] - c.z[0]), Math.abs(q[2] - c.z[1]));
+    if (c.front !== undefined) bound = Math.min(bound, Math.abs(q[1] - cy));
+    return Math.min(v, Math.max(Math.abs(planeDist(c, q)), bound));
+  }, 1);
+  // Midpoints stay on the chords: the points are lifted by their sink here,
+  // off the field, and a chord of a 2 cm edge strays well under a millimetre.
+  if (shaped.length) tris = refineNear(points, tris, (p) => shaped.reduce((v, c) => Math.min(v, cutValue(c, p)), 1));
+  if (cornered.length) tris = refineNear(points, tris, cornerValue, 1);
   // The size of the triangles round each point (a cut point, the edge it cut):
   // a short edge where a cut crossed is short for the triangles there.
   const size = new Float64Array(points.length);
@@ -640,6 +657,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       case 'plane': return c.name ?? 'cut';
     }
   };
+  // How far a point is off a cut's own line, for naming the edge it made: a
+  // plane's by its plane alone, within its mask (its mask's bounds cut it
+  // off, but where they lie along an opening or a neckline the edge there is
+  // theirs; named for the plane, a lapel's roll line ran on round its
+  // neckline and down the front, and no lapel was cut).
+  const onCut = (c: GarmentCut, p: number[]) => {
+    if (c.kind !== 'plane') return cutValue(c, p);
+    const q = straightened(p);
+    return inPlaneMask(c, q, q[1] < centreY(q[2]), p) ? planeDist(c, q) : 1;
+  };
   let edges: GarmentShell['edges'] = [];
   {
     const n = points.length, seen = new Set<number>();
@@ -650,7 +677,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     }
     for (const [a, b] of once.values()) {
       let best = 'edge', bd = 0.5 * H;
-      for (const c of plan.cuts) { const d = Math.max(Math.abs(cutValue(c, points[a])), Math.abs(cutValue(c, points[b]))); if (d < bd) { bd = d; best = cutName(c); } }
+      for (const c of plan.cuts) { const d = Math.max(Math.abs(onCut(c, points[a])), Math.abs(onCut(c, points[b]))); if (d < bd) { bd = d; best = cutName(c); } }
       edges.push({ name: best, path: [a, b] });
     }
     // One left unnamed next to named ones (a corner where two cuts meet,
@@ -664,7 +691,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       let bd = Infinity;
       for (const c of plan.cuts) {
         if (!near.has(cutName(c))) continue;
-        const d = Math.max(Math.abs(cutValue(c, points[e.path[0]])), Math.abs(cutValue(c, points[e.path[1]])));
+        const d = Math.max(Math.abs(onCut(c, points[e.path[0]])), Math.abs(onCut(c, points[e.path[1]])));
         if (d < bd) { bd = d; e.name = cutName(c); }
       }
     }
