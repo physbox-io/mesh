@@ -389,21 +389,6 @@ export function exactMeshDistance(g: Grid, near: Int32Array, points: number[][],
 }
 const Q = [0, 0, 0];
 
-/** The nearest point of a mesh to a point, walked down over the triangles round from `seed` (one near it): the triangle, the distance and the point. */
-export function nearestFrom(points: number[][], tris: ArrayLike<number>, triNbrs: Int32Array[], px: number, py: number, pz: number, seed: number): { tri: number; d: number; at: number[] } {
-  const q = Q;
-  const dist2 = (t: number) => { closestOnTri(px, py, pz, points[tris[3 * t]], points[tris[3 * t + 1]], points[tris[3 * t + 2]], q); return (px - q[0]) ** 2 + (py - q[1]) ** 2 + (pz - q[2]) ** 2; };
-  let bestT = seed, best = dist2(seed);
-  for (let step = 0; step < 512; step++) {
-    let next = -1;
-    for (const n of triNbrs[bestT]) { const d = dist2(n); if (d < best - 1e-14) { best = d; next = n; } }
-    if (next < 0) break;
-    bestT = next;
-  }
-  dist2(bestT);
-  return { tri: bestT, d: Math.sqrt(best), at: [q[0], q[1], q[2]] };
-}
-
 /** Each triangle's neighbours: those sharing a point with it. */
 export function triangleNeighbours(nPoints: number, tris: ArrayLike<number>): Int32Array[] {
   // Each point's triangles, packed; then each triangle's, in the order met, once each.

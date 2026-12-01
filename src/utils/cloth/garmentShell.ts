@@ -22,7 +22,7 @@ import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
 import { findCrossings, untangleMesh } from './clothUntangle';
 import { clothMemoised } from './clothMemo';
-import { closingSpan, exactMeshDistance, nearestFrom, gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ, spanAt, triangleNeighbours, type Grid } from './formSdf';
+import { closingSpan, exactMeshDistance, gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ, spanAt, triangleNeighbours, type Grid } from './formSdf';
 import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
 import { fieldGradient, ontoField, surfaceNet } from './surfaceNets';
@@ -584,74 +584,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // A flared leg's distance as its grid's is: at least its tube's.
     if (plan.covers[ci].flareAlong) de = Math.max(de, flareTube(plan.covers[ci], [px, py, pz]));
     const sp = coverSpan[ci];
-    const read = sp ? de - spanned(spanAt(sp, px, py, pz)) : de;
-    return creaseRounded(ci, px, py, pz, de, read);
-  };
-  /**
-   * Cloth cannot follow a concave crease sharper than it bends. A part's
-   * surface stood off by the cloth's stand-off folds into a crease wherever
-   * it stands off further than the form under it curves in (a cleft carried
-   * down under a skirt, its groove closed on the form within a few mm but
-   * stood off 3 cm: a V 3 mm deep and 0.4 rad across down the skirt's back,
-   * that a pleat lying across it was folded through itself on). There the
-   * cloth runs round the ball it bridges with (`bridge`, as a part's hollows
-   * are closed), resting where the cloth is: the surface closed by it at the
-   * cloth's level, exactly (the nearest place that ball's centre can be, a
-   * bridge out from the cloth's surface), so no crease is too shallow for
-   * it (the grid's closing, its sweep out by millimetres, drops what is
-   * under SPAN_NOISE). Where the cloth's surface curves out, or in less
-   * sharply than the ball, the ball's centre is straight out from the point
-   * and nothing changes. Within a part: between two parts (an arm and the
-   * side it hangs by, two legs) is bridged()'s, which keeps their gaps open.
-   */
-  const creaseAt = [0, 0, 0];
-  const creaseRounded = (ci: number, px: number, py: number, pz: number, de: number, read: number): number => {
-    const seed = coverHint[ci].tri;
-    if (bridge <= 0 || seed < 0 || de <= 1e-9) return read;
-    creaseAt[0] = px; creaseAt[1] = py; creaseAt[2] = pz;
-    const R = partOff(plan.covers[ci], creaseAt) + bridge;
-    if (de >= R) return read;
-    const m = coverMesh[ci], nb = coverNbrs[ci];
-    const foot = nearestFrom(m.points, m.tris, nb, px, py, pz, seed);
-    const c = [0, 1, 2].map((k) => creaseAt[k] + ((R - foot.d) * (creaseAt[k] - foot.at[k])) / foot.d);
-    // Walked over where the ball's centre can be (a bridge off the cloth: d = R), toward the point;
-    // each place it stands, that sheet as its plane there (the ball's side of it where it may be).
-    let tri = foot.tri;
-    const planes: { c: number[]; g: number[] }[] = [];
-    for (let it = 0; it < 12; it++) {
-      const s = nearestFrom(m.points, m.tris, nb, c[0], c[1], c[2], tri);
-      tri = s.tri;
-      const gap = R - s.d;
-      // Straight out a bridge from the cloth there, nothing nearer it: the cloth there follows its surface.
-      if (it === 0 && gap <= 1e-7) return read;
-      if (s.d < 1e-9) break;
-      const g = [0, 1, 2].map((k) => (c[k] - s.at[k]) / s.d);
-      for (let k = 0; k < 3; k++) c[k] += gap * g[k];
-      planes.push({ c: c.slice(), g });
-      const v = [0, 1, 2].map((k) => creaseAt[k] - c[k]), vn = v[0] * g[0] + v[1] * g[1] + v[2] * g[2];
-      const t = [0, 1, 2].map((k) => v[k] - vn * g[k]);
-      if (Math.hypot(t[0], t[1], t[2]) < 1e-7 && Math.abs(gap) < 1e-7) break;
-      for (let k = 0; k < 3; k++) c[k] += 0.5 * t[k];
-    }
-    // The nearest the centre can be to the point: inside every plane's half (the ball's side), one
-    // plane or two met (a crease of where the centre can be, as bridged()'s two planes meet).
-    const viol = planes.map((pl) => (pl.c[0] - px) * pl.g[0] + (pl.c[1] - py) * pl.g[1] + (pl.c[2] - pz) * pl.g[2]);
-    const ok = (q: number[]) => planes.every((pl) => (q[0] - pl.c[0]) * pl.g[0] + (q[1] - pl.c[1]) * pl.g[1] + (q[2] - pl.c[2]) * pl.g[2] >= -1e-7);
-    let best = Infinity;
-    planes.forEach((pl, a) => {
-      const q = [px + viol[a] * pl.g[0], py + viol[a] * pl.g[1], pz + viol[a] * pl.g[2]];
-      if (viol[a] > 0 && ok(q)) best = Math.min(best, viol[a]);
-      for (let b = a + 1; b < planes.length; b++) {
-        const gb = planes[b].g, cc = pl.g[0] * gb[0] + pl.g[1] * gb[1] + pl.g[2] * gb[2], det = 1 - cc * cc;
-        if (det < 1e-6) continue;
-        const al = (viol[a] - cc * viol[b]) / det, be = (viol[b] - cc * viol[a]) / det;
-        if (al < 0 || be < 0) continue;
-        const q2 = [0, 1, 2].map((k) => creaseAt[k] + al * pl.g[k] + be * gb[k]);
-        if (ok(q2)) best = Math.min(best, Math.hypot(q2[0] - px, q2[1] - py, q2[2] - pz));
-      }
-    });
-    if (!Number.isFinite(best)) return read;
-    return Math.min(read, R - best + (read - de));
+    if (!sp) return de;
+    return de - spanned(spanAt(sp, px, py, pz));
   };
   const fieldPoint = (px: number, py: number, pz: number, only = -1, sinkOnly = false): number => {
     let dmin = Infinity;
