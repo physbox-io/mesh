@@ -89,6 +89,8 @@ const ROOM_STEP = 15;
 const ELBOW_AT = 0.55;
 /** A hand's length past the wrist (before its fingertip cap), at a 1.75 m figure. */
 export const HAND_LENGTH = 0.148;
+/** Fraction of `HAND_LENGTH` from the wrist to the knuckle ridge (metacarpal palm end, where fingers emerge). */
+export const PALM_FRAC = 0.54;
 
 /** The radius a bent knee turns on, at a 1.75 m figure: about the knee's own depth, so the back of it does not fold through itself. */
 const KNEE_FILLET = 0.09;
@@ -424,7 +426,9 @@ function leg(m: BodyFormMeasurements, side: 1 | -1): FormLimb {
 function head(m: BodyFormMeasurements): FormLimb {
   const P = proportions(m), S = P.s, H = P.crown;
   const cTop = 0.076 * S, zc = H - cTop;
-  const z0 = P.neckTop - 0.03 * S;
+  // Start at the base of the neck (shoulder line) so the head limb runs
+  // continuously through the entire neck up to the crown (hats, hoods, collars).
+  const z0 = Math.max(H - 0.325 * S, Math.min(P.neckTop - 0.06 * S, P.shoulderZ));
   const length = zc + 0.8 * cTop - z0;
   const axisY = -0.012 * S;
   const field = headField(m.figure, m.neck / (2 * Math.PI) / S);
@@ -478,12 +482,13 @@ export function formLimbs(m: BodyFormMeasurements, _withHead = true): Record<Lim
   return hit;
 }
 
-/** A limb's sections every `step` along it, for lofting. */
-export function limbSections(limb: FormLimb, step = 0.015): { p: number[]; w: number; h: number; side: number[]; shape?: (a: number) => [number, number] }[] {
+/** A limb's sections every `step` along it (optionally truncated at `maxLength`), for lofting. */
+export function limbSections(limb: FormLimb, step = 0.015, maxLength = limb.length): { p: number[]; w: number; h: number; side: number[]; shape?: (a: number) => [number, number] }[] {
   const out: { p: number[]; w: number; h: number; side: number[]; shape?: (a: number) => [number, number] }[] = [];
-  const n = Math.max(2, Math.ceil(limb.length / step));
+  const span = Math.max(1e-4, Math.min(limb.length, maxLength));
+  const n = Math.max(2, Math.ceil(span / step));
   for (let i = 0; i <= n; i++) {
-    const sec = limb.section((limb.length * i) / n);
+    const sec = limb.section((span * i) / n);
     out.push({ p: sec.c, w: sec.w, h: sec.h, side: sec.side, ...(sec.shape ? { shape: sec.shape } : {}) });
   }
   return out;

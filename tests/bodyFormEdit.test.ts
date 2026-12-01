@@ -11,6 +11,7 @@ import { applySkinTone, bodyFormKey, mergeBodyForm, needsBodyFormBuild } from '.
 import { DEFAULT_MANNEQUIN_RGBA, FIGURE_DEFAULTS, SKIN_TONE_CSS_GRADIENT, SKIN_TONE_STOPS, bodyLandmarks, clampBodyForm, skinToneRgba } from '../src/utils/cloth/bodyForm';
 import { formHeightMeasurements, LANDMARK_GAPS, proportions } from '../src/utils/cloth/formProportions';
 import { defaultLimbGirths, formLimbs } from '../src/utils/cloth/formLimbs';
+import { garmentShell } from '../src/utils/cloth/garmentShell';
 import { resolveUpdatedGeoms } from '../src/hooks/mcp/bodyDefaults';
 import type { SceneNode } from '../src/types/scene';
 import type { BodyFormMeasurements } from '../src/types/cloth';
@@ -274,5 +275,202 @@ describe('human-inclusive skinTone spectrum and O(1) zero-rebuild updates', () =
 
     // Calling again on an up-to-date graph is an O(1) identity return.
     expect(await resolveBodyFormsForBuild(resolved)).toBe(resolved);
+  });
+});
+
+describe('head-to-neck continuity, sculpted ears, and articulated hand fingers', () => {
+  const inspectMesh = (vertices: number[], faces: number[]) => {
+    const pts: [number, number, number][] = [];
+    for (let i = 0; i < vertices.length; i += 3) pts.push([vertices[i], -vertices[i + 2], vertices[i + 1]]);
+    let vol6 = 0;
+    const normals: [number, number, number][] = [];
+    const edgeTris = new Map<string, number[]>();
+    for (let t = 0; t < faces.length; t += 3) {
+      const ia = faces[t], ib = faces[t + 1], ic = faces[t + 2];
+      const a = pts[ia], b = pts[ib], c = pts[ic];
+      const cx = b[1] * c[2] - b[2] * c[1], cy = b[2] * c[0] - b[0] * c[2], cz = b[0] * c[1] - b[1] * c[0];
+      vol6 += a[0] * cx + a[1] * cy + a[2] * cz;
+      const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+      const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const nl = Math.hypot(nx, ny, nz) || 1e-12;
+      normals.push([nx / nl, ny / nl, nz / nl]);
+      for (const [p, q] of [[ia, ib], [ib, ic], [ic, ia]]) {
+        const k = p < q ? `${p},${q}` : `${q},${p}`;
+        let list = edgeTris.get(k);
+        if (!list) { list = []; edgeTris.set(k, list); }
+        list.push(t / 3);
+      }
+    }
+    let nonManifold = 0, over30 = 0;
+    for (const [, ts] of edgeTris) {
+      if (ts.length !== 2) { nonManifold++; continue; }
+      const n0 = normals[ts[0]], n1 = normals[ts[1]];
+      const d = Math.max(-1, Math.min(1, n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]));
+      if ((Math.acos(d) * 180) / Math.PI >= 30) over30++;
+    }
+    return { pts, volume: vol6 / 6, nonManifold, over30 };
+  };
+
+  const mirrorMissRatio = (a: number[], b: number[]) => {
+    const at = new Set<string>();
+    for (let i = 0; i < b.length; i += 3) at.add(`${Math.round(b[i] * 1e5)},${Math.round(b[i + 1] * 1e5)},${Math.round(b[i + 2] * 1e5)}`);
+    let miss = 0;
+    for (let i = 0; i < a.length; i += 3) if (!at.has(`${Math.round(-a[i] * 1e5)},${Math.round(a[i + 1] * 1e5)},${Math.round(a[i + 2] * 1e5)}`)) miss++;
+    return miss / (a.length / 3);
+  };
+
+  const minPointDist = (p: [number, number, number], targetPts: [number, number, number][]) => {
+    let best = Infinity;
+    for (const q of targetPts) {
+      const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  it('extends the head limb continuously down to the base of the neck and supports neck-to-crown garments', () => {
+    for (const figure of ['male', 'female'] as const) {
+      const m = clampBodyForm({ figure });
+      const P = proportions(m), L = bodyLandmarks(m);
+      const head = formLimbs(m).head;
+      const zStart = head.path.at(0)[2];
+      const zEnd = head.path.at(head.length)[2];
+
+      // Head limb starts at the base of the neck (at or below shoulderZ/hpsZ), well below neckTop.
+      expect(zStart, `${figure} head start <= shoulderZ`).toBeLessThanOrEqual(P.shoulderZ + 1e-6);
+      expect(zStart, `${figure} head start < hpsZ`).toBeLessThan(L.hpsZ - 0.02 * P.s);
+      expect(zStart, `${figure} head start < neckTop`).toBeLessThan(P.neckTop - 0.06 * P.s);
+      expect(zEnd + (head.endCap ?? 0), `${figure} head reaches crown`).toBeCloseTo(P.crown, 3);
+
+      // Continuous non-degenerate neck cross-sections all the way from base of neck to jaw.
+      for (let f = 0; f <= 0.35; f += 0.05) {
+        const sec = head.section(f * head.length);
+        expect(sec.w).toBeGreaterThan(0.04 * P.s);
+        expect(sec.h).toBeGreaterThan(0.04 * P.s);
+      }
+
+      // Visual headSkin overlaps torso skin continuously through the neck.
+      const form = bodyFormNode('form', 'form', m);
+      const headSkin = inspectMesh(
+        form.geoms.find((g) => g.name === 'form_headSkin')!.vertices!,
+        form.geoms.find((g) => g.name === 'form_headSkin')!.faces!,
+      );
+      expect(headSkin.nonManifold).toBe(0);
+      expect(headSkin.volume).toBeGreaterThan(0);
+      expect(Math.min(...headSkin.pts.map((p) => p[2]))).toBeLessThan(P.shoulderZ);
+      expect(Math.max(...headSkin.pts.map((p) => p[2]))).toBeCloseTo(P.crown, 3);
+    }
+
+    // A full hood/balaclava tube from base of neck to crown and a mitten/glove over armL both build cleanly.
+    const femaleM = clampBodyForm({ figure: 'female' });
+    const balaclava = garmentShell({ garment: 'tube', over: 'head', from: 0.1, to: 1, cap: true, gores: 4 }, femaleM);
+    expect(balaclava.points.length).toBeGreaterThan(50);
+    expect(balaclava.panels.length).toBeGreaterThanOrEqual(2);
+    const glove = garmentShell({ garment: 'tube', over: 'armL', from: 0.78, to: 1, cap: true, gores: 2 }, femaleM);
+    expect(glove.points.length).toBeGreaterThan(40);
+    expect(glove.panels.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('adds smooth, manifold, mirrored 3D ears anchored to the head in standing and squatting poses', () => {
+    for (const cfg of [
+      { figure: 'male' as const },
+      { figure: 'female' as const },
+      { figure: 'female' as const, kneeBend: 95, stance: 10 },
+    ]) {
+      const m = clampBodyForm(cfg);
+      const P = proportions(m), s = P.s;
+      const form = bodyFormNode('form', 'form', m);
+      const headSkin = inspectMesh(
+        form.geoms.find((g) => g.name === 'form_headSkin')!.vertices!,
+        form.geoms.find((g) => g.name === 'form_headSkin')!.faces!,
+      );
+      const earLGeom = form.geoms.find((g) => g.name === 'form_earL')!;
+      const earRGeom = form.geoms.find((g) => g.name === 'form_earR')!;
+      expect(earLGeom.type).toBe('mesh');
+      expect(earLGeom.role).toBe('visual');
+      expect(earRGeom.type).toBe('mesh');
+      expect(earRGeom.role).toBe('visual');
+      expect(mirrorMissRatio(earLGeom.vertices!, earRGeom.vertices!)).toBeLessThan(0.01);
+
+      for (const [tag, g, sign] of [['L', earLGeom, 1], ['R', earRGeom, -1]] as const) {
+        const ear = inspectMesh(g.vertices!, g.faces!);
+        expect(ear.nonManifold, `${cfg.figure} ear${tag} manifold`).toBe(0);
+        expect(ear.volume, `${cfg.figure} ear${tag} outward winding`).toBeGreaterThan(0);
+        expect(ear.over30, `${cfg.figure} ear${tag} smooth (<30°)`).toBe(0);
+
+        const zs = ear.pts.map((p) => p[2]);
+        const minZ = Math.min(...zs), maxZ = Math.max(...zs);
+        // Sits between nasal base and brow, following P.crown in both standing and squatting poses.
+        expect(minZ).toBeGreaterThan(P.crown - 0.175 * s);
+        expect(maxZ).toBeLessThan(P.crown - 0.095 * s);
+        expect(maxZ - minZ).toBeGreaterThan(0.045 * s);
+
+        // Medial side anchored into headSkin; lateral helix protrudes proud of the skull.
+        const xs = ear.pts.map((p) => sign * p[0]);
+        const outerX = Math.max(...xs);
+        expect(outerX).toBeGreaterThan(0.078 * s);
+        expect(outerX).toBeLessThan(0.095 * s);
+        const midPt = ear.pts[Math.floor(ear.pts.length / 2)];
+        expect(minPointDist(midPt, headSkin.pts)).toBeLessThan(0.016 * s);
+      }
+    }
+  });
+
+  it('adds smooth, manifold, mirrored articulated fingers on both hands anchored in standing, bent, and squatting poses', () => {
+    const fingerNames = ['index', 'middle', 'ring', 'pinky'] as const;
+    for (const cfg of [
+      { figure: 'male' as const },
+      { figure: 'female' as const },
+      { figure: 'male' as const, armAngle: 70, elbowBend: 120 },
+      { figure: 'female' as const, kneeBend: 95, stance: 10 },
+    ]) {
+      const m = clampBodyForm(cfg);
+      const s = m.height / 1.75;
+      const form = bodyFormNode('form', 'form', m);
+
+      for (const fName of fingerNames) {
+        const gL = form.geoms.find((g) => g.name === `form_${fName}L`)!;
+        const gR = form.geoms.find((g) => g.name === `form_${fName}R`)!;
+        expect(gL, `${fName}L exists`).toBeDefined();
+        expect(gR, `${fName}R exists`).toBeDefined();
+        expect(gL.type).toBe('mesh');
+        expect(gL.role).toBe('visual');
+        expect(mirrorMissRatio(gL.vertices!, gR.vertices!)).toBeLessThan(0.01);
+      }
+
+      for (const side of ['L', 'R'] as const) {
+        const arm = inspectMesh(
+          form.geoms.find((g) => g.name === `form_arm${side}`)!.vertices!,
+          form.geoms.find((g) => g.name === `form_arm${side}`)!.faces!,
+        );
+        const limb = formLimbs(m)[side === 'L' ? 'armL' : 'armR'];
+        const tw = limb.path.tangent(m.armLength);
+        const wrist = limb.path.at(m.armLength);
+        const reaches: Record<string, number> = {};
+
+        for (const fName of fingerNames) {
+          const g = form.geoms.find((q) => q.name === `form_${fName}${side}`)!;
+          const fm = inspectMesh(g.vertices!, g.faces!);
+          expect(fm.nonManifold, `${fName}${side} manifold`).toBe(0);
+          expect(fm.volume, `${fName}${side} outward winding`).toBeGreaterThan(0);
+          expect(fm.over30, `${fName}${side} smooth (<30°)`).toBe(0);
+
+          // Finger base is anchored directly inside the palm mesh (within 14 mm of palm skin).
+          const basePt = fm.pts[0];
+          expect(minPointDist(basePt, arm.pts), `${fName}${side} anchored to palm`).toBeLessThan(0.014 * s);
+
+          // Max projection along the hand axis from the wrist.
+          reaches[fName] = Math.max(
+            ...fm.pts.map((p) => (p[0] - wrist[0]) * tw[0] + (p[1] - wrist[1]) * tw[1] + (p[2] - wrist[2]) * tw[2]),
+          );
+        }
+        // Natural anatomical finger length order: middle longest, pinky shortest.
+        expect(reaches.middle).toBeGreaterThan(reaches.index);
+        expect(reaches.middle).toBeGreaterThan(reaches.ring);
+        expect(reaches.index).toBeGreaterThan(reaches.pinky);
+        expect(reaches.ring).toBeGreaterThan(reaches.pinky);
+      }
+    }
   });
 });

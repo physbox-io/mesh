@@ -14,10 +14,10 @@
 
 import { limbLoft } from './limbLoft';
 import { ellipseHalfWidth, formHeightMeasurements, KNEE_MAX, proportions } from './formProportions';
-import { neckAxisY } from './formHead';
+import { earMesh, neckAxisY } from './formHead';
 
 export { ellipseHalfWidth } from './formProportions';
-import { formLimbs, HAND_LENGTH, limbSections, type FormLimb } from './formLimbs';
+import { formLimbs, HAND_LENGTH, limbSections, PALM_FRAC, type FormLimb } from './formLimbs';
 import { torsoRelief } from './formMuscles';
 import type { LimbPath } from './limbPath';
 import type { BodyFigure, BodyFormMeasurements } from '../../types/cloth';
@@ -614,14 +614,33 @@ function bodyFormGeomsRaw(m: BodyFormMeasurements, prefix: string, tune: Tapes =
   add('head', { type: 'ellipsoid', role: 'collision', size: [r4(0.075 * s), r4(0.091 * s), r4(0.115 * s)], pos: [0, r4(-0.011 * s), r4(P.crown - 0.115 * s)] });
 
   // Arms: one smooth limb each, tapering from the shoulder through the elbow
-  // to the wrist and on into a slender hand, palm to the body, with a sculpted thumb.
+  // to the wrist and into the palm, with an anatomical thumb and four articulated fingers.
   const rA = L.armRadius;
   const limbs = formLimbs(m);
   const handL = HAND_LENGTH * s;
+  const fingerSpecs: {
+    name: string;
+    lat0: number;
+    latTip: number;
+    baseBack: number;
+    len: number;
+    rBaseW: number;
+    rBaseH: number;
+    rTipW: number;
+    rTipH: number;
+    curl: number;
+  }[] = [
+    { name: 'index',  lat0:  0.0235, latTip:  0.0260, baseBack: -0.012, len: 0.068, rBaseW: 0.0080, rBaseH: 0.0076, rTipW: 0.0056, rTipH: 0.0052, curl: 0.013 },
+    { name: 'middle', lat0:  0.0072, latTip:  0.0080, baseBack: -0.012, len: 0.076, rBaseW: 0.0082, rBaseH: 0.0078, rTipW: 0.0058, rTipH: 0.0054, curl: 0.016 },
+    { name: 'ring',   lat0: -0.0092, latTip: -0.0102, baseBack: -0.012, len: 0.070, rBaseW: 0.0078, rBaseH: 0.0074, rTipW: 0.0054, rTipH: 0.0050, curl: 0.019 },
+    { name: 'pinky',  lat0: -0.0242, latTip: -0.0265, baseBack: -0.016, len: 0.054, rBaseW: 0.0068, rBaseH: 0.0064, rTipW: 0.0048, rTipH: 0.0044, curl: 0.021 },
+  ];
+  const fingerTs = [0, 0.22, 0.52, 0.78, 1];
   for (const side of [1, -1] as const) {
     const tag = side > 0 ? 'L' : 'R';
     const limb = limbs[side > 0 ? 'armL' : 'armR'], path = limb.path, A = m.armLength;
-    add(`arm${tag}`, { type: 'mesh', size: [1, 1, 1], role: 'visual', ...limbLoft(limbSections(limb, 0.008), [0, 1, 0], { end: limb.endCap, capRings: 6 }) });
+    const palmLen = A + PALM_FRAC * handL;
+    add(`arm${tag}`, { type: 'mesh', size: [1, 1, 1], role: 'visual', ...limbLoft(limbSections(limb, 0.008, palmLen), [0, 1, 0], { end: 0.011 * s, capRings: 6 }) });
     const o = path.at(0), elbow = path.at(path.jointAt), wrist = path.at(A), tip = path.at(A + handL);
     add(`upperArm${tag}`, { type: 'capsule', role: 'collision', size: [r4(rA * 0.9)], fromto: [...o, ...elbow].map(r4) });
     add(`forearm${tag}`, { type: 'capsule', role: 'collision', size: [r4(rA * 0.7)], fromto: [...elbow, ...wrist].map(r4) });
@@ -641,10 +660,43 @@ function bodyFormGeomsRaw(m: BodyFormMeasurements, prefix: string, tune: Tapes =
     ];
     add(`thumb${tag}`, { type: 'mesh', size: [1, 1, 1], role: 'visual', ...limbLoft(tSecs, tSecs[0].side, { start: 0.008 * s, end: 0.0085 * s, angles: 24, capRings: 5 }) });
     add(`thumbCol${tag}`, { type: 'capsule', role: 'collision', size: [r4(0.0075 * s)], fromto: [...tSecs[0].p, ...tSecs[tSecs.length - 1].p].map(r4) });
+    // Four articulated lofted fingers emerging from the distal metacarpal ridge of the palm.
+    const palmRef = limb.section(palmLen);
+    const tw = path.tangent(A);
+    const rad = palmRef.side;
+    const inw = palmRef.up.map((v) => -side * v);
+    for (const f of fingerSpecs) {
+      const fSecs = fingerTs.map((t) => {
+        const along = (f.baseBack + t * (f.len - f.baseBack)) * s;
+        const lat = (f.lat0 + (f.latTip - f.lat0) * t) * s;
+        const curlU = Math.max(0, (t - 0.15) / 0.85);
+        const palmOff = f.curl * curlU ** 1.7 * s;
+        const p = [
+          palmRef.c[0] + tw[0] * along + rad[0] * lat + inw[0] * palmOff,
+          palmRef.c[1] + tw[1] * along + rad[1] * lat + inw[1] * palmOff,
+          palmRef.c[2] + tw[2] * along + rad[2] * lat + inw[2] * palmOff,
+        ];
+        return {
+          p,
+          w: (f.rBaseW + (f.rTipW - f.rBaseW) * t) * s,
+          h: (f.rBaseH + (f.rTipH - f.rBaseH) * t) * s,
+          side: rad,
+        };
+      });
+      add(`${f.name}${tag}`, {
+        type: 'mesh',
+        size: [1, 1, 1],
+        role: 'visual',
+        ...limbLoft(fSecs, rad, { start: 0.005 * s, end: f.rTipW * s, angles: 20, capRings: 5 }),
+      });
+    }
   }
   {
     const head = limbs.head;
     add('headSkin', { type: 'mesh', size: [1, 1, 1], role: 'visual', ...limbLoft(limbSections(head, 0.003), [1, 0, 0], { start: head.startCap, end: head.endCap, partialEnd: true, angles: 128 }) });
+    for (const side of [1, -1] as const) {
+      add(`ear${side > 0 ? 'L' : 'R'}`, { type: 'mesh', size: [1, 1, 1], role: 'visual', ...earMesh(side, m.figure, P.crown, s) });
+    }
   }
 
   for (const side of [1, -1] as const) {

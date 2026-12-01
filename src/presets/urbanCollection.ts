@@ -120,7 +120,7 @@ function pufferLook(x: number): SceneNode[] {
   }, form, 1);
   // A baseball cap: a close crown of six panels, its peak a stiffened crescent sewn on round the front of its band, stood out.
   // Its band round the forehead a couple of centimetres above the brow and under the back of the skull.
-  const FROM = 0.58, CAP_PEAK = 0.18, CAP_BACK = 0.04, CAP_CURVE = 0.16, headL = formLimbs(m).head, bandSec = headL.section(FROM * headL.length);
+  const FROM = 0.678, CAP_PEAK = 0.18, CAP_BACK = 0.04, CAP_CURVE = 0.16, headL = formLimbs(m).head, bandSec = headL.section(FROM * headL.length);
   const across = [bandSec.side, bandSec.up].reduce((a, b) => (Math.abs(b[0]) > Math.abs(a[0]) ? b : a));
   const half = across === bandSec.side ? bandSec.w : bandSec.h, deep = across === bandSec.side ? bandSec.h : bandSec.w;
   // The band: the head's oval there stood off by its ease.
@@ -138,9 +138,9 @@ function pufferLook(x: number): SceneNode[] {
   };
   // Its front panels stiffened to stand up off the forehead in a tall front, as a structured cap's do
   // (left to follow the head, the crown read as a swimming cap).
-  const lowSec = headL.section((FROM + 0.2) * headL.length), lowDeep = Math.abs(lowSec.side[1]) > Math.abs(lowSec.up[1]) ? lowSec.w : lowSec.h;
-  const frontSec = headL.section(0.88 * headL.length), frontDeep = Math.abs(frontSec.side[1]) > Math.abs(frontSec.up[1]) ? frontSec.w : frontSec.h;
-  const topSec = headL.section(0.93 * headL.length), topW = Math.abs(topSec.side[0]) > Math.abs(topSec.up[0]) ? topSec.w : topSec.h;
+  const lowSec = headL.section((FROM + 0.153) * headL.length), lowDeep = Math.abs(lowSec.side[1]) > Math.abs(lowSec.up[1]) ? lowSec.w : lowSec.h;
+  const frontSec = headL.section(0.908 * headL.length), frontDeep = Math.abs(frontSec.side[1]) > Math.abs(frontSec.up[1]) ? frontSec.w : frontSec.h;
+  const topSec = headL.section(0.946 * headL.length), topW = Math.abs(topSec.side[0]) > Math.abs(topSec.up[0]) ? topSec.w : topSec.h;
   const capFront: GarmentSculpt[] = [
     // Clear of the band: reaching it, it stood the crown's edge out over the peak in teeth.
     { at: [r4(frontSec.c[0]), r4(frontSec.c[1] - frontDeep), r4(frontSec.c[2])], radius: 0.045, amount: 0.014, mirror: false },

@@ -17,7 +17,8 @@
 import type { BodyFormMeasurements, ClothMaterial, GarmentDraft, GarmentPlane } from '../../types/cloth';
 import { clothSpecProblems } from './clothValidate';
 import { bodyFormGeoms, bodyFormSection, bodyLandmarks, formSkin } from './bodyForm';
-import { ELBOW_ROOM, formLimbs, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
+import { ELBOW_ROOM, formLimbs, limbSections, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
+import { limbLoft } from './limbLoft';
 import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
 import { findCrossings, untangleMesh } from './clothUntangle';
@@ -259,6 +260,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   }
   const skin = covers.get('skin');
   if (skin) meshes.skin = formSkin(form, skin.skin?.hangFrom, skin.skin?.downTo);
+  // Visual arm meshes stop at the palm (with separate lofted fingers); a tube/mitten
+  // draped over an arm up to the fingertips uses the full arm+hand envelope.
+  const overArm = garmentSettings(draft).over;
+  if (overArm === 'armL' || overArm === 'armR') {
+    const limb = rawLimbs[overArm];
+    const lofted = limbLoft(limbSections(limb, 0.008), [0, 1, 0], { end: limb.endCap, capRings: 6 });
+    const pts: number[][] = [];
+    for (let i = 0; i < lofted.vertices.length; i += 3) pts.push([lofted.vertices[i], -lofted.vertices[i + 2], lofted.vertices[i + 1]]);
+    meshes[overArm] = { points: pts, tris: lofted.faces };
+  }
   for (const c of plan.covers) if (c.web) meshes[c.part] = webSheet(limbs[c.web.limb], c.web.along, c.web.depth, (z) => { const sec = bodyFormSection(form, z); return [Math.sign(limbs[c.web!.limb].path.at(0)[0]) * sec.radii[limbs[c.web!.limb].path.at(0)[0] > 0 ? 0 : sec.radii.length / 2], sec.centreY, z]; });
   // Each part's box: the part, out as far as the cloth stands off it (more
   // at a flared hem, less above it) and its ease blends with its
@@ -1165,7 +1176,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
             (p) => comp(p, at(p), -Math.sin(ang), Math.cos(ang)),
             reachPole
               ? (c, corners) => corners.some((q) => comp(q, at(q), Math.cos(ang), Math.sin(ang)) > 0) && comp(c, at(c), Math.cos(ang), Math.sin(ang)) > -0.02
-              : (c) => comp(c, at(c), Math.cos(ang), Math.sin(ang)) > 0,
+              : (c, corners) => corners.some((q) => comp(q, at(q), Math.cos(ang), Math.sin(ang)) > 0) && comp(c, at(c), Math.cos(ang), Math.sin(ang)) > -0.006,
           );
         }
         break;

@@ -10,6 +10,7 @@
  */
 
 import type { BodyFigure } from '../../types/cloth';
+import { limbLoft, type LimbSection } from './limbLoft';
 
 /** Where the neck's axis is, front to back, in the form's frame at height z: the skin's neck follows the head's. */
 export function neckAxisY(z: number, height: number, s: number): number {
@@ -252,4 +253,58 @@ export function headRadius(field: (x: number, y: number, z: number) => number, z
   const d0 = 0.035;
   const baseVal = (cachedRay(field, z, a - d0) + 2 * cachedRay(field, z, a) + cachedRay(field, z, a + d0)) / 4;
   return Math.max(0.002, baseVal + (faceVal - baseVal) * wFace);
+}
+
+/**
+ * Sculpted 3D anatomical ear (auricle/pinna with tilted posterior helix rim,
+ * subtle concave concha bowl, and soft lobule), anchored into the side of the
+ * skull at `side` (+1 = wearer's left / +x, -1 = right / -x). Kept as a visual
+ * mesh separate from `headSkin` so fitted hats and caps keep their clean crown
+ * and temple fit without snagging.
+ */
+export function earMesh(
+  side: 1 | -1,
+  figure: BodyFigure,
+  crownZ: number,
+  s: number,
+): { vertices: number[]; faces: number[] } {
+  const skullX = figure === 'female' ? 0.0685 : 0.0715;
+  const axisY = -0.012;
+  // Smooth C1 ear profile from lobule (u = 0) to superior helix (u = 1), tilted backward and flared gently outward.
+  const sideVec = [side, 0, 0];
+  const N = 12;
+  const sections: LimbSection[] = Array.from({ length: N + 1 }, (_, i) => {
+    const u = i / N;
+    const env = Math.sin(Math.PI * u);
+    const zRel = -0.158 + 0.050 * u;
+    // Gentle posterior sweep as the ear rises, peaking near the upper helix.
+    const yOff = 0.007 + 0.011 * u + 0.002 * Math.sin(Math.PI * u);
+    // Outward flare peaking along the mid-to-upper helix and tucking back into the skull at lobule & apex.
+    const xOff = 0.001 + 0.0052 * Math.sin(Math.PI * (0.15 + 0.7 * u)) ** 1.4;
+    const w = (0.0046 + 0.0026 * env) * s;
+    const h = (0.0088 + 0.0070 * env) * s;
+    const concha = Math.sin(Math.PI * Math.min(1, Math.max(0, (u - 0.14) / 0.72))) ** 2;
+    const shape = (ang: number): [number, number] => {
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const sy = side * sa; // +1 posterior (helix rim), -1 anterior (tragus/root)
+      // Smooth C1 posterior helix flare and anterior root tuck into the temple.
+      const pPos = Math.max(0, sy);
+      const pAnt = Math.max(0, -sy);
+      const helixFlare = 0.0020 * s * pPos * pPos;
+      const rootTuck = -0.0022 * s * pAnt * pAnt;
+      // Gentle concave concha hollow on the lateral-anterior face of the pinna.
+      const dy = (sy + 0.12) / 0.56;
+      const cPos = Math.max(0, ca);
+      const bowl = -0.0022 * s * concha * cPos * cPos * Math.exp(-dy * dy);
+      return [ca * w + helixFlare + rootTuck + bowl, sa * h];
+    };
+    return {
+      p: [side * (skullX + xOff) * s, (axisY + yOff) * s, crownZ + zRel * s],
+      w,
+      h,
+      side: sideVec,
+      shape,
+    };
+  });
+  return limbLoft(sections, sideVec, { start: 0.006 * s, end: 0.0065 * s, angles: 36, capRings: 6 });
 }

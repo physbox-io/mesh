@@ -33,7 +33,7 @@ export const GARMENT_DEFAULTS: Record<GarmentKind, GarmentSettings> = {
   // Knit, close: up the calf and over the foot, closed at the toe.
   sock: { ease: 0.01, length: 0, flare: 1, train: 0, sleeve: 0, cuff: 0, armhole: 0, neckline: 0, fitted: false, material: 'jersey', rgba: [0.85, 0.85, 0.8, 1], over: 'legL', from: 0.62, to: 1, cap: true, gores: 2 },
   // A knit hat: from the brow over the crown, in six gores.
-  hat: { ease: 0.02, length: 0, flare: 1, train: 0, sleeve: 0, cuff: 0, armhole: 0, neckline: 0, fitted: false, material: 'jersey', rgba: [0.75, 0.6, 0.2, 1], over: 'head', from: 0.62, to: 1, cap: true, gores: 6 },
+  hat: { ease: 0.02, length: 0, flare: 1, train: 0, sleeve: 0, cuff: 0, armhole: 0, neckline: 0, fitted: false, material: 'jersey', rgba: [0.75, 0.6, 0.2, 1], over: 'head', from: 0.71, to: 1, cap: true, gores: 6 },
   // Snug at the waist (loose there, they fell off the form: nothing below holds trousers up).
   trousers: { top: 'waist', legs: true, waistEase: 0.02, ease: 0.06, length: 1.0, flare: 0.7, train: 0, sleeve: 0, cuff: 0, armhole: 0, neckline: 0, fitted: true, material: 'denim', rgba: [0.16, 0.24, 0.4, 1] },
 };

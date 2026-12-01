@@ -245,7 +245,7 @@ describe('pieces hung and layered', () => {
         ['sunhat brim trap soft', { name: 'brim', outline: [[0, 0], [0.6, 0], [0.85, -0.1], [-0.25, -0.1]] as [number, number][], sewn: [0, 1] as [number, number], along: 'top' }],
         ['sunhat brim annular stiff', { name: 'brim', outline: ann, sewn: [0, 24] as [number, number], along: 'top', material: 'canvas' as const, materialOverrides: board }],
       ] as const) {
-        const hat = garmentNode('g', 'g', { garment: 'hat', material: 'canvas', ease: 0.01, from: 0.58, gores: 6, attached: [att] }, form);
+        const hat = garmentNode('g', 'g', { garment: 'hat', material: 'canvas', ease: 0.01, from: 0.68, gores: 6, attached: [att] }, form);
         expect(crossings(clothModel(hat, I, [form, hat])), `${figure} ${label}`).toBe(0);
       }
 
