@@ -90,7 +90,7 @@ export const LINER_PAIRS: LinerPair[] = [
     id: 'pla_pvb', label: 'PLA + PVB',
     shell: { name: 'PLA', densityGcm3: 1.24, softenC: 60 },
     liner: { name: 'PVB', densityGcm3: 1.08, softenC: 65 },
-    solvent: 'isopropyl alcohol (IPA, 99%), ventilated and away from flame', waterSoluble: false, dissolveMmPerHour: 0.5, dissolveTip: IPA_TIP,
+    solvent: 'isopropyl alcohol (IPA, 99%)', waterSoluble: false, dissolveMmPerHour: 0.5, dissolveTip: IPA_TIP,
   },
 ];
 

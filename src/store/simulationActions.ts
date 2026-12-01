@@ -219,7 +219,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
       if (typeof window !== 'undefined') {
         (window as PhysicsWindow).DISABLE_USEFRAME = false;
       }
-      const { gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, waterLevel } = get();
+      const { gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, waterLevel, shake } = get();
       /*
        * The RUNTIME graph wins, when there is one.
        *
@@ -394,7 +394,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
             }
           : undefined;
 
-        client.setEnv(windX, windY, density, waterLevel, sceneGraph, windGusting);
+        client.setEnv(windX, windY, density, waterLevel, sceneGraph, windGusting, shake);
         // Something has just broken mid-flight, or we are rebuilding while playing:
         // hold the worker until both 3D Vibro-Acoustic FIRs and the new model are ready on screen!
         const hold = (!!immediate && isRuntimeBuild && !forceReset) || get().isPlaying;
@@ -455,7 +455,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
               : undefined;
             recycleWorker();
             const freshClient = getPhysicsWorkerClient();
-            freshClient.setEnv(windX, windY, density, waterLevel, sceneGraph, windGusting);
+            freshClient.setEnv(windX, windY, density, waterLevel, sceneGraph, windGusting, shake);
             const xml = compileToMJCF(sceneGraph, gravityZ, floorFriction, windX, windY, density, floorBounce, {
               // As the ordinary build above decides it.
               sleep: Object.keys(pieces).length > 0 && !overrideScene,
@@ -531,7 +531,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
       const wasPlaying = get().isPlaying;
       recycleWorker();
       set({ isPlaying: false });
-      const { gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, waterLevel } = get();
+      const { gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, waterLevel, shake } = get();
       const docGraph = get().sceneGraph;
       const { graph: sceneGraph, sleep } = liveModelGraph(get());
       try {
@@ -540,7 +540,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
           sleep,
           meshFiles: client.meshFiles,
         });
-        client.setEnv(windX, windY, density, waterLevel, sceneGraph, windGusting);
+        client.setEnv(windX, windY, density, waterLevel, sceneGraph, windGusting, shake);
         const built = await client.build(xml, sceneGraph, false, lastState, get().brokenConstraints);
         if (!built.ok) throw new Error(built.error || 'Unknown physics worker build error');
         setLastClothState(built.clothState);
@@ -571,7 +571,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
       // Fire-and-forget from a timer, so it must never reject: a worker that
       // cannot be reached or started is logged, not left as an unhandled rejection.
       try {
-        const { data, gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, waterLevel } = get();
+        const { data, gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, waterLevel, shake } = get();
         const docGraph = get().sceneGraph;
         const { graph: sceneGraph, sleep } = liveModelGraph(get());
         if (!data) return;
@@ -604,7 +604,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
           sleep,
           meshFiles: client.meshFiles,
         });
-        client.setEnv(windX, windY, density, waterLevel, sceneGraph, windGusting);
+        client.setEnv(windX, windY, density, waterLevel, sceneGraph, windGusting, shake);
         const built = await client.build(xml, sceneGraph, false, seedState, get().brokenConstraints);
         if (recompilesInFlight > 0 || get().sceneGraph !== docGraph) return;
         if (!built.ok) throw new Error(built.error || 'Unknown physics worker build error');

@@ -19,7 +19,10 @@ import {
   DEFAULT_SOLID_OPTIONS,
   type SolidMachiningOptions,
   type SolidMachiningResult,
+  type UpAxis,
 } from './solidMachiningExporter';
+import type { ReliefCarveOptions, ReliefCarveResult } from './reliefCarveExporter';
+import { reliefOptionsFor } from '../hooks/mcp/exportOptions';
 import { ExportWorkerClient } from './exportWorkerClient';
 import { FACE_NAME, parseSetups } from './orient';
 import { MATERIALS } from './feedsAndSpeeds';
@@ -115,6 +118,14 @@ export function carveOptions(args: Record<string, unknown>) {
     }
   }
   const motion = webSerialManager.getState().motion;
+  const finishingFluteLengthMm = requireNumber(args, 'finishingFluteLengthMm', { min: 0, max: 500 });
+  const finishingShankDiaMm = requireNumber(args, 'finishingShankDiaMm', { min: 0, max: MAX_TOOL_DIA_MM });
+  const finishingVBitAngleDeg = requireNumber(args, 'finishingVBitAngleDeg', { min: 1, max: 179 });
+  const pinDiaMm = requireNumber(args, 'pinDiaMm', { min: 0.5, max: 50 });
+  const tabCount = requireNumber(args, 'tabCount', { min: 0, max: 32 });
+  const maxSetups = requireNumber(args, 'maxSetups', { min: 1, max: 6 });
+  const upAxes = ['+x', '-x', '+y', '-y', '+z', '-z'] as const;
+  const up = typeof args.up === 'string' && (upAxes as readonly string[]).includes(args.up) ? (args.up as UpAxis) : undefined;
   const asked = {
     ...(sides !== undefined ? { sides } : {}),
     ...(setups !== undefined ? { setups } : {}),
@@ -126,6 +137,19 @@ export function carveOptions(args: Record<string, unknown>) {
     ...(args.finishingToolType === 'flat' || args.finishingToolType === 'ball_nose' || args.finishingToolType === 'v_bit'
       ? { finishingToolType: args.finishingToolType }
       : {}),
+    ...(finishingVBitAngleDeg !== undefined ? { finishingVBitAngleDeg } : {}),
+    ...(typeof args.finishingStrategy === 'string' ? { finishingStrategy: args.finishingStrategy } : {}),
+    ...(typeof args.roughingEnabled === 'boolean' ? { roughingEnabled: args.roughingEnabled } : {}),
+    ...(typeof args.finishingEnabled === 'boolean' ? { finishingEnabled: args.finishingEnabled } : {}),
+    ...(finishingFluteLengthMm !== undefined ? { finishingFluteLengthMm } : {}),
+    ...(finishingShankDiaMm !== undefined ? { finishingShankDiaMm } : {}),
+    ...(typeof args.toolBodyClearance === 'boolean' ? { toolBodyClearance: args.toolBodyClearance } : {}),
+    ...(typeof args.registrationPins === 'boolean' ? { registrationPins: args.registrationPins } : {}),
+    ...(pinDiaMm !== undefined ? { pinDiaMm } : {}),
+    ...(tabCount !== undefined ? { tabCount } : {}),
+    ...(typeof args.autoOrient === 'boolean' ? { autoOrient: args.autoOrient } : {}),
+    ...(up !== undefined ? { up } : {}),
+    ...(maxSetups !== undefined ? { maxSetups } : {}),
     roughingToolDiaMm: roughDia,
     finishingToolDiaMm: finishDia,
   } as Parameters<typeof deriveSolidOptions>[1];
@@ -149,6 +173,15 @@ async function planCarve(scene: SceneGraph, options: SolidMachiningOptions): Pro
   }
 }
 
+async function planReliefCarve(scene: SceneGraph, options: ReliefCarveOptions): Promise<ReliefCarveResult> {
+  const client = new ExportWorkerClient();
+  try {
+    return await client.run('relief', scene, options);
+  } finally {
+    client.dispose();
+  }
+}
+
 /**
  * The stock outline, for a framing lap.
  *
@@ -156,8 +189,17 @@ async function planCarve(scene: SceneGraph, options: SolidMachiningOptions): Pro
  * stock is what is clamped to the bed, and it is bigger than the part by
  * whatever the exporter decided it needed.
  */
-export async function jobBounds(): Promise<{ minX: number; minY: number; maxX: number; maxY: number } | null> {
+export async function jobBounds(
+  args?: Record<string, unknown>
+): Promise<{ minX: number; minY: number; maxX: number; maxY: number } | null> {
   if (!currentScene?.nodes?.length) return null;
+  const mode = args?.mode ?? lastCarveArgs.mode;
+  if (mode === 'relief') {
+    const merged = { ...lastCarveArgs, ...(args ?? {}) };
+    const { options } = reliefOptionsFor(merged);
+    if (!Number.isFinite(options.stockWidthMm) || !Number.isFinite(options.stockDepthMm)) return null;
+    return { minX: 0, minY: 0, maxX: options.stockWidthMm, maxY: options.stockDepthMm };
+  }
   const result = await planCarve(currentScene, carveOptions(lastCarveArgs).options);
   if (!result.success || !result.stock) return null;
   const planned = (result.plan || lastCarveArgs.setups !== undefined) && result.setups ? result.setups : null;
@@ -218,7 +260,49 @@ async function carveCurrentScene(args: Record<string, unknown>): Promise<{ summa
   };
   refuseBusy();
 
-  lastCarveArgs = { ...args };
+  if (args.mode !== undefined && args.mode !== 'solid' && args.mode !== 'relief') {
+    throw new Error(`\`mode\` must be 'solid' or 'relief'; got ${JSON.stringify(args.mode)}. Nothing was sent to the machine.`);
+  }
+  if (args.mode === 'relief') {
+    lastCarveArgs = { ...args, mode: 'relief' };
+    const { options } = reliefOptionsFor(args);
+    const result = await planReliefCarve(scene, options);
+    refuseBusy();
+    if (!result.success || !result.gcode) {
+      throw new Error(result.error || 'The relief carve program could not be generated.');
+    }
+    const depthMm = result.reliefDepthMm ?? options.carveDepthMm;
+    webSerialManager.expectAgentJob();
+    const run = await webSerialManager.runJob(result.gcode, {
+      name: 'Relief carve',
+      origin: 'mcp',
+      machine: 'cnc',
+      estimatedSeconds: result.estimatedTimeSeconds,
+      settings: runSettings({
+        material: MATERIALS.find(m => m.id === options.material)?.label ?? String(options.material),
+        machine: 'cnc',
+        stockThicknessMm: options.stockThicknessMm,
+        tool: `${options.finishingToolDiaMm}mm ${options.finishingToolType}`,
+        spindleRpm: options.spindleRpm,
+        cutFeedrate: options.finishingFeedrate,
+        plungeRate: options.finishingPlungeRate,
+        depthMm,
+      }),
+    });
+    if (run && !run.delivered) throw new Error(run.message);
+    if (!run && webSerialManager.getState().status !== 'RUNNING') {
+      throw new Error(webSerialManager.getState().lastError ?? 'The job did not start.');
+    }
+    const minutes = Math.round((result.estimatedTimeSeconds ?? 0) / 60);
+    return {
+      summary:
+        `Carving relief (${result.heightMode} mode, depth ${depthMm.toFixed(1)}mm) on ` +
+        `${options.stockWidthMm}x${options.stockDepthMm}x${options.stockThicknessMm}mm ${options.material}, ` +
+        `roughly ${minutes} minutes.`,
+    };
+  }
+
+  lastCarveArgs = { ...args, mode: 'solid' };
   const { options, dia, stockFrom } = carveOptions(args);
 
   const result = await planCarve(scene, options);
@@ -476,10 +560,10 @@ export function createMeshMachineHandlers(): Record<
       }
       // Round the carve's stock, which takes planning the carve: on the
       // worker, and only once the lap would not be refused anyway.
-      machineArming.requireArmed('frame_job');
       if (!webSerialManager.getState().connected) throw new Error('No machine is connected. Connect one first.');
+      machineArming.requireArmed('frame_job');
       refuseWhileJobHoldsMachine(machine, 'frame the job');
-      const bounds = await jobBounds();
+      const bounds = await jobBounds(args);
       return shared.frame_job(bounds ? { ...args, bounds, carveStock: true } : args);
     },
     MACHINE_TRIM: shared.trim,
@@ -498,6 +582,7 @@ export function createMeshMachineHandlers(): Record<
      * onto the stock by eye, and `here` records that without a probe cycle.
      */
     MACHINE_ZERO_Z: async (args: McpArgs) => {
+      if (!webSerialManager.getState().connected) throw new Error('No machine is connected. Connect one first.');
       machineArming.requireArmed('zero_z');
       refuseWhileJobHoldsMachine(machine, 'zero Z');
 
@@ -528,6 +613,7 @@ export function createMeshMachineHandlers(): Record<
 
     /** Sets X, Y and Z all at once, where the tool is standing. */
     MACHINE_ZERO_ALL: async () => {
+      if (!webSerialManager.getState().connected) throw new Error('No machine is connected. Connect one first.');
       machineArming.requireArmed('zero_all');
       refuseWhileJobHoldsMachine(machine, 'zero the axes');
       machineArming.noteAgentCommand('zero_all');
@@ -541,6 +627,7 @@ export function createMeshMachineHandlers(): Record<
      * workpiece that is not flat.
      */
     MACHINE_PROBE_SURFACE: async (args: McpArgs) => {
+      if (!webSerialManager.getState().connected) throw new Error('No machine is connected. Connect one first.');
       machineArming.requireArmed('probe_surface');
       refuseWhileJobHoldsMachine(machine, 'probe the surface');
 
@@ -549,7 +636,7 @@ export function createMeshMachineHandlers(): Record<
       const bounds =
         args.bounds && typeof args.bounds === 'object'
           ? probeBounds(args.bounds as Record<string, unknown>)
-          : await jobBounds();
+          : await jobBounds(args);
       if (!bounds) {
         throw new Error('There is nothing to probe: pass bounds, or load a scene first.');
       }

@@ -225,7 +225,7 @@ const REFERENCE_IMAGE: UnitTable<ReferenceImage> = {
 };
 const ENVIRONMENT: UnitTable<SceneEnvironment> = {
   gravityZ: 'velocity', windX: 'velocity', windY: 'velocity', windGusting: 'flag', density: 'density',
-  floorFriction: 'ratio', floorBounce: 'fraction', background: 'text', waterLevel: 'len',
+  floorFriction: 'ratio', floorBounce: 'fraction', background: 'text', waterLevel: 'len', shake: 'text',
 };
 const CAST_ORIGINAL: UnitTable<CastPrep['originals'][string]> = { shape: sub(() => NODE_UNITS), signature: 'stored' };
 const CAST_PREP: UnitTable<CastPrep> = {
@@ -235,6 +235,7 @@ const CAST_PREP: UnitTable<CastPrep> = {
 /** A scene as get_scene gives it: the graph, and the environment and note cards beside it. */
 export const GRAPH_UNITS: UnitTable<SceneGraph & { noteCards: unknown }> = {
   nodes: sub(() => NODE_UNITS), name: 'text', castPrep: sub(() => CAST_PREP), simFidelity: 'text',
+  badlyMade: 'text', badlyMadeSeed: 'count',
   referenceImages: sub(() => REFERENCE_IMAGE), environment: sub(() => ENVIRONMENT), brickwork: 'named', noteCards: 'markup',
   fabrics: sub(() => SCENE_FABRIC_UNITS),
 };

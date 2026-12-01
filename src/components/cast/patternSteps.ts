@@ -6,12 +6,15 @@ import type { CastSummary } from '../../utils/castPatternExporter';
 
 export const round = (n: number) => Math.round(n);
 
-/** The walkthrough's note on what Prepare for Casting put into the model. */
-function prepLine(draftDeg: number, edges: { chamferMm: number; filletMm: number } | null): string {
+/** The walkthrough's note on what Prepare for Casting put into the model (or draft added to the pattern). */
+function prepLine(draftDeg: number, edges: { chamferMm: number; filletMm: number } | null, prepBaked: boolean): string {
   const parts: string[] = [];
   if (draftDeg > 0) parts.push(`${draftDeg}° draft`);
   if (edges && (edges.chamferMm > 0 || edges.filletMm > 0)) {
     parts.push(`${edges.chamferMm} mm chamfers and ${edges.filletMm} mm fillets`);
+  }
+  if (!prepBaked && draftDeg > 0) {
+    return `Pattern tapered with ${draftDeg}° draft (model unchanged).`;
   }
   return `Prepared for casting with ${parts.join(' and ')}.`;
 }
@@ -23,10 +26,12 @@ export const round1 = (n: number) => Math.round(n * 10) / 10;
 const flaskTempC = (pourC: number) => Math.round(Math.min(550, Math.max(200, pourC * 0.55)) / 25) * 25;
 
 /** The walkthrough for a pattern, sand or lost PLA, with the figures this one needs. */
-export function patternSteps(summary: CastSummary | null, addGating: boolean, lostPla: boolean): string[] {
+export function patternSteps(summary: CastSummary | null, addGating: boolean, lostPla: boolean, prepBaked = true): string[] {
   const metalLabel = summary?.metalLabel ?? '';
   return [
-    ...(summary && (summary.draftDeg > 0 || summary.edgesMm) ? [prepLine(summary.draftDeg, summary.edgesMm)] : []),
+    ...(summary && (summary.draftDeg > 0 || (summary.edgesMm && (summary.edgesMm.chamferMm > 0 || summary.edgesMm.filletMm > 0)))
+      ? [prepLine(summary.draftDeg, summary.edgesMm, prepBaked)]
+      : []),
     ...(lostPla ? [
       summary
         ? `Print the pattern (${round1(summary.patternSizeMm.x)} × ${round1(summary.patternSizeMm.y)} × ${round1(summary.patternSizeMm.z)} mm, ≈${round(summary.patternPlasticG)} g, scaled +${summary.shrinkPercent}% for shrinkage) with 2–3 walls and ~10% infill.`

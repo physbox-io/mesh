@@ -41,7 +41,8 @@ import { collectSceneTriangles } from './contourSliceExporter';
 import { draftTriangles } from './castPrep';
 import { sampleColumns } from './partColumns';
 
-import { castMetal } from './castMaterials';
+import { castMaterial, castMetal } from './castMaterials';
+import { thinnestWall } from './dfm';
 import { planBurnoutVents } from './trappedAir';
 
 /**
@@ -770,12 +771,25 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
   // Each solid leans from the parting plane, its far faces kept and its walls
   // grown toward the plane, as Prepare for Casting does it in the model. The
   // casting is the drafted shape, so its volume is measured again.
+  let draftPartW = partW, draftPartD = partD, draftPartH = partH;
   if (patternDraft > 0) {
     const drafted = draftSolids(part, solidIds, { deg: patternDraft, mode: 'add', partingZ: lostPla ? 0 : parting });
     part = drafted.part;
     solidIds = drafted.solidIds;
     partVolumeMm3 = triSoupVolume(part, solidIds);
     castWeightG = (partVolumeMm3 / 1000) * metal.densityGcm3;
+    let dMnX = Infinity, dMxX = -Infinity, dMnY = Infinity, dMxY = -Infinity, dMnZ = Infinity, dMxZ = -Infinity;
+    for (let i = 0; i < part.length; i += 3) {
+      const x = part[i], y = part[i + 1], z = part[i + 2];
+      if (x < dMnX) dMnX = x; if (x > dMxX) dMxX = x;
+      if (y < dMnY) dMnY = y; if (y > dMxY) dMxY = y;
+      if (z < dMnZ) dMnZ = z; if (z > dMxZ) dMxZ = z;
+    }
+    if (dMxX > dMnX && dMxY > dMnY && dMxZ > dMnZ) {
+      draftPartW = dMxX - dMnX;
+      draftPartD = dMxY - dMnY;
+      draftPartH = dMxZ - dMnZ;
+    }
   }
 
   // --- Shrink the pattern up so the casting comes out to size ----------------
@@ -786,7 +800,7 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       pat.push(part[i + v] * grow, part[i + v + 1] * grow, part[i + v + 2] * grow);
     }
   }
-  const gPartW = partW * grow, gPartD = partD * grow, gPartH = partH * grow;
+  const gPartW = draftPartW * grow, gPartD = draftPartD * grow, gPartH = draftPartH * grow;
 
   // --- Gating ----------------------------------------------------------------
   // Simple and honest: a downsprue beside the part, a runner along the parting
@@ -1024,6 +1038,7 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
 
   const gateLen = Math.min(5, Math.max(2, sprueDia));
   let gatingVolumeMm3 = 0;
+  let lostPlaSprueHeightMm = 0;
   // The top of the printed rig, whatever the route: the flask has to swallow it.
   let rigTopZ = gPartH;
   // Where the metal goes in, filled by whichever branch builds the rig.
@@ -1076,10 +1091,12 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     const gateEndX = gateG.x + backX * gateBite, gateEndY = gateG.y + backY * gateBite;
     const partCopeAtGate = Math.max(0, (sprueStand.edgeTop - parting) * grow);
     const partDragAtGate = Math.max(0, (parting - sprueStand.edgeBot) * grow);
-    const gateRunH = Math.min(runnerH, Math.max(1.5, partCopeAtGate + partDragAtGate));
+    const minRunnerThickness = Math.min(runnerH, 4);
+    const gateRunH = Math.min(runnerH, Math.max(minRunnerThickness, partCopeAtGate + partDragAtGate));
     const gateZ0 = partCopeAtGate >= gateRunH ? partingZ : Math.max(0, partingZ + partCopeAtGate - gateRunH);
     appendBeam(pat, gateEndX, gateEndY, sprueG.x, sprueG.y, runnerH, gateZ0, gateZ0 + gateRunH);
     gatingVolumeMm3 += (runLen + gateBite) * runnerH * gateRunH;
+    let floatingRunner = gateZ0 > 0.5;
     if (riserWanted) {
       // Riser on the far side: a side feeder standing on the parting plane and
       // joined to the casting's rim by a neck along it, 1.5 diameters tall rather
@@ -1094,10 +1111,11 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       const neckEndX = riserEdgeG.x + inX * neckBite, neckEndY = riserEdgeG.y + inY * neckBite;
       const partCopeAtRiser = Math.max(0, (riserStand.edgeTop - parting) * grow);
       const partDragAtRiser = Math.max(0, (parting - riserStand.edgeBot) * grow);
-      const neckRunH = Math.min(runnerH, Math.max(1.5, partCopeAtRiser + partDragAtRiser));
+      const neckRunH = Math.min(runnerH, Math.max(minRunnerThickness, partCopeAtRiser + partDragAtRiser));
       const neckZ0 = partCopeAtRiser >= neckRunH ? partingZ : Math.max(0, partingZ + partCopeAtRiser - neckRunH);
       appendBeam(pat, riserG.x, riserG.y, neckEndX, neckEndY, runnerH, neckZ0, neckZ0 + neckRunH);
       gatingVolumeMm3 += (neckSpan + neckBite) * runnerH * neckRunH;
+      if (neckZ0 > 0.5) floatingRunner = true;
       // Its working height is measured from the plane, and it reaches down to
       // the neck's floor. It used to stand on the bed as one column, and all of
       // it below the neck fed nothing: a ball parted at its middle carried
@@ -1129,6 +1147,11 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
         gatingVolumeMm3 += (Math.PI * (hi.z - lo.z) * (lo.r * lo.r + lo.r * hi.r + hi.r * hi.r)) / 3;
       }
       rigTopZ = Math.max(rigTopZ, partingZ + riserH);
+    }
+    if (floatingRunner) {
+      warnings.push(
+        `The parting plane at ${parting.toFixed(1)} mm lifts the gating runners above the print bed; enable slicer supports under the runners (or print the pattern split at the parting plane).`
+      );
     }
   } else if (opts.addGating && lostPla) {
     // Burnout gating is a different shape of thing, because nothing rams it and
@@ -1248,6 +1271,7 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
             { z: sprueZ1 + cupH, r: cupR },
           ];
     appendRevolutionStack(pat, attX * grow, attY * grow, sprueStops, 24);
+    lostPlaSprueHeightMm = Math.max(0, sprueZ1 + cupH - sprueZ0);
     gatingVolumeMm3 += Math.PI * sprueR * sprueR * Math.max(0, sprueZ1 - sprueZ0);
     gatingVolumeMm3 += (Math.PI * cupH * (sprueR * sprueR + sprueR * cupR + cupR * cupR)) / 3;
     rigTopZ = Math.max(rigTopZ, sprueZ1 + cupH);
@@ -1434,9 +1458,15 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
         `Large burnout volume (${Math.round(patternVolMm3).toLocaleString()} mm³): print with 2–3 walls, ~10% infill, and a drain hole into the sprue so thermal expansion does not crack the investment.`
       );
     }
-    if (Math.min(partW, partD, partH) < 2) {
+    const minMetalMm = castMaterial(metal.id).minSectionMm;
+    const partM = new Float64Array(part.length);
+    for (let i = 0; i < part.length; i++) partM[i] = part[i] / 1000;
+    const thinFeature = thinnestWall(partM, minMetalMm);
+    const minDimMm = Math.min(partW, partD, partH);
+    const measuredMinMm = thinFeature && thinFeature.share > 0.01 ? Math.min(minDimMm, thinFeature.mm) : minDimMm;
+    if (measuredMinMm < minMetalMm) {
       warnings.push(
-        `Minimum section is ~${Math.min(partW, partD, partH).toFixed(1)} mm; sections under 2 mm may require a hot flask or vacuum/centrifugal assist to fill completely.`
+        `Sections down to ~${measuredMinMm.toFixed(1)} mm (below ${metal.label}'s ${minMetalMm} mm minimum); thin sections may require a hot flask or vacuum/centrifugal assist to fill completely.`
       );
     }
   }
@@ -1491,7 +1521,7 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       pourWeightG,
       gatingVolumeMm3,
       sprueDiaMm: opts.addGating ? sprueDia : 0,
-      sprueHeightMm: !lostPla && opts.addGating ? sprueTop : 0,
+      sprueHeightMm: opts.addGating ? (lostPla ? Math.round(lostPlaSprueHeightMm * 10) / 10 : sprueTop) : 0,
       copeDragHeightMm: !lostPla && opts.copeDragHeightMm > 0 ? opts.copeDragHeightMm : 0,
       riserDiaMm: opts.addGating && riserWanted ? riserDia : 0,
       gateAtMm: opts.addGating ? { x: gateAt.x, y: gateAt.y } : { x: 0, y: 0 },

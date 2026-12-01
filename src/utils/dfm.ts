@@ -51,6 +51,7 @@ export interface ResolvedDfmCastMaterial {
   label: string;
   minSectionMm: number;
   slip: boolean;
+  metal: boolean;
   /** Set when an unrecognised name fell back to epoxy. */
   fallbackFrom?: string;
 }
@@ -86,12 +87,12 @@ export function resolveDfmCastMaterialStrict(value: unknown): ResolvedDfmCastMat
   const aliased = Object.hasOwn(EXTRA_CAST_ALIASES, norm) ? EXTRA_CAST_ALIASES[norm] : norm;
   if (Object.hasOwn(EXTRA_CAST_MATERIALS, aliased)) {
     const extra = EXTRA_CAST_MATERIALS[aliased as DfmExtraCastMaterialId];
-    return { id: aliased as DfmExtraCastMaterialId, label: extra.label, minSectionMm: extra.minSectionMm, slip: false };
+    return { id: aliased as DfmExtraCastMaterialId, label: extra.label, minSectionMm: extra.minSectionMm, slip: false, metal: true };
   }
   const baseId = resolveCastMaterial(aliased);
   if (baseId) {
     const m = castMaterial(baseId);
-    return { id: baseId, label: m.label, minSectionMm: m.minSectionMm, slip: Boolean(m.slip) };
+    return { id: baseId, label: m.label, minSectionMm: m.minSectionMm, slip: Boolean(m.slip), metal: Boolean(m.metal) };
   }
   return null;
 }
@@ -100,12 +101,12 @@ export function resolveDfmCastMaterialStrict(value: unknown): ResolvedDfmCastMat
 export function resolveDfmCastMaterial(value: unknown): ResolvedDfmCastMaterial {
   if (value === undefined || value === null || value === '') {
     const m = castMaterial('epoxy');
-    return { id: 'epoxy', label: m.label, minSectionMm: m.minSectionMm, slip: false };
+    return { id: 'epoxy', label: m.label, minSectionMm: m.minSectionMm, slip: false, metal: false };
   }
   const hit = resolveDfmCastMaterialStrict(value);
   if (hit) return hit;
   const m = castMaterial('epoxy');
-  return { id: 'epoxy', label: m.label, minSectionMm: m.minSectionMm, slip: false, fallbackFrom: String(value) };
+  return { id: 'epoxy', label: m.label, minSectionMm: m.minSectionMm, slip: false, metal: false, fallbackFrom: String(value) };
 }
 
 /** Minimum recommended air gap between opposing walls in a print-in-place assembly, mm. */
@@ -166,6 +167,8 @@ export interface DfmLimits {
   castMinSectionMm: number;
   /** The casting is clay slip in plaster: sharp inside corners crack as it dries and fires. */
   castSlip?: boolean;
+  /** The casting is molten metal (sand or lost-PLA investment casting). */
+  castMetal?: boolean;
   /** Resolved casting material id (e.g. 'bronze', 'aluminium', 'pewter', 'epoxy'). */
   castMaterial?: DfmCastMaterialId;
   /** Resolved casting material display label. */
@@ -306,6 +309,7 @@ export function dfmLimitsFor(bench: DfmBench): DfmLimits {
     cncMinWallMm: mat.minWallMm,
     castMinSectionMm: Math.max(PRINTED_DETAIL_MM, resolvedCast.minSectionMm),
     castSlip: resolvedCast.slip,
+    castMetal: resolvedCast.metal,
     castMaterial: resolvedCast.id,
     castMaterialLabel: resolvedCast.label,
     printerProcess: isResin ? 'resin' : 'fdm',
@@ -1887,7 +1891,6 @@ function analyseCast(
   const spanY = b.maxY - b.minY;
   const effectiveDraftDeg = (nz: number, cx: number, cy: number, cz: number, z: number): number => {
     const deg = draftDeg(nz, cz >= z);
-    if (deg >= -UNDERCUT_NOISE_DEG) return deg;
     if (Math.abs(nz) <= 1e-6) return deg;
     let top: number, bottom: number;
     if (count <= 40_000) {
@@ -1907,9 +1910,22 @@ function analyseCast(
     } else {
       return deg;
     }
-    const openUp = nz > 0 && cz >= top - visEps;
-    const openDown = nz < 0 && cz <= bottom + visEps;
-    if (openUp || openDown) return draftDeg(nz, openUp);
+    const gridSlopePad = count > 40_000
+      ? Math.min(
+          heightM * 0.15,
+          0.5 * Math.hypot(spanX / (gridN - 1), spanY / (gridN - 1)) * Math.sqrt(Math.max(0, 1 - nz * nz)) / Math.max(0.1, Math.abs(nz)),
+        )
+      : 0;
+    const effEps = visEps + gridSlopePad;
+    const openUp = nz > 0 && cz >= top - effEps;
+    const openDown = nz < 0 && cz <= bottom + effEps;
+    // A face can only draw along +Z if unobstructed from +Z, or along -Z if
+    // unobstructed from -Z. If solid part lies above a +Z face or below a -Z
+    // face (e.g. a flanged knob's base trapped under an overhanging head), it
+    // is a true undercut regardless of where the planar parting line sits.
+    if (nz > 0 && !openUp) return -Math.abs(deg);
+    if (nz < 0 && !openDown) return -Math.abs(deg);
+    if (deg < -UNDERCUT_NOISE_DEG && (openUp || openDown)) return draftDeg(nz, openUp);
     return deg;
   };
 
@@ -1972,15 +1988,19 @@ function analyseCast(
       detail: `${(undercutShare * 100).toFixed(0)}% of the surface leans back up to ${worstDeg.toFixed(0)}° along the draw.`,
       fix: limits.castSlip
         ? 'Use a multi-piece Slip Cast Plaster Mold (splits radially around undercuts and adds a base plug for recessed feet).'
-        : 'Use a Dissolvable Liner or Silicone Pour Box (for resin, plaster, concrete, or Jesmonite), or split the pattern / use Lost PLA (for metal).',
+        : limits.castMetal
+          ? 'Use Lost PLA investment casting (burns out cleanly with no draft or parting line) or split the sand-casting pattern.'
+          : 'Use a Dissolvable Liner or Silicone Pour Box (for resin, plaster, concrete, or Jesmonite), or split the pattern / use Lost PLA (for metal).',
       position: hotSpot(tris, heat, 0.9) ?? [0, 0, partingZ],
       metric: undercutShare,
       actions: limits.castSlip
         ? [{ kind: 'open_fab', label: 'Slip Cast Mold', modal: 'mold', moldTab: 'slip' }]
-        : [
-            { kind: 'open_fab', label: 'Silicone Box', modal: 'mold', moldTab: 'silicone' },
-            { kind: 'open_fab', label: 'PVA Liner', modal: 'mold', moldTab: 'rigid' },
-          ],
+        : limits.castMetal
+          ? [{ kind: 'open_fab', label: 'Lost PLA', modal: 'mold', moldTab: 'lost-pla' }]
+          : [
+              { kind: 'open_fab', label: 'Silicone Box', modal: 'mold', moldTab: 'silicone' },
+              { kind: 'open_fab', label: 'PVA Liner', modal: 'mold', moldTab: 'rigid' },
+            ],
     });
   }
 
@@ -1997,12 +2017,19 @@ function analyseCast(
       detail: `${(dragShare * 100).toFixed(0)}% of the surface has less than ${limits.draftDeg}° draft over ${heightMm.toFixed(0)} mm height.`,
       fix: limits.castSlip
         ? `Taper walls by ${limits.draftDeg}° (or split into more radial pieces in Slip Cast Mold).`
-        : `Taper walls by ${limits.draftDeg}° (Mold → Draft, or skip draft with a Dissolvable Liner or Silicone Pour Box).`,
+        : limits.castMetal
+          ? `Taper walls by ${limits.draftDeg}° for sand casting (Cast → Sand → Prepare for Casting), or switch to Lost PLA investment casting (no draft needed).`
+          : `Taper walls by ${limits.draftDeg}° (Mold → Draft, or skip draft with a Dissolvable Liner or Silicone Pour Box).`,
       position: hotSpot(tris, heat, 0.05) ?? [0, 0, partingZ],
       metric: dragShare,
       actions: limits.castSlip
         ? [{ kind: 'open_fab', label: 'Slip Cast Mold', modal: 'mold', moldTab: 'slip' }]
-        : [{ kind: 'open_fab', label: `Add ${limits.draftDeg}° Draft`, modal: 'mold', moldTab: 'rigid' }],
+        : limits.castMetal
+          ? [
+              { kind: 'open_fab', label: 'Sand Pattern', modal: 'mold', moldTab: 'sand' },
+              { kind: 'open_fab', label: 'Lost PLA', modal: 'mold', moldTab: 'lost-pla' },
+            ]
+          : [{ kind: 'open_fab', label: `Add ${limits.draftDeg}° Draft`, modal: 'mold', moldTab: 'rigid' }],
     });
   }
 

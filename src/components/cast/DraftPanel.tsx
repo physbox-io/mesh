@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { NumberInput } from '@physbox-io/ui';
+import { useStore } from '../../store/useStore';
 import { applyAddDraft, MAX_ADD_DRAFT_DEG } from '../../utils/addDraftAction';
 import { DEFAULT_TAB_DRAFT } from '../../utils/moldTabs';
 import { inputClass, Field } from '../CarveFields';
@@ -18,6 +19,7 @@ interface DraftPanelProps {
  * first to choose the direction. It is baked into the part, one undo step.
  */
 export const DraftPanel: React.FC<DraftPanelProps> = ({ onClose, ids, bakedDraftDeg }) => {
+  const clearCastPrep = useStore((s) => s.clearCastPrep);
   const [deg, setDeg] = useState(DEFAULT_TAB_DRAFT.draft);
   const [mode, setMode] = useState<'add' | 'remove'>('add');
   const [failure, setFailure] = useState<string | null>(null);
@@ -47,9 +49,18 @@ export const DraftPanel: React.FC<DraftPanelProps> = ({ onClose, ids, bakedDraft
           </Field>
         </div>
         {bakedDraftDeg > 0 && (
-          <p className="text-xs text-amber-700 dark:text-amber-400">
-            Prepare for Casting has already drafted the part {bakedDraftDeg}°. Switch it off first (Sand or Lost PLA, Advanced).
-          </p>
+          <div className="flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-400">
+            <span>
+              Prepare for Casting has already drafted the part {bakedDraftDeg}°. Switch it off first to add draft manually.
+            </span>
+            <button
+              type="button"
+              onClick={() => clearCastPrep()}
+              className="shrink-0 px-2 py-1 rounded border border-amber-400/60 dark:border-amber-600/60 text-[11px] font-semibold hover:bg-amber-100 dark:hover:bg-amber-950/50 cursor-pointer"
+            >
+              Switch off
+            </button>
+          </div>
         )}
         <p className="text-xs text-slate-500 dark:text-slate-400">
           The part becomes a mesh with the draft in it. Undo takes it back.

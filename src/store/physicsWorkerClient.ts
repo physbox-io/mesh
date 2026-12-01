@@ -555,6 +555,7 @@ export class PhysicsWorkerClient {
     waterLevel?: number | null,
     sceneGraphForHydro?: SceneGraph,
     windGusting?: boolean,
+    shake?: import('../types/scene').ShakeLevel,
   ) {
     const waterBasins = sceneGraphForHydro ? collectWaterBasins(sceneGraphForHydro.nodes) : undefined;
     const hasWater =
@@ -572,6 +573,7 @@ export class PhysicsWorkerClient {
       ...(waterLevel !== undefined ? { waterLevel } : {}),
       ...(hydroModels ? { hydroModels } : {}),
       ...(waterBasins ? { waterBasins } : {}),
+      ...(shake !== undefined ? { shake } : {}),
     });
   }
   setSound(enabled: boolean) {
@@ -599,7 +601,7 @@ export class PhysicsWorkerClient {
   // on a scene with a few bodies it is most of each frame.
   runHeadless(
     xml: string, sceneGraph: SceneGraph, ticks: number, stride = 1, judge?: HeadlessImpactJudge,
-    frames: { contacts?: boolean; waterLevel?: number | null } = {},
+    frames: { contacts?: boolean; waterLevel?: number | null; shake?: import('../types/scene').ShakeLevel } = {},
   ): Promise<HeadlessRunResult> {
     const id = Math.random().toString(36).slice(2);
     if (judge) this.headlessJudges.set(id, judge);
@@ -630,6 +632,7 @@ export class PhysicsWorkerClient {
           ...(frames.waterLevel !== undefined ? { waterLevel: frames.waterLevel } : {}),
           ...(hydroModels ? { hydroModels } : {}),
           ...(waterBasins.length > 0 ? { waterBasins } : {}),
+          ...(frames.shake !== undefined ? { shake: frames.shake } : {}),
         },
         add.map((f) => f.bytes.buffer as ArrayBuffer),
       );

@@ -413,6 +413,17 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
               {(options.cutThroughMm ?? 0) > 0 && (
                 <>
                   <Field
+                    label="Overcut (mm)"
+                    hint="How far past the bottom of the stock the cutter cuts into the spoilboard to guarantee a clean break-through."
+                  >
+                    <NumberInput
+                      step={0.1} min={0.1} max={5}
+                      value={options.cutThroughMm ?? 0.3}
+                      onChange={(v) => set('cutThroughMm', Math.max(0.1, v ?? 0.3))}
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Field
                     hintAlign="end"
                     label="Holding Tabs"
                     hint="Bridges left across the slot wherever the cut would set a piece loose, so the cutter cannot throw it. Saw or chisel them off afterwards."
@@ -716,7 +727,16 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
               rpm={settled.spindleRpm}
               material={preflight.material}
               origin="the near-left corner of the stock's top face"
-              caveat={preflight.caveat}
+              caveat={
+                result?.finishingZOffsetMm && Math.abs(result.finishingZOffsetMm) >= 0.01
+                  ? [
+                      preflight.caveat,
+                      `At the T2 M6 tool change, re-zero Z on the roughed shelf where the spindle parks (${Math.abs(result.finishingZOffsetMm).toFixed(2)} mm below original Z0).`,
+                    ]
+                      .filter(Boolean)
+                      .join(' ')
+                  : preflight.caveat
+              }
               extent={result?.bounds}
             />
           </div>

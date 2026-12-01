@@ -5,6 +5,7 @@ import { uniquifyNamesInPlace } from './uniqueNames';
 import { applyBodyMass } from './bodyMass';
 import { dropDanglingReferencesInPlace } from './danglingReferences';
 import { buildBreakModel } from './breakModel';
+import { applyImperfectionAfterBreak, applyImperfectionBeforeBreak } from './imperfection';
 import { withoutNulls } from './withoutNulls';
 import { applyContactClasses } from './contactClasses';
 import { bodyFormGeoms } from './cloth/bodyForm';
@@ -109,10 +110,17 @@ export function prepareScene(scene: SceneGraph): { nodes: SceneNode[]; breaks: R
   // and one constraint naming a missing body fails the whole model.
   dropDanglingReferencesInPlace(nodes);
 
+  // Non-destructive build imperfection ("badly-madeness"): part tolerances,
+  // joint scatter, implicit member failure, and crooked assembly poses.
+  const badlyMade = scene.badlyMade;
+  const badlyMadeSeed = scene.badlyMadeSeed ?? 1;
+  const glueWelds = applyImperfectionBeforeBreak(nodes, badlyMade, badlyMadeSeed);
+
   // Members that break under load become two welded halves, and join blobs
   // weld whatever reaches into them. After the names are final, since the
   // halves and the welds are named from them. See utils/breakModel.ts.
-  const breaks = buildBreakModel(nodes);
+  const breaks = buildBreakModel(nodes, badlyMade, badlyMadeSeed, glueWelds);
+  applyImperfectionAfterBreak(nodes, badlyMade, badlyMadeSeed);
 
   // Before mesh-asset collection: a wedge is rewritten into a mesh geom here,
   // and that mesh still needs to land in the <asset> block.

@@ -182,9 +182,16 @@ export function CastPrepSection({ method, partingFromBaseMm }: {
       )}
       {!busy && on && report?.ok && (
         <p className="text-[11px] leading-snug text-slate-600 dark:text-slate-300">
-          {report.edges
-            ? `Applies ${report.draftDeg}° draft from the parting plane and ${report.edges.filletMm} mm edge fillets.`
-            : `${report.treated} part${report.treated === 1 ? '' : 's'} prepared${report.draftDeg > 0 ? ` · ${report.draftDeg}° draft` : ''}.`}
+          {(() => {
+            const pieces: string[] = [];
+            if (report.draftDeg > 0) pieces.push(`${report.draftDeg}° draft from the parting plane`);
+            if (report.edges && (report.edges.chamferMm > 0 || report.edges.filletMm > 0)) {
+              pieces.push(`${report.edges.chamferMm} mm chamfers and ${report.edges.filletMm} mm fillets`);
+            }
+            return pieces.length > 0
+              ? `Applies ${pieces.join(' and ')}.`
+              : `${report.treated} part${report.treated === 1 ? '' : 's'} prepared.`;
+          })()}
         </p>
       )}
       {!busy && on && (prep?.skipped.length ?? 0) > 0 && (

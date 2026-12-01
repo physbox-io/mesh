@@ -116,6 +116,11 @@ export function SetupChangeDialog({
             {fits === false && <span className="text-red-600 dark:text-red-400 font-semibold"> That is more than the {clearanceMm.toFixed(0)} mm there is.</span>}
             {fits === true && <span className="text-emerald-700 dark:text-emerald-300"> You have {clearanceMm.toFixed(0)} mm: it fits.</span>}
           </p>
+          {stickoutMm > 0 && setup.depthMm > stickoutMm + 1e-3 && (
+            <p className="text-red-600 dark:text-red-400 font-semibold">
+              Collet crash risk: this setup cuts {setup.depthMm.toFixed(1)} mm deep, which exceeds the {stickoutMm.toFixed(1)} mm tool stickout. Fit the cutter longer before cutting.
+            </p>
+          )}
           <Tick k="room" label="It fits, with room to spare" done={done} mark={mark} />
         </div>
       ),

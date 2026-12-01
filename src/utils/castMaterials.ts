@@ -201,12 +201,22 @@ export const CAST_MATERIALS: CastMaterial[] = [
   {
     id: 'platinum', label: 'Platinum-cure silicone', minSectionMm: 1.5, sprueNeckMm: 8, bubbleRiseMm: 3.2, densityGcm3: 1.08, mix: { kind: 'ab', a: 1, b: 1 },
     rigidGuide: 'addition-silicone',
-    waterBased: false, metal: false, silicone: true, rgba: [0.9, 0.94, 0.92, 0.6], warnings: [],
+    waterBased: false, metal: false, silicone: true, rgba: [0.9, 0.94, 0.92, 0.6],
+    warnings: [
+      {
+        text: 'Platinum-cure silicone suffers cure inhibition on contact with SLA/UV photopolymer resin, sulfur clay, tin-cure silicone, latex gloves, or amine epoxies (FDM PLA/PETG/ABS is safe). Degas under vacuum or pour in a thin, high stream to minimize bubbles.',
+      },
+    ],
   },
   {
     id: 'tin', label: 'Tin-cure silicone', minSectionMm: 1.5, sprueNeckMm: 8, bubbleRiseMm: 3.2, densityGcm3: 1.15, mix: { kind: 'ab', a: 10, b: 1 },
     rigidGuide: 'condensation-silicone',
-    waterBased: false, metal: false, silicone: true, rgba: [0.95, 0.76, 0.78, 1], warnings: [],
+    waterBased: false, metal: false, silicone: true, rgba: [0.95, 0.76, 0.78, 1],
+    warnings: [
+      {
+        text: 'Tin-cure (condensation) silicone releases trace alcohol while curing and shrinks slightly (~0.5–1%). Mix in a ventilated area and degas or pour in a thin stream; do not reuse tin-cure tooling for platinum-cure silicone.',
+      },
+    ],
   },
   { id: 'wax', label: 'Wax', minSectionMm: 1.5, sprueNeckMm: 5, bubbleRiseMm: 3.2, densityGcm3: 0.9, pourC: 70, rigidGuide: 'hot-melt', waterBased: false, metal: false, silicone: false, rgba: [0.98, 0.94, 0.82, 0.9], warnings: [] },
   {

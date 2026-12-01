@@ -76,6 +76,62 @@ export function DocsModal({ tab, onTab, onClose }: {
           <div className="flex-1 p-6 max-sm:p-4 overflow-y-auto min-w-0">
             {tab === 'quickref' && <QuickReference />}
 
+            {tab === 'realism' && (
+              <div className="flex flex-col gap-4">
+                <h3 className="font-bold text-slate-800 text-lg flex items-center gap-1.5">🫨 Shake &amp; Build Quality</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  CAD geometry is mathematically exact, which lets fragile designs stand forever on razor edges. <strong>Shake</strong> and <strong>Build Quality</strong> let you stress-test how a design behaves under real-world handling and imperfect construction — both default to <strong>Off</strong> and never modify your authored CAD geometry or fabrication exports.
+                </p>
+                <div className="bg-slate-50 border border-slate-200/60 rounded-xl p-4 flex flex-col gap-3">
+                  <div className="text-xs">
+                    <strong className="text-slate-700">🫨 Shake (3-Axis Base Excitation)</strong>
+                    <p className="text-slate-500 mt-1">
+                      Applies zero-mean 3D inertial shaking (X, Y, Z linear acceleration plus rotational rattle) to all dynamic rigid bodies and cloth, equivalent to shaking the workbench or ground beneath the scene. Updates live while playing without rebuilding.
+                    </p>
+                    <ul className="list-disc pl-4 mt-1.5 text-slate-500 space-y-1">
+                      <li><strong>Symmetry Breaker (0.002 g):</strong> Invisible on stable builds (far below static friction), but immediately tips physically implausible unstable equilibria such as a ball balanced dead-center on a thin rope.</li>
+                      <li><strong>Gentle Tremor → Shaky Table (0.08–0.25 g):</strong> Workbench hum, unsteady handling, and table jostling.</li>
+                      <li><strong>Minor Quake → Max Richter Scale (0.55–3.0 g):</strong> Heavy 3-axis seismic shocks that stress joints, topple stacks, and throw loose objects airborne.</li>
+                    </ul>
+                  </div>
+                  <div className="text-xs border-t border-slate-150 pt-3">
+                    <strong className="text-slate-700">🛠️ Build Quality (Non-Destructive Imperfection)</strong>
+                    <p className="text-slate-500 mt-1">
+                      Introduces deterministic, seeded real-world build flaws from <strong>Perfection (Off)</strong> through <strong>Workshop Tolerance</strong>, <strong>Hand-Built</strong>, <strong>Sloppy</strong>, and <strong>Poorly Handmade</strong>. Click the dice button (<code>#seed</code>) to re-roll a new random assembly of the same design.
+                    </p>
+                    <ul className="list-disc pl-4 mt-1.5 text-slate-500 space-y-1">
+                      <li><strong>Crooked assembly &amp; part tolerances:</strong> Shrink-biased size mismatches and non-penetrating pose/lean jitter on panels, stacks, and free parts.</li>
+                      <li><strong>Flimsy joints &amp; part failure:</strong> Softened weld/pin compliance, weakened and scattered joint/material strengths, unglued multi-part assemblies under <em>Sloppy</em> / <em>Poorly Handmade</em>, and garment seam/tie ripping under heavy pull.</li>
+                      <li><strong>Fabrication checkpoints:</strong> Feeds into <em>Add Simulation</em> stages (CNC backlash/runout/chatter, laser kerf/gantry skew, mold parting-line shift, and cast warp/roughness) so errors compound realistically across checkpoints while raw G-code/STL/3MF exports stay clean.</li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'environment' && (
+              <div className="flex flex-col gap-4">
+                <h3 className="font-bold text-slate-800 text-lg flex items-center gap-1.5">🌍 Environment &amp; Display</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Controls for the viewport renderer and ambient world physics in the Environment popover.
+                </p>
+                <div className="bg-slate-50 border border-slate-200/60 rounded-xl p-4 flex flex-col gap-3">
+                  <div className="text-xs">
+                    <strong className="text-slate-700">✨ Hi-Res</strong>
+                    <p className="text-slate-500 mt-1">
+                      Enables antialiasing, tone mapping, higher pixel ratio, and smoother curve/mesh tessellation in the 3D viewport. Purely visual (does not affect physics or exports). Turn it off if the viewport feels slow on a complex scene or integrated GPU.
+                    </p>
+                  </div>
+                  <div className="text-xs border-t border-slate-150 pt-3">
+                    <strong className="text-slate-700">🌬️ Wind Gusting</strong>
+                    <p className="text-slate-500 mt-1">
+                      When Wind X or Wind Y is non-zero, varies wind speed and crosswind direction over time and space with turbulent gusts instead of blowing as a steady constant breeze. Affects aerodynamic bodies and cloth/flags.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {tab === 'gravity' && (
               <div className="flex flex-col gap-4">
                 <h3 className="font-bold text-slate-800 text-lg flex items-center gap-1.5">🪐 Gravity, Active Joints & Inertia</h3>

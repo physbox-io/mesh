@@ -1532,7 +1532,25 @@ export async function simulateCastFromMoldTriangles(
 
       const probe = { minX: boxMinX, maxX: boxMaxX, minY: boxMinY, maxY: boxMaxY, minZ: boxMinZ, maxZ: boxMaxZ };
       if (options?.pour) {
-        const poured = cavity.isEmpty() ? null : pourIntoCavity(wasm, cavity, probe, options.pour);
+        let poured = cavity.isEmpty() ? null : pourIntoCavity(wasm, cavity, probe, options.pour);
+        // Sculpted / SDF masters can leave a sub-millimeter silicone film over
+        // the open mouth; retry with a 0.15 mm Z-face trim if the cavity was
+        // sealed by a paper-thin skin.
+        if (!poured && !cavity.isEmpty() && boxMaxZ - boxMinZ > 0.6) {
+          const trimProbe = { ...probe, minZ: boxMinZ + 0.15, maxZ: boxMaxZ - 0.15 };
+          const rawTrimCube = wasm.Manifold.cube(
+            [trimProbe.maxX - trimProbe.minX, trimProbe.maxY - trimProbe.minY, trimProbe.maxZ - trimProbe.minZ],
+            false,
+          );
+          const trimCube = rawTrimCube.translate([trimProbe.minX, trimProbe.minY, trimProbe.minZ]);
+          rawTrimCube.delete();
+          const trimmed = cavity.intersect(trimCube);
+          trimCube.delete();
+          if (!trimmed.isEmpty()) {
+            poured = pourIntoCavity(wasm, trimmed, trimProbe, options.pour);
+          }
+          trimmed.delete();
+        }
         cavity.delete();
         if (!poured) {
           const sides = !options.pour.direction || options.pour.direction === 'auto';

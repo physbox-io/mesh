@@ -12,8 +12,8 @@ import { CAST_MATERIALS, castMaterial, type CastMaterial, type CastMaterialId } 
 export type MoldTab = 'rigid' | 'silicone' | 'slip' | 'sand' | 'lost-pla' | 'draft';
 
 export const MOLD_TABS: { id: MoldTab; label: string }[] = [
-  { id: 'rigid', label: 'Rigid' },
-  { id: 'silicone', label: 'Silicone' },
+  { id: 'rigid', label: 'Rigid Mold' },
+  { id: 'silicone', label: 'Silicone Box' },
   { id: 'slip', label: 'Slip Cast' },
   { id: 'sand', label: 'Sand' },
   { id: 'lost-pla', label: 'Lost PLA' },

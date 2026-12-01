@@ -23,7 +23,8 @@
 //
 // PURE: no store, no MuJoCo.
 
-import type { SceneGeom, SceneJoint, SceneNode } from '../types/scene';
+import type { BadlyMadeLevel, SceneGeom, SceneJoint, SceneNode } from '../types/scene';
+import { badlyMadeProfileOf, flimsyConstraintAttrs, strengthMultiplier, type ImperfectGlueWeld } from './imperfection';
 import { faceJoinLimits, isJoinBlob, joinMaterial, rodJoinLimits, type JoinLimits } from './joinMaterials';
 import { geomAxis, halveGeom, memberShape, sectionLimits, type Section, type SectionLimits } from './memberStrength';
 import { nodeLocalQuat, quatMultiply, quatRotateVec, quatRotateVecInv, type QuatWXYZ } from './sceneTree';
@@ -84,11 +85,21 @@ interface Holdable {
  * members: a half must be free to fall away, and a body inside another is
  * moved by its parent.
  */
-export function buildBreakModel(nodes: SceneNode[]): BreakModel {
+export function buildBreakModel(
+  nodes: SceneNode[],
+  badlyMade?: BadlyMadeLevel,
+  seed = 1,
+  glueWelds: ImperfectGlueWeld[] = [],
+): BreakModel {
   const out: BreakModel = { equality: [], excludes: [], numerics: [] };
   const hasBlob = anyNode(nodes, isJoinBlob);
   const hasMember = nodes.some((n) => loadStrengthOf(n) && free(n) && memberShape(n));
-  if (!hasBlob && !hasMember) return out;
+  if (!hasBlob && !hasMember && glueWelds.length === 0) return out;
+
+  const imp = badlyMadeProfileOf(badlyMade);
+  const flimsy = flimsyConstraintAttrs(imp.jointFlimsiness, 0.002);
+  const memberSolref = flimsy ? flimsy.solref : STIFF_SOLREF;
+  const memberSolimp = flimsy ? flimsy.solimp : STIFF_SOLIMP;
 
   const halves = new Map<string, Split>();
   const added: SceneNode[] = [];
@@ -116,7 +127,7 @@ export function buildBreakModel(nodes: SceneNode[]): BreakModel {
       const bend: SceneJoint = { name: key, type: 'ball', pos: mid, frictionloss: limits.bendingNm };
       b = { id: `${node.id}~2`, name: `${node.name}~2`, pos: [0, 0, 0], joints: [bend], geoms: [geomB], children: [] };
       node.children = [...(node.children || []), b];
-      out.equality.push(`<weld name="${xmlAttr(key)}" body1="${xmlAttr(b.name)}" body2="${xmlAttr(node.name)}" anchor="${fmt(mid)}" solref="${STIFF_SOLREF}" solimp="${STIFF_SOLIMP}" />`);
+      out.equality.push(`<weld name="${xmlAttr(key)}" body1="${xmlAttr(b.name)}" body2="${xmlAttr(node.name)}" anchor="${fmt(mid)}" solref="${memberSolref}" solimp="${memberSolimp}" />`);
       out.numerics.push({ name: key, data: breakData(BREAK_KIND.LOCK, -1, limits.bendingNm, limits.bucklingN, axis, 0, -1, bar) });
     } else {
       const freeJoint = (node.joints || []).find((j) => j.type === 'free')!;
@@ -125,7 +136,7 @@ export function buildBreakModel(nodes: SceneNode[]): BreakModel {
         joints: [{ ...freeJoint, name: `${freeJoint.name || node.name}~2` }], geoms: [geomB], children: [],
       };
       added.push(b);
-      out.equality.push(`<weld name="${xmlAttr(key)}" body1="${xmlAttr(b.name)}" body2="${xmlAttr(node.name)}" anchor="${fmt(mid)}" solref="${STIFF_SOLREF}" solimp="${STIFF_SOLIMP}" />`);
+      out.equality.push(`<weld name="${xmlAttr(key)}" body1="${xmlAttr(b.name)}" body2="${xmlAttr(node.name)}" anchor="${fmt(mid)}" solref="${memberSolref}" solimp="${memberSolimp}" />`);
       out.numerics.push({ name: key, data: breakData(BREAK_KIND.SNAP, limits.tensionN, limits.bendingNm, limits.bucklingN, axis, 0, -1, bar) });
       out.excludes.push([node.name, b.name]);
     }
@@ -133,7 +144,38 @@ export function buildBreakModel(nodes: SceneNode[]): BreakModel {
   }
   nodes.push(...added);
 
-  if (hasBlob) attachBlobs(nodes, halves, out);
+  if (hasBlob) attachBlobs(nodes, halves, out, imp, seed, memberSolref, memberSolimp);
+  if (glueWelds.length > 0) {
+    const allPoses = new Map(poses(nodes).map((x) => [x.node.id, x]));
+    const pickHalf = (id: string, at: V3): { node: SceneNode; pose: Pose } | undefined => {
+      const split = halves.get(id);
+      if (!split) return allPoses.get(id);
+      const pa = allPoses.get(split.a.id), pb = allPoses.get(split.b.id);
+      if (!pa || !pb) return pa ?? pb;
+      const dist = (x: { node: SceneNode; pose: Pose }) => {
+        const g = x.node.geoms?.[0];
+        const ax = g ? geomAxis(g) : null;
+        const mid = ax ? toWorld(x.pose, scale(add(ax.a, ax.b), 0.5)) : x.pose.pos;
+        return Math.hypot(...sub(mid, at));
+      };
+      return dist(pa) <= dist(pb) ? pa : pb;
+    };
+    for (const gw of glueWelds) {
+      const a = pickHalf(gw.bodyAId, gw.anchorWorld);
+      const b = pickHalf(gw.bodyBId, gw.anchorWorld);
+      if (!a || !b || a.node.id === b.node.id) continue;
+      const key = joinKey(b.node.id, a.node.id);
+      const localAnchor = toLocal(b.pose, gw.anchorWorld);
+      out.equality.push(`<weld name="${xmlAttr(key)}" body1="${xmlAttr(a.node.name)}" body2="${xmlAttr(b.node.name)}" anchor="${fmt(localAnchor)}" solref="${memberSolref}" solimp="${memberSolimp}" />`);
+      out.numerics.push({ name: key, data: breakData(BREAK_KIND.JOIN, gw.forceN, gw.torqueNm, -1, [0, 0, 0]) });
+      out.excludes.push([a.node.name, b.node.name]);
+      // Also exclude the sibling half if either side was split into two pieces.
+      const splitA = halves.get(gw.bodyAId);
+      const splitB = halves.get(gw.bodyBId);
+      if (splitA) out.excludes.push([splitA.a.name, b.node.name], [splitA.b.name, b.node.name]);
+      if (splitB) out.excludes.push([a.node.name, splitB.a.name], [a.node.name, splitB.b.name]);
+    }
+  }
   return out;
 }
 
@@ -310,6 +352,10 @@ function attachBlobs(
   nodes: SceneNode[],
   halves: Map<string, Split>,
   out: BreakModel,
+  imp: ReturnType<typeof badlyMadeProfileOf>,
+  seed: number,
+  solref: string,
+  solimp: string,
 ) {
   const all = poses(nodes);
   const blobs = all.filter((x) => isJoinBlob(x.node)).map((x) => blobOf(x.node, x.pose)).filter((b): b is Blob => !!b);
@@ -363,6 +409,21 @@ function attachBlobs(
         limits = faceJoinLimits(m, (blob.semi[0] + blob.semi[1] + blob.semi[2]) / 3);
       }
       seen.add(part.body.id);
+      if (imp.id !== 'off') {
+        const jMult = strengthMultiplier(
+          imp.jointStrengthScale,
+          imp.strengthScatter,
+          seed,
+          `blob:${blob.node.id}:${part.body.id}`,
+          imp.badJointChance,
+        );
+        limits = {
+          pullN: limits.pullN * jMult,
+          ...(limits.lateralN !== undefined ? { lateralN: limits.lateralN * jMult } : {}),
+          torqueNm: limits.torqueNm * jMult,
+        };
+        if (strongNm !== undefined) strongNm *= jMult;
+      }
       const anchor = toLocal(blob.pose, at);
       // Into the rod, in its own body's frame: see BREAK_FIELDS.
       const into: V3 = part.rod ? (quatRotateVecInv(part.pose.quat, part.rod.inward) as V3) : [0, 0, 0];
@@ -375,13 +436,13 @@ function attachBlobs(
         // hand-over, where the same tower on pins stood. A <connect> anchor
         // is in body1's frame.
         const pk = pinKey(blob.node.id, part.body.id);
-        out.equality.push(`<connect name="${xmlAttr(pk)}" body1="${xmlAttr(part.body.name)}" body2="${xmlAttr(blob.node.name)}" anchor="${fmt(toLocal(part.pose, at))}" solref="${STIFF_SOLREF}" solimp="${STIFF_SOLIMP}" />`);
+        out.equality.push(`<connect name="${xmlAttr(pk)}" body1="${xmlAttr(part.body.name)}" body2="${xmlAttr(blob.node.name)}" anchor="${fmt(toLocal(part.pose, at))}" solref="${solref}" solimp="${solimp}" />`);
         out.numerics.push({ name: pk, data: breakData(BREAK_KIND.JOIN, limits.pullN, -1, -1, into, 0, lateral) });
       } else {
         // Glue, or a rod weaker than the putty around it (it snaps at the
         // joint before the putty lets it turn): rigid until it lets go.
         const key = joinKey(blob.node.id, part.body.id);
-        out.equality.push(`<weld name="${xmlAttr(key)}" body1="${xmlAttr(part.body.name)}" body2="${xmlAttr(blob.node.name)}" anchor="${fmt(anchor)}" solref="${STIFF_SOLREF}" solimp="${STIFF_SOLIMP}" />`);
+        out.equality.push(`<weld name="${xmlAttr(key)}" body1="${xmlAttr(part.body.name)}" body2="${xmlAttr(blob.node.name)}" anchor="${fmt(anchor)}" solref="${solref}" solimp="${solimp}" />`);
         const bar: Bar | undefined = part.rod?.wide && strongNm !== undefined
           ? { strongNm, wide: part.rod.wide }
           : undefined;

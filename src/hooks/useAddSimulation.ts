@@ -26,6 +26,7 @@ import { useStore } from '../store/useStore';
 import { physicsGlobals } from '../physicsGlobals';
 import { withUniqueNames } from '../utils/uniqueNames';
 import { castMaterial, resolveCastMaterial } from '../utils/castMaterials';
+import { imperfectCncJob, imperfectSheetJob, imperfectSimulatedMesh } from '../utils/fabricationImperfection';
 
 export interface AddSimulationRequest {
   /**
@@ -87,17 +88,37 @@ export async function addSimulationToScene(
   onProgress?: (fraction: number) => void
 ): Promise<AddedSimulation> {
   const client = new ExportWorkerClient();
+  const initialGraph = useStore.getState().sceneGraph;
+  const badlyMade = initialGraph.badlyMade;
+  // Salt each checkpoint with its kind + stage so sequential stages (e.g. CNC
+  // master -> mold -> poured cast) each introduce fresh compounding defects.
+  const kindSalt = req.kind.split('').reduce((acc, ch) => ((acc * 31) + ch.charCodeAt(0)) | 0, 0);
+  const checkpointSeed = ((initialGraph.badlyMadeSeed ?? 1) * 131 + kindSalt + (req.step?.index ?? 0) * 17) | 0;
+  const defectNotes: string[] = [];
+
   let mesh: Pick<SimulationJobResult, 'positions' | 'faces' | 'cellMm' | 'toleranceMm' | 'volumeMm3'>;
   let milled: SimulationJobResult | undefined;
   let sheets: SheetJobResult | undefined;
   try {
     if (req.job) {
-      milled = await client.run('simulate', { nodes: [] }, req.job, onProgress);
+      const { job: effectiveJob, notes } = imperfectCncJob(req.job, badlyMade, checkpointSeed);
+      defectNotes.push(...notes);
+      milled = await client.run('simulate', { nodes: [] }, effectiveJob, onProgress);
       mesh = milled;
     } else if (req.mesh) {
-      mesh = { ...req.mesh, cellMm: 0, toleranceMm: 0, volumeMm3: enclosedVolume(req.mesh.positions, req.mesh.faces) };
+      const { positions, notes } = imperfectSimulatedMesh(
+        req.kind,
+        req.mesh.positions,
+        badlyMade,
+        checkpointSeed,
+        { partingZMm: req.mold?.partingZMm?.cavity },
+      );
+      defectNotes.push(...notes);
+      mesh = { ...req.mesh, positions, cellMm: 0, toleranceMm: 0, volumeMm3: enclosedVolume(positions, req.mesh.faces) };
     } else if (req.sheets) {
-      sheets = await client.run('simulateSheets', { nodes: [] }, req.sheets, onProgress);
+      const { sheets: effectiveSheets, notes } = imperfectSheetJob(req.sheets, badlyMade, checkpointSeed);
+      defectNotes.push(...notes);
+      sheets = await client.run('simulateSheets', { nodes: [] }, effectiveSheets, onProgress);
       mesh = { ...sheets, cellMm: 0, toleranceMm: 0 };
     } else {
       throw new Error('Nothing to simulate.');
@@ -209,6 +230,9 @@ export async function addSimulationToScene(
           : '- The bit reaches every corner as drawn']
         : []),
     );
+  }
+  if (defectNotes.length) {
+    lines.push(...defectNotes.map((n) => `- ${n}`));
   }
   // The scene has one note card; the body gets a section at the end of it.
   const [card, ...rest] = physicsGlobals._physics_getNoteCards?.() ?? [];

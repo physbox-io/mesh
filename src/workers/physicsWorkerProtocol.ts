@@ -4,7 +4,7 @@
 // another.
 
 import type { OverloadCause } from '../utils/breakThresholds';
-import type { SceneGraph } from '../types/scene';
+import type { SceneGraph, ShakeLevel } from '../types/scene';
 import type { HydroBodyModel, WaterBasinWorld } from '../utils/hydrostatics';
 import type { ClothPatternPrint, FabricName, InterfacingKind } from '../types/cloth';
 import type { ClothModel } from '../utils/cloth/clothModel';
@@ -338,6 +338,7 @@ export type MainToWorkerMessage =
       gravityZ?: number;
       hydroModels?: HydroBodyModel[];
       waterBasins?: WaterBasinWorld[];
+      shake?: ShakeLevel;
     }
   | { type: 'SET_SOUND'; enabled: boolean }
   | { type: 'SET_PLAYING'; isPlaying: boolean }
@@ -366,6 +367,7 @@ export type MainToWorkerMessage =
       gravityZ?: number;
       hydroModels?: HydroBodyModel[];
       waterBasins?: WaterBasinWorld[];
+      shake?: ShakeLevel;
     }
   /** The answer to a HEADLESS_IMPACT: the model to go on with, or nothing to change. */
   | { type: 'HEADLESS_IMPACT_REPLY'; id: string; rebuild?: HeadlessRebuild }

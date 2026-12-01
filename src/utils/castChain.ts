@@ -420,7 +420,21 @@ export async function siliconeChain(
       [probeBox.maxX - probeBox.minX, probeBox.maxY - probeBox.minY, probeBox.maxZ - probeBox.minZ], false,
     ).translate([probeBox.minX, probeBox.minY, probeBox.minZ]));
     const cavity = own.take(probe.subtract(closed));
-    const poured = cavity.isEmpty() ? null : pourIntoCavity(wasm, cavity, probeBox, { direction: '+z' });
+    let poured = cavity.isEmpty() ? null : pourIntoCavity(wasm, cavity, probeBox, { direction: '+z' });
+    // Sculpted / SDF marching-cubes bases can have ~0.02–0.10 mm surface ripple
+    // leaving a paper-thin silicone film over the open foot; trim 0.15 mm off
+    // the open face and retry before declaring the mold sealed.
+    if (!poured && !pourHole && !cavity.isEmpty() && probeBox.maxZ - probeBox.minZ > 0.5) {
+      const trimBox = { ...probeBox, maxZ: probeBox.maxZ - 0.15 };
+      const rawTrim = own.take(wasm.Manifold.cube(
+        [trimBox.maxX - trimBox.minX, trimBox.maxY - trimBox.minY, trimBox.maxZ - trimBox.minZ], false,
+      ));
+      const trimSolid = own.take(rawTrim.translate([trimBox.minX, trimBox.minY, trimBox.minZ]));
+      const trimmedCavity = own.take(cavity.intersect(trimSolid));
+      if (!trimmedCavity.isEmpty()) {
+        poured = pourIntoCavity(wasm, trimmedCavity, trimBox, { direction: '+z' });
+      }
+    }
     if (!poured) {
       return {
         ok: false,

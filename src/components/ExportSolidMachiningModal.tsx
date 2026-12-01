@@ -797,7 +797,16 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
                       ? 'the near-left corner of the block as stood for this setup'
                       : "the near-left corner of the stock's top face"
               }
-              caveat={preflight.caveat}
+              caveat={
+                current?.finishingZOffsetMm && Math.abs(current.finishingZOffsetMm) >= 0.01
+                  ? [
+                      preflight.caveat,
+                      `At the T2 M6 tool change, re-zero Z on the roughed shelf where the spindle parks (${Math.abs(current.finishingZOffsetMm).toFixed(2)} mm below original Z0).`,
+                    ]
+                      .filter(Boolean)
+                      .join(' ')
+                  : preflight.caveat
+              }
               extent={result?.success ? (turned && current ? { ...current.windowBounds, minZ: -current.stock.thicknessMm, maxZ: 0 } : result.bounds) : undefined}
             />
           </div>

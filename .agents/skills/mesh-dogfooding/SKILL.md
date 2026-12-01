@@ -87,10 +87,11 @@ When dogfooding CNC machining or relief carving (rather than visual hero renders
    - If any clear discrepancy exists, send concrete revision instructions via `send_message` and re-inspect before approving Stage 2.
 2. **Audit Tool Calls, Workflows & MCP Docs:**
    - Check whether subagents used native Mesh tools cleanly, where they retried or hit schema mismatches, and update `mcp-docs.json`, `~/physbox_mcp/physbox_mcp/mcp-docs/physics.json`, `~/physbox_mcp/physbox_mcp/server.py`, and `src/components/systemInstructions.txt` as needed.
-3. **Deduplicate Fixes, Review, Push & Watch CI/CD:**
-   - Apply all deduplicated fixes once on `main`, run `./node_modules/.bin/tsc -b --noEmit`, `eslint`, and targeted `vitest` tests (plus `~/physbox_mcp/venv/bin/pytest` if `physbox_mcp` changed).
+3. **Fix All Actionable Findings, Verify Before Push & Watch CI/CD:**
+   - Fix **all** actionable machining, optimality, and UX bugs surfaced by the dogfooding session on `main` before closing out — do **not** defer verified bugs into a "Remaining Backlog / Recommended Follow-Ups" table unless the user explicitly defers them.
+   - Wait for `./node_modules/.bin/tsc -b --noEmit`, `eslint`, and targeted `vitest` tests (plus `~/physbox_mcp/venv/bin/pytest` if `physbox_mcp` changed) to exit `0` **after the final edit** before running `git push`.
    - Have a read-only `research` subagent review the final commit(s) before pushing.
    - Push `main` (and release `physbox-mcp` if changed), cancel any superseded CI runs (`env -u GITHUB_TOKEN gh run cancel <id>`), watch GitHub Actions to green, and verify Cloud Build (`gcloud builds list`).
 4. **Clean Up & Report:**
    - Stop temporary Vite + Chrome processes, kill finished subagents to remove worktrees, copy all final reference/hero/Stage-2 screenshots into `<artifactDir>`, and present a visual gallery artifact highlighting the **ray-traced hero renders** alongside the audit and landed fixes.
-   - **Image embedding rule:** Embed images as plain standard Markdown (`![caption](/absolute/path/to/image.png)` on its own line — never inside `carousel` or fenced code blocks) so they render reliably in the artifact viewer, with clickable `[basename](file:///...)` links alongside.
+   - **Image embedding rule:** Copy images into `<artifactDir>` and embed them using **relative paths** (`![caption](./image.png)` on its own line — never `/absolute/path`, `file:///`, `carousel`, or fenced code blocks) so they render inline in the artifact viewer.

@@ -462,7 +462,7 @@ export function finishSurface(
           const targetZ = Math.min(0, Math.max(floorZ, pt.z));
           let needsRest = false;
           let standingZ = -Infinity;
-          if (targetZ < -1e-6) {
+          if (targetZ < -1e-6 && !(outsideRoughWin(pt.x, pt.y) && job.scrap?.(pt.x, pt.y))) {
             const outside = outsideRoughWin(pt.x, pt.y);
             const rad = outside ? finishRad : restCheckRad;
             standingZ = Math.min(0, w.stock.highestUnder(pt.x, pt.y, rad, w.cutter.profile));
@@ -961,11 +961,33 @@ export function finishSurface(
           // A link that ended on a drop left the plunge rate set.
           let rate = link ? linkRate : 0;
           let last = pass[0];
+          const plungeCheckRad = Math.max(0.05, Math.min(w.stock.cell, finishRad * 0.25));
           for (let i = 1; i < pass.length; i++) {
             const p = pass[i];
             if (Math.hypot(p.x - last.x, p.y - last.y, p.z - last.z) < 1e-4) continue;
             const drop = p.z < last.z - 1e-6 && Math.hypot(p.x - last.x, p.y - last.y) < 1e-6;
             const want = drop ? opts.finishingPlungeRate : opts.finishingFeedrate;
+            if (drop) {
+              const standingZ = Math.min(last.z, w.stock.highestUnder(p.x, p.y, plungeCheckRad, w.cutter.profile));
+              const uncutDrop = standingZ - p.z;
+              if (uncutDrop > autoStepdown * 1.5 + 1e-6) {
+                const pecks = Math.ceil(uncutDrop / autoStepdown);
+                const clearZ = Math.min(last.z, standingZ + 0.5);
+                for (let pk = 1; pk <= pecks; pk++) {
+                  const zTarget = pk === pecks ? p.z : standingZ - (uncutDrop * pk) / pecks;
+                  w.cutTo(p.x, p.y, zTarget);
+                  w.gcode.push(`G1 X${f(p.x)} Y${f(p.y)} Z${f(zTarget)}${want !== rate ? ` F${Math.round(want)}` : ''}`);
+                  rate = want;
+                  if (pk < pecks) {
+                    w.cutTo(p.x, p.y, clearZ);
+                    w.gcode.push(`G1 X${f(p.x)} Y${f(p.y)} Z${f(clearZ)}${opts.finishingFeedrate !== rate ? ` F${Math.round(opts.finishingFeedrate)}` : ''}`);
+                    rate = opts.finishingFeedrate;
+                  }
+                }
+                last = p;
+                continue;
+              }
+            }
             w.cutTo(p.x, p.y, p.z);
             w.gcode.push(`G1 X${f(p.x)} Y${f(p.y)} Z${f(p.z)}${want !== rate ? ` F${Math.round(want)}` : ''}`);
             rate = want;

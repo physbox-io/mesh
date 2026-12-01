@@ -26,7 +26,7 @@ import { sampleColumns, choosePartingZ, type Grid, type ColumnField } from './mo
 import { applyDraft, draftBreaksSide, shallowestDraft, type DraftMode } from './moldDraft';
 import { choosePullDirection, rotateTrianglesForPull, SHALLOWER_PULL, type PullChoice, type PullDirection } from './moldPullDirection';
 import { linerPartingChoice, linerPullChoice } from './moldRoofScore';
-import { buildLinerMold, draftPart, DEFAULT_LINER_SKIN_MM, INSERT_CLEARANCE_MM, SEAL_RING_ROOM_MM, NO_MANIFOLD_REFUSAL, type LinerConstruction, type MoldLinerInfo } from './moldLiner';
+import { buildLinerMold, draftPart, DEFAULT_LINER_SKIN_MM, insertClearanceFor, SEAL_RING_ROOM_MM, NO_MANIFOLD_REFUSAL, type LinerConstruction, type MoldLinerInfo } from './moldLiner';
 import { castMaterial, defaultSprueFeed, type CastMaterialId } from './castMaterials';
 import { linerPair, type LinerPairId } from './linerMaterials';
 import { funnelClearDepths, gateDiaMm, planSprue, sprueNeckDiaMm, ventBoreDiaMm, withPourMouth, VENT_TAPER_MM } from './moldSprue';
@@ -1152,7 +1152,7 @@ function describeMoldFeatures(
       depthMm: r1(Math.abs(v.zRoof)),
       zRoofMm: Math.round(v.zRoof * 1000) / 1000,
     })),
-    pins: lid.pins.map((p) => ({ half: 'lid half' as const, atMm: at(p.x, p.y), diaMm: r1(p.baseR * 2), narrowDiaMm: r1(p.topR * 2), heightMm: r1(p.height) })),
+    pins: open ? [] : lid.pins.map((p) => ({ half: 'lid half' as const, atMm: at(p.x, p.y), diaMm: r1(p.baseR * 2), narrowDiaMm: r1(p.topR * 2), heightMm: r1(p.height) })),
     sockets: sockets.map((k) => ({ half: baseHalf, atMm: at(k.x, k.y), diaMm: r1(k.rimR * 2), narrowDiaMm: r1(k.botR * 2), depthMm: r1(k.depth) })),
     pryNotches: notches.map((k) => ({ half: baseHalf, atMm: at(k.x, k.y), diaMm: r1(k.rimR * 2), depthMm: r1(k.depth) })),
   };
@@ -1529,6 +1529,7 @@ export function generateMoldMeshes(
   // `baseFloorMm` auto-expands `baseThicknessMm` for bottom-fill runners) so
   // `Holder + insert`, bottom-fill down-sprue sleeves, registration sockets, and
   // the sealing ridge fit out of the box without spurious refusals.
+  const insertClearanceMm = insertClearanceFor(opts.pinToleranceMm);
   if (callerUsedDefaultWall && opts.dissolvableLiner && opts.moldType === 'clamshell') {
     const isInsert = opts.linerConstruction === 'insert';
     const willFeed = opts.includeSprue ? (opts.sprueFeed ?? defaultSprueFeed(opts.castMaterial ?? 'epoxy')) : 'top';
@@ -1537,9 +1538,9 @@ export function generateMoldMeshes(
     const estSpan = Math.max(partWidthMm, partDepthMm) + 32;
     const estStep = Math.min(1.5, Math.max(0.3, estSpan / 150));
     const estDiag = Math.hypot(estStep, estStep);
-    const estSleeve = reqLinerSkinMm + (isInsert ? INSERT_CLEARANCE_MM + estDiag : 0);
+    const estSleeve = reqLinerSkinMm + (isInsert ? insertClearanceMm + estDiag : 0);
     const estSeal = opts.sealRidge !== false ? SEAL_RING_ROOM_MM : 0;
-    const needPins = opts.pinDiameterMm + 2 * opts.pinToleranceMm + 2.5 + reqLinerSkinMm + estDiag + (isInsert ? INSERT_CLEARANCE_MM : 0) + estSeal;
+    const needPins = opts.pinDiameterMm + 2 * opts.pinToleranceMm + 2.5 + reqLinerSkinMm + estDiag + (isInsert ? insertClearanceMm : 0) + estSeal;
     const needFeed = willFeed === 'bottom'
       ? reqNeckR + FEED_WALL_MM + feedEdgeMm(reqNeckR, estSleeve + estSeal + insertFunnelExtra) + 0.5
       : 0;
@@ -1719,7 +1720,10 @@ export function generateMoldMeshes(
   // socket's own clearance, and a lid turned 180° seated on all four. Now far
   // enough that a turned lid's pin lands on the flat face a millimetre past
   // the socket's rim, and stands off by the pin's height.
-  const pinBaseR = opts.pinDiameterMm / 2;
+  // Clamp pin radius to fit cleanly inside narrow walls so pins never overhang
+  // the outer block face and sockets never break through the side walls.
+  const maxPinBaseR = Math.max(1.0, opts.wallMarginMm / 2 - opts.pinToleranceMm - 0.6);
+  const pinBaseR = Math.min(opts.pinDiameterMm / 2, maxPinBaseR);
   const pinTopR = Math.max(0.8, pinBaseR * 0.65);
   const socketRimR = pinBaseR + opts.pinToleranceMm;
   const socketBotR = pinTopR + opts.pinToleranceMm;
@@ -1731,7 +1735,7 @@ export function generateMoldMeshes(
     ? rawCavityDepthMm * Math.tan((opts.draftAngleDeg * Math.PI) / 180)
     : 0;
   const cavityGrowMm = extraDraftMm + (linerSkinMm > 0
-    ? linerSkinMm + Math.hypot(grid.stepX, grid.stepY) + (opts.linerConstruction === 'insert' ? INSERT_CLEARANCE_MM : 0)
+    ? linerSkinMm + Math.hypot(grid.stepX, grid.stepY) + (opts.linerConstruction === 'insert' ? insertClearanceMm : 0)
     : 0);
   const wantSealRing = linerSkinMm > 0 && opts.moldType === 'clamshell' && opts.sealRidge !== false;
   const pinInset = cavityGrowMm > 0
@@ -1873,12 +1877,12 @@ export function generateMoldMeshes(
     minBracketFloor,
     feed === 'bottom'
       ? Math.max(opts.baseThicknessMm, bottomFillFloorMm(neckR, linerSkinMm))
-      : Math.max(opts.baseThicknessMm, linerSkinMm > 0 ? linerSkinMm + (opts.linerConstruction === 'insert' ? INSERT_CLEARANCE_MM + 2 : 2) : 0),
+      : Math.max(opts.baseThicknessMm, linerSkinMm > 0 ? linerSkinMm + (opts.linerConstruction === 'insert' ? insertClearanceMm + 2 : 2) : 0),
   );
   const lidFloorMm = Math.max(
     minBracketFloor,
     opts.baseThicknessMm,
-    linerSkinMm > 0 ? linerSkinMm + (opts.linerConstruction === 'insert' ? INSERT_CLEARANCE_MM + 2 : 2) : 0,
+    linerSkinMm > 0 ? linerSkinMm + (opts.linerConstruction === 'insert' ? insertClearanceMm + 2 : 2) : 0,
   );
   const baseBlockHeight = baseTrueDepth + baseFloorMm;
   const lidBlockHeight = lidTrueDepth + lidFloorMm;
@@ -1975,7 +1979,7 @@ export function generateMoldMeshes(
   const baseBores: BoreCut[] = [];
   if (pourSpans && opts.includeVents) {
     const [vs, vg] = fineness > 1 ? everyOtherColumn(pourSpans, grid) : [pourSpans, grid];
-    const allPeaks = planPeakVents(vs, vg, 0.5, Infinity);
+    const allPeaks = planPeakVents(vs, vg, 0.5, Infinity, 3, Math.max(4, ventR * 2.2));
     const peaks = allPeaks.slice(0, MAX_PEAK_VENTS);
     if (allPeaks.length > peaks.length) {
       const rest = allPeaks.slice(peaks.length);
@@ -2012,7 +2016,7 @@ export function generateMoldMeshes(
   // ridge wants room past that. An insert's sleeve and its holder's pocket are
   // each held on the grid, a half cell's diagonal generous, plus the clearance.
   const sleeveMm = linerSkinMm > 0
-    ? linerSkinMm + (opts.linerConstruction === 'insert' ? INSERT_CLEARANCE_MM + Math.hypot(grid.stepX, grid.stepY) : 0)
+    ? linerSkinMm + (opts.linerConstruction === 'insert' ? insertClearanceMm + Math.hypot(grid.stepX, grid.stepY) : 0)
     : 0;
   const sealMm = linerSkinMm > 0 && clamshell && opts.sealRidge !== false ? SEAL_RING_ROOM_MM : 0;
   // The funnel keeps its sleeve inside the lid's edge. Only an insert carries
@@ -2091,10 +2095,21 @@ export function generateMoldMeshes(
     const askedR = askedFunnelR;
     const shortMm = askedR - sprueChannel.outerR;
     if (shortMm > 1) {
-      warnings.push(
-        `The sprue's funnel is cut to ⌀${(sprueChannel.outerR * 2).toFixed(1)} mm to keep its liner sleeve${opts.linerConstruction === 'insert' ? ' and the seal' : ''} inside the block's edge${opts.linerConstruction === 'insert' ? ' and clear of the pins' : ''}; ` +
-        `a wider wall margin gives it the full ⌀${(askedR * 2).toFixed(1)} mm.`,
-      );
+      const horizInside = Math.min(
+        grid.halfW - Math.abs(sprueChannel.x) - funnelWallMm,
+        grid.halfD - Math.abs(sprueChannel.y) - funnelWallMm,
+      ) - 2;
+      if (feed === 'top' && horizInside >= askedR - 0.5) {
+        warnings.push(
+          `The sprue's funnel is cut to ⌀${(sprueChannel.outerR * 2).toFixed(1)} mm to stay clear of the cavity under the lid; ` +
+          `a thicker base floor gives it the full ⌀${(askedR * 2).toFixed(1)} mm.`,
+        );
+      } else {
+        warnings.push(
+          `The sprue's funnel is cut to ⌀${(sprueChannel.outerR * 2).toFixed(1)} mm to keep its liner sleeve${opts.linerConstruction === 'insert' ? ' and the seal' : ''} inside the block's edge${opts.linerConstruction === 'insert' ? ' and clear of the pins' : ''}; ` +
+          `a wider wall margin gives it the full ⌀${(askedR * 2).toFixed(1)} mm.`,
+        );
+      }
     }
   }
   if (baseBores.length) baseFeatures.bores = baseBores;

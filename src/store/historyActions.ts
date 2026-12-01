@@ -31,6 +31,7 @@ export interface UndoRedoState {
   windX: number;
   windY: number;
   windGusting: boolean;
+  shake: import('../types/scene').ShakeLevel;
   density: number;
   floorFriction: number;
   floorBounce: number;
@@ -104,6 +105,7 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
           windX: s.windX,
           windY: s.windY,
           windGusting: s.windGusting,
+          shake: s.shake,
           density: s.density,
           floorFriction: s.floorFriction,
           floorBounce: s.floorBounce,
@@ -136,6 +138,7 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
           tempUndoState.windX !== current.windX ||
           tempUndoState.windY !== current.windY ||
           tempUndoState.windGusting !== current.windGusting ||
+          tempUndoState.shake !== current.shake ||
           tempUndoState.density !== current.density ||
           tempUndoState.floorFriction !== current.floorFriction ||
           tempUndoState.floorBounce !== current.floorBounce ||
@@ -187,13 +190,14 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
     prepareForDiscreteChange: () => {
       markUserEdit();
       get().flushPendingUndo();
-      const { sceneGraph, gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, background, waterLevel, selectedNodeId, latticeNodeId } = get();
+      const { sceneGraph, gravityZ, windX, windY, windGusting, shake, density, floorFriction, floorBounce, background, waterLevel, selectedNodeId, latticeNodeId } = get();
       const snapshot: UndoRedoState = {
         sceneGraph: cloneSceneGraph(sceneGraph),
         gravityZ,
         windX,
         windY,
         windGusting,
+        shake,
         density,
         floorFriction,
         floorBounce,
@@ -213,7 +217,7 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
       if (get().castPrepBusy) return;
       withCastPrepBypass(() => {
         get().flushPendingUndo();
-        const { undoStack, redoStack, sceneGraph, gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, background, waterLevel, selectedNodeId, latticeNodeId } = get();
+        const { undoStack, redoStack, sceneGraph, gravityZ, windX, windY, windGusting, shake, density, floorFriction, floorBounce, background, waterLevel, selectedNodeId, latticeNodeId } = get();
         if (undoStack.length === 0) return;
 
         const previousState = undoStack[undoStack.length - 1];
@@ -225,6 +229,7 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
           windX,
           windY,
           windGusting,
+          shake,
           density,
           floorFriction,
           floorBounce,
@@ -245,6 +250,7 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
           windX: previousState.windX,
           windY: previousState.windY,
           windGusting: previousState.windGusting,
+          shake: previousState.shake,
           density: previousState.density,
           floorFriction: previousState.floorFriction,
           floorBounce: previousState.floorBounce,
@@ -276,7 +282,7 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
       if (get().castPrepBusy) return;
       withCastPrepBypass(() => {
         get().flushPendingUndo();
-        const { undoStack, redoStack, sceneGraph, gravityZ, windX, windY, windGusting, density, floorFriction, floorBounce, background, waterLevel, selectedNodeId, latticeNodeId } = get();
+        const { undoStack, redoStack, sceneGraph, gravityZ, windX, windY, windGusting, shake, density, floorFriction, floorBounce, background, waterLevel, selectedNodeId, latticeNodeId } = get();
         if (redoStack.length === 0) return;
 
         const nextState = redoStack[redoStack.length - 1];
@@ -288,6 +294,7 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
           windX,
           windY,
           windGusting,
+          shake,
           density,
           floorFriction,
           floorBounce,
@@ -308,6 +315,7 @@ export function historyActions({ set, get }: SliceDeps): HistoryActions {
           windX: nextState.windX,
           windY: nextState.windY,
           windGusting: nextState.windGusting,
+          shake: nextState.shake,
           density: nextState.density,
           floorFriction: nextState.floorFriction,
           floorBounce: nextState.floorBounce,

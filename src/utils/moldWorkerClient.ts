@@ -496,7 +496,11 @@ export function moldOptionsFor(
       ...(typeof msg.dissolvableLiner === 'boolean' ? { dissolvableLiner: msg.dissolvableLiner } : {}),
       ...(typeof msg.linerSkinMm === 'number' && msg.linerSkinMm > 0 ? { linerSkinMm: msg.linerSkinMm } : {}),
       ...(castMaterial ? { castMaterial } : {}),
-      ...(linerPairId ? { linerPair: linerPairId } : {}),
+      ...(linerPairId
+        ? { linerPair: linerPairId }
+        : msg.dissolvableLiner === true && asked === undefined && castMaterial && castMaterialSpec(castMaterial).waterBased
+          ? { linerPair: 'abs_hips' as const }
+          : {}),
       ...(msg.linerConstruction === 'combined' || msg.linerConstruction === 'insert' ? { linerConstruction: msg.linerConstruction } : {}),
       ...(typeof msg.sealRidge === 'boolean' ? { sealRidge: msg.sealRidge } : {}),
       ...(msg.thinGaps === 'leave' || msg.thinGaps === 'close' || msg.thinGaps === 'fix' ? { thinGaps: msg.thinGaps } : {}),
@@ -907,7 +911,11 @@ export async function runMcpMoldSimulation(params: {
     });
     const moldRes = preview.summary;
     if (!moldRes.success || !castRes) {
-      return { ok: false, error: moldRes.error || 'The mold could not be generated.', warnings: moldRes.warnings };
+      return {
+        ok: false,
+        error: moldRes.error || 'The mold could not be generated.',
+        warnings: moldRes.warnings.filter((w) => w !== moldRes.error),
+      };
     }
     if (!castRes.success) {
       return {
@@ -983,7 +991,11 @@ export async function runMcpMoldSimulation(params: {
   });
   const moldRes = preview.summary;
   if (!moldRes.success) {
-    return { ok: false, error: moldRes.error || 'The mold could not be generated.', warnings: moldRes.warnings };
+    return {
+      ok: false,
+      error: moldRes.error || 'The mold could not be generated.',
+      warnings: moldRes.warnings.filter((w) => w !== moldRes.error),
+    };
   }
   const added = await addSimulationToScene({
     mesh: stlToMesh(stl),
@@ -1019,7 +1031,16 @@ export async function runMcpMoldSimulation(params: {
     pieces: moldRes.parts.map((p) => ({ name: p.name, material: p.material })),
     volumeMm3: Math.round(added.volumeMm3),
     ...(moldRes.liner ? { liner: moldRes.liner } : {}),
-    warnings: [...moldRes.warnings, ...(await thinSectionWarnings(scene, moldOpts.castMaterial))],
+    ...(moldRes.lostFraction > 0 ? { lostFraction: Math.round(moldRes.lostFraction * 1000) / 1000 } : {}),
+    warnings: [
+      ...moldRes.warnings,
+      ...(!moldRes.liner && !moldOpts.allowUndercuts && moldRes.lostFraction > 0.02
+        ? [
+            `${Math.round(moldRes.lostFraction * 100)}% of the part's surface is undercut and was filled in so the rigid mold can pull; use dissolvable_liner=true or a silicone pour box to keep undercuts.`,
+          ]
+        : []),
+      ...(await thinSectionWarnings(scene, moldOpts.castMaterial)),
+    ],
     // The printable mold file (3MF when lined, STL when unlined); bytes encoded only when kept.
     ...(describeFiles
       ? {

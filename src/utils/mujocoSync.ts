@@ -20,6 +20,9 @@ export const getSyncedSceneGraph = (
   mujoco: SyncMujoco | null
 ): SceneGraph => {
   if (!model || !data || !mujoco) return scene;
+  // Never bake non-destructive compile-time `badlyMade` pose jitter back into
+  // persisted CAD geometry (saved presets, share links, JSON exports).
+  if (scene.badlyMade && scene.badlyMade !== 'off') return cloneSceneGraph(scene);
 
   const sceneCopy = cloneSceneGraph(scene);
 

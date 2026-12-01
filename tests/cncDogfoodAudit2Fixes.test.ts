@@ -132,4 +132,48 @@ describe('CNC Dogfood Audit #2 — P0/P1 Machining Fixes', () => {
     expect(sideB).not.toContain('Do not re-zero X or Y');
     expect(sideB).toContain('re-zero X and Y on the datum notch walls');
   });
+
+  it('passes extended solid options through carveOptions and frames relief stock in jobBounds', async () => {
+    const { carveOptions, jobBounds, setCurrentScene } = await import('../src/utils/machineMcp');
+    const { useStore } = await import('../src/store/useStore');
+
+    useStore.setState({
+      stock: { widthMm: 140, depthMm: 110, thicknessMm: 18 },
+    });
+    setCurrentScene(
+      {
+        nodes: [
+          {
+            id: 'p1',
+            name: 'Part',
+            type: 'body',
+            pos: [0, 0, 0],
+            geoms: [{ name: 'g0', type: 'box', size: [0.02, 0.02, 0.008], pos: [0, 0, 0.008] }],
+            joints: [],
+            children: [],
+          },
+        ],
+      },
+      { widthMm: 140, depthMm: 110, thicknessMm: 18 }
+    );
+
+    const { options } = carveOptions({
+      roughingToolDiaMm: 6,
+      finishingToolDiaMm: 2,
+      finishingFluteLengthMm: 8,
+      finishingShankDiaMm: 3.175,
+      toolBodyClearance: true,
+      registrationPins: false,
+      tabCount: 6,
+      autoOrient: true,
+    });
+    expect(options.finishingFluteLengthMm).toBe(8);
+    expect(options.finishingShankDiaMm).toBe(3.175);
+    expect(options.toolBodyClearance).toBe(true);
+    expect(options.registrationPins).toBe(false);
+    expect(options.tabCount).toBe(6);
+
+    const reliefBounds = await jobBounds({ mode: 'relief' });
+    expect(reliefBounds).toEqual({ minX: 0, minY: 0, maxX: 140, maxY: 110 });
+  });
 });
