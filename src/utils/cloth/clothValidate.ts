@@ -141,6 +141,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   });
   list(out, `${at}.attached`, g.attached, (a, w) => {
     material(out, w, a.material);
+    finite(out, `${w}.grain`, a.grain);
     if (a.along == null && a.worn == null) out.push(`${w} needs \`along\` (the line it is sewn along) or \`worn\` (where it lies, sewn on there).`);
     if (a.worn != null) {
       if (!Array.isArray(a.worn)) {
@@ -166,6 +167,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     if (a.ends != null && (!Array.isArray(a.ends) || a.ends.length !== 2 || a.ends.some((i) => !Number.isInteger(i)) || a.ends[0] === a.ends[1])) out.push(`${w}.ends must be two different outline point indices.`);
     checkGarmentPoint(out, `${w}.near`, a.near);
     finite(out, `${w}.at`, a.at);
+    finite(out, `${w}.grain`, a.grain);
   });
   list(out, `${at}.outlines`, g.outlines, (o, w) => {
     if (typeof o.piece !== 'string' || !o.piece) out.push(`${w}.piece must name a piece of the garment.`);
@@ -187,6 +189,10 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   }
   list(out, `${at}.interfacing`, g.interfacing, (f, w) => { oneOf(out, `${w}.kind`, f.kind, ['woven', 'knit']); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); face(f.inside, `${w}.inside`); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
+  if (g.pieceGrains != null) {
+    if (!isObj(g.pieceGrains)) out.push(`${at}.pieceGrains must be an object mapping piece names to grain angles in degrees.`);
+    else for (const [k, v] of Object.entries(g.pieceGrains)) finite(out, `${at}.pieceGrains.${k}`, v);
+  }
   list(out, `${at}.pockets`, g.pockets, () => {});
   list(out, `${at}.elastics`, g.elastics, () => {});
   list(out, `${at}.sculpt`, g.sculpt, (d, w) => checkGarmentPoint(out, `${w}.at`, d.at));
@@ -228,11 +234,13 @@ function specProblems(cloth: Record<string, unknown>, at: string): string[] {
   material(out, at, cloth.material);
   oneOf(out, `${at}.layout`, cloth.layout, ['worn', 'pieces']);
   finite(out, `${at}.layer`, cloth.layer);
+  finite(out, `${at}.grain`, cloth.grain);
   finite(out, `${at}.spacing`, cloth.spacing);
   if (typeof cloth.spacing === 'number' && cloth.spacing <= 0) out.push(`${at}.spacing must be more than 0.`);
   finite(out, `${at}.sewTime`, cloth.sewTime);
   list(out, `${at}.pieces`, cloth.pieces, (p, w) => {
     material(out, w, p.material);
+    finite(out, `${w}.grain`, p.grain);
     list(out, `${w}.trims`, p.trims, (t, tw) => oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS));
   });
   list(out, `${at}.fasten`, cloth.fasten, (f, w) => { if (isObj(f.trim)) oneOf(out, `${w}.trim.kind`, f.trim.kind, TRIM_KINDS); });

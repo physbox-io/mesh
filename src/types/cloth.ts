@@ -112,6 +112,8 @@ export interface ClothPiece {
   spacingScale?: number;
   /** Stiffer or softer than the cloth's material, e.g. 0.1 for rib knit. */
   stiffnessScale?: number;
+  /** Grain angle in degrees relative to +v (0 = straight/warp along +v, 90 = cross-grain/weft, 45 = true bias). Default 0. */
+  grain?: number;
 }
 
 /** One side of a seam: edges walked in order, each optionally backwards. */
@@ -286,8 +288,18 @@ export interface ClothElastic {
 export interface ClothMaterial {
   /** kg/m^2. */
   arealDensity: number;
-  /** Young's modulus, Pa, of a sheet `thickness` thick. */
+  /** Young's modulus, Pa, of a sheet `thickness` thick (along warp / grain). */
   young: number;
+  /**
+   * Tensile stiffness along weft (cross-grain, 90° to grain) relative to warp `young`.
+   * Default 1 (isotropic).
+   */
+  weftScale?: number;
+  /**
+   * Tensile stiffness along 45° bias relative to warp `young`.
+   * Default 1 when isotropic, or `0.5 * (1 + weftScale)` if only `weftScale` is set.
+   */
+  biasScale?: number;
   poisson: number;
   /** Metres. Sets stiffness with `young`; contact is separate. */
   thickness: number;
@@ -359,6 +371,8 @@ export interface ClothSpec {
    * over MCP, so a fabric edited in the scene reaches every cloth using it.
    */
   sceneFabrics?: Record<string, ResolvedFabric>;
+  /** Default grain angle in degrees relative to +v for flat pieces (0 = straight/warp along +v, 90 = cross-grain, 45 = bias). */
+  grain?: number;
   /** Mesh edge length, metres. Finer drapes better and costs more. */
   spacing?: number;
   /**
@@ -802,6 +816,8 @@ export interface GarmentInsert {
   rgba?: number[];
   pattern?: ClothPatternPrint;
   materialOverrides?: Partial<ClothMaterial>;
+  /** Grain angle in degrees relative to +v (0 = straight/warp, 90 = cross-grain, 45 = bias). */
+  grain?: number;
 }
 
 /**
@@ -897,6 +913,8 @@ export interface GarmentAttachment {
    * pre-curved peak, a curved brim). Unset, it rests flat.
    */
   bend?: number;
+  /** Grain angle in degrees relative to +v (0 = straight/warp, 90 = cross-grain, 45 = bias). */
+  grain?: number;
 }
 
 /**
@@ -1138,6 +1156,8 @@ export interface GarmentDraft {
   outlines?: GarmentOutline[];
   /** Pieces in a fabric or colour of their own, over the garment's; later entries win. */
   pieceFabrics?: GarmentPieceFabric[];
+  /** Grain angle in degrees per named piece relative to +v (0 = straight/warp, 90 = cross-grain, 45 = true bias). */
+  pieceGrains?: Record<string, number>;
   /**
    * Pieces fused to interfacing. Unset: its collar and stand, and what the kind
    * fuses (a jacket's fronts), when its fabric is a woven (gives under 6%); [] fuses none.

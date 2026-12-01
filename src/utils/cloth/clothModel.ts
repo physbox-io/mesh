@@ -20,7 +20,8 @@ import * as THREE from 'three';
 import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, FabricName, InterfacingKind, GarmentAttachment, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { chain, clothBendRigidity, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, fabricMaterial, meshCloth, resolveClothMaterial } from './clothMesh';
-import { specFabric } from './clothFabrics';
+import { anisotropicEdgeScale, specFabric } from './clothFabrics';
+export { anisotropicEdgeScale };
 import { clothLayerGap } from './clothSelf';
 import { LAYER_GAP, restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
@@ -71,6 +72,8 @@ export interface FlatPattern {
   source?: string;
   /** Pieces sewn on that are cut in one with it (a lapel with its front): each one's points and outline (local indices), and what made it. */
   parts?: { name: string; source: string; points: number[]; outline: number[]; /** The panel's point count before it: its points from here on are its own. */ from: number }[];
+  /** Grain angle in degrees relative to +v (0 = straight/warp, 90 = cross-grain, 45 = true bias). */
+  grain?: number;
 }
 
 /** A stud, button, bead or zipper tooth riding on one of a group's points (its local index), `size` across. */
@@ -556,8 +559,8 @@ class EdgeSet {
   }
 }
 
-/** Each point to every point two edges from it in the same flat layout, at their flat distance. */
-function addLimits(tris: number[], uv: number[][], particleOf: (local: number) => number, out: EdgeSet) {
+/** Each point to every point two edges from it in the same flat layout, at their flat distance (relaxed along softer anisotropic directions). */
+function addLimits(tris: number[], uv: number[][], particleOf: (local: number) => number, out: EdgeSet, pm?: Pick<ClothMaterial, 'weftScale' | 'biasScale' | 'give'>, grainDeg = 0) {
   const nbr = new Map<number, Set<number>>();
   for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
     const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
@@ -571,7 +574,12 @@ function addLimits(tris: number[], uv: number[][], particleOf: (local: number) =
     for (let ring = 1; ring <= RINGS; ring++) {
       const next: number[] = [];
       for (const b of frontier) for (const c of nbr.get(b) ?? []) if (!seen.has(c)) { seen.add(c); next.push(c); }
-      if (ring >= 2) for (const c of next) if (c > a) out.add(particleOf(a), particleOf(c), Math.hypot(uv[a][0] - uv[c][0], uv[a][1] - uv[c][1]));
+      if (ring >= 2) for (const c of next) if (c > a) {
+        const du = uv[a][0] - uv[c][0], dv = uv[a][1] - uv[c][1];
+        const aniso = pm ? anisotropicEdgeScale(pm, du, dv, grainDeg) : 1;
+        const limitScale = aniso < 1 && pm ? 1 + Math.min(0.25, pm.give * (1 - aniso)) : 1;
+        out.add(particleOf(a), particleOf(c), Math.hypot(du, dv) * limitScale);
+      }
       frontier = next;
     }
   }
@@ -832,9 +840,9 @@ function sewnOnEdges(groups: ClothRenderGroup[], panels: number, placed: { piece
   }
 }
 
-/** A draft without what only paints it (colours, prints), at any depth: what its shell does not depend on. */
+/** A draft without what only paints it (colours, prints, grain), at any depth: what its shell does not depend on. */
 const paintless = (v: unknown): unknown => (Array.isArray(v) ? v.map(paintless)
-  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'rgba' && k !== 'pattern').map(([k, x]) => [k, paintless(x)]))
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'rgba' && k !== 'pattern' && k !== 'pieceGrains').map(([k, x]) => [k, paintless(x)]))
   : v);
 const shellCache = new Map<string, GarmentShell>();
 /**
@@ -973,6 +981,15 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     const interfacing = garmentInterfacing(spec.garment, material);
     /** What pieceFabrics says of a piece, its entries merged in order. */
     const fabricOf = (piece: string): GarmentPieceFabric => Object.assign({}, ...(settings.pieceFabrics ?? []).filter((f) => pieceNamePicks(piece, f.piece)));
+    /** Grain angle (degrees from +v) for a piece: exact match wins, else last matching pieceNamePicks entry, else 0. */
+    const grainOf = (piece: string): number => {
+      const map = settings.pieceGrains;
+      if (!map) return 0;
+      if (Object.hasOwn(map, piece)) return map[piece];
+      let deg = 0;
+      for (const [k, v] of Object.entries(map)) if (pieceNamePicks(piece, k)) deg = v;
+      return deg;
+    };
     const L = bodyLandmarks(form.bodyForm);
     const colour = settings.rgba;
     const seamPaths = shell.seams.map((sm) => sm.path);
@@ -1170,13 +1187,17 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const fab = fabricOf(panel.name), fusedTo = interfacingOf(interfacing, panel.name);
       const own = fab.material || fab.materialOverrides ? resolveClothMaterial(fabricMaterial(fab.material ?? materialName, fabrics), { ...spec.materialOverrides, ...fab.materialOverrides }) : material;
       const pm = fusedTo ? fused(own, fusedTo) : own;
+      const grainDeg = grainOf(panel.name);
       const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
       for (let t = 0; t < piece.tris.length; t += 3) {
         const [i, j, l] = [piece.tris[t], piece.tris[t + 1], piece.tris[t + 2]];
         const [a, b, c] = [particleOf(i), particleOf(j), particleOf(l)];
         tris.push(a, b, c);
         panelOf.push(k);
-        for (const [p, q] of [[i, j], [j, l], [l, i]]) edges.add(particleOf(p), particleOf(q), Math.hypot(piece.uv[p][0] - piece.uv[q][0], piece.uv[p][1] - piece.uv[q][1]), stretch);
+        for (const [p, q] of [[i, j], [j, l], [l, i]]) {
+          const du = piece.uv[p][0] - piece.uv[q][0], dv = piece.uv[p][1] - piece.uv[q][1];
+          edges.add(particleOf(p), particleOf(q), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+        }
         addMass(a, b, c, flatArea(piece.uv[i], piece.uv[j], piece.uv[l]), pm.arealDensity);
       }
       // Eased cloth goes into its shorter seam evenly, its points shared: free to sit that much shorter than cut.
@@ -1211,7 +1232,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           }
         }
       }
-      addLimits(piece.tris, piece.uv, particleOf, limits);
+      addLimits(piece.tris, piece.uv, particleOf, limits, pm, grainDeg);
       if (spread) {
         // Sewn into its seam: along it, crushed into the seam finer than the mesh; each point held to where it is sewn.
         for (const [a, b, ratio] of spread.crushed) edges.setMinRatio(particleOf(a), particleOf(b), ratio);
@@ -1267,6 +1288,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, marks: trims, ...(piece.darts ? { darts: piece.darts.map((l) => l.slice()) } : {}),
           // Still each other's mirror image: neither gathered or pleated (meshed afresh, each its own way).
           ...(mirroredOf.has(k) && !spread && !spreads[mirroredOf.get(k)!] && !unmirrored.has(k) ? { mirror: shell.panels[mirroredOf.get(k)!].name } : {}),
+          ...(grainDeg ? { grain: grainDeg } : {}),
         },
         trims,
       });
@@ -1514,6 +1536,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
         const matName: FabricName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
         const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
+        const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, piece.name) ? settings.pieceGrains[piece.name] : grainOf(panelName);
         const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
         const particles = piece.keys.map((key0, l) => {
           // Laid out as pieces, each point of each piece its own particle: a
@@ -1558,17 +1581,20 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           const [i, j, l] = [piece.tris[q], piece.tris[q + 1], piece.tris[q + 2]];
           tris.push(particleOf(i), particleOf(j), particleOf(l));
           panelOf.push(piece.panel);
-          for (const [a, b] of [[i, j], [j, l], [l, i]]) edges.add(particleOf(a), particleOf(b), Math.hypot(piece.uv[a][0] - piece.uv[b][0], piece.uv[a][1] - piece.uv[b][1]), stretch);
+          for (const [a, b] of [[i, j], [j, l], [l, i]]) {
+            const du = piece.uv[a][0] - piece.uv[b][0], dv = piece.uv[a][1] - piece.uv[b][1];
+            edges.add(particleOf(a), particleOf(b), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+          }
           addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(piece.uv[i], piece.uv[j], piece.uv[l]), pm.arealDensity);
         }
         if (material.bending) addBends(piece.tris, piece.uv, particleOf, bends, bendScale);
-        addLimits(piece.tris, piece.uv, particleOf, limits);
+        addLimits(piece.tris, piece.uv, particleOf, limits, pm, grainDeg);
         const own = fab.rgba;
         groups.push({
           name: `${name}__${piece.name}`, role: piece.role,
           rgba: own ?? (piece.role === 'lining' ? lining.rgba : shade(colour, 1)), ...(own || piece.role === 'lining' ? {} : { tint: 1 }),
           material: matName, particles, tris: piece.tris.slice(),
-          flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, ids: piece.ids.slice(), edges: piece.edges.map((e) => ({ ...e })), ...(piece.mirror ? { mirror: piece.mirror } : {}) },
+          flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, ids: piece.ids.slice(), edges: piece.edges.map((e) => ({ ...e })), ...(piece.mirror ? { mirror: piece.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
           ...(piece.role === 'lining' && lining.pattern ? { pattern: lining.pattern } : {}),
           trims: [],
         });
@@ -1843,6 +1869,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const pieceFused = interfacingOf(interfacing, piece.name);
       const pieceOwn = resolveClothMaterial(fabricMaterial(piece.material ?? materialName, fabrics), piece.materialOverrides);
       const pm = pieceFused ? fused(pieceOwn, pieceFused) : pieceOwn;
+      const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, piece.name) ? settings.pieceGrains[piece.name] : (piece.grain ?? grainOf(piece.name));
       const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bend = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
       // Fusible interfacing stiffens cloth without turning a curved piece (e.g. a padded stand collar) into a rigid flat board.
       if (clothBendRigidity(pieceOwn) >= BOARD_STIFFNESS) boards.push({ particles: piece.uv.map((_, i) => particleOf(i)), rest: piece.rest3 ?? piece.uv.map(([u, vv]) => [u * (piece.shrink ?? 1), vv]), tris: piece.tris, held: [...piece.tacks.map((tk) => tk.local), ...(piece.shared ?? []).map((sh) => sh.local)] });
@@ -1921,7 +1948,10 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         if (flipSolver) tris.push(pi, pl, pj); else tris.push(pi, pj, pl);
         if (flipRender) wound.push(i, l, j); else wound.push(i, j, l);
         addFacing(tris.slice(-3));
-        for (const [a, c] of [[i, j], [j, l], [l, i]]) edges.add(particleOf(a), particleOf(c), Math.hypot(uv[a][0] - uv[c][0], uv[a][1] - uv[c][1]), stretch);
+        for (const [a, c] of [[i, j], [j, l], [l, i]]) {
+          const du = uv[a][0] - uv[c][0], dv = uv[a][1] - uv[c][1];
+          edges.add(particleOf(a), particleOf(c), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+        }
         const m = (pm.arealDensity * flatArea(uv[i], uv[j], uv[l])) / 3;
         mass[pi] += m; mass[pj] += m; mass[pl] += m;
       }
@@ -1949,7 +1979,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           addStencil([particleOf(a), particleOf(b), particleOf(o), host], [pa, pb, piece.start[o], x0[host]], bends, bend);
         }
       }
-      addLimits(piece.tris, uv, particleOf, limits);
+      addLimits(piece.tris, uv, particleOf, limits, pm, grainDeg);
       for (const tk of piece.tacks) tacks.push({ particle: particleOf(tk.local), tri: tk.tri, bary: tk.bary, offset: tk.offset, lift: tk.lift });
       // Drawn in, it gathers the cloth under it, which bunches rather than squeezes (as under an elastic).
       if (piece.shrink && piece.shrink < 1) for (const tk of piece.tacks) for (let e = 0; e < 3; e++) edges.setMinRatio(tk.tri[e], tk.tri[(e + 1) % 3], piece.shrink);
@@ -1959,7 +1989,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       groups.push({
         name: `${name}__${piece.name}`, rgba: piece.rgba, ...(piece.tint !== undefined ? { tint: piece.tint } : {}), material: piece.material ?? materialName, ...(pieceFused ? { interfacing: pieceFused } : {}),
         particles: piece.uv.map((_, i) => particleOf(i)), tris: wound,
-        flat: { uv: uv.map(([u, vv]) => [u, vv]), outline: piece.outline.slice(), strain95: piece.strain95 ?? 0, marks: trims, ...(piece.source ? { source: piece.source } : {}), ...(piece.mirror ? { mirror: piece.mirror } : {}) },
+        flat: { uv: uv.map(([u, vv]) => [u, vv]), outline: piece.outline.slice(), strain95: piece.strain95 ?? 0, marks: trims, ...(piece.source ? { source: piece.source } : {}), ...(piece.mirror ? { mirror: piece.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
         ...(trims.length ? { trims } : {}),
         ...(piece.pattern ? { pattern: piece.pattern } : {}),
       });
@@ -1993,17 +2023,21 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const off = base[p.name], particleOf = (local: number) => off + local;
       // Its own fabric, else the cloth's as overridden: the bare named one undid the cloth's overrides here.
       const pm = p.material ? fabricMaterial(p.material, fabrics) : material, k = p.stiffnessScale ?? 1;
+      const grainDeg = p.grain ?? spec.grain ?? 0;
       const stretch = (k * pm.young * pm.thickness) / (material.young * material.thickness), bend = (k * clothBendRigidity(pm)) / Math.max(1e-12, clothBendRigidity(material));
       for (const q of m.start) { x0.push(toWorld(q)); mass.push(0); }
       for (let t = 0; t < m.tris.length; t += 3) {
         const [i, j, l] = [m.tris[t], m.tris[t + 1], m.tris[t + 2]];
         tris.push(off + i, off + j, off + l);
-        for (const [a, b] of [[i, j], [j, l], [l, i]]) edges.add(off + a, off + b, Math.hypot(m.uv[a][0] - m.uv[b][0], m.uv[a][1] - m.uv[b][1]), stretch);
+        for (const [a, b] of [[i, j], [j, l], [l, i]]) {
+          const du = m.uv[a][0] - m.uv[b][0], dv = m.uv[a][1] - m.uv[b][1];
+          edges.add(off + a, off + b, Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+        }
         const mm = (pm.arealDensity * flatArea(m.uv[i], m.uv[j], m.uv[l])) / 3;
         mass[off + i] += mm; mass[off + j] += mm; mass[off + l] += mm;
       }
       if (material.bending) addBends(m.tris, m.uv, particleOf, bends, bend);
-      addLimits(m.tris, m.uv, particleOf, limits);
+      addLimits(m.tris, m.uv, particleOf, limits, pm, grainDeg);
       const edgeLines = Object.entries(m.edgeVerts).map(([ename, path]) => ({ name: ename, path }));
       const trims: ClothTrim[] = p.trims?.length
         ? trimPoints(m.start, edgeLines, p.trims, m.tris).flatMap((pl) => placedTrim(pl, (q) => q) ?? [])
@@ -2012,7 +2046,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         name: `${name}__${p.name}`, rgba: p.rgba ?? [0.25, 0.5, 0.85, 1], material: p.material ?? materialName,
         particles: m.uv.map((_, i) => off + i), tris: m.tris.slice(),
         // Its flat shape, for a print's coordinates and the pattern.
-        flat: { uv: m.uv.map(([u, vv]) => [u, vv]), outline: Object.values(m.edgeVerts).flatMap((ev) => ev.slice(0, -1)), strain95: 0, ...(trims.length ? { marks: trims } : {}) },
+        flat: { uv: m.uv.map(([u, vv]) => [u, vv]), outline: Object.values(m.edgeVerts).flatMap((ev) => ev.slice(0, -1)), strain95: 0, ...(trims.length ? { marks: trims } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
         ...(trims.length ? { trims } : {}),
         // Only a piece's own print rides on its group; the cloth's is read from the node.
         ...(p.pattern ? { pattern: p.pattern } : {}),

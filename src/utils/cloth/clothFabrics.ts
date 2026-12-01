@@ -132,6 +132,8 @@ export const fabricNamesOf = (fabrics: readonly SceneFabric[] | undefined): stri
 export const FABRIC_LIMITS: Record<Exclude<keyof ClothMaterial, 'bending'>, { min: number; max: number; what: string }> = {
   arealDensity: { min: 0.005, max: 5, what: 'kg/m²' },
   young: { min: 1e3, max: 1e10, what: 'Pa' },
+  weftScale: { min: 0.05, max: 5, what: 'a ratio' },
+  biasScale: { min: 0.05, max: 5, what: 'a ratio' },
   poisson: { min: 0, max: 0.49, what: 'a ratio' },
   thickness: { min: 2e-5, max: 0.05, what: 'metres' },
   bendFactor: { min: 1e-6, max: 100, what: 'a factor' },
@@ -152,6 +154,40 @@ export const FABRIC_LOOK_LIMITS: Record<keyof FabricLook, { min: number; max: nu
   transmission: { min: 0, max: 1, what: 'a fraction' },
   pile: { min: 0, max: 1, what: 'a fraction' },
 };
+
+/**
+ * Directional tensile stiffness multiplier for a fabric edge along pattern
+ * vector `(du, dv)` when the piece's grain (warp) is tilted by `grainDeg`
+ * degrees from `+v` (`0` = straight/warp along `+v`, `90` = cross-grain along
+ * `+u`, `45` = true bias).
+ *
+ * Smooth π-periodic interpolation:
+ *   - θ = 0°  -> `1` (warp)
+ *   - θ = 90° -> `weftScale` (weft / cross-grain)
+ *   - θ = 45° -> `biasScale` (true bias)
+ */
+export function anisotropicEdgeScale(
+  material: Pick<ClothMaterial, 'weftScale' | 'biasScale'>,
+  du: number,
+  dv: number,
+  grainDeg = 0,
+): number {
+  if (du === 0 && dv === 0) return 1;
+  const w = material.weftScale ?? 1;
+  const b = material.biasScale ?? 0.5 * (1 + w);
+  if (w === 1 && b === 1) return 1;
+  const len = Math.hypot(du, dv);
+  if (len < 1e-12) return 1;
+  const eu = du / len, ev = dv / len;
+  const g = (grainDeg * Math.PI) / 180;
+  const cosTheta = eu * Math.sin(g) + ev * Math.cos(g);
+  const c2 = cosTheta * cosTheta;
+  const s2 = 1 - c2;
+  const sin2_2theta = 4 * c2 * s2;
+  const scale = c2 + w * s2 + (b - 0.5 * (1 + w)) * sin2_2theta;
+  const floor = Math.max(1e-3, 0.05 * Math.min(1, w > 0 ? w : 1, b > 0 ? b : 1));
+  return Math.max(floor, scale);
+}
 
 /**
  * A fabric definition as given (the editor's, or MCP's once its lengths are

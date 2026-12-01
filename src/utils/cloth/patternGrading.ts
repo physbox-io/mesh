@@ -190,7 +190,7 @@ export interface GradedLayout {
     /** Each size's lines, placed, smallest first. */
     sizes: { size: string; path: string; outlinePts: Pt[]; sewPath?: string; notches: { x1: number; y1: number; x2: number; y2: number }[]; darts: { stitch?: string; points: Pt[] }[]; label?: Pt }[];
     /** From the smallest size, inside every line: its name, grain, fold and seam labels. */
-    inner: { label: Pt; grain?: { x: number; y0: number; y1: number }; fold?: { x: number; y0: number; y1: number }; seamLabels: { x: number; y: number; angle: number; text: string }[] };
+    inner: { label: Pt; grain?: { x: number; x0: number; y0: number; x1: number; y1: number; angle?: number }; fold?: { x: number; y0: number; y1: number }; seamLabels: { x: number; y: number; angle: number; text: string }[] };
   }[];
   title?: { x: number; y: number; w: number; h: number; lines: string[] };
   legend: { x: number; y: number; w: number; h: number; sizes: string[] };
@@ -249,7 +249,7 @@ export function layoutGraded(sets: { size: string; pieces: PatternPiece[] }[], o
       sizes: labelled,
       inner: {
         label: mv(d0.label, dx0, dy0),
-        ...(d0.grain ? { grain: { x: d0.grain.x + dx0, y0: d0.grain.y0 + dy0, y1: d0.grain.y1 + dy0 } } : {}),
+        ...(d0.grain ? { grain: { x: d0.grain.x + dx0, x0: d0.grain.x0 + dx0, y0: d0.grain.y0 + dy0, x1: d0.grain.x1 + dx0, y1: d0.grain.y1 + dy0, ...(d0.grain.angle !== undefined ? { angle: d0.grain.angle } : {}) } } : {}),
         ...(d0.fold ? { fold: { x: d0.fold.x + dx0, y0: d0.fold.y0 + dy0, y1: d0.fold.y1 + dy0 } } : {}),
         seamLabels: d0.seamLabels.map((l) => ({ ...l, x: l.x + dx0, y: l.y + dy0 })),
       },
@@ -289,7 +289,7 @@ export function gradedPatternSvg(sets: { size: string; pieces: PatternPiece[] }[
         ...(s.label ? [`<text x="${f1(s.label.x + 1)}" y="${f1(s.label.y - 1)}" data-operation="etch" font-size="3" font-family="sans-serif" fill="${styleOf(s.size).colour}">${esc(s.size)}</text>`] : []),
       ]),
       ...(p.inner.fold ? [`<line x1="${f1(p.inner.fold.x)}" y1="${f1(p.inner.fold.y0)}" x2="${f1(p.inner.fold.x)}" y2="${f1(p.inner.fold.y1)}" data-operation="etch" stroke="#000" stroke-width="0.4"><title>place on fold</title></line>`] : []),
-      ...(p.inner.grain ? [`<line x1="${f1(p.inner.grain.x)}" y1="${f1(p.inner.grain.y1)}" x2="${f1(p.inner.grain.x)}" y2="${f1(p.inner.grain.y0)}" data-operation="etch" stroke="#555" stroke-width="0.4" marker-end="url(#arrow)"><title>grain: parallel to the selvedge</title></line>`] : []),
+      ...(p.inner.grain ? [`<line x1="${f1(p.inner.grain.x1)}" y1="${f1(p.inner.grain.y1)}" x2="${f1(p.inner.grain.x0)}" y2="${f1(p.inner.grain.y0)}" data-operation="etch" stroke="#555" stroke-width="0.4" marker-end="url(#arrow)"><title>grain: parallel to the selvedge</title></line>`] : []),
       ...p.inner.seamLabels.map((l) => `<text x="${f1(l.x)}" y="${f1(l.y)}" transform="rotate(${l.angle} ${f1(l.x)} ${f1(l.y)})" data-operation="etch" font-size="3.2" font-family="sans-serif" text-anchor="middle" dominant-baseline="middle" fill="#334155">${esc(l.text)}</text>`),
       `<text x="${f1(lx)}" y="${f1(ly - 4)}" data-operation="etch" font-size="8" font-weight="bold" font-family="sans-serif" text-anchor="middle">${esc(p.name)}</text>`,
       `<text x="${f1(lx)}" y="${f1(ly + 4)}" data-operation="etch" font-size="5" font-family="sans-serif" text-anchor="middle">${esc(p.cut)} · ${esc(L.legend.sizes[0])}–${esc(L.legend.sizes[L.legend.sizes.length - 1])}</text>`,

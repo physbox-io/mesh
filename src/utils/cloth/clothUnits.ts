@@ -16,7 +16,7 @@ import type {
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitTable } from '../unitTable';
 
 export const MATERIAL_UNITS: UnitTable<Partial<ClothMaterial>> = {
-  arealDensity: 'density', young: 'modulus', poisson: 'ratio', thickness: 'len', bending: 'flag', bendFactor: 'ratio',
+  arealDensity: 'density', young: 'modulus', weftScale: 'ratio', biasScale: 'ratio', poisson: 'ratio', thickness: 'len', bending: 'flag', bendFactor: 'ratio',
   damping: 'ratio', friction: 'ratio', windCd: 'ratio', give: 'fraction', easeIn: 'fraction',
 };
 
@@ -57,7 +57,7 @@ const PLACEMENT: UnitTable<ClothPlacement> = {
 const PIECE: UnitTable<ClothPiece> = {
   name: 'text', edges: sub(() => EDGE), placement: sub(() => PLACEMENT), start: sub(() => PLACEMENT),
   rgba: 'rgba', material: 'text', pattern: sub(() => PATTERN), trims: sub(() => TRIM),
-  spacingScale: 'ratio', stiffnessScale: 'ratio',
+  spacingScale: 'ratio', stiffnessScale: 'ratio', grain: 'deg',
 };
 const EDGE: UnitTable<{ id: string; pts: number[][] }> = { id: 'text', pts: 'len' };
 
@@ -108,12 +108,12 @@ const SCULPT: UnitTable<GarmentSculpt> = { at: sub(() => GARMENT_POINT, 'len'), 
 const CURVE: UnitTable<GarmentCurve> = { name: 'text', kind: 'text', points: sub(() => GARMENT_POINT, 'len'), closed: 'flag', mirror: 'flag', on: 'text' };
 const ATTACHED: UnitTable<GarmentAttachment> = {
   name: 'text', outline: 'len', sewn: 'index', along: 'text', lip: 'text', span: 'fraction', repeat: 'count', joins: 'index',
-  material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL_UNITS), pattern: sub(() => PATTERN), bend: 'len',
+  material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL_UNITS), pattern: sub(() => PATTERN), bend: 'len', grain: 'deg',
   tacked: 'index', worn: sub(() => GARMENT_POINT, 'len'), wornTris: 'index', lies: 'flag', pressed: 'flag', fit: 'flag', pushedBack: 'flag', elastics: sub(() => ATTACHED_ELASTIC), trims: sub(() => ATTACHED_TRIM),
 };
 const ATTACHED_ELASTIC: UnitTable<NonNullable<GarmentAttachment['elastics']>[number]> = { edge: 'index', ratio: 'ratio', stiffness: 'newtons' };
 const ATTACHED_TRIM: UnitTable<NonNullable<GarmentAttachment['trims']>[number]> = { kind: 'text', at: 'len', size: 'len', rgba: 'rgba' };
-const INSERT: UnitTable<GarmentInsert> = { name: 'text', outline: 'len', ends: 'index', along: 'text', near: sub(() => GARMENT_POINT, 'len'), at: 'fraction', material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), materialOverrides: sub(() => MATERIAL_UNITS) };
+const INSERT: UnitTable<GarmentInsert> = { name: 'text', outline: 'len', ends: 'index', along: 'text', near: sub(() => GARMENT_POINT, 'len'), at: 'fraction', material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), materialOverrides: sub(() => MATERIAL_UNITS), grain: 'deg' };
 const OUTLINE: UnitTable<GarmentOutline> = { piece: 'text', from: 'len', to: 'len', mirror: 'flag' };
 const FACE: UnitTable<GarmentFace> = { rgba: 'rgba', pattern: sub(() => PATTERN), material: 'text' };
 const INTERFACING: UnitTable<GarmentInterfacing> = { piece: 'text', kind: 'text' };
@@ -142,14 +142,14 @@ export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
   beltLoops: 'count', belt: sub(() => BELT), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),
   over: 'text', from: 'fraction', to: 'fraction', cap: 'flag', gores: 'count', fitted: 'flag', pressed: 'flag',
   darts: sub(() => DART), edges: sub(() => GARMENT_EDGE), sculpt: sub(() => SCULPT), curves: sub(() => CURVE),
-  attached: sub(() => ATTACHED), inserts: sub(() => INSERT), pieceFabrics: sub(() => PIECE_FABRIC), interfacing: sub(() => INTERFACING), inside: sub(() => FACE), lining: sub(() => LINING), outlines: sub(() => OUTLINE),
+  attached: sub(() => ATTACHED), inserts: sub(() => INSERT), pieceFabrics: sub(() => PIECE_FABRIC), pieceGrains: 'deg', interfacing: sub(() => INTERFACING), inside: sub(() => FACE), lining: sub(() => LINING), outlines: sub(() => OUTLINE),
   material: 'text', rgba: 'rgba',
 };
 
 export const CLOTH_UNITS: UnitTable<ClothSpec> = {
   garment: sub(() => GARMENT_DRAFT_UNITS), pieces: sub(() => PIECE), seams: 'refs', ties: sub(() => TIE),
   arrange: sub(() => ARRANGE), fasten: sub(() => FASTEN), elastics: sub(() => ELASTIC), pattern: sub(() => PATTERN),
-  material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), spacing: 'len', sewTime: 'seconds', selfCollide: 'flag',
+  material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), grain: 'deg', spacing: 'len', sewTime: 'seconds', selfCollide: 'flag',
   layer: 'count', draft: sub(() => GARMENT_DRAFT_UNITS), layout: 'text',
   // Filled in where the cloth is built (clothInputs), never stored or sent.
   sceneFabrics: 'stored',

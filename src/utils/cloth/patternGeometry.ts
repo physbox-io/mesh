@@ -123,3 +123,26 @@ export function verticalChord(loop: Pt[], x: number, y: number): [number, number
   for (let i = 0; i + 1 < ys.length; i += 2) if (ys[i] <= y && y <= ys[i + 1]) return [ys[i], ys[i + 1]];
   return null;
 }
+
+/**
+ * The stretch of the line through `o` along unit vector `dir` inside `loop`
+ * that holds `o` (t = 0): returns `[t0, t1]` with `t0 <= 0 <= t1`, or null.
+ */
+export function lineChord(loop: Pt[], o: Pt, dir: Pt): [number, number] | null {
+  const nx = -dir.y, ny = dir.x;
+  const ts: number[] = [];
+  for (let i = 0; i < loop.length; i++) {
+    const a = loop[i], b = loop[(i + 1) % loop.length];
+    const da = (a.x - o.x) * nx + (a.y - o.y) * ny;
+    const db = (b.x - o.x) * nx + (b.y - o.y) * ny;
+    if ((da <= 0) !== (db <= 0)) {
+      const f = da / (da - db);
+      const px = a.x + f * (b.x - a.x) - o.x;
+      const py = a.y + f * (b.y - a.y) - o.y;
+      ts.push(px * dir.x + py * dir.y);
+    }
+  }
+  ts.sort((p, q) => p - q);
+  for (let i = 0; i + 1 < ts.length; i += 2) if (ts[i] <= 0 && 0 <= ts[i + 1]) return [ts[i], ts[i + 1]];
+  return null;
+}

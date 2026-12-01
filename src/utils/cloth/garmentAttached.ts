@@ -429,7 +429,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         const trims = trimsOf(mesh.uv);
         out.push({
           ...piece, rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}),
-          ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 && !a.pressed ? { rest3 } : {}), ...(a.pressed ? { pressed: true } : {}),
+          ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(a.grain !== undefined ? { grain: a.grain } : {}), ...(rest3 && !a.pressed ? { rest3 } : {}), ...(a.pressed ? { pressed: true } : {}),
           ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}), ...(trims.length ? { trims } : {}),
           source: `attached.${idx}`, ...(a.along !== undefined ? { sewnLine: a.along } : {}),
         });
@@ -523,7 +523,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
           const stitches = a.lip === 'both' ? otherLipStitches(sewnTo.rest, onSewn, start, x, step + off) : [];
           fitted.push({ name, relax: { start, uv: mesh.uv, tris: mesh.tris, fixed: onSewn, farFromSeam: new Set(mesh.uv.map((_, i) => i).filter((i) => flat[i].away > FIT_SEAM_NEAR)), tackTris: new Map([...tackAt].map(([i, t]) => [i, t.tri])) } });
           const trims = trimsOf(mesh.uv);
-          out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(stitches.length ? { stitches } : {}), ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}) });
+          out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(a.grain !== undefined ? { grain: a.grain } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(stitches.length ? { stitches } : {}), ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}) });
           continue;
         }
         // Where each point hangs from the line, its offset along the line
@@ -698,7 +698,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
           if (bodyAlign < 0) facing = facing.map((f) => [-f[0], -f[1], -f[2]]);
         }
         const trims = trimsOf(mesh.uv);
-        out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(stitches.length ? { stitches } : {}), ...(swing > 1e-6 ? { drop: true } : {}), ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}) });
+        out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(a.grain !== undefined ? { grain: a.grain } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), start, tacks, ...(stitches.length ? { stitches } : {}), ...(swing > 1e-6 ? { drop: true } : {}), ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}) });
       }
     });
     if (a.lip && !onOpening) warnings?.push(`attached[${idx}] '${a.name}': lip '${a.lip}', but '${a.along}' is not an opening (it has one side); sewn along it as it is.`);
