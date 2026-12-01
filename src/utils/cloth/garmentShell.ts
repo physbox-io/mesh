@@ -587,6 +587,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     if (!sp) return de;
     return de - spanned(spanAt(sp, px, py, pz));
   };
+  const fpQ = [0, 0, 0];
   const fieldPoint = (px: number, py: number, pz: number, only = -1, sinkOnly = false): number => {
     let dmin = Infinity;
     for (let ci = 0; ci < nCovers; ci++) { const v = sampleGridXYZ(grid, partSdfs[ci], px, py, pz); ds[ci] = v; if (v < dmin) dmin = v; }
@@ -611,18 +612,19 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     let sink = 0;
     if (!anyZDep) sink = constSinkSum / w0;
     else {
-      const q = [px, py, pz];
+      fpQ[0] = px; fpQ[1] = py;
       for (let it = 0; it < 3; it++) {
-        q[2] = pz + sink;
+        fpQ[2] = pz + sink;
         let next = constSinkSum;
-        for (let ci = 0; ci < nCovers; ci++) if (ws[ci] && coverZDep[ci]) next += ws[ci] * Math.max(0, partOff(plan.covers[ci], q, false) - rest);
+        for (let ci = 0; ci < nCovers; ci++) if (ws[ci] && coverZDep[ci]) next += ws[ci] * Math.max(0, partOff(plan.covers[ci], fpQ, false) - rest);
         sink = next / w0;
       }
     }
     lastSink = sink;
     // Asked only how far it is lifted (sinkAt): the rest of the reading is not needed.
     if (sinkOnly) return NaN;
-    const zUp = pz + sink, q = [px, py, zUp];
+    const zUp = pz + sink;
+    fpQ[0] = px; fpQ[1] = py; fpQ[2] = zUp;
     let hung = Infinity;
     if (sink > 0) {
       let gmin = Infinity;
@@ -636,9 +638,11 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       if (dd > BLEND_REACH) continue;
       const w = Math.exp(-dd * invBlend);
       if (w < 1e-3) continue;
-      wsum += w; esum += w * partOff(plan.covers[ci], q);
+      wsum += w; esum += w * partOff(plan.covers[ci], fpQ);
     }
-    const off = esum / wsum, more = sculpt.at([px, py, pz]);
+    const off = esum / wsum;
+    fpQ[2] = pz;
+    const more = sculpt.at(fpQ);
     const v = bridged(ds, hung, px, py, sink > 0 ? zUp : pz, only) - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
     return legsApart ? Math.max(v, apart(px, pz)) : v;
   };
@@ -1498,6 +1502,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       // A run's new middle: on the plane halfway between its ends too, where its line is on one plane only (two lines meet at a point already).
       if (across && fns.length === 1) fns.push(across);
       const u = unlift(p);
+      if (!fns.length && onPart < 0) {
+        const u0x = u[0], u0y = u[1], u0z = u[2];
+        ontoExact(u);
+        const dx = u[0] - u0x, dy = u[1] - u0y, dz = u[2] - u0z;
+        const d = Math.hypot(dx, dy, dz);
+        if (d > most) { const s = most / d; u[0] = u0x + dx * s; u[1] = u0y + dy * s; u[2] = u0z + dz * s; }
+        fieldPoint(u[0], u[1], u[2]);
+        p[0] = u[0]; p[1] = u[1]; p[2] = u[2] + Math.max(0, lastSink);
+        return;
+      }
       fieldPoint(u[0], u[1], u[2]);
       const part = onPart >= 0 ? onPart : names ? lastNearest : -1;
       const along = (only: number) => (q: number[]) => {

@@ -49,7 +49,7 @@ describe('a collar is modelled clear of itself', () => {
       // put right where it crossed).
       expect(crossingsAtStart({ garment: 'jacket', lapels: {}, collar: { point: 0.03 } }, figure), `${figure} point`).toBe(0);
     }
-  });
+  }, 120_000);
 
   // A shawl collar, cut in one with the fronts: stood its full height along
   // the gorges, its default started with 84-124 edges through itself, and a

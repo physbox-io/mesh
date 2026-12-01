@@ -355,22 +355,37 @@ export function meshSdfWithin(g: Grid, points: number[][], tris: ArrayLike<numbe
  * distance is out between nodes by about h^2 / 8r round a curve (a sleeve
  * 2-3 mm small round on a 25 mm grid) and rounded through a crease.
  */
+let walkSeen = new Int32Array(0);
+let walkStamp = 0;
+
 export function exactMeshDistance(g: Grid, near: Int32Array, points: number[][], tris: ArrayLike<number>, triNbrs: Int32Array[], px: number, py: number, pz: number, hint?: { tri: number; at: number[] }): number | null {
   const q = Q;
-  const dist2 = (t: number) => { closestOnTri(px, py, pz, points[tris[3 * t]], points[tris[3 * t + 1]], points[tris[3 * t + 2]], q); return (px - q[0]) ** 2 + (py - q[1]) ** 2 + (pz - q[2]) ** 2; };
+  const nT = triNbrs.length;
+  if (walkSeen.length < nT) walkSeen = new Int32Array(nT);
+  if (++walkStamp === 0x7fffffff) { walkSeen.fill(0); walkStamp = 1; }
+  const stamp = walkStamp;
   let best = Infinity, bestT = -1;
   // Asked just by the last point asked of it (a gradient's steps, a point
   // lifted): on from the triangle nearest that one.
   if (hint && hint.tri >= 0 && Math.abs(px - hint.at[0]) + Math.abs(py - hint.at[1]) + Math.abs(pz - hint.at[2]) < 0.5 * g.h) {
-    bestT = hint.tri; best = dist2(bestT);
+    bestT = hint.tri;
+    walkSeen[bestT] = stamp;
+    const t3 = 3 * bestT;
+    closestOnTri(px, py, pz, points[tris[t3]], points[tris[t3 + 1]], points[tris[t3 + 2]], q);
+    const dx = px - q[0], dy = py - q[1], dz = pz - q[2];
+    best = dx * dx + dy * dy + dz * dz;
   } else {
     const [nx, ny, nz] = g.dims, invH = 1 / g.h;
     const fx = Math.min(nx - 1.0001, Math.max(0, (px - g.min[0]) * invH)), fy = Math.min(ny - 1.0001, Math.max(0, (py - g.min[1]) * invH)), fz = Math.min(nz - 1.0001, Math.max(0, (pz - g.min[2]) * invH));
     const i = fx | 0, j = fy | 0, k = fz | 0;
     for (let c = 0; c < 8; c++) {
       const t = near[((k + (c >> 2)) * ny + (j + ((c >> 1) & 1))) * nx + i + (c & 1)];
-      if (t < 0 || t === bestT) continue;
-      const d = dist2(t);
+      if (t < 0 || walkSeen[t] === stamp) continue;
+      walkSeen[t] = stamp;
+      const t3 = 3 * t;
+      closestOnTri(px, py, pz, points[tris[t3]], points[tris[t3 + 1]], points[tris[t3 + 2]], q);
+      const dx = px - q[0], dy = py - q[1], dz = pz - q[2];
+      const d = dx * dx + dy * dy + dz * dz;
       if (d < best) { best = d; bestT = t; }
     }
     if (bestT < 0) return null;
@@ -380,7 +395,17 @@ export function exactMeshDistance(g: Grid, near: Int32Array, points: number[][],
   // a few triangles off the point's.
   for (let step = 0; step < 64; step++) {
     let next = -1;
-    for (const n of triNbrs[bestT]) { const d = dist2(n); if (d < best - 1e-14) { best = d; next = n; } }
+    const nbrs = triNbrs[bestT];
+    for (let ni = 0; ni < nbrs.length; ni++) {
+      const n = nbrs[ni];
+      if (walkSeen[n] === stamp) continue;
+      walkSeen[n] = stamp;
+      const n3 = 3 * n;
+      closestOnTri(px, py, pz, points[tris[n3]], points[tris[n3 + 1]], points[tris[n3 + 2]], q);
+      const dx = px - q[0], dy = py - q[1], dz = pz - q[2];
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d < best - 1e-14) { best = d; next = n; }
+    }
     if (next < 0) break;
     bestT = next;
   }

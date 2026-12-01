@@ -1058,6 +1058,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // Laid out as pieces, a spread piece's seam points sewn to the seam's nearest shell point, closing as the rest do.
     const spreadStitches: [number, number][] = [];
     const seamTackAt: { particle: number; group: number; a: number; b: number; t: number; offset: number; across: number }[] = [];
+    const pressTackAt: { particle: number; tri: [number, number, number]; bary: [number, number, number]; offset: number }[] = [];
     const spreadRows = new Map<number, { ratio: number; row: [number, number][] }>();
     // Each panel's piece as cut: its group, its points' shell points, its outline; classified once all are cut.
     const cutPieces: { group: number; name: string; ids: number[]; outline: number[]; near?: number[] }[] = [];
@@ -1240,7 +1241,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         else {
           for (const tk of spread.seamTacks) seamTackAt.push({ particle: particleOf(tk.local), group: k, a: tk.a, b: tk.b, t: tk.t, offset: tk.offset, across: tk.across });
           spreadRows.set(k, { ratio: spread.ratio, row: spread.seamRow.map(([a, b]) => [particleOf(a), particleOf(b)] as [number, number]) });
-          for (const tk of spread.pressTacks) tacks.push({ particle: particleOf(tk.local), tri: [particleOf(tk.tri[0]), particleOf(tk.tri[1]), particleOf(tk.tri[2])], bary: tk.bary, offset: tk.offset });
+          for (const tk of spread.pressTacks) pressTackAt.push({ particle: particleOf(tk.local), tri: [particleOf(tk.tri[0]), particleOf(tk.tri[1]), particleOf(tk.tri[2])], bary: tk.bary, offset: tk.offset });
         }
       }
       const trims: ClothTrim[] = [];
@@ -1312,6 +1313,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const a = tris[t + e], b = tris[t + ((e + 1) % 3)], kk = a < b ? `${a},${b}` : `${b},${a}`;
       (triOfEdge.get(kk) ?? triOfEdge.set(kk, []).get(kk)!).push([tris[t], tris[t + 1], tris[t + 2]]);
     }
+    const seamTacked = new Set<number>();
     for (const st of seamTackAt) {
       const own = new Set(groups[st.group].particles);
       let tri = triOfEdge.get(st.a < st.b ? `${st.a},${st.b}` : `${st.b},${st.a}`)?.find((tr) => !tr.some((q) => own.has(q) && q !== st.a && q !== st.b));
@@ -1345,9 +1347,13 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       }
       const tk = { particle: st.particle, tri, bary, offset }, moved = mass[tk.particle] / 2;
       tacks.push(tk);
+      seamTacked.add(tk.particle);
       mass[tk.particle] -= moved;
       for (let c = 0; c < 3; c++) mass[tk.tri[c]] += moved * tk.bary[c];
     }
+    // A seam-row particle already held to the opposing panel by a seamTack
+    // should not also carry a competing pressTack to its own under-layer.
+    for (const tk of pressTackAt) if (!seamTacked.has(tk.particle)) tacks.push(tk);
     // Boning along its lines, resting as modelled; drawn on the pieces as channels.
     const rodRuns: number[][] = [];
     for (const rod of settings.rods ?? []) {
