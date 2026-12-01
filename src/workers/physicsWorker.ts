@@ -36,7 +36,9 @@ import {
   applyCtrlInputs, applyJointForces, channelCatalogue, readOutputs, resolveInputs, setJointParams, stepsFor, substepsFor,
   type ResolvedInput,
 } from '../utils/coSimLink';
-import type { AcousticBowSpec, FlexureSpec, SceneGraph, SceneJoint, SceneNode } from '../types/scene';
+import type { AcousticBowSpec, FlexureSpec, SceneGraph, SceneJoint, SceneNode, ShakeLevel } from '../types/scene';
+import { evaluateShake, isShakeLevel } from '../utils/shakeSignal';
+import { badlyMadeProfileOf, strengthMultiplier } from '../utils/imperfection';
 import {
   buildHydroBodyModel,
   collectWaterBasins,
@@ -1217,8 +1219,52 @@ let envWindGusting = false;
 let envDensity = 0;
 let envWaterLevel: number | null = null;
 let envWaterBasins: WaterBasinWorld[] = [];
+let envShake: ShakeLevel = 'off';
 let magnetBodies: MagnetBody[] = [];
 let soundEnabled = false;
+
+/**
+ * Exact non-inertial base-excitation shake: applies F_i = m_i * a_shake(t)
+ * and micro-torsion to every dynamic body via xfrc_applied.
+ */
+const applyShakeForces = (mdl: MjModel, dat: MjData, level: ShakeLevel) => {
+  if (level === 'off') return;
+  const { accel, angAccel } = evaluateShake(level, dat.time);
+  const [ax, ay, az] = accel;
+  const [rx, ry, rz] = angAccel;
+  if (ax === 0 && ay === 0 && az === 0 && rx === 0 && ry === 0 && rz === 0) return;
+  const mass = mdl.body_mass;
+  const inertia = mdl.body_inertia;
+  const dofnum = mdl.body_dofnum;
+  const parentid = mdl.body_parentid;
+  const xfrc = dat.xfrc_applied;
+  const nbody = mdl.nbody;
+  for (let b = 1; b < nbody; b++) {
+    // Include rigid child bodies of dynamic parents (walk up parent chain):
+    // MuJoCo does not lump a child's mass into its parent's body_mass.
+    let movable = dofnum[b] > 0;
+    if (!movable) {
+      let p = parentid[b];
+      while (p > 0) {
+        if (dofnum[p] > 0) { movable = true; break; }
+        p = parentid[p];
+      }
+    }
+    if (!movable) continue;
+    const m = mass[b];
+    if (!(m > 0)) continue;
+    const o = b * 6;
+    xfrc[o + 0] += m * ax;
+    xfrc[o + 1] += m * ay;
+    xfrc[o + 2] += m * az;
+    // Use isotropic average principal inertia for world-frame rattle torque.
+    const io = b * 3;
+    const avgI = (inertia[io + 0] + inertia[io + 1] + inertia[io + 2]) / 3;
+    xfrc[o + 3] += avgI * rx;
+    xfrc[o + 4] += avgI * ry;
+    xfrc[o + 5] += avgI * rz;
+  }
+};
 
 interface BistableJointEntry {
   dofAdr: number;
@@ -3668,16 +3714,21 @@ const releaseClothZip = () => {
  * where every body has just got to. False if it stopped at `deadline` with
  * substeps left (cloth.finish runs them).
  */
-const stepCloth = (dt: number, deadline = Infinity): boolean => {
+const stepCloth = (dt: number, deadline = Infinity, shakeLevel: ShakeLevel = envShake): boolean => {
   if (!cloth || !model) return true;
   const g = modelOpt(model).gravity;
   const wx = envWindX || 0, wy = envWindY || 0;
+  const s = shakeLevel !== 'off' && data ? evaluateShake(shakeLevel, data.time).accel : null;
+  const imp = badlyMadeProfileOf(sceneGraph.badlyMade);
+  const impSeed = sceneGraph.badlyMadeSeed ?? 1;
   return cloth.advance(dt, {
-    gravity: [g[0], g[1], g[2]],
+    gravity: s ? [g[0] + s[0], g[1] + s[1], g[2] + s[2]] : [g[0], g[1], g[2]],
     wind: [wx, wy, 0],
     airDensity: envDensity < 0 ? 0 : envDensity > 0 ? envDensity : 1.225,
     gustAt: envWindGusting && (wx !== 0 || wy !== 0) ? evaluateGustWind : undefined,
     needAeroTelemetry: soundEnabled,
+    ...(s ? { dynamicGravity: true } : {}),
+    ...(imp.garmentFragility > 0 ? { garmentFragility: imp.garmentFragility, garmentSeed: impSeed } : {}),
   }, deadline);
 };
 
@@ -3840,9 +3891,22 @@ const rebuildBreakableWelds = () => {
         });
       }
       const cfg = node as WeldBreakConfig;
-      if (node.weldTargetId && isBreakable(cfg)) {
-        const bodyId = bodyIdCache[node.id];
+      const imp = badlyMadeProfileOf(sceneGraph.badlyMade);
+      const impSeed = sceneGraph.badlyMadeSeed ?? 1;
+      const bodyId = bodyIdCache[node.id];
+      const hasImplicitWeldBreak = imp.defaultWeldBreakNPerKg > 0 && !!node.weldTargetId && bodyId !== undefined;
+      if (node.weldTargetId && (isBreakable(cfg) || hasImplicitWeldBreak)) {
         if (bodyId !== undefined) {
+          const wMult = imp.id === 'off'
+            ? 1
+            : strengthMultiplier(imp.jointStrengthScale, imp.strengthScatter, impSeed, `weld:${node.id}`, imp.badJointChance);
+          const bodyMass = Math.max(0.05, mdl.body_mass[bodyId] ?? 0.5);
+          const forceN = typeof cfg.weldBreakForceN === 'number'
+            ? cfg.weldBreakForceN * wMult
+            : (hasImplicitWeldBreak ? Math.max(1.5, bodyMass * imp.defaultWeldBreakNPerKg) * wMult : undefined);
+          const torqueNm = typeof cfg.weldBreakTorqueNm === 'number'
+            ? cfg.weldBreakTorqueNm * wMult
+            : (hasImplicitWeldBreak ? Math.max(0.15, bodyMass * imp.defaultWeldBreakNPerKg * 0.08) * wMult : undefined);
           for (let i = 0; i < mdl.neq; i++) {
             if (mdl.eq_type[i] === weldType && mdl.eq_obj1id[i] === bodyId) {
               breakableWelds.push({
@@ -3851,8 +3915,8 @@ const rebuildBreakableWelds = () => {
                 nodeId: node.id,
                 targetId: node.weldTargetId,
                 cfg: {
-                  weldBreakForceN: cfg.weldBreakForceN,
-                  weldBreakTorqueNm: cfg.weldBreakTorqueNm,
+                  weldBreakForceN: forceN,
+                  weldBreakTorqueNm: torqueNm,
                   weldBreakHoldSteps: holdSteps(cfg),
                 },
                 consecutive: 0,
@@ -4039,7 +4103,7 @@ let impactWatches: ImpactWatches = { watches: [], bodyIdToNodeId: {} };
 let headlessImpacts: ImpactEvent[] | null = null;
 
 const rebuildImpactWatches = () => {
-  impactWatches = buildImpactWatches(model, sceneGraph.nodes, bodyIdCache, jointIdCache);
+  impactWatches = buildImpactWatches(model, sceneGraph.nodes, bodyIdCache, jointIdCache, sceneGraph.badlyMade, sceneGraph.badlyMadeSeed ?? 1);
 };
 
 /** Has anything been hit hard enough to care about this step? */
@@ -4194,6 +4258,7 @@ const stepOnce = (stepSize: number, deadline = Infinity): boolean | 'owed' => {
     applyJointForces(data, linkForces);
     applyHydroAndFlexureForces(stepSize);
     applyMagnetForces(magnetBodies, data);
+    applyShakeForces(model, data, envShake);
 
     const aeroDiagnostics: Record<string, AeroDiagnostic> = {};
     const scriptStart = performance.now();
@@ -4892,6 +4957,7 @@ const runHeadless = async (
   headlessWaterLevel: number | null = envWaterLevel,
   headlessHydroModels?: HydroBodyModel[],
   headlessWaterBasins: WaterBasinWorld[] = envWaterBasins,
+  headlessShake: ShakeLevel = envShake,
 ): Promise<HeadlessRunResult> => {
   if (!mujoco) throw new Error('MuJoCo module not loaded yet');
   const mj = mujoco;
@@ -5089,6 +5155,7 @@ const runHeadless = async (
         data!.qfrc_applied.fill(0);
         applyHydroAndFlexureForces(timestep, headlessWaterLevel, headlessWaterBasins);
         applyMagnetForces(magnetBodies, data!);
+        applyShakeForces(model!, data!, headlessShake);
         lastAero = {};
         const t0 = performance.now();
         executeScripts(sceneGraph.nodes, lastAero);
@@ -5101,7 +5168,7 @@ const runHeadless = async (
         solverWork.before(data!);
         mujoco!.mj_step(model!, data!);
         syncKinematics(mujoco!, model!, data!);
-        stepCloth(timestep);
+        stepCloth(timestep, Infinity, headlessShake);
         solverWork.after(data!, timestep);
         checkConstraintBreaks();
         checkImpacts(timestep);
@@ -5322,6 +5389,7 @@ const handleMessage = async (evt: MessageEvent) => {
         envWindX = msg.windX ?? envWindX;
         envWindY = msg.windY ?? envWindY;
         if (typeof msg.windGusting === 'boolean') envWindGusting = msg.windGusting;
+        if (isShakeLevel(msg.shake)) envShake = msg.shake;
         envDensity = msg.density ?? envDensity;
         if ('waterBasins' in msg) {
           envWaterBasins = msg.waterBasins ?? [];
@@ -5483,6 +5551,7 @@ const handleMessage = async (evt: MessageEvent) => {
             'waterLevel' in msg ? (msg.waterLevel ?? null) : envWaterLevel,
             msg.hydroModels,
             msg.waterBasins ?? collectWaterBasins(msg.sceneGraph.nodes),
+            isShakeLevel(msg.shake) ? msg.shake : envShake,
           );
           post({ type: 'HEADLESS_RESULT', id, ...result });
         } finally {

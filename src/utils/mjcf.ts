@@ -75,7 +75,7 @@ export const compileToMJCF = (
   if (opts.stats) opts.stats.meshTriangles = meshes.reduce((n, g) => n + g.faces!.length / 3, 0);
   const assetXml = meshAssetsXml(meshes, opts.meshFiles, hfields);
   // Before the bodies: it writes into their joints.
-  const extras = constraintsXml(nodes, breaks);
+  const extras = constraintsXml(nodes, breaks, scene.badlyMade);
   const worldPositions = collectWorldPositions(nodes);
 
 

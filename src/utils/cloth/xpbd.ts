@@ -158,6 +158,12 @@ export interface ClothEnv {
   gustAt?: (wx: number, wy: number, x: number, y: number, z: number, timeSec: number) => [number, number, number];
   /** True when cloth aero audio is listening (keeps aero telemetry & snap/tie-impact events live on CPU). */
   needAeroTelemetry?: boolean;
+  /** Garment seam/tie rip fragility in [0..1] from badly-madeness (0/undefined = off). */
+  garmentFragility?: number;
+  /** Deterministic seed for per-stitch strength scatter. */
+  garmentSeed?: number;
+  /** True when gravity varies per frame (e.g. Shake is active), bypassing cached-gravity WebGPU batches. */
+  dynamicGravity?: boolean;
 }
 
 interface Piece {
@@ -196,6 +202,7 @@ export class ClothSim {
   private stitches: Int32Array; private stitchGap: Float64Array; private stitchSew: Float64Array;
   /** Whether each stitch holds (a zip's pair, only where it is done up), and the gap a zip's pair is closing from (m, down to 0 at ZIP_CLOSE_SPEED). */
   private stitchOn: Uint8Array; private stitchClose: Float64Array;
+  private stitchOverload: Uint8Array | null = null;
   /** Each cloth's own stitches, [from, to) in `stitches`; and the stitches of ties from one cloth to another, which come after them. */
   private pieceStitchFrom: Int32Array; private pieceStitchTo: Int32Array;
   private tieStitches: { k: number; from: number; to: number }[] = [];
@@ -219,7 +226,7 @@ export class ClothSim {
   private rodLinks: Int32Array; private rodLinkRest: Float64Array; private rodBends: Int32Array; private rodBendRest: Float64Array; private rodBendAlpha: Float64Array; private rodBendLambda: Float64Array; private rodBendDir: Float64Array;
   private tackP: Int32Array; private tackA: Int32Array; private tackB: Int32Array; private tackC: Int32Array;
   private tackW0: Float64Array; private tackW1: Float64Array; private tackW2: Float64Array; private tackOff: Float64Array; private tackLift: Uint8Array;
-  private ties: { name: string; p: number; body: string | null; anchor: number[] | null; anchorWorld: number[] | null; from: number[]; sew: number; lambda: number }[];
+  private ties: { name: string; p: number; body: string | null; anchor: number[] | null; anchorWorld: number[] | null; from: number[]; sew: number; lambda: number; broken?: boolean }[];
   private tris: Int32Array; private triCd: Float64Array; private triPiece: Int32Array;
   private edgePiece: Int32Array; private edgePrevLen: Float64Array;
   private bendPiece: Int32Array; private bendSpanInv: Float64Array; private bendPrevC: Float64Array; private bendCurC: Float64Array;
@@ -863,7 +870,8 @@ export class ClothSim {
     // Interactive playback with WebGPU available: run the frame's substeps as one async GPU batch.
     // Falls back to CPU when grabbed, gusting, or when aero acoustics telemetry is actively listening.
     const aeroAudioActive = Boolean(env.needAeroTelemetry && env.airDensity > 0);
-    if (deadline !== Infinity && this.settled && this.grabbed < 0 && !env.gustAt && !aeroAudioActive && getClothGpuDevice() !== null) {
+    const dynamicOrFragile = Boolean(env.dynamicGravity || (env.garmentFragility && env.garmentFragility > 0));
+    if (deadline !== Infinity && this.settled && this.grabbed < 0 && !env.gustAt && !aeroAudioActive && !dynamicOrFragile && getClothGpuDevice() !== null) {
       const runner = this.getGpuRunner(env.gravity);
       if (runner && !runner.isFailed) {
         const nc = this.colliders.length;
@@ -1910,6 +1918,7 @@ export class ClothSim {
       // true anchored position without inflating tieLoads() by STRETCH_PASSES.
       for (let ti = 0; ti < this.ties.length; ti++) {
         const tie = this.ties[ti];
+        if (tie.broken) continue;
         const i = tie.p, k = 3 * i, f = tie.from, aw = tie.anchorWorld;
         const s = aw ? Math.min(1, t / Math.max(1e-6, tie.sew)) : 0;
         const tx = aw ? f[0] + (aw[0] - f[0]) * s : f[0], ty = aw ? f[1] + (aw[1] - f[1]) * s : f[1], tz = aw ? f[2] + (aw[2] - f[2]) * s : f[2];
@@ -1978,6 +1987,71 @@ export class ClothSim {
     }
     if (this.settled && env.airDensity > 0) {
       this.sampleSubstepAeroTelemetry(h, env);
+    }
+    if (this.settled && env.garmentFragility && env.garmentFragility > 0 && t > 0.25) {
+      this.checkSeamRips(env.garmentFragility, env.garmentSeed ?? 1);
+    }
+  }
+
+  /**
+   * Under badly-madeness, over-strained garment seams pop (`stitchOn[k] = 0`)
+   * and over-tensioned ties snap. Neighbouring stitches then take the load,
+   * producing a natural progressive seam rip with zero topology rebuild.
+   */
+  private checkSeamRips(fragility: number, seed: number) {
+    const f = Math.min(1, Math.max(0, fragility));
+    const t = this.time;
+    const stitchCount = this.stitchOn.length;
+    if (stitchCount > 0) {
+      if (!this.stitchOverload || this.stitchOverload.length !== stitchCount) {
+        this.stitchOverload = new Uint8Array(stitchCount);
+      }
+      const x = this.x;
+      const stitches = this.stitches;
+      const fu = this.floatUntil;
+      const baseGap = 0.0014 + (1 - f) * 0.0065;
+      for (let k = 0; k < stitchCount; k++) {
+        // Skip already-open stitches, seams still sewing closed (t < sewTime),
+        // and zippers currently closing (stitchClose > 0).
+        if (!this.stitchOn[k]) continue;
+        if (this.stitchSew[k] > 0 && t < this.stitchSew[k]) continue;
+        if (this.stitchClose[k] > 0) continue;
+        const ia = stitches[2 * k], ib = stitches[2 * k + 1];
+        if (fu[ia] > t || fu[ib] > t) continue;
+        const a = ia * 3, b = ib * 3;
+        const dx = x[b] - x[a], dy = x[b + 1] - x[a + 1], dz = x[b + 2] - x[a + 2];
+        const d2 = dx * dx + dy * dy + dz * dz;
+        // Fast deterministic per-stitch scatter in [0.65, 1.35]
+        let h = ((k + 1) * 2654435761 ^ (seed * 2246822519)) >>> 0;
+        h = Math.imul(h ^ (h >>> 15), 1 | h) >>> 0;
+        const scatter = 0.65 + 0.7 * (h / 4294967296);
+        const maxGap = baseGap * scatter;
+        if (d2 > maxGap * maxGap) {
+          const c = this.stitchOverload[k] + 1;
+          if (c >= 3) {
+            this.stitchOn[k] = 0;
+            this.stitchOverload[k] = 0;
+          } else {
+            this.stitchOverload[k] = c;
+          }
+        } else if (this.stitchOverload[k] > 0) {
+          this.stitchOverload[k] = 0;
+        }
+      }
+    }
+    if (this.ties.length > 0) {
+      const baseTieN = 4 + (1 - f) * 28;
+      for (let ti = 0; ti < this.ties.length; ti++) {
+        const tie = this.ties[ti];
+        if (tie.broken || t < tie.sew + 0.05) continue;
+        let h = ((ti + 10001) * 2654435761 ^ (seed * 2246822519)) >>> 0;
+        h = Math.imul(h ^ (h >>> 15), 1 | h) >>> 0;
+        const limit = baseTieN * (0.65 + 0.7 * (h / 4294967296));
+        if (tie.lambda > limit) {
+          tie.broken = true;
+          tie.lambda = 0;
+        }
+      }
     }
   }
 
@@ -2575,7 +2649,7 @@ export class ClothSim {
     //    over 2–4 substeps = 3–6 ms at 600 Hz!).
     for (let ti = 0; ti < this.ties.length; ti++) {
       const tie = this.ties[ti];
-      if (!tie.body) continue;
+      if (!tie.body || tie.broken) continue;
       const curT = tie.lambda;
       if (!this.tieInit[ti] || t <= tie.sew + 0.05) {
         this.tiePrevLambda[ti] = curT;

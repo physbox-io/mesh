@@ -7,7 +7,8 @@
 // `SceneGraph.environment`, stamped on the way out and taken off on the way in.
 // ---------------------------------------------------------------------------
 
-import type { BackgroundId, SceneEnvironment, SceneGraph } from '../types/scene';
+import type { BackgroundId, SceneEnvironment, SceneGraph, ShakeLevel } from '../types/scene';
+import { isShakeLevel } from '../utils/shakeSignal';
 
 export interface BackgroundOption {
   id: BackgroundId;
@@ -40,6 +41,7 @@ export const DEFAULT_ENVIRONMENT: SceneEnvironment = {
   floorBounce: 0.0,
   background: 'studio',
   waterLevel: null,
+  shake: 'off',
 };
 
 const NUMERIC_KEYS = ['gravityZ', 'windX', 'windY', 'density', 'floorFriction', 'floorBounce'] as const;
@@ -56,6 +58,7 @@ export function readEnvironment(state: SceneEnvironment): SceneEnvironment {
     floorBounce: state.floorBounce,
     background: isBackgroundId(state.background) ? state.background : 'studio',
     waterLevel: typeof state.waterLevel === 'number' && Number.isFinite(state.waterLevel) ? state.waterLevel : null,
+    shake: isShakeLevel(state.shake) ? state.shake : 'off',
   };
 }
 
@@ -85,6 +88,9 @@ export function environmentOf(saved: Partial<SceneEnvironment> | null | undefine
     env.waterLevel = saved.waterLevel;
   } else if (saved?.waterLevel === null) {
     env.waterLevel = null;
+  }
+  if (isShakeLevel(saved?.shake)) {
+    env.shake = saved.shake as ShakeLevel;
   }
   return env;
 }

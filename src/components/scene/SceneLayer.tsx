@@ -41,6 +41,8 @@ import {
 } from '../../utils/vertexPaint';
 import { sampleCatmullRom } from '../../utils/geom';
 import { resolveCsgGeoms } from '../../utils/csg';
+import { badlyMadeProfileOf, geomSizeScale } from '../../utils/imperfection';
+import { isJoinBlob } from '../../utils/joinMaterials';
 import { facesWatertight } from '../../utils/sculptMesh';
 import { creasedGeometry } from '../../utils/creasedNormals';
 import { cachedTexturedSurface, geomHalfLen } from '../../utils/geomSurface';
@@ -809,12 +811,31 @@ export const DynamicGeom = React.memo(function DynamicGeom({ nodeId, dragBodyNam
     }
   }), [nodeId, dragBodyName, dragTargetId, geomId, setSelectedNodeId, setOrbitEnabled]);
 
+  const badlyMade = useStore(s => s.sceneGraph.badlyMade);
+  const badlyMadeSeed = useStore(s => s.sceneGraph.badlyMadeSeed ?? 1);
+  const meshScale = useMemo(() => {
+    if (type !== 'mesh' || !nodeId) return null;
+    if (node && isJoinBlob(node)) return null;
+    const g = node?.geoms?.find((x) => x.name === name);
+    if (g?.role === 'visual') return null;
+    return geomSizeScale(badlyMade, badlyMadeSeed, nodeId, name);
+  }, [type, badlyMade, badlyMadeSeed, nodeId, name, node]);
+
   // For dynamic meshes, use body xpos/xmat so renderVertices (centroid-local) align correctly.
   const bodyId = useMemo(() => {
     // -1 is also what the shim answers for a geom carrying no body name.
     if (!isDynamic || !model || !mujoco || !nodeId) return -1;
-    return mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY.value, nodeId);
-  }, [isDynamic, model, mujoco, nodeId]);
+    const byId = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY.value, nodeId);
+    if (byId !== -1) return byId;
+    if (node?.name) {
+      const byName = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY.value, node.name);
+      if (byName !== -1) return byName;
+    }
+    if (geomId !== -1 && model.geom_bodyid && geomId < model.geom_bodyid.length) {
+      return model.geom_bodyid[geomId];
+    }
+    return -1;
+  }, [isDynamic, model, mujoco, nodeId, node, geomId]);
 
   // Compute initial position and rotation from the model/data
   const [initialPos, initialQuat] = useMemo(() => {
@@ -1170,7 +1191,7 @@ export const DynamicGeom = React.memo(function DynamicGeom({ nodeId, dragBodyNam
     if (isDynamic) {
       return (
         <group name={nodeId} userData={geomTag} ref={meshRef} position={initialPos} quaternion={initialQuaternion}>
-          <group position={localPos} quaternion={localQuat}>
+          <group position={localPos} quaternion={localQuat} scale={meshScale ?? undefined}>
             <mesh castShadow receiveShadow geometry={(showPaint && paintGeometry ? paintGeometry : shadedGeometry)!} {...dragHandlers} {...paintHandlers}>
               {renderedMaterial}
               {brushCursor}
@@ -1860,6 +1881,7 @@ export const SceneVisuals = React.memo(function SceneVisuals({ model, data, mujo
   const geoms = useMemo(() => {
     if (!sceneGraph) return [];
     const hidden = new Set(hiddenNodeIds);
+    const unstuck = badlyMadeProfileOf(sceneGraph.badlyMade).unstickRigidParts;
     const list: RenderGeom[] = [];
     const traverse = (nodes: SceneNode[], ancestorJointed: boolean, ancestorHidden: boolean) => {
       if (!nodes) return;
@@ -1875,7 +1897,7 @@ export const SceneVisuals = React.memo(function SceneVisuals({ model, data, mujo
             // isWedge bodies draw a bespoke triangular prism via WedgeGeometry.
             // Their MJCF geom is only a thin slab along the slanted face, so they
             // must never fall through to a generic box renderer.
-            list.push({ nodeId: node.id, staticBody: !jointed, customRender: !!node.isWedge, ...geom });
+            list.push({ nodeId: node.id, staticBody: !jointed && !unstuck, customRender: !!node.isWedge, ...geom });
           }
         }
         traverse(node.children, jointed, isHidden);

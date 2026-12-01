@@ -23,9 +23,10 @@
 // it reads the model and data it is handed and returns what it found.
 
 import type load_mujoco from '@mujoco/mujoco';
-import type { SceneNode } from '../types/scene';
+import type { BadlyMadeLevel, SceneNode } from '../types/scene';
 import type { ImpactEvent } from './physicsWorkerProtocol';
 import { shatterFloor } from '../utils/breakThresholds';
+import { badlyMadeProfileOf, strengthMultiplier } from '../utils/imperfection';
 import { bodyAngularVelocity, bodyPointVelocity } from './bodyKinematics';
 import { contactBody } from '../utils/contactBodies';
 
@@ -115,9 +116,14 @@ export function buildImpactWatches(
   nodes: SceneNode[],
   bodyIdOf: Record<string, number>,
   jointIdOf: Record<string, number>,
+  badlyMade?: BadlyMadeLevel,
+  badlyMadeSeed = 1,
 ): ImpactWatches {
   const out: ImpactWatches = { watches: [], bodyIdToNodeId: {} };
   if (!mdl) return out;
+  const imp = badlyMadeProfileOf(badlyMade);
+  const partMult = (id: string) =>
+    imp.id === 'off' ? 1 : strengthMultiplier(imp.partStrengthScale, imp.strengthScatter, badlyMadeSeed, `impact:${id}`);
 
   /*
    * The softest thing in the scene, if anything is dentable at all.
@@ -133,10 +139,11 @@ export function buildImpactWatches(
   let minDentNs = Infinity;
   const scanDentable = (list: SceneNode[]) => {
     for (const node of list || []) {
+      const pm = partMult(node.id);
       for (const g of node.geoms || []) {
-        if (typeof g.dentYieldNs === 'number' && g.dentYieldNs > 0) minDentNs = Math.min(minDentNs, g.dentYieldNs);
+        if (typeof g.dentYieldNs === 'number' && g.dentYieldNs > 0) minDentNs = Math.min(minDentNs, g.dentYieldNs * pm);
         // A surface that can only be pierced is still worth watching for.
-        if (typeof g.pierceImpulseNs === 'number' && g.pierceImpulseNs > 0) minDentNs = Math.min(minDentNs, g.pierceImpulseNs);
+        if (typeof g.pierceImpulseNs === 'number' && g.pierceImpulseNs > 0) minDentNs = Math.min(minDentNs, g.pierceImpulseNs * pm);
       }
       scanDentable(node.children || []);
     }
@@ -146,15 +153,16 @@ export function buildImpactWatches(
   const collect = (list: SceneNode[]) => {
     if (!list) return;
     for (const node of list) {
+      const pm = partMult(node.id);
       const thresholds: number[] = [];
       if (typeof node.shatterImpulseNs === 'number' && node.shatterImpulseNs > 0) {
         // The weakest wall anywhere on it: only the main thread can tell
         // where the blow landed, and so how thick the body is there.
-        thresholds.push(shatterFloor(node));
+        thresholds.push(shatterFloor(node) * pm);
       }
       for (const g of node.geoms || []) {
-        if (typeof g.dentYieldNs === 'number' && g.dentYieldNs > 0) thresholds.push(g.dentYieldNs);
-        if (typeof g.pierceImpulseNs === 'number' && g.pierceImpulseNs > 0) thresholds.push(g.pierceImpulseNs);
+        if (typeof g.dentYieldNs === 'number' && g.dentYieldNs > 0) thresholds.push(g.dentYieldNs * pm);
+        if (typeof g.pierceImpulseNs === 'number' && g.pierceImpulseNs > 0) thresholds.push(g.pierceImpulseNs * pm);
       }
       if (Number.isFinite(minDentNs)) thresholds.push(minDentNs);
       const bodyId = bodyIdOf[node.id];

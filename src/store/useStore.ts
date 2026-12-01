@@ -234,6 +234,7 @@ export interface PhysicsState extends HardwarePartActions, ExtrusionActions, Cli
   floorBounce: number;
   background: BackgroundId;
   waterLevel: number | null;
+  shake: import('../types/scene').ShakeLevel;
   
   // Scene
   sceneGraph: SceneGraph;
@@ -376,6 +377,10 @@ export interface PhysicsState extends HardwarePartActions, ExtrusionActions, Cli
   
   /** Set how finely contact is resolved (SceneGraph.simFidelity). One undo step. */
   setSimFidelity: (fidelity: 'standard' | 'print') => void;
+  /** Set build imperfection / badly-madeness level (SceneGraph.badlyMade). One undo step. */
+  setBadlyMade: (level: import('../types/scene').BadlyMadeLevel) => void;
+  /** Increment the badly-madeness RNG seed to re-roll a new random assembly. */
+  rerollBadlyMadeSeed: () => void;
   /**
    * Replace the reference images (SceneGraph.referenceImages). Drawn only, so no
    * recompile. `recordUndo: false` is for the frames of a drag after its first,
@@ -627,7 +632,7 @@ export const useStore = create<PhysicsState>()(sharingUnchangedNodes((set, get) 
       'floorBounce' in env;
     if (physicsChanged) {
       get().recompile(get().sceneGraph);
-    } else if ('waterLevel' in env || 'windGusting' in env) {
+    } else if ('waterLevel' in env || 'windGusting' in env || 'shake' in env) {
       const s = get();
       peekPhysicsWorkerClient()?.setEnv(
         s.windX,
@@ -636,6 +641,7 @@ export const useStore = create<PhysicsState>()(sharingUnchangedNodes((set, get) 
         s.waterLevel,
         liveModelGraph(s).graph,
         s.windGusting,
+        s.shake,
       );
     }
   },
@@ -683,6 +689,28 @@ export const useStore = create<PhysicsState>()(sharingUnchangedNodes((set, get) 
     const newScene: SceneGraph = { ...get().sceneGraph, simFidelity: fidelity === 'standard' ? undefined : fidelity };
     set({ sceneGraph: newScene });
     get().recompile(newScene, undefined, false);
+  },
+
+  setBadlyMade: (level) => {
+    if ((get().sceneGraph.badlyMade ?? 'off') === level) return;
+    get().prepareForDiscreteChange();
+    const newScene: SceneGraph = {
+      ...get().sceneGraph,
+      badlyMade: level === 'off' ? undefined : level,
+      badlyMadeSeed: level === 'off' ? undefined : (get().sceneGraph.badlyMadeSeed ?? 1),
+    };
+    set({ sceneGraph: newScene });
+    get().recompile(newScene, undefined, true);
+  },
+
+  rerollBadlyMadeSeed: () => {
+    const cur = get().sceneGraph;
+    if (!cur.badlyMade || cur.badlyMade === 'off') return;
+    get().prepareForDiscreteChange();
+    const nextSeed = ((cur.badlyMadeSeed ?? 1) % 9999) + 1;
+    const newScene: SceneGraph = { ...cur, badlyMadeSeed: nextSeed };
+    set({ sceneGraph: newScene });
+    get().recompile(newScene, undefined, true);
   },
 
   gestureStatus: null,
