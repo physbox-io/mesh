@@ -9,7 +9,7 @@
 
 import type {
   BodyFormMeasurements, ClothElastic, ClothFastening, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
-  ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, GarmentAttachment, GarmentInsert, GarmentBelt, GarmentCollar,
+  ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, FabricLook, GarmentAttachment, GarmentInsert, GarmentBelt, GarmentCollar,
   GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentInterfacing, GarmentLapels, GarmentLining, GarmentOutline, GarmentPieceFabric,
   GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim, SceneFabric,
 } from '../../types/cloth';
@@ -20,8 +20,15 @@ export const MATERIAL_UNITS: UnitTable<Partial<ClothMaterial>> = {
   damping: 'ratio', friction: 'ratio', windCd: 'ratio', give: 'fraction', easeIn: 'fraction',
 };
 
+export const FABRIC_LOOK_UNITS: UnitTable<FabricLook> = {
+  roughness: 'fraction', clearcoat: 'fraction', sheen: 'fraction',
+  metalness: 'fraction', sparkle: 'fraction', transmission: 'fraction', pile: 'fraction',
+};
+
 /** A scene's own fabric (SceneGraph.fabrics): its overrides as a cloth's, thickness in millimetres over MCP. */
-export const SCENE_FABRIC_UNITS: UnitTable<SceneFabric> = { name: 'text', base: 'text', overrides: sub(() => MATERIAL_UNITS) };
+export const SCENE_FABRIC_UNITS: UnitTable<SceneFabric> = {
+  name: 'text', base: 'text', overrides: sub(() => MATERIAL_UNITS), look: sub(() => FABRIC_LOOK_UNITS),
+};
 
 const PATTERN: UnitTable<ClothPatternPrint> = {
   svg: 'markup',

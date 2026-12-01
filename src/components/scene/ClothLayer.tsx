@@ -16,7 +16,7 @@ import type { SceneGraph, SceneNode } from '../../types/scene';
 import type { SceneFabric } from '../../types/cloth';
 import type { DataMirror, FrameFlagWindow, ModelMirror } from '../../types/sceneLayer';
 import type { FlexInfo } from '../../workers/physicsWorkerProtocol';
-import { fabricLook, sceneFabricMaterial } from '../../utils/cloth/clothFabrics';
+import { fabricLook, resolveFabricLook, sceneFabricMaterial } from '../../utils/cloth/clothFabrics';
 import { garmentPieceInside, garmentPieceRgba, garmentSettings, liningSettings } from '../../utils/cloth/garments';
 import { useClothSculpt } from './useClothSculpt';
 import { useClothGrab } from './useClothGrab';
@@ -308,10 +308,13 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
   const trims = useClothTrims(flex, rgba);
   useEffect(() => () => geometry.dispose(), [geometry]);
   const weave = !!flex.flat?.uv;
-  // A scene fabric looks like the built-in one it is made from.
-  const look = fabricLook(flex.material, fabrics);
-  const material = useClothFaceMaterial(look, flex.rgba, weave, rgba, pattern, selected, invalidate);
-  const insideMaterial = useClothFaceMaterial(inside?.material ? fabricLook(inside.material, fabrics) : look, flex.rgba, weave, insideRgba, insidePattern, selected, invalidate);
+  // A scene fabric takes its weave normal map from its base, and its resolved look from base + look overrides.
+  const weaveBase = fabricLook(flex.material, fabrics);
+  const look = resolveFabricLook(flex.material, fabrics);
+  const insideWeaveBase = inside?.material ? fabricLook(inside.material, fabrics) : weaveBase;
+  const insideLook = inside?.material ? resolveFabricLook(inside.material, fabrics) : look;
+  const material = useClothFaceMaterial(weaveBase, look, flex.rgba, weave, rgba, pattern, selected, invalidate);
+  const insideMaterial = useClothFaceMaterial(insideWeaveBase, insideLook, flex.rgba, weave, insideRgba, insidePattern, selected, invalidate);
   const materials = useMemo(() => [material, insideMaterial], [material, insideMaterial]);
 
   // Positions before the first frame too, so a paused scene shows its cloth.

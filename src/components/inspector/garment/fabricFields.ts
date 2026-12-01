@@ -1,7 +1,8 @@
-import type { ClothMaterial } from '../../../types/cloth';
-import { FABRIC_LIMITS } from '../../../utils/cloth/clothFabrics';
+import type { ClothMaterial, ResolvedFabricLook } from '../../../types/cloth';
+import { FABRIC_LIMITS, FABRIC_LOOK_LIMITS } from '../../../utils/cloth/clothFabrics';
 
 type NumberKey = keyof typeof FABRIC_LIMITS;
+type LookKey = keyof typeof FABRIC_LOOK_LIMITS;
 
 /**
  * A fabric's numbers as the fabric editor shows them, each a materialOverrides
@@ -24,3 +25,17 @@ export const FABRIC_FIELDS: { key: NumberKey; label: string; unit: string; scale
 
 /** A number as the field shows it. */
 export const shownValue = (m: ClothMaterial, key: NumberKey) => m[key] ?? 1;
+
+/** A fabric's surface look sliders (0..100%). */
+export const FABRIC_LOOK_FIELDS: { key: LookKey; label: string; tip: string }[] = [
+  { key: 'roughness', label: 'Roughness', tip: 'Surface roughness: 0% mirror-smooth, 100% matte' },
+  { key: 'sheen', label: 'Sheen', tip: 'Grazing-angle cloth sheen (silk, velvet, knits)' },
+  { key: 'clearcoat', label: 'Clearcoat', tip: 'Glossy top coat (leather, satin, coated nylon)' },
+  { key: 'metalness', label: 'Metallic', tip: 'Metallic reflectance (lamé, metallic brocade, lurex)' },
+  { key: 'sparkle', label: 'Sparkle', tip: 'Micro-glint shimmer (sequins, glitter, lurex threads)' },
+  { key: 'transmission', label: 'Sheer', tip: 'Optical translucency (chiffon, organza, tulle, lace)' },
+  { key: 'pile', label: 'Pile', tip: 'Fuzzy cut-pile plushness (velvet, corduroy, fleece)' },
+];
+
+/** A look value as the field shows it. */
+export const shownLookValue = (l: ResolvedFabricLook, key: LookKey) => l[key];

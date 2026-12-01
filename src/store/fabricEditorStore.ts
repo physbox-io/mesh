@@ -4,20 +4,25 @@
 // outlives the card when the inspector changes tab.
 
 import { create } from 'zustand';
-import type { ClothMaterial } from '../types/cloth';
+import type { ClothMaterial, FabricLook } from '../types/cloth';
 
 interface FabricEditorState {
   /** The fabric shown, by name; null for the selected cloth's own. */
   shown: string | null;
   /** Numbers changed from the shown built-in fabric's, not yet saved. */
   draft: Partial<ClothMaterial>;
+  /** Look properties changed from the shown built-in fabric's, not yet saved. */
+  draftLook: FabricLook;
   show: (name: string | null) => void;
   setDraft: (draft: Partial<ClothMaterial>) => void;
+  setDraftLook: (draftLook: FabricLook) => void;
 }
 
 export const useFabricEditor = create<FabricEditorState>((set) => ({
   shown: null,
   draft: {},
-  show: (shown) => set({ shown, draft: {} }),
+  draftLook: {},
+  show: (shown) => set({ shown, draft: {}, draftLook: {} }),
   setDraft: (draft) => set({ draft }),
+  setDraftLook: (draftLook) => set({ draftLook }),
 }));

@@ -199,22 +199,58 @@ export type ClothMaterialName =
 export type FabricName = ClothMaterialName | (string & {});
 
 /**
+ * How a fabric catches the light: its surface look, independent of its physics.
+ * Every field is a fraction in [0, 1].
+ */
+export interface FabricLook {
+  /** Surface roughness (0 mirror-smooth .. 1 matte). */
+  roughness?: number;
+  /** Clearcoat sheen layer (leather, satin, coated nylon). */
+  clearcoat?: number;
+  /** Grazing-angle cloth sheen (velvet, silk, knits). */
+  sheen?: number;
+  /** Metallic reflectance (lamé, metallic brocade, lurex). */
+  metalness?: number;
+  /** Micro-glint sparkle intensity (sequins, glitter, lurex threads). */
+  sparkle?: number;
+  /** Optical transmission for sheer / translucent cloth (chiffon, organza, tulle, lace). */
+  transmission?: number;
+  /** Fuzzy cut-pile depth (velvet, corduroy, fleece, faux fur). */
+  pile?: number;
+}
+
+/** A fabric's surface look in full, every property resolved to a number in [0, 1]. */
+export interface ResolvedFabricLook {
+  roughness: number;
+  clearcoat: number;
+  sheen: number;
+  metalness: number;
+  sparkle: number;
+  transmission: number;
+  pile: number;
+}
+
+/**
  * A fabric of the scene's own (SceneGraph.fabrics): a built-in one with its
- * numbers changed, under a name of its own, for any cloth or piece of the
- * scene to use by that name. Its look (weave, sheen) is its base's.
+ * numbers and/or surface look changed, under a name of its own, for any cloth
+ * or piece of the scene to use by that name. Its weave normal map comes from
+ * `base`; its surface look starts from `base`'s and applies `look`.
  */
 export interface SceneFabric {
   /** What cloth names it by: not a built-in fabric's name. */
   name: string;
-  /** The built-in fabric it starts from: every number not overridden, and its look. */
+  /** The built-in fabric it starts from: every number and look property not overridden, plus its weave. */
   base: ClothMaterialName;
   /** Its numbers changed from `base`'s, as a cloth's own `materialOverrides` (thickness in metres). */
   overrides?: Partial<ClothMaterial>;
+  /** Its surface look changed from `base`'s (roughness, clearcoat, sheen, metalness, sparkle, transmission, pile; each 0..1). */
+  look?: FabricLook;
 }
 
-/** A fabric's numbers in full, with the built-in fabric it looks like. */
+/** A fabric's numbers in full, with the built-in fabric its weave comes from and its resolved surface look. */
 export interface ResolvedFabric extends ClothMaterial {
   base: ClothMaterialName;
+  look?: ResolvedFabricLook;
 }
 
 /**

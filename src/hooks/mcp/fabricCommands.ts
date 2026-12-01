@@ -8,7 +8,7 @@ import { useStore } from '../../store/useStore';
 import { CLOTH_MATERIALS } from '../../utils/cloth/clothMesh';
 import { FABRIC_INFO } from '../../utils/cloth/clothFabricData';
 import { capEase } from '../../utils/cloth/garmentFullness';
-import { fabricUsers, normalizeSceneFabric, resolveSceneFabric } from '../../utils/cloth/clothFabrics';
+import { fabricUsers, normalizeSceneFabric, resolveBaseFabricLook, resolveSceneFabric } from '../../utils/cloth/clothFabrics';
 import { MATERIAL_UNITS, SCENE_FABRIC_UNITS } from '../../utils/cloth/clothUnits';
 import { convertByTable, metresToMm, mmToMetres } from '../../utils/unitTable';
 
@@ -17,10 +17,10 @@ const withCapEase = (m: ClothMaterial) => ({ ...numbersMm(m), capEase: +capEase(
 
 /** One of the scene's fabrics as MCP gives it: as defined, in full, and what uses it. */
 export function sceneFabricReply(f: SceneFabric) {
-  const { base: _b, ...resolved } = resolveSceneFabric(f);
+  const { base: _b, look, ...resolved } = resolveSceneFabric(f);
   return {
     ...convertByTable(f, SCENE_FABRIC_UNITS, metresToMm),
-    resolved: withCapEase(resolved),
+    resolved: { ...withCapEase(resolved), look },
     usedBy: fabricUsers(useStore.getState().sceneGraph.nodes, f.name),
   };
 }
@@ -34,11 +34,11 @@ export const fabricCommands: McpCommands = {
       if (mine) return { ok: true, fabric: mine };
       if (!Object.hasOwn(CLOTH_MATERIALS, name)) return { ok: false, error: `No fabric '${name}'.` };
       const b = name as ClothMaterialName;
-      return { ok: true, fabric: { name: b, ...FABRIC_INFO[b], builtIn: true, ...withCapEase(CLOTH_MATERIALS[b]) } };
+      return { ok: true, fabric: { name: b, ...FABRIC_INFO[b], builtIn: true, ...withCapEase(CLOTH_MATERIALS[b]), look: resolveBaseFabricLook(b) } };
     }
     return {
       ok: true,
-      builtIn: (Object.keys(CLOTH_MATERIALS) as ClothMaterialName[]).map((b) => ({ name: b, ...FABRIC_INFO[b], ...withCapEase(CLOTH_MATERIALS[b]) })),
+      builtIn: (Object.keys(CLOTH_MATERIALS) as ClothMaterialName[]).map((b) => ({ name: b, ...FABRIC_INFO[b], ...withCapEase(CLOTH_MATERIALS[b]), look: resolveBaseFabricLook(b) })),
       scene: own,
     };
   },
@@ -53,7 +53,12 @@ export const fabricCommands: McpCommands = {
       store.removeSceneFabric(name);
       return { ok: true, removed: name, scene: (useStore.getState().sceneGraph.fabrics ?? []).map((f) => f.name) };
     }
-    const raw = { name, base: msg.base, overrides: msg.overrides == null ? msg.overrides : convertByTable(msg.overrides as Partial<ClothMaterial>, MATERIAL_UNITS, mmToMetres) };
+    const raw = {
+      name,
+      base: msg.base,
+      overrides: msg.overrides == null ? msg.overrides : convertByTable(msg.overrides as Partial<ClothMaterial>, MATERIAL_UNITS, mmToMetres),
+      look: msg.look,
+    };
     const r = normalizeSceneFabric(raw, store.sceneGraph.fabrics);
     if ('error' in r) return { ok: false, error: r.error };
     const existed = (store.sceneGraph.fabrics ?? []).some((f) => f.name === r.fabric.name);

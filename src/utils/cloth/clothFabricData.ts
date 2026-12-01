@@ -45,7 +45,7 @@
  *   and elbow dart rules read these (garmentFullness.capEase, garmentPlan).
  */
 
-import type { ClothMaterial, ClothMaterialName } from '../../types/cloth';
+import type { ClothMaterial, ClothMaterialName, FabricLook } from '../../types/cloth';
 
 /** A fabric as it is measured. */
 interface Measured {
@@ -228,6 +228,46 @@ export const FABRIC_INFO: Record<ClothMaterialName, { label: string; group: Fabr
 
 /** A fabric's name as people read it: a built-in one's label, a scene fabric's own name. */
 export const fabricLabel = (name: string): string => (Object.hasOwn(FABRIC_INFO, name) ? FABRIC_INFO[name as ClothMaterialName].label : name);
+
+/**
+ * How each built-in fabric catches the light: pure data shared by the renderer,
+ * the fabric editor and MCP (physics_list_fabrics). Sheer fabrics carry
+ * `transmission`; napped / cut-pile fabrics carry `pile`.
+ */
+export const BUILT_IN_FABRIC_LOOK: Record<ClothMaterialName, FabricLook> = {
+  jersey: { roughness: 0.95, sheen: 0.3 },
+  rib: { roughness: 0.95, sheen: 0.35 },
+  spandex: { roughness: 0.45, clearcoat: 0.15, sheen: 0.4 },
+  woven: { roughness: 0.85 },
+  canvas: { roughness: 1 },
+  ripstop: { roughness: 0.35, clearcoat: 0.12, sheen: 0.25 },
+  shadeCloth: { roughness: 0.9, transmission: 0.25 },
+  denim: { roughness: 0.9 },
+  leather: { roughness: 0.45, clearcoat: 0.5 },
+  taffeta: { roughness: 0.3, sheen: 0.5 },
+  velvet: { roughness: 1, sheen: 1, pile: 0.85 },
+  chiffon: { roughness: 0.6, sheen: 0.35, transmission: 0.55 },
+  organza: { roughness: 0.35, sheen: 0.45, transmission: 0.65 },
+  tulle: { roughness: 0.7, sheen: 0.2, transmission: 0.75 },
+  cottonLawn: { roughness: 0.85, transmission: 0.12 },
+  cottonPoplin: { roughness: 0.75, sheen: 0.1 },
+  chambray: { roughness: 0.9 },
+  linen: { roughness: 0.95 },
+  silkCharmeuse: { roughness: 0.2, sheen: 0.8 },
+  satin: { roughness: 0.15, clearcoat: 0.2, sheen: 0.7 },
+  crepe: { roughness: 0.95, sheen: 0.1 },
+  twill: { roughness: 0.9 },
+  corduroy: { roughness: 1, sheen: 0.7, pile: 0.65 },
+  woolSuiting: { roughness: 0.8, sheen: 0.15 },
+  woolMelton: { roughness: 1, sheen: 0.2, pile: 0.25 },
+  flannel: { roughness: 1, sheen: 0.3, pile: 0.4 },
+  fleece: { roughness: 1, sheen: 0.5, pile: 0.75 },
+  frenchTerry: { roughness: 0.95, sheen: 0.3 },
+  ponte: { roughness: 0.8, sheen: 0.2 },
+  fusibleWoven: { roughness: 0.8 },
+  fusibleKnit: { roughness: 0.9, sheen: 0.2 },
+  quilted: { roughness: 0.4, clearcoat: 0.15, sheen: 0.3 },
+};
 
 /**
  * Fusible interfacings, as fused to a shell (InterfacingKind): what each adds
