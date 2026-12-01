@@ -380,8 +380,8 @@ export function findUndercut(
     if (y > maxY) maxY = y;
   }
   const areaMm2 = cells * cellArea;
-  // A handful of cells is a mesh artefact, not a feature anybody modelled.
-  if (areaMm2 < 4 || volume < 2) return null;
+  // A handful of grazed vertical-wall cells is a sampling artefact, not a modelled overhang.
+  if (areaMm2 < 8 || volume < 8) return null;
   return { areaMm2, volumeMm3: volume, maxMm, bounds: { minX, minY, maxX, maxY } };
 }
 

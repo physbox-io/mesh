@@ -413,14 +413,11 @@ export function finishSurface(
     const restRuns: RestRun[] = [];
     for (let g = 0; g < placed.length; g++) {
       for (let k = 0; k < placed[g].length; k++) {
-        // Non-flat waterlines already step down top-to-bottom by `stepover`.
-        // When `stepover <= restStepdown`, the main waterline pass clears steep
-        // flanks safely without duplicating stacked contours in rest-cleanup.
-        if (
-          placedLevels[g][k] !== undefined &&
-          opts.finishingToolType !== 'flat' &&
-          stepover <= restStepdown + 1e-6
-        ) {
+        // Non-flat waterlines already step down top-to-bottom by `stepover`,
+        // clearing steep flanks incrementally without duplicating stacked
+        // contours in rest-cleanup layers (which caused multi-hour explosions
+        // on sloped reliefs and in aluminium where stepover > restStepdown).
+        if (placedLevels[g][k] !== undefined && opts.finishingToolType !== 'flat') {
           continue;
         }
         const plan = placed[g][k];
@@ -671,11 +668,12 @@ export function finishSurface(
               const steps = Math.max(1, Math.ceil(gap / res));
               const pts: PathPoint[] = [];
               const maxLinkZ = Math.max(w.atZ, head.z);
+              const minLinkZ = Math.min(w.atZ, head.z);
               let crossesWall = false;
               for (let i = 1; i < steps; i++) {
                 const x = w.atX + ((head.x - w.atX) * i) / steps;
                 const y = w.atY + ((head.y - w.atY) * i) / steps;
-                const z0 = finishZAt(x, y, limit);
+                const z0 = Math.max(minLinkZ, finishZAt(x, y, limit));
                 if (z0 > maxLinkZ + 1e-6) { crossesWall = true; break; }
                 const z = hold ? Math.min(0, Math.max(z0, hold(x, y, z0))) : z0;
                 pts.push({ x, y, z });
@@ -882,21 +880,26 @@ export function finishSurface(
           const gap = Math.hypot(head.x - w.atX, head.y - w.atY);
           if (down && gap <= linkMaxMm) {
             const steps = Math.max(1, Math.ceil(gap / res));
+            const minLinkZ = Math.min(w.atZ, head.z);
             const pts: PathPoint[] = [];
             for (let i = 1; i < steps; i++) {
               const x = w.atX + ((head.x - w.atX) * i) / steps;
               const y = w.atY + ((head.y - w.atY) * i) / steps;
-              pts.push({ x, y, z: finishZAt(x, y, limit) });
+              // Never dive below the lower endpoint when linking across a slot or valley.
+              pts.push({ x, y, z: Math.max(minLinkZ, finishZAt(x, y, limit)) });
             }
             pts.push({ x: head.x, y: head.y, z: head.z });
             // Squared up at each wall as the runs are, or a link across a step
             // runs straight through its edge; then measured as the cut it would
             // be, against the cutter's profile.
             const candidate = simplifyPass(squareUpWalls([{ x: w.atX, y: w.atY, z: w.atZ }, ...pts]), PATH_SIMPLIFY_MM);
+            const maxLinkDropMm = Math.max(autoStepdown * 1.5, linkBiteMm);
             let ok = true;
             for (let i = 1; i < candidate.length && ok; i++) {
               const a = candidate[i - 1], b = candidate[i];
+              const vertDrop = Math.hypot(b.x - a.x, b.y - a.y) < 1e-6 ? a.z - b.z : 0;
               ok =
+                vertDrop <= maxLinkDropMm + 1e-6 &&
                 w.stock.deepestCut(a.x, a.y, a.z, b.x, b.y, b.z, w.cutter.radius, w.cutter.profile, w.cutter.radius / 2) <= linkBiteMm &&
                 w.stock.deepestCut(a.x, a.y, a.z, b.x, b.y, b.z, w.cutter.radius, w.cutter.profile, linkRimWithin) <= linkBiteMm;
             }

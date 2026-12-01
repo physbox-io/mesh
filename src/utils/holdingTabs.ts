@@ -176,20 +176,29 @@ export function addHoldingTabs(
       }
     }
   }
-  // A loose piece left on one tab gets a second, as far from the first as
-  // its seams reach.
+  // A loose piece with fewer than 3 tabs gets extra tabs placed as far as
+  // possible from existing tabs (3+ prevents hinging on circular/compact parts;
+  // tiny pieces fall back to 2 if a 3rd cannot clear existing tab widths).
+  const minTabs = 3;
+  const minTabSep = (tab.widthMm * 1.5) / resolutionMm;
   for (const [key, cells] of seams) {
     for (const id of key.split(':').map(Number)) {
-      if (!isLoose(id) || (perPiece.get(id)?.length ?? 0) >= 2) continue;
-      const have = perPiece.get(id) ?? [];
-      let best = -1;
-      let bestD = -1;
-      for (const i of cells) {
-        const d = Math.min(...have.map((j) => Math.hypot((i % cols) - (j % cols), Math.floor(i / cols) - Math.floor(j / cols))));
-        if (d > bestD) { bestD = d; best = i; }
+      if (!isLoose(id)) continue;
+      while ((perPiece.get(id)?.length ?? 0) < minTabs) {
+        const have = perPiece.get(id) ?? [];
+        if (have.length === 0) break;
+        let best = -1;
+        let bestD = -1;
+        for (const i of cells) {
+          const d = Math.min(...have.map((j) => Math.hypot((i % cols) - (j % cols), Math.floor(i / cols) - Math.floor(j / cols))));
+          if (d > bestD) { bestD = d; best = i; }
+        }
+        // Tabs too close together merge into one; require at least 1.5x tab width
+        // for a 3rd tab (or 1x tab width for the 2nd tab).
+        const needed = have.length >= 2 ? minTabSep : tab.widthMm / resolutionMm;
+        if (best >= 0 && bestD > needed) place(best, key);
+        else break;
       }
-      // Two tabs on top of each other are one tab.
-      if (best >= 0 && bestD > tab.widthMm / resolutionMm) place(best, key);
     }
   }
 

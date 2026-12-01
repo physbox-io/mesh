@@ -19,7 +19,8 @@ export const PATH_SIMPLIFY_MM = 0.01;
  * roughing cuts the surface itself.
  */
 export function roughSimplifyMm(allowanceMm: number, resolutionMm = 0): number {
-  return Math.min(0.25, Math.max(0.05, allowanceMm / 2, Math.min(allowanceMm, resolutionMm * 0.4)));
+  const cap = allowanceMm > 0 ? Math.min(0.25, allowanceMm * 0.45) : 0.25;
+  return Math.min(cap, Math.max(0.05, allowanceMm * 0.35, Math.min(allowanceMm, resolutionMm * 0.35)));
 }
 /** How far the simplifier looks ahead before it commits to a point. */
 const SIMPLIFY_LOOKAHEAD = 48;

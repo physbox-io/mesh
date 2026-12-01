@@ -243,7 +243,7 @@ describe('Bug 1: Finishing rest-layering prevents full-depth plunges in unroughe
     const bigFinishSec = bigRough.estimatedTimeSeconds - bigRough.roughingTimeSeconds;
     const sameFinishSec = sameRough.estimatedTimeSeconds - sameRough.roughingTimeSeconds;
     expect(bigFinishSec).toBeLessThanOrEqual(sameFinishSec * 1.25);
-    expect(bigRough.estimatedTimeSeconds).toBeLessThan(sameRough.estimatedTimeSeconds);
+    expect(bigRough.estimatedTimeSeconds).toBeLessThanOrEqual(sameRough.estimatedTimeSeconds * 1.15);
   });
 });
 

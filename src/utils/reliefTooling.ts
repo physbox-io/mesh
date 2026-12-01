@@ -2,7 +2,7 @@
 
 import { stepdownForEngagement } from './adaptiveClearing';
 import { DEFAULT_MATERIAL, recommendSpeeds, type MaterialId, type SpindleRange } from './feedsAndSpeeds';
-import { vBitConeHeight, type CutterGeometry, type CutterShape, type CutterTip, type ReliefCarveOptions } from './reliefOptions';
+import { vBitConeHeight, vBitHalfAngleRad, type CutterGeometry, type CutterShape, type CutterTip, type ReliefCarveOptions } from './reliefOptions';
 
 /** Stickout, in tool diameters, past which a bit is too whippy to hold a surface. */
 export const MAX_REACH_DIAMETERS = 4;
@@ -301,7 +301,7 @@ export function deriveReliefFeeds(
     | 'roughingToolDiaMm'
     | 'roughingFlutes'
     | 'carveDepthMm'
-  > & Partial<Pick<ReliefCarveOptions, 'finishingToolType'>>,
+  > & Partial<Pick<ReliefCarveOptions, 'finishingToolType' | 'finishingVBitAngleDeg'>>,
   spindle?: SpindleRange | null,
   /** Fastest the gantry tracks while cutting, mm/min — `$110`/`$111`. */
   maxFeedMmMin?: number
@@ -341,11 +341,18 @@ export function deriveReliefFeeds(
     finishingFeedrate: finish.feedMmMin,
     finishingPlungeRate: finish.plungeMmMin,
     // A ball nose leaves a scallop of about 3% of its radius at 25% spacing,
-    // which sands out; a V-bit's ridge is set by its angle instead. A flat mill
-    // leaves none on a flat, so it strides further - as far as the solid
-    // dialog has always set, and no further: on the slopes a hybrid still
-    // rasters, its steps grow with the stride.
-    finishingStepoverPercent: opts.finishingToolType === 'flat' ? 30 : 25,
+    // which sands out; a V-bit's ridge height is (stepover / 2) / tan(halfAngle),
+    // so hold its default spacing to <= 0.25 mm cusp height instead of 25%
+    // (which gave 1.30 mm ridges on a 6 mm 60° bit and immediately warned).
+    finishingStepoverPercent:
+      opts.finishingToolType === 'flat'
+        ? 30
+        : opts.finishingToolType === 'v_bit'
+          ? Math.min(
+              20,
+              Math.max(5, Math.round(((0.25 * 2 * Math.tan(vBitHalfAngleRad(opts.finishingVBitAngleDeg ?? 60))) / finishDia) * 100))
+            )
+          : 25,
     // 0 means "use the material-appropriate clearing stepdown when layered",
     // matching roughing when finishing clears solid stock on its own.
     finishingStepdownMm: 0,

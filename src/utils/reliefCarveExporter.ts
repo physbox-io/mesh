@@ -340,9 +340,18 @@ export function generateReliefCarveGcode(
   // above, so there is no number to set at all.
   const proportional = heightMode === 'proportional';
   const exaggeration = Math.max(0.01, opts.verticalExaggeration);
+  const backgroundMode =
+    opts.backgroundMode === 'auto' ? (asModelled ? 'skip' : 'carve') : opts.backgroundMode;
+  // When carving the background around a 1:1 ('model') part, descend to the
+  // model's full bottom (`modelH`) rather than stopping at its lowest top face
+  // (`modelDepth`), so a base slab or bottom tier is not erased into the floor.
+  const effectiveModelDepth =
+    asModelled && backgroundMode === 'carve' && !opts.invertRelief && cutThrough <= 0
+      ? Math.max(modelDepth, modelH)
+      : modelDepth;
   let zScale = asModelled ? 1 : proportional ? scaleFactor * exaggeration : carveDepth / modelH;
-  const wantedDepth = asModelled ? modelDepth : modelH * zScale;
-  let reliefDepth = asModelled ? modelDepth : Math.min(carveDepth, wantedDepth);
+  const wantedDepth = asModelled ? effectiveModelDepth : modelH * zScale;
+  let reliefDepth = asModelled ? effectiveModelDepth : Math.min(carveDepth, wantedDepth);
 
   if (proportional && wantedDepth > carveDepth + 1e-6) {
     warnings.push(
@@ -410,8 +419,6 @@ export function generateReliefCarveGcode(
     );
   }
 
-  const backgroundMode =
-    opts.backgroundMode === 'auto' ? (asModelled ? 'skip' : 'carve') : opts.backgroundMode;
   // When cutting through a part on a larger board with background skipped, cut
   // a hugging perimeter moat around the silhouette (matching 1-sided solid
   // machining) so the cutter frees the outline — including flat/cardinal edges
@@ -422,8 +429,21 @@ export function generateReliefCarveGcode(
     cutThrough > 0 &&
     backgroundMode === 'skip' &&
     (asModelled || modelH * zScale >= opts.stockThicknessMm - 1);
+  const cutOutDia = opts.roughingEnabled ? opts.roughingToolDiaMm : opts.finishingToolDiaMm;
+  const minBoardMargin = Math.min(
+    carveBounds.minX - bounds.minX,
+    bounds.maxX - carveBounds.maxX,
+    carveBounds.minY - bounds.minY,
+    bounds.maxY - carveBounds.maxY
+  );
+  // Moat must be wide enough for the roughing bit + 'clear' wall dilation +
+  // adaptive clearing rings (at least ~cutOutDia + 4*res), while preserving an
+  // uncut outer frame for holding tabs whenever the stock margin allows.
+  const desiredMoatMm = Math.max(4, cutOutDia * 1.75 + 4 * res);
   const cutOutMoatMm = cutOutPerimeter
-    ? Math.max(3, (opts.roughingEnabled ? opts.roughingToolDiaMm : opts.finishingToolDiaMm) * 1.5)
+    ? minBoardMargin > cutOutDia + 4 * res + 1.5
+      ? Math.min(desiredMoatMm, Math.max(cutOutDia + 4 * res, minBoardMargin - 1.5))
+      : desiredMoatMm
     : 0;
   // An intaglio has no background to carve: round the impression is the
   // stock face, the model's lowest level, whatever Background says. Also stay
@@ -593,10 +613,27 @@ export function generateReliefCarveGcode(
       warnings.push(
         `${loose} cut-free piece${loose === 1 ? ' has' : 's have'} no holding tabs; secure separately before cutting through.`
       );
+    } else if (backgroundMode === 'carve' && !opts.invertRelief && throughDepth !== undefined) {
+      warnings.push(
+        opts.holdingTabs !== false
+          ? 'Holding tabs cannot be placed when Background is set to Carve (the surrounding board is cut through). Secure the part with tape/glue or set Background to Skip.'
+          : 'Background is set to Carve on a through-cut, freeing the entire part with no surrounding frame; secure the part before cutting.'
+      );
     }
   }
 
   const detailMm = measureDetailMm(surface, reliefDepth);
+  if (
+    opts.finishingEnabled &&
+    opts.finishingToolType !== 'v_bit' &&
+    detailMm !== undefined &&
+    detailMm >= res * 1.5 &&
+    opts.finishingToolDiaMm > detailMm + 0.15
+  ) {
+    warnings.push(
+      `Features as narrow as ${detailMm.toFixed(1)} mm cannot be reached by the ${opts.finishingToolDiaMm} mm finishing bit and will be left shallower/bridged; use a ≤ ${detailMm.toFixed(1)} mm cutter for full detail.`
+    );
+  }
 
   const header = [
     '; 3D CNC Relief Carving',

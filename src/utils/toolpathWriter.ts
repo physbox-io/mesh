@@ -160,8 +160,12 @@ export class ToolpathWriter {
       this.lastTraverseZ = this.atZ;
     } else {
       const standing = this.stock.highestUnder(head.x, head.y, this.cutter.radius, this.cutter.profile);
+      // Stop the rapid vertical approach above the highest uncut stock anywhere
+      // under the cutter's full cylindrical footprint (flutes/shank above a ball
+      // or V tip are cylindrical and would otherwise clip vertical walls/corners).
+      const standingCylinder = this.stock.highestUnder(head.x, head.y, this.cutter.radius, FLAT_PROFILE);
       entryZ = Math.min(0, Math.max(expectedEntryZ, standing));
-      const approachZ = Math.min(this.opts.safeZ, entryZ + 0.5);
+      const approachZ = Math.min(this.opts.safeZ, Math.max(entryZ, standingCylinder) + 0.5);
 
       /*
        * Up only as far as it takes to clear what is in the way.
@@ -187,7 +191,9 @@ export class ToolpathWriter {
       );
       // The safe height clears the levelling span too: it used to cap the
       // clearance and so clipped the span straight back off it.
-      const lowZ = Math.min(0, highest) + this.traverseClearanceMm;
+      // Never fly lateral G0 rapids below the stock's top face (Z0): short hops
+      // skim `traverseClearanceMm` above Z0 rather than inside cleared pockets.
+      const lowZ = Math.max(0, highest) + this.traverseClearanceMm;
       const safeZ = this.opts.safeZ + this.levellingSpanMm;
       const traverseZ = Math.hypot(head.x - this.atX, head.y - this.atY) > LONG_TRAVERSE_MM
         ? Math.max(safeZ, lowZ)
