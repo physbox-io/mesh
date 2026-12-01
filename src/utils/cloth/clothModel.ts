@@ -1343,6 +1343,10 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // little inside the shell (where its opening's two sides start parted, so
     // a facing either side of an opening is held to its own), the facings held to it all over and the lining
     // along its edges, its own seams sewn where its points are one.
+    // Lining and facing points held to the shell, seated again once all that
+    // moves the shell's points has (a button stand raises the lapping front's
+    // edge after they are cut).
+    let reseatHeld = () => {};
     const lining = liningSettings(spec.garment);
     if (lining) {
       const lineNames = [...shell.edges, ...shell.seams].map((l) => l.name);
@@ -1467,6 +1471,12 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         });
       }
       tacks.push(...heldAt.values());
+      reseatHeld = () => {
+        for (const h of heldAt.values()) {
+          const n = [0, 1, 2].map((c) => h.tri.reduce((acc, q, j) => acc + h.bary[j] * normalOf(q)[c], 0)), nl = Math.hypot(n[0], n[1], n[2]) || 1;
+          for (let c = 0; c < 3; c++) x0[h.particle][c] = h.tri.reduce((acc, q, j) => acc + h.bary[j] * x0[q][c], 0) + (n[c] / nl) * h.offset;
+        }
+      };
       // Laid out as pieces, each lining and facing piece is laid flat with
       // its panel, held to it as it is worn (a facing all over, the lining
       // along its edges, a sheet's gap inside) and the lining as far inside
@@ -1540,6 +1550,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         }
       }
     }
+    reseatHeld();
     // Lapels turned back off the fronts' roll lines (on the front however it
     // lies: worn, or laid out flat as a piece), and a collar round the
     // neckline (worn only: its neck edge is the neckline's own points).
