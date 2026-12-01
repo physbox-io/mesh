@@ -44,8 +44,10 @@ export function offsetEdges(loop: Pt[], d: number[], miterLimit = 2): Pt[][] {
     const t = ((e1.a.x - e0.a.x) * s.y - (e1.a.y - e0.a.y) * s.x) / cross;
     const q = { x: e0.a.x + t * r.x, y: e0.a.y + t * r.y };
     const limit = miterLimit * Math.max(D[(i - 1 + n) % n], D[i], 1e-6);
-    // Turning left (convex, for a counter-clockwise loop) the mitre runs out; turning right it folds back in and is trimmed below.
-    if (cross > 0 && Math.hypot(q.x - v.x, q.y - v.y) > limit) { raw.push(e0.b, e1.a); continue; }
+    // Past the limit, either way, bevelled (each offset's end, the fold between trimmed below): turning
+    // left (convex) the mitre runs out; turning right with the allowance changing (a seam into a hem, its
+    // edges all but in line) the offsets met metres off (a lining's back laid out 15.4 m long).
+    if (Math.hypot(q.x - v.x, q.y - v.y) > limit) { raw.push(e0.b, e1.a); continue; }
     raw.push(q);
   }
   const loops = splitLoops(insertCrossings(raw)).filter((l) => l.length >= 3 && signedArea2(l) > 0);
