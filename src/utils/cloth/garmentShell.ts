@@ -109,6 +109,14 @@ const BLEND_REACH = 7 * BLEND;
  */
 const BRIDGE = 0.04;
 const HUG_GIVE = 0.4;
+/**
+ * How far past a joint's turn (its reach along the limb), in cloth radii, a
+ * sleeve's points have faded from carried round the cloth's turn (within a
+ * radius of the joint) to carried with the form's own line. Measured on a woven jacket's one-piece sleeve at 130
+ * degrees, its outline against the draft pose's: half a radius 0.77%, one
+ * 0.99%, two 1.22%.
+ */
+const TURN_FADE = 0.5;
 
 /** How far, metres, a garment's cuts, hang, sculpting and surface off the form may differ between a point and its mirror image for it to be the same either side. */
 const SAME_SIDES = 5e-4;
@@ -1965,16 +1973,43 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // the form's own sharper turn, a point in the crook (nearer the turn's
   // centre than the cloth stands off) found its distance along the limb
   // bunched, and a sleeve's crook was cut short there.
-  const carryLines = new Map<Part, { posed: LimbPath; line: LimbPath; reach?: LimbPath[]; width: number } | null>();
+  const carryLines = new Map<Part, { posed: LimbPath; line: LimbPath; reach?: LimbPath[]; width: number; sharpPosed: LimbPath; radii: number[] } | null>();
   const linesOf = (part: Part, l: FormLimb) => {
     if (!carryLines.has(part)) {
       const c = covers.get(part), line = l.straight ?? l.path;
       const radii = c ? l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + TURN_PAD; }) : null;
       const round = (path: LimbPath) => (radii && path.joints.some((j) => j.bend > 0) ? path.refillet(radii) : path);
       const room = l.room, rad = room && radii ? radii[radii.length - 1] : 0;
-      carryLines.set(part, { posed: limbs[part as LimbName]?.path ?? l.path, line: round(line), ...(room ? { reach: room.reach.map(round) } : {}), width: room ? Math.max(room.width, 2 * rad * Math.tan((ELBOW_ROOM * Math.PI) / 360)) : 0 });
+      const posed = limbs[part as LimbName]?.path ?? l.path;
+      carryLines.set(part, { posed, line: round(line), ...(room ? { reach: room.reach.map(round) } : {}), width: room ? Math.max(room.width, 2 * rad * Math.tan((ELBOW_ROOM * Math.PI) / 360)) : 0, sharpPosed: l.path.sharpened(), radii: radii ?? l.path.joints.map(() => 0) });
     }
     return carryLines.get(part)!;
+  };
+  /**
+   * A point over a limb carried on the form's own line (the one its limb is
+   * lofted along, turning on its own radius) from as posed to as drafted:
+   * where the shell over it is, exactly, away from a joint. `turn`: how far it
+   * is within the cloth's turn of a bent joint (1 within its radius of it
+   * along the limb, all round it; nothing TURN_FADE radii past the turn's
+   * reach), where it is carried
+   * round the cloth's own wider turn instead, so the crook is not bunched.
+   */
+  const formCarry = (ls: { sharpPosed: LimbPath; radii: number[] }, l: FormLimb, p: number[]) => {
+    const P = l.path, D = l.straight ?? l.path, S = ls.sharpPosed, E = 1e-4;
+    const cl = P.closest(p, l.length + 0.2), off = [p[0] - cl.p[0], p[1] - cl.p[1], p[2] - cl.p[2]];
+    const v = D.carry(P.carry(off, cl.s, 0), 0, cl.s), c = D.at(cl.s);
+    let turn = 0;
+    S.joints.forEach((jt, j) => {
+      const r = ls.radii[j] ?? 0;
+      if (!(r > 0) || !(jt.bend > 0)) return;
+      const C = S.at(jt.at), din = S.tangent(jt.at - E), dout = S.tangent(jt.at + E);
+      const n = [din[0] + dout[0], din[1] + dout[1], din[2] + dout[2]], dir = (p[0] - C[0]) * n[0] + (p[1] - C[1]) * n[1] + (p[2] - C[2]) * n[2] > 0 ? dout : din;
+      const along = Math.abs((p[0] - C[0]) * dir[0] + (p[1] - C[1]) * dir[1] + (p[2] - C[2]) * dir[2]);
+      const reach = r * Math.max(1, Math.tan((jt.bend * Math.PI) / 360)), far = reach + TURN_FADE * r;
+      const ta = Math.max(0, Math.min(1, (far - along) / (far - r)));
+      turn = Math.max(turn, ta * ta * (3 - 2 * ta));
+    });
+    return { at: [c[0] + v[0], c[1] + v[1], c[2] + v[2]], turn };
   };
   const cut = points.map((p) => {
     // A web is cut as the limb it is strung from (a cut-on sleeve's
@@ -1988,7 +2023,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const v = drafted ? line.carry(ls.posed.carry([p[0] - cl.p[0], p[1] - cl.p[1], p[2] - cl.p[2]], cl.s, 0), 0, cl.s) : [p[0] - cl.p[0], p[1] - cl.p[1], p[2] - cl.p[2]];
     const c = line.at(cl.s);
     const u = Math.min(1, Math.max(0, cl.s / ((DRAFT_BLEND * form.height) / 1.75))), w = u * u * (3 - 2 * u);
-    const at = drafted ? [0, 1, 2].map((k) => p[k] + (c[k] + v[k] - p[k]) * w) : p.slice();
+    // Each segment of the limb carried rigid (the upper arm as it is, the
+    // forearm turned about the elbow onto its drafted line), and only within
+    // the cloth's own turn of a joint (its radius round the line) carried
+    // round the turn as above, so the crook is not bunched. Carried round the
+    // turn everywhere, a bend of 130 degrees turned on a radius reaching 17 cm
+    // up the upper arm, and its cap dart was cut 2 cm further down the arm
+    // than straight (the pattern changed with the pose).
+    const rigid = drafted ? formCarry(ls, l, p) : null;
+    const to = rigid ? [0, 1, 2].map((k) => rigid.at[k] + (c[k] + v[k] - rigid.at[k]) * rigid.turn) : [c[0] + v[0], c[1] + v[1], c[2] + v[2]];
+    const at = drafted ? [0, 1, 2].map((k) => p[k] + (to[k] - p[k]) * w) : p.slice();
     // Where it would be with the limb bent to its room: carried from the drafted line onto that one.
     if (elbowEased && l.room && ls.reach && cl.s > l.room.at - ls.width && covers.get(part)?.names !== 'frontBack') {
       // From where it is cut, on the drafted line, and at the distance off it

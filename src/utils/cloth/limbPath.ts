@@ -41,6 +41,8 @@ export interface LimbPath {
    * sleeve's bend would otherwise fold through itself).
    */
   refillet(radius: number | number[]): LimbPath;
+  /** The same line turning sharp at every joint (each corner where its two straight lines meet): what each segment of it is, rigid. */
+  sharpened(): LimbPath;
 }
 
 const STEP = 0.005;
@@ -120,6 +122,7 @@ export function makeJointedPath(origin: number[], dir: number[], joints: PathJoi
   };
   return {
     refillet: (radius) => makeJointedPath(origin, dir, joints.map((jt, i) => ({ ...jt, fillet: Math.max(jt.fillet, typeof radius === 'number' ? radius : radius[i] ?? 0) })), length),
+    sharpened: () => makeJointedPath(origin, dir, joints.map((jt) => ({ ...jt, fillet: 0 })), length),
     length,
     jointAt: joints[last].at,
     bend: joints[last].bend,
