@@ -141,12 +141,13 @@ describe('fullness', () => {
       console.log(`${name} at ${z.toFixed(2)} m: cloth ${q.len.toFixed(2)} m round ${q.round.toFixed(2)} m (x${(q.len / q.round).toFixed(2)})`);
       expect(q.len / q.round, `${name} at ${z.toFixed(2)}`).toBeGreaterThan(least);
       expect(q.len / q.round, `${name} at ${z.toFixed(2)}`).toBeLessThan(most);
-      // Sewn: each seam point where it was sewn on (a millimetre or two of the pleats' pressing).
+      // Sewn: each seam point where it was sewn on (a millimetre or two of the pleats' pressing),
+      // as far off its triangle as it is held: either side of it (a tuck's layer turned back under, negative).
       let gap = 0;
       for (const tk of m.tacks!) {
         const o = bases.get(name)!, X = r.sim.x, at = (i: number, c: number) => X[3 * (o + i) + c];
         const p = [0, 1, 2].map((c) => at(tk.particle, c)), w = [0, 1, 2].map((c) => tk.bary[0] * at(tk.tri[0], c) + tk.bary[1] * at(tk.tri[1], c) + tk.bary[2] * at(tk.tri[2], c));
-        gap = Math.max(gap, Math.hypot(p[0] - w[0], p[1] - w[1], p[2] - w[2]) - tk.offset);
+        gap = Math.max(gap, Math.hypot(p[0] - w[0], p[1] - w[1], p[2] - w[2]) - Math.abs(tk.offset));
       }
       expect(gap, name).toBeLessThan(0.004);
     }
