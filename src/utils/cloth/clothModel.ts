@@ -1552,6 +1552,14 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const liftW = (q: number[], h: number) => [q[0] + upW[0] * h, q[1] + upW[1] * h, q[2] + upW[2] * h];
       const xUp = x0.map((q, i) => (i < nShell ? liftW(q, hang[i] ?? 0) : q));
       const shellUp = shell.points.map((p, i) => [p[0], p[1], p[2] + (hang[i] ?? 0)]);
+      // The hang where a point lies over the garment: read off the triangle under it, not
+      // its nearest point's (a shawl's two end columns, 17 mm apart, took points 14 mm off
+      // each, let down 1.65 mm apart on a fine shell, and the collar's tip went through itself).
+      const hangAt = (q: number[]): number => {
+        if (!nShell) return 0;
+        const { tack } = nearestTack(q, shell.tris, xUp, (i) => shellNormals[i], 0, false, 0);
+        return tack.tri.reduce((acc, i, k) => acc + tack.bary[k] * (hang[i] ?? 0), 0);
+      };
       const letDown = (pieces: AddOnPiece[]) => {
         for (const piece of pieces) {
           const withLoc = piece as AddOnPiece & { loc?: (i: number, j: number) => number };
@@ -1560,20 +1568,13 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
             const mCols = piece.start.length / rowsPerCol;
             const out: number[][] = new Array(piece.start.length);
             for (let c = 0; c < mCols; c++) {
-              const q0 = piece.start[c * rowsPerCol];
-              let best = 0, bd = Infinity;
-              for (let i = 0; i < nShell; i++) { const d = (xUp[i][0] - q0[0]) ** 2 + (xUp[i][1] - q0[1]) ** 2 + (xUp[i][2] - q0[2]) ** 2; if (d < bd) { bd = d; best = i; } }
-              const h0 = hang[best] ?? 0;
+              const h0 = hangAt(piece.start[c * rowsPerCol]);
               for (let r = 0; r < rowsPerCol; r++) out[c * rowsPerCol + r] = liftW(piece.start[c * rowsPerCol + r], -h0);
             }
             piece.start = out;
             continue;
           }
-          piece.start = piece.start.map((q) => {
-            let best = 0, bd = Infinity;
-            for (let i = 0; i < nShell; i++) { const d = (xUp[i][0] - q[0]) ** 2 + (xUp[i][1] - q[1]) ** 2 + (xUp[i][2] - q[2]) ** 2; if (d < bd) { bd = d; best = i; } }
-            return liftW(q, -(hang[best] ?? 0));
-          });
+          piece.start = piece.start.map((q) => liftW(q, -hangAt(q)));
         }
       };
       const lapels = settings.lapels && settings.opening ? lapelPieces(settings.lapels, chainLineRuns(shell.edges, 'roll').map((r) => r.run), hostPanels, wornPanels, xUp, spacing) : [];
