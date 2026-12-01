@@ -2427,49 +2427,27 @@ function trimPolygonEdges2D(poly: Point2D[], setbacks: number[]): TrimmedFace2D 
   const polygon2D: Point2D[] = [];
   const vertexMap: number[] = [];
 
-  const emitPerpStep = (
-    i: number,
-    prevIdx: number,
+  const computeCorner = (
     p: Point2D,
     a: (typeof lines)[number],
     b: (typeof lines)[number],
     dPrev: number,
     dCurr: number
-  ) => {
-    const pIn = { x: p.x - a.uy * dPrev, y: p.y + a.ux * dPrev };
-    const pOut = { x: p.x - b.uy * dCurr, y: p.y + b.ux * dCurr };
-    edgeEnds[prevIdx] = pIn;
-    edgeStarts[i] = pOut;
-    polygon2D.push(pIn);
-    vertexMap.push(i);
-    if (Math.hypot(pOut.x - pIn.x, pOut.y - pIn.y) > 1e-4) {
-      polygon2D.push(pOut);
-      vertexMap.push(i);
-    }
-  };
-
-  for (let i = 0; i < n; i++) {
-    const p = poly[i];
-    const prevIdx = (i - 1 + n) % n;
-    const a = lines[prevIdx], b = lines[i];
-    const dPrev = setbacks[prevIdx] || 0;
-    const dCurr = setbacks[i] || 0;
+  ): { pIn: Point2D; pOut: Point2D; isStep: boolean } => {
     const dMax = Math.max(dPrev, dCurr);
     const det = a.ux * b.uy - a.uy * b.ux;
-
     if (Math.abs(det) < 1e-6) {
-      emitPerpStep(i, prevIdx, p, a, b, dPrev, dCurr);
-      continue;
+      return {
+        pIn: { x: p.x - a.uy * dPrev, y: p.y + a.ux * dPrev },
+        pOut: { x: p.x - b.uy * dCurr, y: p.y + b.ux * dCurr },
+        isStep: true,
+      };
     }
 
     const s = ((b.x - a.x) * b.uy - (b.y - a.y) * b.ux) / det;
     let hit = { x: a.x + a.ux * s, y: a.y + a.uy * s };
     const dist = Math.hypot(hit.x - p.x, hit.y - p.y);
 
-    // When unequal setbacks meet at a shallow corner (e.g. a single bent tab on a
-    // 24- or 36-gon cylinder cap where adjacent cap edges are free cut seams with
-    // setback 0), mitering shifts the vertex by d / sin(theta) >> edge length.
-    // Insert a perpendicular setback step instead so the hinge keeps its true width.
     if (Math.abs(dPrev - dCurr) > 1e-4) {
       const dot = a.ux * b.ux + a.uy * b.uy;
       const trimPrev = (p.x - hit.x) * a.ux + (p.y - hit.y) * a.uy;
@@ -2478,20 +2456,99 @@ function trimPolygonEdges2D(poly: Point2D[], setbacks: number[]): TrimmedFace2D 
         dot > 0.9 ||
         (dot > 0.5 && (trimPrev > 0.85 * a.len || trimCurr > 0.85 * b.len))
       ) {
-        emitPerpStep(i, prevIdx, p, a, b, dPrev, dCurr);
-        continue;
+        return {
+          pIn: { x: p.x - a.uy * dPrev, y: p.y + a.ux * dPrev },
+          pOut: { x: p.x - b.uy * dCurr, y: p.y + b.ux * dCurr },
+          isStep: true,
+        };
       }
     }
 
-    // Miter guard on acute corners so setbacks cannot shoot spikes far out of bounds
     if (dMax > 0 && dist > 4 * dMax) {
       const scale = (4 * dMax) / dist;
       hit = { x: p.x + (hit.x - p.x) * scale, y: p.y + (hit.y - p.y) * scale };
     }
-    edgeEnds[prevIdx] = hit;
-    edgeStarts[i] = { ...hit };
-    polygon2D.push(hit);
-    vertexMap.push(i);
+    return { pIn: hit, pOut: { ...hit }, isStep: false };
+  };
+
+  // Detect short zero-setback collinear stubs (e.g. thin-shell wall-thickness rims
+  // adjacent to a partial-width flange) that get completely consumed by an adjacent
+  // perpendicular bend's setback. Collapsing these stubs lets the perpendicular bend
+  // intersect the surviving collinear flange directly instead of falsely clamping the
+  // entire web's setback to zero.
+  const active = new Array<boolean>(n).fill(true);
+  for (let pass = 0; pass < 2; pass++) {
+    const activeIndices: number[] = [];
+    for (let i = 0; i < n; i++) if (active[i]) activeIndices.push(i);
+    if (activeIndices.length <= 3) break;
+
+    const tmpStarts = new Map<number, Point2D>();
+    const tmpEnds = new Map<number, Point2D>();
+    for (let k = 0; k < activeIndices.length; k++) {
+      const prevIdx = activeIndices[(k - 1 + activeIndices.length) % activeIndices.length];
+      const currIdx = activeIndices[k];
+      const c = computeCorner(
+        poly[currIdx],
+        lines[prevIdx],
+        lines[currIdx],
+        setbacks[prevIdx] || 0,
+        setbacks[currIdx] || 0
+      );
+      tmpEnds.set(prevIdx, c.pIn);
+      tmpStarts.set(currIdx, c.pOut);
+    }
+
+    let collapsedAny = false;
+    let remaining = activeIndices.length;
+    for (let k = 0; k < activeIndices.length; k++) {
+      if (remaining <= 3) break;
+      const idx = activeIndices[k];
+      if ((setbacks[idx] || 0) > 1e-6) continue;
+      const prevIdx = activeIndices[(k - 1 + activeIndices.length) % activeIndices.length];
+      const nextIdx = activeIndices[(k + 1) % activeIndices.length];
+      const dotPrev = lines[prevIdx].ux * lines[idx].ux + lines[prevIdx].uy * lines[idx].uy;
+      const dotNext = lines[idx].ux * lines[nextIdx].ux + lines[idx].uy * lines[nextIdx].uy;
+      if (dotPrev < 0.995 && dotNext < 0.995) continue;
+      const t1 = tmpStarts.get(idx)!;
+      const t2 = tmpEnds.get(idx)!;
+      const projLen = (t2.x - t1.x) * lines[idx].ux + (t2.y - t1.y) * lines[idx].uy;
+      if (projLen <= 1e-4) {
+        active[idx] = false;
+        remaining--;
+        collapsedAny = true;
+      }
+    }
+    if (!collapsedAny) break;
+  }
+
+  const activeIndices: number[] = [];
+  for (let i = 0; i < n; i++) if (active[i]) activeIndices.push(i);
+
+  for (let k = 0; k < activeIndices.length; k++) {
+    const prevIdx = activeIndices[(k - 1 + activeIndices.length) % activeIndices.length];
+    const currIdx = activeIndices[k];
+    const c = computeCorner(
+      poly[currIdx],
+      lines[prevIdx],
+      lines[currIdx],
+      setbacks[prevIdx] || 0,
+      setbacks[currIdx] || 0
+    );
+    edgeEnds[prevIdx] = c.pIn;
+    edgeStarts[currIdx] = c.pOut;
+    polygon2D.push(c.pIn);
+    vertexMap.push(currIdx);
+    if (c.isStep && Math.hypot(c.pOut.x - c.pIn.x, c.pOut.y - c.pIn.y) > 1e-4) {
+      polygon2D.push(c.pOut);
+      vertexMap.push(currIdx);
+    }
+    // Any collapsed zero-setback stubs between prevIdx and currIdx collapse to c.pIn
+    let walk = (prevIdx + 1) % n;
+    while (walk !== currIdx) {
+      edgeStarts[walk] = { ...c.pIn };
+      edgeEnds[walk] = { ...c.pIn };
+      walk = (walk + 1) % n;
+    }
   }
 
   return { polygon2D, edgeStarts, edgeEnds, vertexMap };
@@ -2501,7 +2558,7 @@ function trimPolygon2D(poly: Point2D[], setbacks: number[]): Point2D[] {
   return trimPolygonEdges2D(poly, setbacks).polygon2D;
 }
 
-function isTrimmedPolygonValid2D(origPoly: Point2D[], tr: TrimmedFace2D): boolean {
+function isTrimmedPolygonValid2D(origPoly: Point2D[], tr: TrimmedFace2D, setbacks?: number[]): boolean {
   const n = origPoly.length;
   const trimmed = tr.polygon2D;
   const m = trimmed.length;
@@ -2522,6 +2579,10 @@ function isTrimmedPolygonValid2D(origPoly: Point2D[], tr: TrimmedFace2D): boolea
     if (oLen < 1e-3) continue;
     const t1 = tr.edgeStarts[i];
     const t2 = tr.edgeEnds[i];
+    // Allow zero-setback collinear stubs that were cleanly collapsed to a point
+    if ((!setbacks || (setbacks[i] || 0) <= 1e-6) && Math.hypot(t2.x - t1.x, t2.y - t1.y) <= 1e-4) {
+      continue;
+    }
     const projLen = ((t2.x - t1.x) * oDx + (t2.y - t1.y) * oDy) / oLen;
     if (projLen < Math.min(0.15, 0.05 * oLen)) return false;
   }
@@ -2557,7 +2618,7 @@ function solveSimultaneousSetbacks2D(
     };
   }
 
-  const valid = (sb: number[]) => isTrimmedPolygonValid2D(poly, trimPolygonEdges2D(poly, sb));
+  const valid = (sb: number[]) => isTrimmedPolygonValid2D(poly, trimPolygonEdges2D(poly, sb), sb);
   if (valid(desiredSetbacks)) {
     return {
       setbacks: [...desiredSetbacks],
@@ -2609,7 +2670,7 @@ function clampEdgeSetbackForPolygon2D(
   if (desiredSetback <= 0) return { setback: 0, clamped: false };
   const testWith = (val: number) => {
     const sb = baseSetbacks.map((d, i) => (i === edgeIdx ? val : d));
-    return isTrimmedPolygonValid2D(poly, trimPolygonEdges2D(poly, sb));
+    return isTrimmedPolygonValid2D(poly, trimPolygonEdges2D(poly, sb), sb);
   };
   if (testWith(desiredSetback)) {
     return { setback: desiredSetback, clamped: false };
@@ -2986,7 +3047,7 @@ function unfoldSurfaceToIslands(
     // up invalid when combined with unvisited free edges, relax that face safely.
     for (const st of placedFaces.values()) {
       let tr = trimPolygonEdges2D(st.polygon2D, st.setbacks);
-      if (st.setbacks.some((d) => d > 0) && !isTrimmedPolygonValid2D(st.polygon2D, tr)) {
+      if (st.setbacks.some((d) => d > 0) && !isTrimmedPolygonValid2D(st.polygon2D, tr, st.setbacks)) {
         const relaxed = solveSimultaneousSetbacks2D(st.polygon2D, st.setbacks);
         st.setbacks = relaxed.setbacks;
         tr = trimPolygonEdges2D(st.polygon2D, st.setbacks);
@@ -3624,12 +3685,42 @@ function unfoldSurfaceToIslands(
             deduped.push(pt);
           }
         }
-        if (deduped.length >= 3) {
-          const first = deduped[0];
-          const last = deduped[deduped.length - 1];
-          if (Math.hypot(first.x - last.x, first.y - last.y) > 1e-3) {
-            deduped.push({ ...first });
+        // Drop closing duplicate before hairpin pass so wrap-around hairpins are also caught
+        if (
+          deduped.length > 2 &&
+          Math.hypot(deduped[0].x - deduped[deduped.length - 1].x, deduped[0].y - deduped[deduped.length - 1].y) <= 1e-3
+        ) {
+          deduped.pop();
+        }
+        // Strip 180-degree collinear hairpin backtracks (e.g. when bend_radius_mm = 0
+        // causes a bend tangent to land slightly behind a corner edge), preventing
+        // double-cut laser passes along the same segment.
+        let cleaned = true;
+        while (cleaned && deduped.length >= 4) {
+          cleaned = false;
+          for (let k = 0; k < deduped.length; k++) {
+            const a = deduped[(k - 1 + deduped.length) % deduped.length];
+            const b = deduped[k];
+            const c = deduped[(k + 1) % deduped.length];
+            const abx = b.x - a.x, aby = b.y - a.y;
+            const bcx = c.x - b.x, bcy = c.y - b.y;
+            const abLen = Math.hypot(abx, aby);
+            const bcLen = Math.hypot(bcx, bcy);
+            if (abLen < 1e-4 || bcLen < 1e-4) {
+              deduped.splice(k, 1);
+              cleaned = true;
+              break;
+            }
+            const cosAng = (abx * bcx + aby * bcy) / (abLen * bcLen);
+            if (cosAng < -0.999) {
+              deduped.splice(k, 1);
+              cleaned = true;
+              break;
+            }
           }
+        }
+        if (deduped.length >= 3) {
+          deduped.push({ ...deduped[0] });
           cutPolylines2D.push(deduped);
         }
       }
@@ -3689,6 +3780,47 @@ function unfoldSurfaceToIslands(
         }
         if (notches.length > 0) {
           seam.alignmentNotches = notches;
+        }
+      }
+    }
+
+    // Trim fold-line endpoints back from corner relief cutouts so laser/score
+    // fold centerlines never overhang into empty relief notch voids.
+    if (reliefNotches.length > 0 && foldEdges.length > 0) {
+      const clipEndpointAgainstPoly = (
+        endPt: Point2D,
+        otherPt: Point2D,
+        poly: Point2D[]
+      ): Point2D => {
+        if (!pointInPolygon(endPt, poly)) return endPt;
+        const dx = otherPt.x - endPt.x;
+        const dy = otherPt.y - endPt.y;
+        let bestT = 0;
+        for (let k = 0; k < poly.length; k++) {
+          const a = poly[k];
+          const b = poly[(k + 1) % poly.length];
+          const ex = b.x - a.x;
+          const ey = b.y - a.y;
+          const det = dx * ey - dy * ex;
+          if (Math.abs(det) < 1e-9) continue;
+          const rx = a.x - endPt.x;
+          const ry = a.y - endPt.y;
+          const t = (rx * ey - ry * ex) / det;
+          const u = (rx * dy - ry * dx) / det;
+          if (t >= 0 && t <= 0.45 && u >= -1e-6 && u <= 1 + 1e-6 && t > bestT) {
+            bestT = t;
+          }
+        }
+        return bestT > 0
+          ? { x: endPt.x + dx * bestT, y: endPt.y + dy * bestT }
+          : endPt;
+      };
+
+      for (const fe of foldEdges) {
+        for (const rn of reliefNotches) {
+          if (rn.polygon2D.length < 3) continue;
+          fe.p1 = clipEndpointAgainstPoly(fe.p1, fe.p2, rn.polygon2D);
+          fe.p2 = clipEndpointAgainstPoly(fe.p2, fe.p1, rn.polygon2D);
         }
       }
     }
@@ -4008,16 +4140,47 @@ function renderSheetUnfoldSvg(
   const sheetW = Math.max(50, singleSheet ? singleSheet.widthMm : options.sheetWidthMm);
   const sheetH = Math.max(50, singleSheet ? singleSheet.heightMm : options.sheetHeightMm);
   const numSheets = singleSheet ? 1 : Math.max(1, sheets.length);
-  const totalHeight = numSheets * sheetH;
 
   const fmt = (n: number) => Number(n.toFixed(3));
+  const islandsToRender = singleSheet
+    ? islands.filter((isl) => isl.sheetIndex === singleSheet.index)
+    : islands;
+
+  // Stack sheets edge-to-edge at y = sheetIdx * sheetH so Etch's multi-sheet
+  // splitter recognises the stack, and expand the SVG viewBox if any island
+  // overhangs nominal sheet bounds so CAM/SVG viewers never silently clip cuts.
   const sheetYOffset = (sheetIdx: number) => (singleSheet ? 0 : sheetIdx * sheetH);
+  const nominalTotalHeight = numSheets * sheetH;
+  let maxContentX = sheetW;
+  let maxContentY = nominalTotalHeight;
+  const includeBounds = (x: number, y: number) => {
+    if (x > maxContentX) maxContentX = x;
+    if (y > maxContentY) maxContentY = y;
+  };
+  for (const isl of islandsToRender) {
+    const yOff = sheetYOffset(isl.sheetIndex);
+    for (const loop of isl.cutPolylines2D) {
+      for (const p of loop) includeBounds(p.x, p.y + yOff);
+    }
+    for (const loop of isl.seamPolylines2D) {
+      for (const p of loop) includeBounds(p.x, p.y + yOff);
+    }
+    for (const fe of isl.foldEdges) {
+      includeBounds(fe.p1.x, fe.p1.y + yOff);
+      includeBounds(fe.p2.x, fe.p2.y + yOff);
+    }
+  }
+
+  const overflowMarginMm = Math.max(4, options.marginMm || 8);
+  const canvasWidth = maxContentX > sheetW ? maxContentX + overflowMarginMm : sheetW;
+  const totalHeight = maxContentY > nominalTotalHeight ? maxContentY + overflowMarginMm : nominalTotalHeight;
 
   const sheetOutlineParts: string[] = [];
   const cutParts: string[] = [];
   const mountainParts: string[] = [];
   const valleyParts: string[] = [];
   const seamTabParts: string[] = [];
+  const bendTangentParts: string[] = [];
   const stitchHoleParts: string[] = [];
   const labelParts: string[] = [];
 
@@ -4029,7 +4192,7 @@ function renderSheetUnfoldSvg(
       if (options.includeLabels) {
         const groupSuffix = singleSheet.groupLabel ? ` — ${escapeXml(singleSheet.groupLabel)}` : '';
         sheetOutlineParts.push(
-          `    <text x="10" y="20" data-operation="ghost" font-family="sans-serif" font-size="12" font-weight="bold" fill="#64748b">Sheet ${singleSheet.index + 1}${groupSuffix} (${fmt(sheetW)}mm x ${fmt(sheetH)}mm, ${options.mode})</text>`
+          `    <text x="8" y="5.5" data-operation="ghost" font-family="sans-serif" font-size="4.5" font-weight="bold" fill="#64748b">Sheet ${singleSheet.index + 1}${groupSuffix} (${fmt(sheetW)}mm x ${fmt(sheetH)}mm, ${options.mode})</text>`
         );
       }
     } else {
@@ -4041,16 +4204,12 @@ function renderSheetUnfoldSvg(
         if (options.includeLabels) {
           const groupSuffix = sheets[s]?.groupLabel ? ` — ${escapeXml(sheets[s].groupLabel!)}` : '';
           sheetOutlineParts.push(
-            `    <text x="10" y="${fmt(y0 + 20)}" data-operation="ghost" font-family="sans-serif" font-size="12" font-weight="bold" fill="#64748b">Sheet ${s + 1}${groupSuffix} (${fmt(sheetW)}mm x ${fmt(sheetH)}mm, ${options.mode})</text>`
+            `    <text x="8" y="${fmt(y0 + 5.5)}" data-operation="ghost" font-family="sans-serif" font-size="4.5" font-weight="bold" fill="#64748b">Sheet ${s + 1}${groupSuffix} (${fmt(sheetW)}mm x ${fmt(sheetH)}mm, ${options.mode})</text>`
           );
         }
       }
     }
   }
-
-  const islandsToRender = singleSheet
-    ? islands.filter((isl) => isl.sheetIndex === singleSheet.index)
-    : islands;
 
   for (const isl of islandsToRender) {
     const yOff = sheetYOffset(isl.sheetIndex);
@@ -4098,9 +4257,9 @@ function renderSheetUnfoldSvg(
     for (const fe of isl.foldEdges) {
       if (fe.bendZonePolygon2D && fe.bendZonePolygon2D.length === 4) {
         const bz = fe.bendZonePolygon2D;
-        seamTabParts.push(
-          `    <line x1="${fmt(bz[0].x)}" y1="${fmt(bz[0].y + yOff)}" x2="${fmt(bz[1].x)}" y2="${fmt(bz[1].y + yOff)}" stroke-dasharray="1.5,1.5" data-operation="ghost" />`,
-          `    <line x1="${fmt(bz[3].x)}" y1="${fmt(bz[3].y + yOff)}" x2="${fmt(bz[2].x)}" y2="${fmt(bz[2].y + yOff)}" stroke-dasharray="1.5,1.5" data-operation="ghost" />`
+        bendTangentParts.push(
+          `    <line x1="${fmt(bz[0].x)}" y1="${fmt(bz[0].y + yOff)}" x2="${fmt(bz[1].x)}" y2="${fmt(bz[1].y + yOff)}" />`,
+          `    <line x1="${fmt(bz[3].x)}" y1="${fmt(bz[3].y + yOff)}" x2="${fmt(bz[2].x)}" y2="${fmt(bz[2].y + yOff)}" />`
         );
       }
 
@@ -4150,11 +4309,27 @@ function renderSheetUnfoldSvg(
     }
   }
 
+  const extraSettings: string[] = [];
+  if (options.mode === 'sheet_metal') {
+    extraSettings.push(`BendRadius=${options.bendRadiusMm.toFixed(2)}mm`, `KFactor=${options.kFactor.toFixed(2)}`);
+  } else if (options.mode === 'papercraft') {
+    extraSettings.push(`TabWidth=${options.tabWidthMm.toFixed(1)}mm`);
+  } else if (options.mode === 'soft_goods') {
+    extraSettings.push(`SeamAllowance=${options.seamAllowanceMm.toFixed(1)}mm`, `StitchPitch=${options.stitchPitchMm.toFixed(1)}mm`);
+  }
+  if (options.sheetPreset) {
+    extraSettings.push(`SheetPreset=${options.sheetPreset}`);
+  }
+
   return [
-    `<svg width="${fmt(sheetW)}mm" height="${fmt(totalHeight)}mm" viewBox="0 0 ${fmt(sheetW)} ${fmt(totalHeight)}" xmlns="http://www.w3.org/2000/svg">`,
+    `<svg width="${fmt(canvasWidth)}mm" height="${fmt(totalHeight)}mm" viewBox="0 0 ${fmt(canvasWidth)} ${fmt(totalHeight)}" xmlns="http://www.w3.org/2000/svg">`,
     `  <!-- Generated by PhysBox Sheet Unfold Engine -->`,
     `  <!-- Settings: Mode=${options.mode}, Thickness=${options.thicknessMm.toFixed(1)}mm, Scale=${(options.scaleFactor * 100).toFixed(0)}% -->`,
+    extraSettings.length > 0 ? `  <!-- ModeSettings: ${extraSettings.join(', ')} -->` : '',
     sheetOutlineParts.length > 0 ? `  <g id="layer-sheet-bounds" data-operation="ghost">\n${sheetOutlineParts.join('\n')}\n  </g>` : '',
+    bendTangentParts.length > 0
+      ? `  <g id="layer-bend-tangents" data-operation="ghost" fill="none" stroke="#94a3b8" stroke-width="0.2" stroke-dasharray="1.5,1.5">\n${bendTangentParts.join('\n')}\n  </g>`
+      : '',
     seamTabParts.length > 0
       ? `  <g id="layer-seams-tabs" data-operation="etch" fill="none" stroke="#9333ea" stroke-width="0.25">\n${seamTabParts.join('\n')}\n  </g>`
       : '',

@@ -107,6 +107,8 @@ export interface ContourLayer {
   labelPos2D?: Point2D;
   /** Engraved layer number anchors for every solid island large enough to hold one, primary island first. */
   labelPositions2D?: Point2D[];
+  /** Per-island label text and scaled font size (mm), aligned with `labelPositions2D`. */
+  labelItems2D?: Array<{ pt: Point2D; text: string; fontSize: number }>;
   /**
    * The layer's model-space corner that lands on `placedPos2D`: its minimum x,
    * and its *maximum* y, because plan-view y runs up and SVG y runs down.
@@ -128,6 +130,8 @@ export interface ContourSliceResult {
   offSheet?: string[];
   /** The nested cut sheets. */
   svg?: string;
+  /** Per-sheet standalone SVGs when `sheetCount > 1` (for `split_sheets`). */
+  sheetSvgs?: string[];
   /** All contours overlaid in model space — the relief map itself. */
   mapSvg?: string;
   layers?: ContourLayer[];
@@ -1466,6 +1470,31 @@ export function exportContourSliceSvg(
     }
     if (loops.length === 0) { emptyLayers++; continue; }
 
+    // If a slice plane landed directly on mesh vertices or coplanar edges on a
+    // watertight mesh, a tiny 10-50 um Z nudge inside the same layer band steps
+    // cleanly off the degeneracy without moving the contour measurably.
+    if (layerStats.openChainsClosed > 0 && band > 2e-4) {
+      const baseZ = z;
+      const epsList = [1e-5, -1e-5, 5e-5, -5e-5];
+      for (const eps of epsList) {
+        const altZ = baseZ + eps;
+        if (altZ <= bandLo + 1e-6 || altZ >= bandLo + band - 1e-6) continue;
+        const altStats: ChainStats = { openChainsClosed: 0, maxGapMm: 0 };
+        const altLoops = contoursAtZ(scaledTris, altZ, solidIds, altStats);
+        if (
+          altLoops.length > 0 &&
+          (altStats.openChainsClosed < layerStats.openChainsClosed ||
+            (altStats.openChainsClosed === layerStats.openChainsClosed &&
+              altStats.maxGapMm < layerStats.maxGapMm - 1e-3))
+        ) {
+          z = altZ;
+          loops = altLoops;
+          layerStats = altStats;
+          if (layerStats.openChainsClosed === 0) break;
+        }
+      }
+    }
+
     if (layerStats.openChainsClosed > 0) {
       openLayerCount++;
       totalOpenChains += layerStats.openChainsClosed;
@@ -1518,16 +1547,40 @@ export function exportContourSliceSvg(
   // nesting ninety copies, and it is usually the sign that a part wanted to be
   // left out of the stack altogether.
   {
+    const loopBounds = (l: ContourLayer) => {
+      let lx0 = Infinity, lx1 = -Infinity, ly0 = Infinity, ly1 = -Infinity;
+      for (const loop of l.loops) {
+        for (const p of loop) {
+          if (p.x < lx0) lx0 = p.x;
+          if (p.x > lx1) lx1 = p.x;
+          if (p.y < ly0) ly0 = p.y;
+          if (p.y > ly1) ly1 = p.y;
+        }
+      }
+      return { w: lx1 - lx0, h: ly1 - ly0 };
+    };
     let runStart = 0;
+    let startBounds = layers.length > 0 ? loopBounds(layers[0]) : { w: 0, h: 0 };
     let longest = { start: 0, length: 1 };
     for (let i = 1; i <= layers.length; i++) {
-      const same =
-        i < layers.length &&
-        layers[i].pieceCount === layers[i - 1].pieceCount &&
-        Math.abs(layers[i].areaMm2 - layers[i - 1].areaMm2) <= 0.01 * Math.max(layers[i].areaMm2, 1);
+      let same = false;
+      if (i < layers.length) {
+        const ref = layers[runStart];
+        const cur = layers[i];
+        if (
+          cur.pieceCount === ref.pieceCount &&
+          Math.abs(cur.areaMm2 - ref.areaMm2) <= 0.01 * Math.max(ref.areaMm2, 1)
+        ) {
+          const curBounds = loopBounds(cur);
+          same =
+            Math.abs(curBounds.w - startBounds.w) <= Math.max(0.5, 0.01 * startBounds.w) &&
+            Math.abs(curBounds.h - startBounds.h) <= Math.max(0.5, 0.01 * startBounds.h);
+        }
+      }
       if (same) continue;
       if (i - runStart > longest.length) longest = { start: runStart, length: i - runStart };
       runStart = i;
+      if (i < layers.length) startBounds = loopBounds(layers[i]);
     }
     if (longest.length >= 8) {
       const first = layers[longest.start].index + 1;
@@ -1637,14 +1690,25 @@ export function exportContourSliceSvg(
     for (const layer of layers) {
       const islands = extractSolidIslands(layer.nominalLoops ?? layer.loops);
       const anchors: Point2D[] = [];
+      const items: Array<{ pt: Point2D; text: string; fontSize: number }> = [];
+      const text = String(layer.index + 1);
       for (const island of islands) {
         const deep = deepestIslandPoint(island.loops);
-        // Below this the number is bigger than the material it is engraved on.
-        if (deep && deep.clearanceMm >= 3) anchors.push(deep.pt);
+        // Scale engrave font dynamically to fit narrow walls/spires without overflowing
+        // cut perimeters; below 1.5 mm clearance even a 2 mm label won't read cleanly.
+        if (deep && deep.clearanceMm >= 1.5) {
+          const fontSize = +Math.max(
+            2.0,
+            Math.min(8.0, (deep.clearanceMm * 1.35) / Math.max(1, text.length * 0.55))
+          ).toFixed(2);
+          anchors.push(deep.pt);
+          items.push({ pt: deep.pt, text, fontSize });
+        }
       }
       if (anchors.length > 0) {
         layer.labelPositions2D = anchors;
         layer.labelPos2D = anchors[0];
+        layer.labelItems2D = items;
       }
     }
   }
@@ -1730,54 +1794,105 @@ export function exportContourSliceSvg(
   }
 
   // ---- cut sheets ----
-  const totalWidth = sheetWidthMm;
-  const totalHeight = sheetHeightMm * sheetCount;
+  // Compute per-sheet content extents so oversized slices never spill across a
+  // sheet seam into the next sheet's parts, and expand the SVG viewBox so
+  // overhanging geometry is never silently clipped by CAM/SVG viewers.
+  const sheetContentMaxX = new Array<number>(sheetCount).fill(sheetWidthMm);
+  const sheetContentMaxY = new Array<number>(sheetCount).fill(0);
+  for (const layer of layers) {
+    const s = layer.sheetIndex ?? 0;
+    const pos = layer.placedPos2D!;
+    const w = layer.width2D ?? 0;
+    const h = layer.height2D ?? 0;
+    if (s >= 0 && s < sheetCount) {
+      if (pos.x + w > sheetContentMaxX[s]) sheetContentMaxX[s] = pos.x + w;
+      if (pos.y + h > sheetContentMaxY[s]) sheetContentMaxY[s] = pos.y + h;
+    }
+  }
 
-  let svg = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n`;
-  svg += `<svg width="${totalWidth}mm" height="${totalHeight}mm" viewBox="0 0 ${totalWidth} ${totalHeight}" xmlns="http://www.w3.org/2000/svg">\n`;
-  svg += `  <!-- Generated by PhysBox Contour Slice Engine -->\n`;
-  svg += `  <!-- Settings: Layers=${layers.length}, Thickness=${(thickness * 1000).toFixed(1)}mm, ` +
+  const sheetYOffsets: number[] = [];
+  let cursorY = 0;
+  for (let s = 0; s < sheetCount; s++) {
+    sheetYOffsets.push(cursorY);
+    const neededH = sheetContentMaxY[s] > sheetHeightMm
+      ? sheetContentMaxY[s] + marginMm
+      : sheetHeightMm;
+    cursorY += neededH;
+  }
+  const maxContentX = Math.max(sheetWidthMm, ...sheetContentMaxX);
+  const totalWidth = maxContentX > sheetWidthMm ? +(maxContentX + marginMm).toFixed(2) : sheetWidthMm;
+  const totalHeight = +Math.max(sheetHeightMm, cursorY).toFixed(2);
+  const settingsComment =
+    `  <!-- Settings: Layers=${layers.length}, Thickness=${(thickness * 1000).toFixed(1)}mm, ` +
     `Sample=${options.slicePosition}, Kerf=${(options.kerf * 1000).toFixed(2)}mm, ` +
     `Scale=${(scaleFactor * 100).toFixed(0)}%, Pins=${pins.length ? `${pins.length} x ${(options.pinDiameter * 1000).toFixed(1)}mm` : 'none'} -->\n\n`;
 
-  if (options.includeSheetOutline) {
-    for (let s = 0; s < sheetCount; s++) {
-      const sheetY = s * sheetHeightMm;
-      svg += `  <rect x="0" y="${sheetY}" width="${sheetWidthMm}" height="${sheetHeightMm}" data-operation="ghost" fill="none" stroke="#94A3B8" stroke-width="0.5" stroke-dasharray="4 4" />\n`;
-      if (options.includeLabels) {
-        svg += `  <text x="10" y="${sheetY + 20}" data-operation="ghost" fill="#64748B" font-family="sans-serif" font-size="12" font-weight="bold">Sheet ${s + 1} (${sheetWidthMm}mm x ${sheetHeightMm}mm${scaleFactor !== 1 ? ` @ ${(scaleFactor * 100).toFixed(0)}% scale` : ''})</text>\n`;
+  const renderContourSvg = (onlySheet?: number): string => {
+    const isSingle = onlySheet !== undefined;
+    const w = isSingle
+      ? (sheetContentMaxX[onlySheet] > sheetWidthMm ? +(sheetContentMaxX[onlySheet] + marginMm).toFixed(2) : sheetWidthMm)
+      : totalWidth;
+    const h = isSingle
+      ? +(sheetContentMaxY[onlySheet] > sheetHeightMm ? sheetContentMaxY[onlySheet] + marginMm : sheetHeightMm).toFixed(2)
+      : totalHeight;
+    const yOfSheet = (s: number) => (isSingle ? 0 : (sheetYOffsets[s] ?? s * sheetHeightMm));
+    const sheetIndices = isSingle ? [onlySheet] : Array.from({ length: sheetCount }, (_, i) => i);
+    const sheetLayers = isSingle ? layers.filter((l) => (l.sheetIndex ?? 0) === onlySheet) : layers;
+
+    let out = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n`;
+    out += `<svg width="${w}mm" height="${h}mm" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">\n`;
+    out += `  <!-- Generated by PhysBox Contour Slice Engine -->\n`;
+    out += settingsComment;
+
+    if (options.includeSheetOutline) {
+      for (const s of sheetIndices) {
+        const sheetY = yOfSheet(s);
+        out += `  <rect x="0" y="${sheetY}" width="${sheetWidthMm}" height="${sheetHeightMm}" data-operation="ghost" fill="none" stroke="#94A3B8" stroke-width="0.5" stroke-dasharray="4 4" />\n`;
+        if (options.includeLabels) {
+          out += `  <text x="8" y="${(sheetY + 5.5).toFixed(2)}" data-operation="ghost" fill="#64748B" font-family="sans-serif" font-size="4.5" font-weight="bold">Sheet ${s + 1} (${sheetWidthMm}mm x ${sheetHeightMm}mm${scaleFactor !== 1 ? ` @ ${(scaleFactor * 100).toFixed(0)}% scale` : ''})</text>\n`;
+        }
       }
+      out += `\n`;
     }
-    svg += `\n`;
-  }
 
-  svg += `  <g id="cut-paths" data-operation="cut" stroke="#FF0000" stroke-width="0.2" fill="none" stroke-linejoin="round" stroke-linecap="round">\n`;
-  // The sheets are drawn one below another, so each layer drops by its sheet.
-  const sheetTop = (layer: ContourLayer) => (layer.sheetIndex ?? 0) * sheetHeightMm;
-  for (const layer of layers) {
-    const pos = layer.placedPos2D!;
-    const off = layer.modelOffset2D!;
-    svg += loopsPath(layer.loops, pos.x - off.x, sheetTop(layer) + pos.y + off.y);
-  }
-  svg += `  </g>\n\n`;
-
-  if (options.includeLabels) {
-    svg += `  <g id="engrave-labels" data-operation="etch" fill="#0000FF" font-family="sans-serif" font-size="8" text-anchor="middle" dominant-baseline="central">\n`;
-    for (const layer of layers) {
-      const anchors = layer.labelPositions2D ?? (layer.labelPos2D ? [layer.labelPos2D] : []);
-      if (anchors.length === 0) continue;
+    out += `  <g id="cut-paths" data-operation="cut" stroke="#FF0000" stroke-width="0.2" fill="none" stroke-linejoin="round" stroke-linecap="round">\n`;
+    for (const layer of sheetLayers) {
       const pos = layer.placedPos2D!;
       const off = layer.modelOffset2D!;
-      for (const anchor of anchors) {
-        const x = pos.x - off.x + anchor.x;
-        const y = sheetTop(layer) + pos.y + off.y - anchor.y;
-        svg += `    <text x="${x.toFixed(2)}" y="${y.toFixed(2)}">${escapeXml(String(layer.index + 1))}</text>\n`;
-      }
+      out += loopsPath(layer.loops, pos.x - off.x, yOfSheet(layer.sheetIndex ?? 0) + pos.y + off.y);
     }
-    svg += `  </g>\n`;
-  }
+    out += `  </g>\n\n`;
 
-  svg += `</svg>`;
+    if (options.includeLabels) {
+      out += `  <g id="engrave-labels" data-operation="etch" fill="#0000FF" font-family="sans-serif" font-size="8" text-anchor="middle" dominant-baseline="central">\n`;
+      for (const layer of sheetLayers) {
+        const items = layer.labelItems2D ?? (layer.labelPositions2D ?? (layer.labelPos2D ? [layer.labelPos2D] : [])).map((pt) => ({
+          pt,
+          text: String(layer.index + 1),
+          fontSize: 8,
+        }));
+        if (items.length === 0) continue;
+        const pos = layer.placedPos2D!;
+        const off = layer.modelOffset2D!;
+        const sTop = yOfSheet(layer.sheetIndex ?? 0);
+        for (const item of items) {
+          const x = pos.x - off.x + item.pt.x;
+          const y = sTop + pos.y + off.y - item.pt.y;
+          const fsAttr = item.fontSize < 7.99 ? ` font-size="${item.fontSize}"` : '';
+          out += `    <text x="${x.toFixed(2)}" y="${y.toFixed(2)}"${fsAttr}>${escapeXml(item.text)}</text>\n`;
+        }
+      }
+      out += `  </g>\n`;
+    }
+
+    out += `</svg>`;
+    return out;
+  };
+
+  const svg = renderContourSvg();
+  const sheetSvgs = sheetCount > 1
+    ? Array.from({ length: sheetCount }, (_, s) => renderContourSvg(s))
+    : undefined;
 
   // ---- relief map preview: every contour where it actually sits ----
   const pad = 6;
@@ -1804,6 +1919,7 @@ export function exportContourSliceSvg(
   return {
     success: true,
     svg,
+    ...(sheetSvgs ? { sheetSvgs } : {}),
     mapSvg,
     layers,
     sheetCount,

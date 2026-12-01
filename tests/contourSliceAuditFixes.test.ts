@@ -810,4 +810,101 @@ describe('Contour Slice Outputter Audit Fixes (C-*)', () => {
       }
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Laser Contour Audit Fixes: overflow stride, curved identical-layer check,
+  // dynamic label font-size on narrow parts, and per-sheet SVG split.
+  // -------------------------------------------------------------------------
+  describe('Laser Contour Audit Fixes', () => {
+    it('prevents cross-sheet overlap and viewBox clipping when slices exceed sheet height', () => {
+      const wideBlock: SceneGraph = {
+        nodes: [{
+          id: 'wide',
+          name: 'wide',
+          type: 'body',
+          pos: [0, 0, 0.006],
+          joints: [],
+          children: [],
+          geoms: [{ name: 'b', type: 'box', size: [0.045, 0.045, 0.006] }],
+        }],
+      };
+      const res = exportContourSliceSvg(wideBlock, {
+        ...DEFAULT_CONTOUR_OPTIONS,
+        materialThickness: 0.003,
+        sheetWidth: 0.07,
+        sheetHeight: 0.07,
+        pinHoles: false,
+      });
+      expect(res.success).toBe(true);
+      expect(res.sheetCount).toBeGreaterThanOrEqual(2);
+      expect(res.sheetSvgs).toHaveLength(res.sheetCount!);
+      const vb = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(res.svg!);
+      expect(vb).not.toBeNull();
+      // ViewBox must expand beyond nominal 70 mm width and 70*sheets height to avoid clipping
+      expect(parseFloat(vb![1])).toBeGreaterThan(90);
+      expect(parseFloat(vb![2])).toBeGreaterThan(res.sheetCount! * 70);
+    });
+
+    it('does not falsely flag a gradually tapering curved cone as identical cross-sections', () => {
+      // Build a 16-gon tapered frustum (r=40mm -> r=30mm over 30mm height, sliced at 2mm = 15 layers)
+      const segs = 16;
+      const verts: number[] = [];
+      const faces: number[] = [];
+      const rBot = 0.04, rTop = 0.03, h = 0.03;
+      verts.push(0, 0, 0, 0, 0, h); // 0 = bottom center, 1 = top center
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        verts.push(Math.cos(a) * rBot, Math.sin(a) * rBot, 0);
+        verts.push(Math.cos(a) * rTop, Math.sin(a) * rTop, h);
+      }
+      for (let i = 0; i < segs; i++) {
+        const b0 = 2 + i * 2, t0 = 3 + i * 2;
+        const b1 = 2 + ((i + 1) % segs) * 2, t1 = 3 + ((i + 1) % segs) * 2;
+        faces.push(0, b1, b0, 1, t0, t1, b0, b1, t1, b0, t1, t0);
+      }
+      const cone: SceneGraph = {
+        nodes: [{
+          id: 'cone',
+          name: 'cone',
+          type: 'body',
+          pos: [0, 0, 0],
+          joints: [],
+          children: [],
+          geoms: [{ name: 'm', type: 'mesh', renderVertices: verts, faces }],
+        }],
+      };
+      const res = exportContourSliceSvg(cone, {
+        ...DEFAULT_CONTOUR_OPTIONS,
+        materialThickness: 0.002,
+        pinHoles: false,
+      });
+      expect(res.success).toBe(true);
+      expect(res.warnings?.some((w) => w.includes('identical cross-section'))).toBe(false);
+    });
+
+    it('dynamically scales engrave label font-size on narrow 12mm cylinder with 3mm center pin', () => {
+      const bollard: SceneGraph = {
+        nodes: [{
+          id: 'bollard',
+          name: 'bollard',
+          type: 'body',
+          pos: [0, 0, 0.006],
+          joints: [],
+          children: [],
+          geoms: [{ name: 'cyl', type: 'cylinder', size: [0.006, 0.006] }],
+        }],
+      };
+      const res = exportContourSliceSvg(bollard, {
+        ...DEFAULT_CONTOUR_OPTIONS,
+        materialThickness: 0.003,
+        pinHoles: true,
+        pinDiameter: 0.003,
+        pinCount: 1,
+      });
+      expect(res.success).toBe(true);
+      expect(res.layers![0].labelItems2D).toHaveLength(1);
+      expect(res.layers![0].labelItems2D![0].fontSize).toBeLessThan(6);
+      expect(res.svg).toMatch(/<text x="[^"]+" y="[^"]+" font-size="[\d.]+">1<\/text>/);
+    });
+  });
 });

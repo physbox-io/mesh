@@ -83,4 +83,26 @@ describe('EXPORT_CUT', () => {
     expect((await run({ machine: 'plasma' })).ok).toBe(false);
     expect((await run({ masterId: 'nope' })).error).toMatch(/No body called nope/);
   });
+
+  it('honors thicknessMm, scaleFactor, splitSheets, and CNC 3.175 mm pin diameter on contour cuts', async () => {
+    useStore.getState().setStock({ widthMm: 100, depthMm: 80, thicknessMm: 5 });
+    const res = await run({
+      kind: 'contour',
+      masterId: 'block',
+      machine: 'cnc',
+      thicknessMm: 2,
+      scaleFactor: 0.5,
+      splitSheets: true,
+    });
+    expect(res.ok).toBe(true);
+    const summary = res.summary as { layers: number; thicknessMm: number; scaleFactor: number; splitSheets: boolean };
+    expect(summary.thicknessMm).toBe(2);
+    expect(summary.scaleFactor).toBe(0.5);
+    expect(summary.splitSheets).toBe(true);
+    // 40 mm tall block scaled 0.5x = 20 mm tall, sliced at 2 mm = 10 layers (not 8 layers from 5 mm stock)
+    expect(summary.layers).toBe(10);
+    // CNC pin diameter clamped up from 3.0 mm to 3.175 mm (displayed as 3.2mm in settings comment)
+    expect(svgOf(res)).toMatch(/Pins=\d+ x 3\.2mm/);
+    expect((res.files as unknown[]).length).toBeGreaterThanOrEqual(2);
+  });
 });

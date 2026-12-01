@@ -1337,4 +1337,117 @@ describe('Sheet Unfold Outputter Audit Regression Suite (U-C1 .. U-L1)', () => {
     const paperSvg = Buffer.from((paperNoTabs.files as { base64: string }[])[0].base64, 'base64').toString('utf8');
     expect(paperSvg).not.toContain('id="layer-seams-tabs"');
   });
+
+  it('Laser Audit: isolates ghost bend tangents, expands overflowing viewBox, and preserves bend deduction with collinear corner stubs', () => {
+    // 1. Sheet-metal box on tight sheet: bend tangents must be in a ghost group
+    //    (not inside etch layer-seams-tabs), and viewBox must expand to fit cuts.
+    const box: SceneNode = {
+      id: 'sm_box',
+      name: 'SMBox',
+      type: 'body',
+      pos: [0, 0, 0],
+      joints: [],
+      children: [],
+      geoms: [{ name: 'b', type: 'box', size: [0.04, 0.03, 0.025] }],
+    };
+    const tightRes = exportSheetUnfold(makeScene([box]), {
+      mode: 'sheet_metal',
+      thicknessMm: 1.5,
+      bendRadiusMm: 2.0,
+      kFactor: 0.44,
+      sheetWidthMm: 120,
+      sheetHeightMm: 120,
+    });
+    expect(tightRes.success).toBe(true);
+    expect(tightRes.svg).toContain('<g id="layer-bend-tangents" data-operation="ghost"');
+    expect(tightRes.svg).not.toContain('id="layer-seams-tabs"');
+    expect(tightRes.svg).toContain('<!-- ModeSettings: BendRadius=2.00mm, KFactor=0.44 -->');
+    const vbMatch = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(tightRes.svg);
+    expect(vbMatch).not.toBeNull();
+    expect(parseFloat(vbMatch![1])).toBeGreaterThan(120);
+    expect(parseFloat(vbMatch![2])).toBeGreaterThan(120);
+
+    // 2. Thin-shell U-channel with a partial-width 45-deg front lip (creating 1.5 mm
+    //    collinear zero-setback stubs on the bottom web): increasing R & T must SHRINK
+    //    the flat pattern via bend deduction, never clamp web setbacks and grow.
+    const buildBracketMesh = (): SceneNode => {
+      // Bottom web: x in [-0.06, 0.06], y in [-0.03, 0.03], z = 0
+      // With 1.5 mm stubs at front corners: (-0.06,-0.03)->(-0.0585,-0.03)->(0.0585,-0.03)->(0.06,-0.03)
+      // Left wall: x = -0.06, z in [0, 0.05]; Right wall: x = 0.06, z in [0, 0.05]
+      // 45-deg front lip along x in [-0.0585, 0.0585] going forward/up
+      const verts = [
+        // Bottom web perimeter (6 verts, CCW from -Z => outward normal -Z, or +Z for open shell)
+        -0.06, -0.03, 0,     // 0
+        -0.0585, -0.03, 0,   // 1
+        0.0585, -0.03, 0,    // 2
+        0.06, -0.03, 0,      // 3
+        0.06, 0.03, 0,       // 4
+        -0.06, 0.03, 0,      // 5
+        // Left wall top (2 verts)
+        -0.06, -0.03, 0.05,  // 6
+        -0.06, 0.03, 0.05,   // 7
+        // Right wall top (2 verts)
+        0.06, -0.03, 0.05,   // 8
+        0.06, 0.03, 0.05,    // 9
+        // Front 45-deg lip outer edge (2 verts)
+        -0.0585, -0.04414, 0.01414, // 10
+        0.0585, -0.04414, 0.01414,  // 11
+      ];
+      const faces = [
+        // Bottom web (outward normal -Z)
+        0, 5, 4,  0, 4, 3,  0, 3, 2,  0, 2, 1,
+        // Left wall (outward normal -X)
+        0, 6, 7,  0, 7, 5,
+        // Right wall (outward normal +X)
+        3, 4, 9,  3, 9, 8,
+        // Front 45-deg lip (outward normal -Y, -Z)
+        1, 2, 11, 1, 11, 10,
+      ];
+      return {
+        id: 'stub_bracket',
+        name: 'StubBracket',
+        type: 'body',
+        pos: [0, 0, 0],
+        joints: [],
+        children: [],
+        geoms: [{ name: 'mesh', type: 'mesh', renderVertices: verts, faces }],
+      };
+    };
+
+    const bracketScene = makeScene([buildBracketMesh()]);
+    const thin = exportSheetUnfold(bracketScene, {
+      mode: 'sheet_metal',
+      thicknessMm: 1.0,
+      bendRadiusMm: 1.0,
+      kFactor: 0.33,
+      sheetWidthMm: 400,
+      sheetHeightMm: 300,
+    });
+    const thick = exportSheetUnfold(bracketScene, {
+      mode: 'sheet_metal',
+      thicknessMm: 3.0,
+      bendRadiusMm: 4.5,
+      kFactor: 0.5,
+      sheetWidthMm: 400,
+      sheetHeightMm: 300,
+    });
+    expect(thin.success).toBe(true);
+    expect(thick.success).toBe(true);
+    expect(thick.warnings.some((w) => w.includes('clamped setback'))).toBe(false);
+    const cutSpan = (isl: typeof thin.islands[number]) => {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const loop of isl.cutPolylines2D) {
+        for (const p of loop) {
+          if (p.x < x0) x0 = p.x;
+          if (p.x > x1) x1 = p.x;
+          if (p.y < y0) y0 = p.y;
+          if (p.y > y1) y1 = p.y;
+        }
+      }
+      return Math.max(x1 - x0, y1 - y0);
+    };
+    const thinSpan = cutSpan(thin.islands[0]);
+    const thickSpan = cutSpan(thick.islands[0]);
+    expect(thickSpan).toBeLessThan(thinSpan - 4);
+  });
 });

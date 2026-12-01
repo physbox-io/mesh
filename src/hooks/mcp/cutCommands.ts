@@ -464,6 +464,14 @@ export const cutCommands: McpCommands = {
             mode: res.mode,
             pieces: res.islands.length,
             sheets: res.sheets.length || 1,
+            sheetWidthMm: options.sheetWidthMm,
+            sheetHeightMm: options.sheetHeightMm,
+            scaleFactor: options.scaleFactor,
+            ...(res.mode === 'sheet_metal'
+              ? { bendRadiusMm: options.bendRadiusMm, kFactor: options.kFactor }
+              : res.mode === 'soft_goods'
+                ? { seamAllowanceMm: options.seamAllowanceMm, stitchPitchMm: options.stitchPitchMm }
+                : { tabWidthMm: options.tabWidthMm }),
             glueTabs: res.glueTabCount,
             omittedTabs: res.omittedTabCount,
             ...(cornerBlocked > 0 ? { cornerBlockedTabs: cornerBlocked } : {}),
@@ -495,12 +503,28 @@ export const cutCommands: McpCommands = {
         }
         return pack(res.svg, stock.thicknessMm, { panels: res.panels.length, sheets: res.sheets?.length ?? 1 }, res.warnings ?? [], res.sheets);
       }
-      // A contour layer is one sheet of the bench stock, as in its dialog.
+      // A contour layer is one sheet of the bench stock (or explicit thicknessMm override), as in its dialog.
+      const t1 = checkPos(msg.thicknessMm, 'thicknessMm');
+      if (!t1.ok) return t1;
+      const t2 = checkPos(msg.materialThicknessMm, 'materialThicknessMm');
+      if (!t2.ok) return t2;
+      const scale = checkPos(msg.scaleFactor, 'scaleFactor');
+      if (!scale.ok) return scale;
+      const rawSplitSheets = msg.splitSheets !== undefined ? msg.splitSheets : msg.split_sheets;
+      if (rawSplitSheets !== undefined && rawSplitSheets !== null && typeof rawSplitSheets !== 'boolean') {
+        return { ok: false, error: 'splitSheets must be a boolean.' };
+      }
+      const splitSheets = rawSplitSheets === true;
+      const contourThicknessMm = t1.value ?? t2.value ?? stock.thicknessMm;
       const bitDiameter = 0.003175;
       const res: ContourSliceResult = await client.run('contour', subject.scene, {
         ...DEFAULT_CONTOUR_OPTIONS,
-        materialThickness: stock.thicknessMm / 1000,
+        materialThickness: contourThicknessMm / 1000,
+        ...(scale.value !== undefined ? { scaleFactor: scale.value } : {}),
         kerf: layoutKerf(machine, DEFAULT_CONTOUR_OPTIONS.kerf),
+        pinDiameter: machine === 'cnc'
+          ? Math.max(DEFAULT_CONTOUR_OPTIONS.pinDiameter, bitDiameter)
+          : DEFAULT_CONTOUR_OPTIONS.pinDiameter,
         margin: layoutMargin(machine, bitDiameter),
         cutOutset: layoutCutOutset(machine, bitDiameter),
         sheetWidth: stock.widthMm / 1000,
@@ -513,9 +537,27 @@ export const cutCommands: McpCommands = {
       const sheets: EtchSheetSpec[] = Array.from({ length: sheetCount }, () => ({
         widthMm: stock.widthMm,
         heightMm: stock.depthMm,
-        thicknessMm: stock.thicknessMm,
+        thicknessMm: contourThicknessMm,
       }));
-      return pack(res.svg, stock.thicknessMm, { layers: res.layers.length, sheets: sheetCount }, res.warnings ?? [], sheets);
+      const splitFileEntries = splitSheets && res.sheetSvgs && res.sheetSvgs.length > 0
+        ? res.sheetSvgs.map((sheetSvg, idx) => ({
+            name: `${fileSafe(name)}_sheet_${idx + 1}.svg`,
+            bytes: new TextEncoder().encode(sheetSvg),
+          }))
+        : undefined;
+      return pack(
+        res.svg,
+        contourThicknessMm,
+        {
+          layers: res.layers.length,
+          sheets: sheetCount,
+          ...(res.scaleFactor !== undefined && res.scaleFactor !== 1 ? { scaleFactor: res.scaleFactor } : {}),
+          ...(splitSheets ? { splitSheets: true } : {}),
+        },
+        res.warnings ?? [],
+        sheets,
+        splitFileEntries,
+      );
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     } finally {
