@@ -591,8 +591,27 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       const v = fieldPoint(p[0], p[1], p[2]);
       if (Math.abs(v) < 1e-6) return;
       const g = gridGrad(p), l2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
-      if (l2 < 1e-12) return;
+      if (l2 < 1e-12) break;
       p[0] -= (v * g[0]) / l2; p[1] -= (v * g[1]) / l2; p[2] -= (v * g[2]) / l2;
+    }
+    // Where the grid's gradient is not the surface's (the gap between two
+    // legs, narrower than a cell, its middle a crease the grid reads flat), a
+    // point left millimetres off it: there by the field's own gradient.
+    // Read a tenth of a millimetre either way, so the crease is never read
+    // across; never onto the other side of the middle (the other leg's wall).
+    for (let it = 0; it < 8; it++) {
+      const v = fieldPoint(p[0], p[1], p[2]);
+      if (Math.abs(v) < 1e-5) return;
+      const e = 1e-4, g = [0, 1, 2].map((k) => { const a = p.slice(), b = p.slice(); a[k] += e; b[k] -= e; return (fieldPoint(a[0], a[1], a[2]) - fieldPoint(b[0], b[1], b[2])) / (2 * e); });
+      const l2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+      if (l2 < 1e-12) return;
+      let s = 1, moved = false;
+      for (let half = 0; half < 6 && !moved; half++, s /= 2) {
+        const q = [p[0] - (s * v * g[0]) / l2, p[1] - (s * v * g[1]) / l2, p[2] - (s * v * g[2]) / l2];
+        if (Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) > H || (legsApart && q[0] * p[0] < 0)) continue;
+        if (Math.abs(fieldPoint(q[0], q[1], q[2])) < Math.abs(v)) { p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; moved = true; }
+      }
+      if (!moved) return;
     }
   };
 
