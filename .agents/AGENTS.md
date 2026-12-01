@@ -17,7 +17,7 @@
 - **CI/CD Failure = You Fix It**: Whenever a CI/CD run or repo-wide check (`tsc -b`, `npm run lint`, `vitest`, `npm run build:image`, or Cloud Build) fails on `main` — even if the failure was introduced by another commit or touches files outside your initial task scope — diagnose and fix it so CI/CD turns green and deploys cleanly.
 - **Cancel Superseded CI Runs**: When pushing a follow-up commit or CI fix to `main` while an earlier GitHub Actions run is still `in_progress` or `queued`, cancel the superseded run (`env -u GITHUB_TOKEN gh run cancel <id>`) so the latest commit starts immediately instead of waiting behind an obsolete run.
 - **Respect Uncommitted Concurrent Edits**: Do not overwrite or `git add -A` uncommitted working-tree files actively being edited by another local agent; stage explicit paths/hunks only (`git add <paths>`) and revert only accidental local edits of your own (`git checkout <file>`).
-- **Verification**: Always use `./node_modules/.bin/tsc -b --noEmit` (never bare `tsc --noEmit`, because the root `tsconfig.json` uses project `references` with `"files": []`).
+- **Verification Before Push**: Always use `./node_modules/.bin/tsc -b --noEmit` (never bare `tsc --noEmit`, because the root `tsconfig.json` uses project `references` with `"files": []`), and **wait for `tsc`, `eslint`, and targeted `vitest` to exit `0` after the final edit** before `git push` (never push while a typecheck/lint task is still running).
 
 ## 4. Companion MCP server (`~/physbox_mcp`) & repo conventions
 - **Read `CLAUDE.md` and `GUIDE.md`**: Consult `CLAUDE.md` at the repo root for repo-wide traps and multi-file sync checklists.
@@ -26,3 +26,6 @@
   2. Update `~/physbox_mcp/physbox_mcp/server.py` if tool signatures, docstrings, or payload mappings changed, and run `~/physbox_mcp/venv/bin/pytest ~/physbox_mcp/tests`.
   3. Check `src/components/systemInstructions.txt` so the in-app copilot prompt stays consistent with MCP docs.
   4. Restart the running `server.py` process if live MCP tool schemas/docs need to reload.
+- **Intentional Product & API Conventions**:
+  - **No "Download .nc" in Relief Carve UI**: Omitting a `.nc` download button in `ExportReliefCarveModal` is an intentional product choice (Mesh streams directly to the machine) — do not flag it as a bug or add one.
+  - **JS `camelCase` vs Python `snake_case`**: `camelCase` in Mesh JS/TS/UI and `snake_case` in Python `physbox-mcp` tool signatures (translated to `camelCase` on the wire) is the intended convention. Only flag `camelCase` parameters *inside Python MCP tool signatures* as an inconsistency.
