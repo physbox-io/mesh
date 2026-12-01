@@ -645,7 +645,7 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
  * across anywhere, it runs off that front's far edge, and `pastEdge` is told
  * how far across it the front is at its narrowest.
  */
-export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][], pastEdge?: (across: number) => void): AddOnPiece | null {
+export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = []): AddOnPiece | null {
   const uLocal = run.map((g) => underShell.indexOf(g)), oLocal = run.map((g) => overShell.indexOf(g));
   if (uLocal.some((l) => l < 0) || oLocal.some((l) => l < 0) || run.length < 3) return null;
   const box = bbox(under.uv), mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
@@ -655,7 +655,7 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
   // through it (0.18 m: 9 cm chords round the chest sagged ~7 mm through a
   // strip held 3.5 mm off, 241-679 crossings at the start).
   const runBox = bbox(uLocal.map((l) => under.uv[l]));
-  const ROWS = 2 * Math.max(1, Math.ceil(width / (2 * hostEdge(under, runBox.u0 - width, runBox.v0 - width, runBox.u1 + width, runBox.v1 + width)))), uv: number[][] = [], flat: number[][] = [], tacks: AddOnTack[] = [], start: number[][] = [], stitches: { local: number; particle: number }[] = [];
+  const ROWS = 2 * Math.max(1, Math.ceil(width / (2 * hostEdge(under, runBox.u0 - width, runBox.v0 - width, runBox.u1 + width, runBox.v1 + width))));
   // Each column laid across the under front as it is worn, a row's step at a
   // time, each point the nearest on the front's worn cloth to one step on
   // from the last: a stand is the over front's cloth lying over the under
@@ -670,10 +670,14 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
   const onCloth = (tk: AddOnTack) => [0, 1, 2].map((k) => tk.bary[0] * x[tk.tri[0]][k] + tk.bary[1] * x[tk.tri[1]][k] + tk.bary[2] * x[tk.tri[2]][k]);
   const tangent = (d: V3, n: V3) => { const k = dot(d, n); return unit([d[0] - n[0] * k, d[1] - n[1] * k, d[2] - n[2] * k]); };
   const runAt = (i: number) => x[under.particles[uLocal[Math.max(0, Math.min(run.length - 1, i))]]];
+  const N = run.length;
+  // First each column across the worn front, on its cloth (not yet offset).
+  const arcs: number[] = [], P: V3[][] = [], edges: { tack: AddOnTack; at: V3 }[] = [];
   let arc = 0, across = Infinity;
   run.forEach((_, i) => {
-    const q = under.uv[uLocal[i]], a = under.uv[uLocal[Math.max(0, i - 1)]], b = under.uv[uLocal[Math.min(run.length - 1, i + 1)]];
+    const q = under.uv[uLocal[i]], a = under.uv[uLocal[Math.max(0, i - 1)]], b = under.uv[uLocal[Math.min(N - 1, i + 1)]];
     if (i > 0) arc += Math.hypot(q[0] - under.uv[uLocal[i - 1]][0], q[1] - under.uv[uLocal[i - 1]][1]);
+    arcs.push(arc);
     const t = [b[0] - a[0], b[1] - a[1]], tl = Math.hypot(t[0], t[1]) || 1;
     let n = [-t[1] / tl, t[0] / tl];
     if (n[0] * (mid[0] - q[0]) + n[1] * (mid[1] - q[1]) < 0) n = [-n[0], -n[1]];
@@ -683,61 +687,194 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
     // meet, in the under front's own surface, the strip's edge started
     // through it and contact kept it there (108 crossings on the shirt, all
     // on this row).
-    const local0 = uv.length, edge = flatTack(under, q, x, OFF, true, local0);
-    const p = over.particles[oLocal[i]];
-    uv.push(q.slice());
-    flat.push([0, arc]);
-    if (fastened) tacks.push(edge.tack);
-    x[p] = edge.at.slice();
-    stitches.push({ local: local0, particle: p });
-    start.push(edge.at);
-    // Square off the opening on the worn cloth, toward the under front.
+    const edge = flatTack(under, q, x, OFF, true, 0);
+    edges.push(edge);
     let prev = onCloth(edge.tack);
-    const nEdge = unit(sub(edge.at, prev));
-    const toward = sub(onCloth(flatTack(under, [q[0] + n[0] * step, q[1] + n[1] * step], x, 0, true, local0).tack), prev);
+    const col: V3[] = [prev], nEdge = unit(sub(edge.at, prev));
+    // Square off the opening on the worn cloth, toward the under front.
+    const toward = sub(onCloth(flatTack(under, [q[0] + n[0] * step, q[1] + n[1] * step], x, 0, true, 0).tack), prev);
     let d = unit(cross(nEdge, sub(runAt(i + 1), runAt(i - 1))));
     if (dot(d, toward) < 0) d = [-d[0], -d[1], -d[2]];
     for (let j = 1; j <= ROWS; j++) {
-      const local = uv.length, off = step * j;
-      uv.push([q[0] + n[0] * off, q[1] + n[1] * off]);
-      flat.push([off, arc]);
       const aim = [prev[0] + d[0] * step, prev[1] + d[1] * step, prev[2] + d[2] * step];
-      let got = nearestTack(aim, underTris, x, normalOf, OFF, true, local);
+      let got = nearestTack(aim, underTris, x, normalOf, OFF, true, 0);
       let here = onCloth(got.tack);
       // A step that finds no cloth under it has run off the under front's far edge.
-      if (Math.hypot(...(sub(aim, here) as [number, number, number])) > 0.3 * step) across = Math.min(across, off - step);
+      if (Math.hypot(...(sub(aim, here) as [number, number, number])) > 0.3 * step) across = Math.min(across, step * (j - 1));
       // Once more along the cloth it found, so each step is a step long on it.
       const moved = sub(here, prev);
       if (Math.hypot(moved[0], moved[1], moved[2]) > 0.5 * step) {
         const e = unit(moved);
-        got = nearestTack([prev[0] + e[0] * step, prev[1] + e[1] * step, prev[2] + e[2] * step], underTris, x, normalOf, OFF, true, local);
+        got = nearestTack([prev[0] + e[0] * step, prev[1] + e[1] * step, prev[2] + e[2] * step], underTris, x, normalOf, OFF, true, 0);
         here = onCloth(got.tack);
       }
       const nHere = unit(sub(got.at, here)), went = sub(here, prev);
       // Carried on the way it went, in the cloth's plane there (past the front's edge, as it was).
       if (Math.hypot(went[0], went[1], went[2]) > 0.5 * step) d = tangent(unit(went), nHere);
       else d = tangent(d, nHere);
-      if (fastened) tacks.push(got.tack);
-      start.push(got.at);
+      col.push(here);
       prev = here;
     }
+    P.push(col);
   });
   if (across < width) pastEdge?.(across);
-  const tris: number[] = [], R = ROWS + 1;
-  for (let i = 0; i + 1 < run.length; i++) for (let j = 0; j < ROWS; j++) {
-    const a = i * R + j, b = (i + 1) * R + j;
-    tris.push(a, b, b + 1, a, b + 1, a + 1);
+  // Then where it ends, top and bottom, as cut in one with its front. Squared
+  // off the opening at each end instead, its top stopped short of the
+  // neckline and left a wedge of the under front bare beside it, 6-14 mm deep
+  // at its far edge as it comes and 68-88 mm at 0.18 m.
+  const edgeUse = new Map<number, number[]>(), seen = new Map<string, number>();
+  for (let t = 0; t < under.tris.length; t += 3) for (let e = 0; e < 3; e++) {
+    const a = under.tris[t + e], b = under.tris[t + ((e + 1) % 3)], key = a < b ? `${a},${b}` : `${b},${a}`;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
   }
-  const outline = [
-    ...run.map((_, i) => i * R),
-    ...Array.from({ length: ROWS }, (_, j) => (run.length - 1) * R + j + 1),
-    ...run.map((_, i) => (run.length - 1 - i) * R + ROWS).slice(1),
-    ...Array.from({ length: ROWS - 1 }, (_, j) => ROWS - 1 - j),
+  for (const [key, count] of seen) {
+    if (count !== 1) continue;
+    const [a, b] = key.split(',').map(Number);
+    (edgeUse.get(a) ?? edgeUse.set(a, []).get(a)!).push(b);
+    (edgeUse.get(b) ?? edgeUse.set(b, []).get(b)!).push(a);
+  }
+  const onRun = new Set(uLocal);
+  // The under front's own edge on from an end of the opening (its local
+  // points, from that end), never back along the opening; and whether a
+  // piece cut in one with the front (`joined`: a lapel) goes on from there,
+  // the opening carried on as its edge: the front's edge comes to a point it
+  // shares within a few centimetres.
+  const sharedLocal = new Set(joined.flatMap((pc) => (pc.shared ?? []).map((sh) => (sh.particle === undefined ? -1 : localOf.get(sh.particle) ?? -1))));
+  const carriedOn = (end: 0 | 1) => {
+    const l0 = uLocal[end ? N - 1 : 0], locals = [l0], used = new Set([l0]);
+    let cur = l0, len = 0, goesOn = false;
+    while (len < 2 * width + 0.3) {
+      const next = (edgeUse.get(cur) ?? []).find((l) => !used.has(l) && !onRun.has(l));
+      if (next === undefined) break;
+      len += Math.hypot(...(sub(x[under.particles[next]], x[under.particles[cur]]) as [number, number, number]));
+      if (len < 0.04 && sharedLocal.has(next)) goesOn = true;
+      locals.push(next);
+      used.add(next);
+      cur = next;
+    }
+    return { curve: [P[end ? N - 1 : 0][0], ...locals.slice(1).map((l) => x[under.particles[l]])], goesOn };
+  };
+  const arcEnd = arcs[N - 1];
+  // The column frame at a fraction across: point `o` metres out from the opening along column `i`.
+  const colAt = (i: number, o: number): V3 => {
+    const fj = Math.max(0, Math.min(ROWS, o / step)), j0 = Math.min(ROWS - 1, Math.floor(fj)), f = fj - j0;
+    return P[i][j0].map((v, q) => v + (P[i][j0 + 1][q] - v) * f);
+  };
+  // How far on past the opening's end (`end` 1 the last point, 0 the first)
+  // the stand runs at `o` out from it. Cut in one with its front, its end is
+  // the edge that front carries on with there: the neckline (run on across
+  // the lap to the under front's) or the hem, followed while it climbs away
+  // from the opening's end and out across the stand, and carried straight on
+  // from where it stops doing so (the neck point), ending on the front's edge
+  // if that comes first (the shoulder seam). Where a lapel goes on from the
+  // opening's end, the lap ends there, at the break: above it the lapel is
+  // the extension. Followed up the lapel's front edge or the roll line
+  // instead, the stands of lapelled fronts ran 14-25 cm up the chest beside
+  // or under the lapel.
+  const ends = [0, 1].map((end) => {
+    const { curve, goesOn } = carriedOn(end as 0 | 1), i0 = end ? N - 1 : 0, i1 = end ? N - 2 : 1;
+    if (goesOn || N < 3) return { curve, turn: 0 };
+    const T = P[i0][0], a = unit(sub(T, P[i1][0])), w0 = sub(P[i0][ROWS], T), w = unit(sub(w0, a.map((v) => v * dot(w0, a))));
+    // The highest it climbs while it still runs out across the stand.
+    let turn = 0;
+    for (let k = 1; k < curve.length && dot(sub(curve[k], curve[k - 1]), w) > 0; k++) if (dot(sub(curve[k], T), a) > dot(sub(curve[turn], T), a)) turn = k;
+    return { curve, turn };
+  });
+  const crossAt = (curve: V3[], T: V3, a: V3, w: V3) => {
+    for (let k = 0; k + 1 < curve.length; k++) {
+      const va = dot(sub(curve[k], T), w), vb = dot(sub(curve[k + 1], T), w);
+      if (va > 0 === vb > 0 || va === vb) continue;
+      const f = va / (va - vb);
+      return dot(sub(curve[k].map((v, q) => v + (curve[k + 1][q] - v) * f), T), a);
+    }
+    return undefined;
+  };
+  const reach = (end: 0 | 1, o: number) => {
+    if (o <= 0 || N < 3) return 0;
+    const { curve, turn } = ends[end], i0 = end ? N - 1 : 0, i1 = end ? N - 2 : 1;
+    // In the cloth's plane at the row's end: on along the row (`a`), and across it, away from the opening (`w`).
+    const T = colAt(i0, o), a = unit(sub(T, colAt(i1, o))), w0 = sub(T, P[i0][0]), w = unit(sub(w0, a.map((v) => v * dot(w0, a))));
+    let e = crossAt(curve.slice(0, turn + 1), T, a, w);
+    if (e === undefined) {
+      e = dot(sub(curve[turn], T), a);
+      const rest = crossAt(curve.slice(turn), T, a, w);
+      if (rest !== undefined && rest < e) e = rest;
+    }
+    return Math.abs(e) < 0.25 ? e : 0;
+  };
+  // Its outline as cut, flat (across, along): up the opening on its own
+  // points, over the top on the edge it carries on with, down its far edge,
+  // and back along the bottom's. Meshed to that shape, as fine as the rows:
+  // a grid of columns square to the opening, drawn out to a steep top edge,
+  // sheared its triangles 9 cm long near the neck point and they dipped
+  // through the front (63-217 crossings at 0.1-0.18 m).
+  const K = Math.max(2, Math.ceil(width / (0.5 * step)));
+  const outs = Array.from({ length: K + 1 }, (_, k) => (width * k) / K);
+  const top = outs.map((o) => [o, arcEnd + reach(1, o)] as [number, number]);
+  const bottom = outs.map((o) => [o, -reach(0, o)] as [number, number]).reverse();
+  const outlineEdges = [
+    ...arcs.slice(0, -1).map((s0, i) => ({ id: `o${i}`, pts: [[0, s0], [0, arcs[i + 1]]] as [number, number][] })),
+    { id: 'top', pts: top },
+    { id: 'far', pts: [top[K], bottom[0]] as [number, number][] },
+    { id: 'bottom', pts: bottom },
   ];
+  const m = meshOutline(outlineEdges, step, Object.fromEntries(arcs.slice(0, -1).map((_, i) => [`o${i}`, 1])));
+  // Wound as the grid was: clockwise across-then-along, its normal out from the front.
+  const tris = m.tris.slice();
+  for (let t = 0; t < tris.length; t += 3) {
+    const [p0, p1, p2] = [m.uv[tris[t]], m.uv[tris[t + 1]], m.uv[tris[t + 2]]];
+    if ((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]) > 0) [tris[t + 1], tris[t + 2]] = [tris[t + 2], tris[t + 1]];
+  }
+  const runLocal = arcs.map((_, i) => (i < N - 1 ? m.edgeVerts[`o${i}`][0] : m.edgeVerts.top[0]));
+  const runAtLocal = new Map(runLocal.map((l, i) => [l, i]));
+  // On along the cloth from `from` the way `d0` goes, `len` metres, a step at a time.
+  const walk = (from: V3, d0: V3, len: number) => {
+    const k = Math.max(1, Math.ceil(len / step)), h = len / k;
+    let prev = from, d = d0, got = nearestTack(from, underTris, x, normalOf, OFF, true, 0);
+    for (let q = 0; q < k; q++) {
+      got = nearestTack([prev[0] + d[0] * h, prev[1] + d[1] * h, prev[2] + d[2] * h], underTris, x, normalOf, OFF, true, 0);
+      const here = onCloth(got.tack), went = sub(here, prev), nHere = unit(sub(got.at, here));
+      d = Math.hypot(went[0], went[1], went[2]) > 0.5 * h ? tangent(unit(went), nHere) : tangent(d, nHere);
+      prev = here;
+    }
+    return got;
+  };
+  const tacks: AddOnTack[] = [], start: number[][] = [], stitches: { local: number; particle: number }[] = [];
+  m.uv.forEach(([o, s], local) => {
+    const i = runAtLocal.get(local);
+    if (i !== undefined) {
+      const p = over.particles[oLocal[i]];
+      if (fastened) tacks.push({ ...edges[i].tack, local });
+      x[p] = edges[i].at.slice();
+      stitches.push({ local, particle: p });
+      start.push(edges[i].at);
+      return;
+    }
+    let got: { tack: AddOnTack; at: V3 };
+    if (s > arcEnd) { const from = colAt(N - 1, o); got = walk(from, unit(sub(from, colAt(N - 2, o))), s - arcEnd); }
+    else if (s < 0) { const from = colAt(0, o); got = walk(from, unit(sub(from, colAt(1, o))), -s); }
+    else {
+      let k = 0;
+      while (k < N - 2 && arcs[k + 1] < s) k++;
+      const f = Math.max(0, Math.min(1, (s - arcs[k]) / Math.max(1e-12, arcs[k + 1] - arcs[k]))), A = colAt(k, o), B = colAt(k + 1, o);
+      got = nearestTack(A.map((v, q) => v + (B[q] - v) * f), underTris, x, normalOf, OFF, true, 0);
+    }
+    got.tack.local = local;
+    if (fastened) tacks.push(got.tack);
+    start.push(got.at);
+  });
+  const outline = outlineEdges.flatMap((e) => m.edgeVerts[e.id].slice(0, -1));
+  // The buttons and their holes down its middle, level with the opening's points that have one.
+  const middle = (s: number) => {
+    let best = 0, bd = Infinity;
+    m.uv.forEach(([o, s1], l) => { const dd = Math.hypot(o - width / 2, s1 - s); if (dd < bd) { bd = dd; best = l; } });
+    return best;
+  };
   const trims: { trim: GarmentTrim; local: number }[] = [];
   run.forEach((g, i) => {
     if (!buttonAt.has(g)) return;
-    trims.push({ trim: { ...button, kind: 'buttonhole', size: (button.size ?? 0.012) * 1.15, rgba: undefined }, local: i * R + ROWS / 2 }, { trim: button, local: i * R + ROWS / 2 });
+    const local = middle(arcs[i]);
+    trims.push({ trim: { ...button, kind: 'buttonhole', size: (button.size ?? 0.012) * 1.15, rgba: undefined }, local }, { trim: button, local });
   });
-  return { name, rgba: [0, 0, 0, 1], uv: flat, tris, outline, start, tacks, trims, stitches };
+  return { name, rgba: [0, 0, 0, 1], uv: m.uv.map((q) => [q[0], q[1]]), tris, outline, start, tacks, trims, stitches };
 }

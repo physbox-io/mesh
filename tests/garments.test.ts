@@ -135,6 +135,7 @@ describe('trims', () => {
     // Unbuttoned, nothing holds the fronts together.
     const open = model({ fastened: false });
     expect((open.tacks ?? []).length).toBe(0);
-    expect(open.stitches.length / 2).toBe(open.groups.find((gr) => gr.name.endsWith('__stand_frontR'))!.particles.length / 3);
+    // Only its edge is sewn to the other front's: one stitch for each of its points along the opening.
+    expect(open.stitches.length / 2).toBe(open.groups.find((gr) => gr.name.endsWith('__stand_frontR'))!.flat!.uv.filter((q) => q[0] === 0).length);
   });
 });
