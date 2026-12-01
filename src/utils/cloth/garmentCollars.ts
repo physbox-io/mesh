@@ -242,6 +242,28 @@ export function lapelPieces(lapels: GarmentLapels, runs: number[][], hostPanels:
   return out;
 }
 
+/** How steeply a folded collar's fall heads down over the garment at least: the fall of its way, rise over run. */
+const FALL_DOWN = 0.15;
+
+/**
+ * `d` turned within the surface (normal `n`) as little as it takes to head
+ * down by FALL_DOWN at least (steepest down, where the surface is too level
+ * for that); with `keepTo`, turned whichever way keeps nearer it.
+ */
+function downhill(d: V3, n: V3, keepTo?: V3): V3 {
+  const t1 = unit(sub(d, n.map((v) => v * dot(d, n))));
+  const zMax = -FALL_DOWN / Math.hypot(1, FALL_DOWN);
+  if (t1[2] <= zMax) return t1;
+  const t2 = unit(cross(n, t1));
+  const a = t1[2], b = t2[2], R = Math.hypot(a, b), phi = Math.atan2(b, a);
+  const turn = (th: number) => add(t1.map((v) => v * Math.cos(th)), t2, Math.sin(th));
+  if (R <= -zMax) return turn(phi + Math.PI);
+  const al = Math.acos(zMax / R), wrap = (x: number) => Math.atan2(Math.sin(x), Math.cos(x));
+  const th1 = wrap(phi + al), th2 = wrap(phi - al);
+  if (keepTo) return dot(turn(th1), keepTo) >= dot(turn(th2), keepTo) ? turn(th1) : turn(th2);
+  return turn(Math.abs(th1) < Math.abs(th2) ? th1 : th2);
+}
+
 /** Whether segment p-q passes through triangle a-b-c (not at its ends). */
 function segThroughTri(p: V3, q: V3, a: V3, b: V3, c: V3): boolean {
   const e1 = sub(b, a), e2 = sub(c, a), d = sub(q, p), h = cross(d, e2), det = dot(e1, h);
@@ -672,7 +694,18 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     // collar, perpendicular-to-gorge points uphill onto the shoulder: keep the
     // fall headed slightly downward so it folds below the roll line without
     // turning down into the lapel.
-    if (!shawl && h > 0 && F > 0 && away[2] > -0.15) {
+    // Off the neckline, turned within the garment's surface as little as that
+    // takes (downhill): tipped down and projected back onto a sloping shoulder
+    // it climbed again. Off a gorge it sets off square to the gorge as before
+    // (turned to head down, its first rows lay through the stand beside it).
+    // Then down all the way over the garment, turned off a gorge the way away
+    // from its lapel: walked on along the surface, the falls beside the gorge
+    // climbed the shoulder and ended level with their roll line (main's
+    // corner column, three on the exact shell's finer neckline).
+    const fallsDown = !shawl && h > 0 && F > 0;
+    const keepTo = lapelHere ? gorgeWay.get(lapelHere) : undefined;
+    if (fallsDown && !lapelHere) away = downhill(away, nP);
+    else if (fallsDown && away[2] > -0.15) {
       const horiz = Math.max(1e-6, Math.hypot(away[0], away[1]));
       const k = Math.sqrt(1 - 0.15 * 0.15) / horiz;
       const d = [away[0] * k, away[1] * k, -0.15];
@@ -714,7 +747,7 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
         const nxt = onSurface(add(cur.p, dir, 0.005));
         const moved = sub(nxt.p, cur.p), l = len(moved);
         if (l < 1e-7) break;
-        dir = unit(moved); walked += l; cur = nxt;
+        dir = fallsDown ? downhill(unit(moved), nxt.n, keepTo) : unit(moved); walked += l; cur = nxt;
         push();
       }
     }
