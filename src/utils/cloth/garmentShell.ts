@@ -378,6 +378,58 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
 
   // ---- The garment's surface: where the distance to what it covers is its ease.
   const rest = restOff(layer);
+  /**
+   * Where two parts meet (an armpit, a groin), the hollow between them
+   * spanned as one part's own hollows are (`bridge`: a woven spans a 40 mm
+   * ball's dip, a knit follows further in): the two parts closed together by
+   * that ball where they meet, each read as the plane it is there (its
+   * distance and the way it grows). In the crease the ball rests on both, and
+   * a point in the wedge it spans between them is that much nearer the cloth;
+   * where two parts meet nearly flat (a shoulder's top) the wedge is a sliver
+   * and nothing changes. Not a closing of the two meshes together: that
+   * closes the gap between an arm and the side it hangs by into a web however
+   * far down it runs, where a ball resting on both planes of a gap facing each
+   * other has no wedge to fill. Read sharp, the armhole lay in the crease
+   * between arm and side, its underarm 2 cm higher than the cloth spans it and
+   * its sleeve cap too shallow for the armhole it is eased into.
+   */
+  const partGrad = (ci: number, x: number, y: number, z: number) => {
+    const e = 0.5 * H, g = partSdfs[ci];
+    const v = [sampleGridXYZ(grid, g, x + e, y, z) - sampleGridXYZ(grid, g, x - e, y, z), sampleGridXYZ(grid, g, x, y + e, z) - sampleGridXYZ(grid, g, x, y - e, z), sampleGridXYZ(grid, g, x, y, z + e) - sampleGridXYZ(grid, g, x, y, z - e)];
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : null;
+  };
+  // `own`: read on that part's surface (as fieldPoint's `only`), bridged to the others it meets.
+  const bridged = (d: ArrayLike<number>, hung: number, x: number, y: number, z: number, own = -1) => {
+    if (own >= 0) hung = d[own];
+    if (bridge <= 0 || hung >= bridge) return hung;
+    let near = own;
+    if (near < 0) for (let ci = 0; ci < nCovers; ci++) if (d[ci] === hung) { near = ci; break; }
+    let out = hung, n1: number[] | null | undefined;
+    for (let ci = 0; ci < nCovers; ci++) {
+      if (ci === near || d[ci] - hung >= bridge) continue;
+      if (n1 === undefined) n1 = partGrad(near, x, y, z);
+      const n2 = partGrad(ci, x, y, z);
+      if (!n1 || !n2) continue;
+      const c = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2], det = 1 - c * c;
+      if (det < 1e-4) continue;
+      // From the ball's centre (a and b both the bridge): in the wedge between
+      // the planes' inward normals, the ball's edge is the closed surface.
+      const va = hung - bridge, vb = d[ci] - bridge;
+      const al = (-va + c * vb) / det, be = (-vb + c * va) / det;
+      if (al < 0 || be < 0) continue;
+      const len = Math.sqrt(Math.max(0, (va * va + vb * vb - 2 * c * va * vb) / det));
+      // Only over the join itself: within a bridge of where the two parts
+      // meet (their planes' line), fading out by twice it. Two tubes sewn
+      // together there, apart below: the cloth spans the join, and a hollow
+      // running on past it between them (an arm hanging by the side, a
+      // narrow V that a ball rests far down) stays open.
+      const apex = Math.sqrt(Math.max(0, (hung * hung + d[ci] * d[ci] - 2 * c * hung * d[ci]) / det));
+      const t = Math.min(1, Math.max(0, (2 * bridge - apex) / bridge)), w = t * t * (3 - 2 * t);
+      if (w > 0) out = Math.min(out, hung - (hung - Math.min(hung, bridge - len)) * w);
+    }
+    return out;
+  };
   const legsApart = covers.has('legL') && covers.has('legR');
   const crotchTop = legsApart ? L.crotchZ - Math.max(covers.get('legL')!.off, covers.get('legR')!.off) : -Infinity;
   /**
@@ -479,7 +531,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         }
         // Sculpted out, or in no closer than resting on what it covers.
         const off = esum / wsum, more = sculpt.at(p);
-        field[idx] = hung - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
+        field[idx] = bridged(dArr, hung, px, yj, zUp) - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
       }
     }
   }
@@ -579,7 +631,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       wsum += w; esum += w * partOff(plan.covers[ci], q);
     }
     const off = esum / wsum, more = sculpt.at([px, py, pz]);
-    const v = (only >= 0 ? ds[only] : hung) - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
+    const v = bridged(ds, hung, px, py, sink > 0 ? zUp : pz, only) - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
     return legsApart ? Math.max(v, apart(px, pz)) : v;
   };
   /** The field off its grid: enough to size triangles by and to tell the two sides alike. */
@@ -1260,8 +1312,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
           const was = nrm(tris[t2], tris[t2 + 1], tris[t2 + 2]), n1 = nrm(x, d, apex), n2 = nrm(d, y, apex);
           const dot = (p: number[], q: number[]) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
           if (dot(was, n1) > 0 && dot(was, n2) > 0) {
+            // Its edges' owners kept as they now are: read as they were, a later
+            // flip made the edge this one did again, and two triangles one.
+            const unown = (o: number) => { for (let e = 0; e < 3; e++) { const ek = key(tris[o + e], tris[o + ((e + 1) % 3)]), l = owners.get(ek); if (!l) continue; const i = l.indexOf(o); if (i >= 0) l.splice(i, 1); if (!l.length) owners.delete(ek); } };
+            const own = (o: number) => { for (let e = 0; e < 3; e++) { const ek = key(tris[o + e], tris[o + ((e + 1) % 3)]); (owners.get(ek) ?? owners.set(ek, []).get(ek)!).push(o); } };
+            unown(t); unown(t2);
             tris[t] = x; tris[t + 1] = d; tris[t + 2] = apex;
             tris[t2] = d; tris[t2 + 1] = y; tris[t2 + 2] = apex;
+            own(t); own(t2);
             claimed.add(t); claimed.add(t2);
             continue;
           }
@@ -1635,6 +1693,17 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
           const n0 = nrm(before), n1 = nrm(after);
           if (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] <= 0) over = true;
         }
+        // Nor where two triangles become one (the link condition: the points
+        // beside both are only those across the triangles they share). Merged
+        // so, a sleeve's underarm corner kept a triangle twice over, its edges
+        // four triangles' each, and the piece could not be laid flat.
+        if (!over) {
+          const nbr = (q: number) => { const out = new Set<number>(); for (let t = 0; t < tris.length; t += 3) { const v = [root(tris[t]), root(tris[t + 1]), root(tris[t + 2])]; if (v.includes(q)) for (const x of v) if (x !== q) out.add(x); } return out; };
+          const shared = new Set<number>();
+          for (let t = 0; t < tris.length; t += 3) { const v = [root(tris[t]), root(tris[t + 1]), root(tris[t + 2])]; if (v.includes(gone) && v.includes(kept)) for (const x of v) if (x !== gone && x !== kept) shared.add(x); }
+          const ng = nbr(gone), nk = nbr(kept);
+          for (const x of ng) if (x !== kept && nk.has(x) && !shared.has(x)) { over = true; break; }
+        }
         if (!over) into.set(gone, kept);
       }
       if (into.size) {
@@ -1836,7 +1905,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // Up the piece as it is cut: along the limb's drafted line.
     const t = limb ? (draftedLimbs.get(part)?.straight ?? limb.path).tangent(alongLimb(part, c)) : null;
     const upAxis = t ? (t[2] <= 0 ? [-t[0], -t[1], -t[2]] : t) : [0, 0, 1];
-    return { base, cx: c[0], gore: cover.names === 'gore', sideAlways: cover.names === 'frontBackSide', tris: p, upAxis };
+    return { base, cx: c[0], cz: c[2], gore: cover.names === 'gore', sideAlways: cover.names === 'frontBackSide', tris: p, upAxis };
   });
   const count = (key: string, list: string[]) => list.filter((n) => n === key).length;
   const bases = named.map((q) => q.base);
@@ -1847,8 +1916,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // front cut from the neck down one leg: its other half, mostly body, is
   // frontR, not front).
   const sided = named.map((q) => (!q.gore && (q.sideAlways || (count(q.base, bases) >= 2 && Math.abs(q.cx) >= 0.02 && bothSides(q.base))) ? `${q.base}${q.cx > 0 ? 'L' : 'R'}` : q.base));
-  // Numbered from the middle out (a centre back before a side back), gores round.
-  const rank = named.map((_, k) => k).sort((a, b) => (named[a].gore ? a - b : Math.abs(named[a].cx) - Math.abs(named[b].cx)));
+  // Numbered from the middle out (a centre back before a side back), gores
+  // round; those as far out (both across the middle: a bodice and its skirt)
+  // from the top down. Not by the order their triangles come in: settled as
+  // a half and mirrored, a dress's bodice and skirt swapped numbers.
+  const outFrom = (k: number) => (Math.abs(named[k].cx) < 0.02 ? 0 : Math.abs(named[k].cx));
+  const rank = named.map((_, k) => k).sort((a, b) => (named[a].gore ? a - b : outFrom(a) - outFrom(b) || named[b].cz - named[a].cz));
   const used = new Map<string, number>(), number = new Array<number>(named.length);
   for (const k of rank) { const n = (used.get(sided[k]) ?? 0) + 1; used.set(sided[k], n); number[k] = n; }
   const panels = named.map((q, k) => ({ name: q.gore || count(sided[k], sided) > 1 ? `${sided[k]}${number[k]}` : sided[k], tris: q.tris, upAxis: q.upAxis }));
