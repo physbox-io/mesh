@@ -150,6 +150,11 @@ export function mirrorShell(shell: GarmentShell): { shell: GarmentShell; report:
   const lines = lineKinds(shell).map(([kind, list]) => [kind, list.map((l) => ({ ...l, path: l.path.slice() }))] as [Kind, Line[]]);
   const locked = new Set<number>();
   for (const [, list] of lines) for (const l of list) for (const i of l.path) locked.add(i);
+  // Nor a point beside two on the middle: moved onto it, their triangle lay on the middle (a crotch, a point 3 mm off its centre seam).
+  for (let t = 0; t < T0.length; t += 3) {
+    const on = [0, 1, 2].filter((q) => Math.abs(P0[T0[t + q]][0]) < 1e-9);
+    if (on.length === 2) locked.add(T0[t + [0, 1, 2].find((q) => !on.includes(q))!]);
+  }
   const split = splitAlong(pts, T0.slice(), (p) => p[0], () => true, locked);
   const n = pts.length;
   // What each point carries, for those the cut let in or moved: as far along its edge as it was let in.
@@ -175,7 +180,14 @@ export function mirrorShell(shell: GarmentShell): { shell: GarmentShell; report:
   // ---- The +x half: triangles by their middles; the points it shares with the other half are on the middle.
   const tris = split.tris, nT = tris.length / 3;
   const side = new Int8Array(nT);
-  for (let t = 0; t < nT; t++) side[t] = pts[tris[3 * t]][0] + pts[tris[3 * t + 1]][0] + pts[tris[3 * t + 2]][0] > 0 ? 1 : -1;
+  for (let t = 0; t < nT; t++) {
+    const x = [0, 1, 2].map((q) => pts[tris[3 * t + q]][0]);
+    // Lying on the middle, it is its own mirror image turned over: no half
+    // has it (garmentShell divides any it would make). Put on the -x side by
+    // the sign of its corners' rounding, the lines along it were lost.
+    if (x.every((v) => Math.abs(v) < 1e-9)) return keep('a triangle lies on the middle');
+    side[t] = x[0] + x[1] + x[2] > 0 ? 1 : -1;
+  }
   const inHalf = new Uint8Array(n), inOther = new Uint8Array(n);
   for (let t = 0; t < nT; t++) for (let q = 0; q < 3; q++) (side[t] > 0 ? inHalf : inOther)[tris[3 * t + q]] = 1;
   const onAxis = new Uint8Array(n);

@@ -18,7 +18,7 @@ export interface Grid {
   dims: [number, number, number];
 }
 
-const BAND = 2;
+const BAND_CELLS = 2;
 
 export function gridOver(lo: number[], hi: number[], h: number): Grid {
   const dims = [0, 1, 2].map((a) => Math.max(2, Math.ceil((hi[a] - lo[a]) / h) + 1)) as [number, number, number];
@@ -33,8 +33,13 @@ export function gridOver(lo: number[], hi: number[], h: number): Grid {
 export const gridPoint = (g: Grid, i: number, j: number, k: number) => [g.min[0] + i * g.h, g.min[1] + j * g.h, g.min[2] + k * g.h];
 
 /** Signed distance on the grid (negative inside), for one closed mesh. */
-export function meshSdf(g: Grid, points: number[][], tris: ArrayLike<number>): Float32Array {
+export function meshSdf(g: Grid, points: number[][], tris: ArrayLike<number>, band = 0, near?: Int32Array): Float32Array {
   const [nx, ny, nz] = g.dims, h = g.h, invH = 1 / h, N = nx * ny * nz, nyNx = nx * ny;
+  // Exact out to `band` (metres) at least, two cells at least: past it the
+  // distance is swept out cell by cell, which reads long off the axes by a
+  // share of the way, so a surface a fixed distance off (a garment's ease)
+  // moved as the grid was made finer.
+  const BAND = Math.max(BAND_CELLS, Math.ceil(band * invH));
   const gMin0 = g.min[0], gMin1 = g.min[1], gMin2 = g.min[2];
   const d = new Float32Array(N).fill(Infinity);
   const align = new Float32Array(N);
@@ -63,11 +68,22 @@ export function meshSdf(g: Grid, points: number[][], tris: ArrayLike<number>): F
     const hi1 = Math.min(ny - 1, Math.ceil((maxY - gMin1) * invH) + BAND);
     const lo2 = Math.max(0, Math.floor((minZ - gMin2) * invH) - BAND);
     const hi2 = Math.min(nz - 1, Math.ceil((maxZ - gMin2) * invH) + BAND);
+    // Only the cells within the band of the triangle's bounding ball, row by
+    // row: what its box holds past that is farther than the band from any of
+    // it (most of a small triangle's box: a ball is half its box).
+    const ox = (ax0 + bx0 + cx0) / 3, oy = (ay0 + by0 + cy0) / 3, oz = (az0 + bz0 + cz0) / 3;
+    const rad = Math.sqrt(Math.max((ax0 - ox) ** 2 + (ay0 - oy) ** 2 + (az0 - oz) ** 2, (bx0 - ox) ** 2 + (by0 - oy) ** 2 + (bz0 - oz) ** 2, (cx0 - ox) ** 2 + (cy0 - oy) ** 2 + (cz0 - oz) ** 2));
+    const reach2 = (bandDist + rad) * (bandDist + rad) * (1 + 1e-9) + 1e-18;
     for (let k = lo2; k <= hi2; k++) {
-      const pz = gMin2 + k * h, kOff = k * nyNx, dzA = (pz - az0) * n2;
+      const pz = gMin2 + k * h, kOff = k * nyNx, dzA = (pz - az0) * n2, rz2 = (pz - oz) * (pz - oz);
+      if (rz2 > reach2) continue;
       for (let j = lo1; j <= hi1; j++) {
         const py = gMin1 + j * h, jkOff = kOff + j * nx, dyzA = (py - ay0) * n1 + dzA;
-        for (let i = lo0; i <= hi0; i++) {
+        const left = reach2 - rz2 - (py - oy) * (py - oy);
+        if (left < 0) continue;
+        const half = Math.sqrt(left);
+        const i0 = Math.max(lo0, Math.floor((ox - half - gMin0) * invH)), i1 = Math.min(hi0, Math.ceil((ox + half - gMin0) * invH));
+        for (let i = i0; i <= i1; i++) {
           const px = gMin0 + i * h;
           const pDist = (px - ax0) * n0 + dyzA;
           if (pDist > planeBound || pDist < -planeBound) continue;
@@ -85,6 +101,7 @@ export function meshSdf(g: Grid, points: number[][], tris: ArrayLike<number>): F
             d[idx] = side < 0 ? -dist : dist;
             align[idx] = facing;
             fixed[idx] = 1;
+            if (near) near[idx] = t / 3;
           }
         }
       }
@@ -277,7 +294,7 @@ export function sampleGrid(g: Grid, f: Float32Array, p: number[]): number {
  * a small share of a gown's grid. Closed by a ball of radius `close`
  * (closeSdf), if given.
  */
-export function meshSdfWithin(g: Grid, points: number[][], tris: ArrayLike<number>, lo: number[], hi: number[], close = 0): Float32Array {
+export function meshSdfWithin(g: Grid, points: number[][], tris: ArrayLike<number>, lo: number[], hi: number[], close = 0, band = 0, nearOut?: { near?: Int32Array; spanned?: Float32Array }): Float32Array {
   const [nx, ny, nz] = g.dims, h = g.h, invH = 1 / h;
   const a0 = Math.max(0, Math.min(nx - 2, Math.floor((lo[0] - g.min[0]) * invH)));
   const a1 = Math.max(0, Math.min(ny - 2, Math.floor((lo[1] - g.min[1]) * invH)));
@@ -287,8 +304,28 @@ export function meshSdfWithin(g: Grid, points: number[][], tris: ArrayLike<numbe
   const b2 = Math.max(a2 + 1, Math.min(nz - 1, Math.ceil((hi[2] - g.min[2]) * invH)));
   const sx = b0 - a0 + 1, sy = b1 - a1 + 1, sz = b2 - a2 + 1;
   const sub: Grid = { min: [g.min[0] + a0 * h, g.min[1] + a1 * h, g.min[2] + a2 * h], h, dims: [sx, sy, sz] };
-  const inner = meshSdf(sub, points, tris);
+  const near = nearOut ? new Int32Array(sx * sy * sz).fill(-1) : undefined;
+  const inner = meshSdf(sub, points, tris, band, near);
+  const open = near && close > 0 ? inner.slice() : null;
   closeSdf(sub, inner, close);
+  if (nearOut && near) {
+    // Each node of the whole grid that lies in the box: the triangle nearest it (-1 past the band).
+    const all = new Int32Array(nx * ny * nz).fill(-1);
+    for (let k = 0; k < sz; k++) for (let j = 0; j < sy; j++) {
+      const src = (k * sy + j) * sx, dst = ((k + a2) * ny + (j + a1)) * nx + a0;
+      all.set(near.subarray(src, src + sx), dst);
+    }
+    nearOut.near = all;
+    // How much nearer the closing made each node (a hollow spanned), on the whole grid.
+    if (open) {
+      const sp = new Float32Array(nx * ny * nz);
+      for (let k = 0; k < sz; k++) for (let j = 0; j < sy; j++) for (let i = 0; i < sx; i++) {
+        const q = (k * sy + j) * sx + i, dv = open[q] - inner[q];
+        if (dv > 0) sp[((k + a2) * ny + (j + a1)) * nx + i + a0] = dv;
+      }
+      nearOut.spanned = sp;
+    }
+  }
   if (sx === nx && sy === ny && sz === nz) return inner;
   const out = new Float32Array(nx * ny * nz);
   const nyNx = nx * ny, sySx = sx * sy;
@@ -308,4 +345,126 @@ export function meshSdfWithin(g: Grid, points: number[][], tris: ArrayLike<numbe
     }
   }
   return out;
+}
+
+/**
+ * The distance to a mesh at any point near it, exactly: from the triangles
+ * nearest the grid's nodes round it (meshSdfWithin's `near`) and those next
+ * to them, the least distance to any; signed as the grid's field is. Null
+ * where no node round it is in the exact band. Read off the grid instead, a
+ * distance is out between nodes by about h^2 / 8r round a curve (a sleeve
+ * 2-3 mm small round on a 25 mm grid) and rounded through a crease.
+ */
+export function exactMeshDistance(g: Grid, near: Int32Array, points: number[][], tris: ArrayLike<number>, triNbrs: Int32Array[], px: number, py: number, pz: number, hint?: { tri: number; at: number[] }): number | null {
+  const q = Q;
+  const dist2 = (t: number) => { closestOnTri(px, py, pz, points[tris[3 * t]], points[tris[3 * t + 1]], points[tris[3 * t + 2]], q); return (px - q[0]) ** 2 + (py - q[1]) ** 2 + (pz - q[2]) ** 2; };
+  let best = Infinity, bestT = -1;
+  // Asked just by the last point asked of it (a gradient's steps, a point
+  // lifted): on from the triangle nearest that one.
+  if (hint && hint.tri >= 0 && Math.abs(px - hint.at[0]) + Math.abs(py - hint.at[1]) + Math.abs(pz - hint.at[2]) < 0.5 * g.h) {
+    bestT = hint.tri; best = dist2(bestT);
+  } else {
+    const [nx, ny, nz] = g.dims, invH = 1 / g.h;
+    const fx = Math.min(nx - 1.0001, Math.max(0, (px - g.min[0]) * invH)), fy = Math.min(ny - 1.0001, Math.max(0, (py - g.min[1]) * invH)), fz = Math.min(nz - 1.0001, Math.max(0, (pz - g.min[2]) * invH));
+    const i = fx | 0, j = fy | 0, k = fz | 0;
+    for (let c = 0; c < 8; c++) {
+      const t = near[((k + (c >> 2)) * ny + (j + ((c >> 1) & 1))) * nx + i + (c & 1)];
+      if (t < 0 || t === bestT) continue;
+      const d = dist2(t);
+      if (d < best) { best = d; bestT = t; }
+    }
+    if (bestT < 0) return null;
+  }
+  // Then on from the nearest found, over the triangles round it, while that
+  // finds a nearer: on a coarse grid the nodes' own nearest triangles can lie
+  // a few triangles off the point's.
+  for (let step = 0; step < 64; step++) {
+    let next = -1;
+    for (const n of triNbrs[bestT]) { const d = dist2(n); if (d < best - 1e-14) { best = d; next = n; } }
+    if (next < 0) break;
+    bestT = next;
+  }
+  if (hint) { hint.tri = bestT; hint.at[0] = px; hint.at[1] = py; hint.at[2] = pz; }
+  return Math.sqrt(best);
+}
+const Q = [0, 0, 0];
+
+/** Each triangle's neighbours: those sharing a point with it. */
+export function triangleNeighbours(nPoints: number, tris: ArrayLike<number>): Int32Array[] {
+  // Each point's triangles, packed; then each triangle's, in the order met, once each.
+  const nT = (tris.length / 3) | 0, start = new Int32Array(nPoints + 1);
+  for (let q = 0; q < nT * 3; q++) start[tris[q] + 1]++;
+  for (let v = 0; v < nPoints; v++) start[v + 1] += start[v];
+  const fill = start.slice(0, nPoints), byPoint = new Int32Array(nT * 3);
+  for (let t = 0; t < nT; t++) for (let e = 0; e < 3; e++) byPoint[fill[tris[3 * t + e]]++] = t;
+  const seen = new Int32Array(nT).fill(-1), buf: number[] = [];
+  const out: Int32Array[] = new Array(nT);
+  for (let t = 0; t < nT; t++) {
+    buf.length = 0;
+    seen[t] = t;
+    for (let e = 0; e < 3; e++) {
+      const v = tris[3 * t + e];
+      for (let q = start[v]; q < start[v + 1]; q++) { const o = byPoint[q]; if (seen[o] !== t) { seen[o] = t; buf.push(o); } }
+    }
+    out[t] = Int32Array.from(buf);
+  }
+  return out;
+}
+
+/** The finest a closing's grid is, metres: a 40 mm ball's is 16 mm, a fleece's (15 mm) 8 mm. */
+const CLOSE_CELL = 0.008;
+
+/**
+ * How much nearer a mesh is once closed by a ball of radius `r` (closeSdf: a
+ * hollow the ball cannot reach the bottom of, spanned), on a grid of its own
+ * a third of `r` across: the same at any grid the garment is modelled on.
+ * On the garment's grid it spanned nothing at 25 mm (a ball under 1.5 cells
+ * closes nothing there) and spanned the hollows on a finer one, so a crotch
+ * or a cleft moved as the grid was made finer. Null for no closing.
+ */
+export function closingSpan(points: number[][], tris: ArrayLike<number>, r: number, within?: { lo: number[]; hi: number[] }): { grid: Grid; span: Float32Array } | null {
+  if (r <= 0 || !points.length) return null;
+  // A third of the ball across, but never under CLOSE_CELL: a rib's ball
+  // (5 mm) on 2 mm cells was a grid of some 10^8 nodes round a torso, and the
+  // shell never finished. A ball under one and a half cells closes nothing
+  // closeSdf can tell (as on the garment's own grid, where it was worked
+  // before): a fabric that near hugging (rib, give 0.35) follows the hollow.
+  const h = Math.max(r / 2.5, CLOSE_CELL), pad = r + 2 * h;
+  if (r < 1.5 * h) return null;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const p of points) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a] - pad); hi[a] = Math.max(hi[a], p[a] + pad); }
+  // On nodes at whole cells from the origin: the same for every mesh (an arm's
+  // and its mirror image's alike, a node on the middle), so a closing reads
+  // the same either side of the body and for any box it is worked in.
+  const at = lo.map((v) => Math.floor(v / h) * h);
+  let grid: Grid = { min: at, h, dims: [0, 1, 2].map((a) => Math.max(2, Math.ceil((hi[a] - at[a]) / h) + 1)) as [number, number, number] };
+  if (within) {
+    // Only as far round the box as a closing reaches (two balls' width and a
+    // cell), on the same nodes: the same values in the
+    // box for a share of the work (a shirt's box is the torso, its mesh the
+    // whole form). Cut through the body there, the cells inside past the cut
+    // read as air, but they lie farther than that from the box.
+    const reach = 2 * r + 2 * h, i0: number[] = [], n: number[] = [];
+    for (let a = 0; a < 3; a++) {
+      const first = Math.max(0, Math.floor((within.lo[a] - reach - grid.min[a]) / h));
+      const last = Math.min(grid.dims[a] - 1, Math.ceil((within.hi[a] + reach - grid.min[a]) / h));
+      if (last - first < 1) return null;
+      i0.push(first); n.push(last - first + 1);
+    }
+    grid = { min: grid.min.map((v, a) => v + i0[a] * h), h, dims: n as [number, number, number] };
+  }
+  const d = meshSdf(grid, points, tris);
+  const open = d.slice();
+  closeSdf(grid, d, r);
+  const span = new Float32Array(d.length);
+  for (let q = 0; q < d.length; q++) { const v = open[q] - d[q]; if (v > 0 && open[q] > 0) span[q] = v; }
+  return { grid, span };
+}
+
+/** A closing's span at a point (zero outside its grid). */
+export function spanAt(c: { grid: Grid; span: Float32Array }, px: number, py: number, pz: number): number {
+  const g = c.grid, [nx, ny, nz] = g.dims;
+  const fx = (px - g.min[0]) / g.h, fy = (py - g.min[1]) / g.h, fz = (pz - g.min[2]) / g.h;
+  if (fx < 0 || fy < 0 || fz < 0 || fx > nx - 1 || fy > ny - 1 || fz > nz - 1) return 0;
+  return sampleGridXYZ(g, c.span, px, py, pz);
 }

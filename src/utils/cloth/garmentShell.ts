@@ -20,11 +20,12 @@ import { bodyFormGeoms, bodyFormSection, bodyLandmarks, formSkin } from './bodyF
 import { ELBOW_ROOM, formLimbs, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
 import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
+import { findCrossings, untangleMesh } from './clothUntangle';
 import { clothMemoised } from './clothMemo';
-import { gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ } from './formSdf';
+import { closingSpan, exactMeshDistance, gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ, spanAt, triangleNeighbours, type Grid } from './formSdf';
 import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
-import { ontoField, surfaceNet } from './surfaceNets';
+import { fieldGradient, ontoField, surfaceNet } from './surfaceNets';
 import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
 import { boundaryLoops, clipSurface, refineNear, collapseShortBoundaryEdges, compact, healFlatTriangles, insertPoint, splitAlong, splitPanels } from './garmentSurface';
 import { dartSlit } from './garmentDarts';
@@ -78,6 +79,8 @@ export interface GarmentShell {
 
 /** The grid's spacing at most: about the size of a triangle of a garment round the body. */
 const H_MAX = 0.025;
+/** How far past a limb and its cover the line a sleeve or leg is modelled round turns at a joint: about a triangle, whatever the grid. */
+const TURN_PAD = 0.025;
 /** And at least, round the thinnest limb (a foot, a hand). */
 const H_MIN = 0.0075;
 /** How near the floor (the form stands on z = 0) cloth lies. */
@@ -86,6 +89,16 @@ const FLOOR = 0.006;
 const DRAFT_BLEND = 0.08;
 /** Over this, where parts' distances are within it of each other, their ease blends (an armpit). */
 const BLEND = 0.02;
+/** How far off a part its distance is worked exactly, metres, at most: past it, swept out from what is (see meshSdf). */
+const EXACT_REACH = 0.1;
+/** Parts read exactly where they weigh in: within this of the nearest (past it, a millimetre off moves the blend by hundredths). */
+const EXACT_WEIGH = 0.04;
+/** How much nearer the closing (closeSdf) reads a part before it is taken as a hollow spanned, metres; wholly by the second. Under it, what its first-order sweep is out by (seen up to 2.7 mm). */
+const SPAN_NOISE = [0.003, 0.006] as const;
+/** A second cut nearer a point than this many of an edge's lengths, the triangles there are made finer (refineNear reads against one length). */
+const STRIP_REACH = 1;
+/** What a closing's span takes off a distance: none under SPAN_NOISE, all of it past, smoothly between. */
+const spanned = (dv: number) => { if (dv <= SPAN_NOISE[0]) return 0; const t = Math.min(1, (dv - SPAN_NOISE[0]) / (SPAN_NOISE[1] - SPAN_NOISE[0])); return t * t * (3 - 2 * t) * dv; };
 /** Past this a part's ease no longer blends with a nearer one's (its weight under 1e-3). */
 const BLEND_REACH = 7 * BLEND;
 /**
@@ -99,20 +112,33 @@ const HUG_GIVE = 0.4;
 
 /** How far, metres, a garment's cuts, hang, sculpting and surface off the form may differ between a point and its mirror image for it to be the same either side. */
 const SAME_SIDES = 5e-4;
+/**
+ * And how far its surface may, read exactly (fieldPoint): the form's own mesh
+ * is not triangulated the same either side, and read exactly a UK 12 form's
+ * skin lies 0.39 mm nearer at one side's waist than at the other's (brute
+ * force agrees), a t-shirt's surface up to 0.62 mm, a male jacket's 0.32 mm.
+ */
+const SAME_SURFACE = 1e-3;
 /** Shell area, m^2, past which low-curvature regions coarsen toward cloth spacing. */
 const COARSEN_FROM_M2 = 4;
+
+export interface GarmentShellOptions {
+  /** The grid's cell at most, metres (default H_MAX): finer to check what the shell converges to. */
+  maxCell?: number;
+}
 
 /**
  * `fabric` is the garment's fabric as it is cut, its overrides applied (what
  * gives and eases decides its darts, cap and elbow ease); unset, its draft's.
  * `sceneFabrics` names the scene's own fabrics the draft may use.
  */
-export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>, sceneFabrics: readonly string[] = []): GarmentShell {
+export function garmentShell(draft: GarmentDraft, form: BodyFormMeasurements, layer = 0, fabric?: Pick<ClothMaterial, 'give' | 'easeIn'>, sceneFabrics: readonly string[] = [], options: GarmentShellOptions = {}): GarmentShell {
   // Pure, so kept by the memo when one is set (clothMemo).
-  return clothMemoised('garmentShell', [draft, form, layer, fabric ?? null, sceneFabrics], () => modelShell(draft, form, layer, fabric, sceneFabrics));
+  return clothMemoised('garmentShell', [draft, form, layer, fabric ?? null, sceneFabrics, options], () => modelShell(draft, form, layer, fabric, sceneFabrics, options));
 }
 
-function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: number, fabric: Pick<ClothMaterial, 'give' | 'easeIn'> | undefined, sceneFabrics: readonly string[]): GarmentShell {
+function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: number, fabric: Pick<ClothMaterial, 'give' | 'easeIn'> | undefined, sceneFabrics: readonly string[], options: GarmentShellOptions): GarmentShell {
+  const hMax = options.maxCell ?? H_MAX;
   // An unknown kind modelled to nothing, and an unknown fabric read its numbers off undefined.
   const problems = clothSpecProblems({ garment: draft }, 'cloth', sceneFabrics);
   if (problems.length) throw new Error(problems.join(' '));
@@ -126,7 +152,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     if (c.part === 'skin' || c.part === 'webL' || c.part === 'webR') continue;
     const l = rawLimbs[c.part];
     if (l.path.joints.some((j) => j.bend > 0)) {
-      limbs[c.part] = { ...l, path: l.path.refillet(l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + H_MAX; })) };
+      limbs[c.part] = { ...l, path: l.path.refillet(l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + TURN_PAD; })) };
     }
   }
   // The plan measures along the form's own limbs; carry its distances onto
@@ -162,7 +188,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     }
     across = Math.min(across, Math.max(0.02, s1 - s0));
   }
-  let H = Math.min(H_MAX, Math.max(H_MIN, across / 2));
+  let H = Math.min(hMax, Math.max(Math.min(H_MIN, hMax), across / 2));
   // The silhouette as sculpted: stand-off added round points, any shape.
   const sculpt = sculptField(draft.sculpt);
   const sculptReach = 1.25 * sculpt.most;
@@ -230,7 +256,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // included). The grid is the boxes together.
   const lowestOn = (part: Part) => plan.cuts.reduce((z, c) => (c.kind === 'hem' && (!c.on || c.on.includes(part)) ? Math.min(z, c.z - c.train - profileMax(c.profile)) : z), Infinity);
   let reach = 0;
-  const boxes = new Map<Part, { lo: number[]; hi: number[] }>();
+  const boxes = new Map<Part, { lo: number[]; hi: number[]; band: number }>();
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (const c of plan.covers) {
     const bl = [Infinity, Infinity, Infinity], bh = [-Infinity, -Infinity, -Infinity];
@@ -244,6 +270,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const box = {
       lo: [bl[0] - down - BLEND_REACH, bl[1] - down - BLEND_REACH, Math.min(bl[2] - 3 * H, Math.max(bl[2] - down - BLEND_REACH, hem < Infinity ? hem - 2 * H : -Infinity))],
       hi: [bh[0] + down + BLEND_REACH, bh[1] + down + BLEND_REACH, bh[2] + up + BLEND_REACH],
+      // Read exactly as far as the cloth stands off it (and the crease where it meets the next part), to a limit.
+      band: Math.min(EXACT_REACH, base + flareAt(c, Math.min(hem, bl[2])) + BLEND),
     };
     boxes.set(c.part, box);
     for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], box.lo[a]); hi[a] = Math.max(hi[a], box.hi[a]); }
@@ -254,22 +282,54 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // Bound total voxel count on full-span flared/trained garments (e.g. ballgown)
   // while keeping wrists/cuffs several cells across.
   const gridVol = Math.max(0, (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]));
-  if (gridVol > 1_800_000 * H * H * H) H = Math.min(H_MAX, Math.cbrt(gridVol / 1_800_000));
+  if (gridVol > 1_800_000 * H * H * H) H = Math.min(hMax, Math.cbrt(gridVol / 1_800_000));
   const grid = gridOver(lo, hi, H);
   const sdf = new Map<Part, Float32Array>();
   // Each part as the cloth meets it: its hollows spanned as far as the fabric
   // cannot stretch into them. Part by part, so the gap between an arm and the
   // side it hangs by stays open.
   const bridge = BRIDGE * Math.max(0, 1 - fab.give / HUG_GIVE);
-  for (const part of parts) sdf.set(part, meshSdfWithin(grid, meshes[part].points, meshes[part].tris, boxes.get(part)!.lo, boxes.get(part)!.hi, bridge));
+  const nearTri = new Map<Part, Int32Array>(), triNbrs = new Map<Part, Int32Array[]>(), closings = new Map<Part, { grid: Grid; span: Float32Array }>();
+  for (const part of parts) {
+    const out: { near?: Int32Array } = {};
+    // Its distance as the mesh is; then the hollows it spans taken off, worked
+    // on a grid of their own (closingSpan), the same at any grid this one is.
+    const d = meshSdfWithin(grid, meshes[part].points, meshes[part].tris, boxes.get(part)!.lo, boxes.get(part)!.hi, 0, boxes.get(part)!.band, out);
+    const cl = closingSpan(meshes[part].points, meshes[part].tris, bridge, boxes.get(part)!);
+    if (cl) {
+      closings.set(part, cl);
+      const [gx, gy, gz] = grid.dims;
+      for (let k = 0, q = 0; k < gz; k++) for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++, q++) {
+        if (d[q] <= 0) continue;
+        const v = spanned(spanAt(cl, grid.min[0] + i * H, grid.min[1] + j * H, grid.min[2] + k * H));
+        if (v > 0) d[q] -= v;
+      }
+    }
+    sdf.set(part, d);
+    nearTri.set(part, out.near!);
+    triNbrs.set(part, triangleNeighbours(meshes[part].points.length, meshes[part].tris));
+  }
   // A limb flared along its length (a trouser leg) stands off its tube, not
   // what lies past its hem: measured from the foot, a bell's front just above
   // a hem near the floor bulged out over the instep, and lay flat at 5.5-8.6%
   // where the same bell 25 mm higher did at 3%. Its distance is at least the
-  // distance to the limb's sections up to the hem.
+  // distance to the limb's sections up to the hem (here on the grid, and as
+  // each part's distance is read exactly, partDist).
+  const flareTube = (c: PartCover, q: number[]): number => {
+    const f = c.flareAlong, limb = c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR' ? rawLimbs[c.part] : null;
+    if (!f || !limb) return -Infinity;
+    const cl = limb.path.closest(q, f.s1);
+    if (cl.s <= f.s0) return -Infinity;
+    const sec = limb.section(cl.s), v = [q[0] - sec.c[0], q[1] - sec.c[1], q[2] - sec.c[2]];
+    const a = v[0] * sec.side[0] + v[1] * sec.side[1] + v[2] * sec.side[2], b = v[0] * sec.up[0] + v[1] * sec.up[1] + v[2] * sec.up[2];
+    const ax = v[0] - a * sec.side[0] - b * sec.up[0], ay = v[1] - a * sec.side[1] - b * sec.up[1], az = v[2] - a * sec.side[2] - b * sec.up[2];
+    // Round the ellipse in its plane, and on along the line past the hem's section.
+    const r = Math.hypot(a / sec.w, b / sec.h), round = Math.hypot(a, b) * (1 - 1 / Math.max(r, 1e-9));
+    return Math.hypot(Math.max(0, round), Math.hypot(ax, ay, az)) * (round < 0 ? 0 : 1) + (round < 0 ? round : 0);
+  };
   for (const c of plan.covers) {
-    const f = c.flareAlong, limb = c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR' ? rawLimbs[c.part] : null, d = sdf.get(c.part), box = boxes.get(c.part);
-    if (!f || !limb || !d || !box) continue;
+    const d = sdf.get(c.part), box = boxes.get(c.part);
+    if (!c.flareAlong || !d || !box) continue;
     const [nx, ny] = grid.dims, h = grid.h, lo = box.lo, hiB = box.hi;
     const i0 = Math.max(0, Math.floor((lo[0] - grid.min[0]) / h)), i1 = Math.min(nx - 1, Math.ceil((hiB[0] - grid.min[0]) / h));
     const j0 = Math.max(0, Math.floor((lo[1] - grid.min[1]) / h)), j1 = Math.min(ny - 1, Math.ceil((hiB[1] - grid.min[1]) / h));
@@ -279,14 +339,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       const idx = (k * ny + j) * nx + i;
       if (d[idx] > reach + BLEND_REACH) continue;
       q[0] = grid.min[0] + i * h; q[1] = grid.min[1] + j * h; q[2] = grid.min[2] + k * h;
-      const cl = limb.path.closest(q, f.s1);
-      if (cl.s <= f.s0) continue;
-      const sec = limb.section(cl.s), v = [q[0] - sec.c[0], q[1] - sec.c[1], q[2] - sec.c[2]];
-      const a = v[0] * sec.side[0] + v[1] * sec.side[1] + v[2] * sec.side[2], b = v[0] * sec.up[0] + v[1] * sec.up[1] + v[2] * sec.up[2];
-      const ax = v[0] - a * sec.side[0] - b * sec.up[0], ay = v[1] - a * sec.side[1] - b * sec.up[1], az = v[2] - a * sec.side[2] - b * sec.up[2];
-      // Round the ellipse in its plane, and on along the line past the hem's section.
-      const r = Math.hypot(a / sec.w, b / sec.h), round = Math.hypot(a, b) * (1 - 1 / Math.max(r, 1e-9));
-      const tube = Math.hypot(Math.max(0, round), Math.hypot(ax, ay, az)) * (round < 0 ? 0 : 1) + (round < 0 ? round : 0);
+      const tube = flareTube(c, q);
       if (tube > d[idx]) d[idx] = tube;
     }
   }
@@ -325,6 +378,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
 
   // ---- The garment's surface: where the distance to what it covers is its ease.
   const rest = restOff(layer);
+  const legsApart = covers.has('legL') && covers.has('legR');
+  const crotchTop = legsApart ? L.crotchZ - Math.max(covers.get('legL')!.off, covers.get('legR')!.off) : -Infinity;
+  /**
+   * Outside the cloth (positive) in the gap between two legs: `rest` either
+   * side of the middle well below the crotch, closing smoothly to nothing at
+   * it. Square-topped, the gap was narrower than a cell; its top was read in
+   * the middle of the gap (where the middle's own line is) as level with
+   * nothing above it, and the crotch's points there were never lifted to it.
+   */
+  const apart = (x: number, z: number) => rest * (1 - Math.exp((z - crotchTop) / rest)) - Math.abs(x);
   const field = new Float32Array(grid.dims[0] * grid.dims[1] * grid.dims[2]);
   const sinkGrid = new Float32Array(field.length);
   const [nx, ny, nz] = grid.dims;
@@ -354,8 +417,6 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     coverConstSink[ci] = Math.max(0, cov.off - rest);
   }
   const invBlend = 1 / BLEND;
-  const pairedLegs = covers.has('legL') && covers.has('legR'), midI = (grid.dims[0] - 1) / 2;
-  let zWeb = Infinity;
   const p = [0, 0, 0], at = [0, 0, 0], up = [0, 0, 0];
   let idx = 0;
   for (let k = 0; k < nz; k++) {
@@ -419,53 +480,122 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         // Sculpted out, or in no closer than resting on what it covers.
         const off = esum / wsum, more = sculpt.at(p);
         field[idx] = hung - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
-        // Down the middle: how low the cloth spans between the legs as they
-        // stand off unflared (a crotch's own depth, the thighs' gap bridged).
-        if (pairedLegs && i === midI && zk < zWeb && zk < L.crotchZ) {
-          let wb = 0, eb = 0;
-          for (let ci = 0; ci < nCovers; ci++) {
-            const dd = dArr[ci] - hung;
-            if (dd > BLEND_REACH) continue;
-            const w = Math.exp(-dd * invBlend);
-            if (w < 1e-3) continue;
-            wb += w;
-            eb += w * partOff(plan.covers[ci], up, false);
-          }
-          if (hung - eb / wb < 0) zWeb = zk;
-        }
       }
     }
   }
-  // Two legs are two tubes, however wide: below the crotch each keeps to its
-  // own side of the middle, the two touching there and left to drape apart.
-  // Flared or roomy, they met between the feet and were modelled as one
-  // sheet. Below the crotch's own depth (no lower than halfway to the
-  // floor: a crotch never hangs to the knee), a slot down the middle,
-  // opening from nothing to wide enough for the grid to keep it.
-  if (pairedLegs) {
-    const zc = Math.max(Math.min(zWeb, L.crotchZ), L.crotchZ / 2) - 2 * H, g = 1.5 * H;
-    // Only legs that meet somewhere below it: legs that stay apart are left
-    // as they are (shaved by it, a pair of jeans' inner hems moved its
-    // pockets). Slotted only where they meet, row by row, the inner walls
-    // came out ragged and a palazzo's fronts lay flat at 6.2%, not 3.7%.
-    let meet = false;
-    for (let k = 0; k < nz && !meet; k++) {
-      if (grid.min[2] + k * H >= zc - 0.5 * H) break;
-      for (let j = 0; j < ny && !meet; j++) meet = field[(k * ny + j) * nx + midI] < 0;
-    }
-    for (let k = 0; k < nz && meet; k++) {
-      const z = grid.min[2] + k * H, half = Math.min(g, zc - z);
-      if (half <= 0) continue;
-      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-        const ax = Math.abs(grid.min[0] + i * H);
-        if (ax < half) { const idx = (k * ny + j) * nx + i; field[idx] = Math.max(field[idx], half - ax); }
-      }
-    }
+  // Two legs are two tubes, seamed at the crotch: below the crotch each leg's
+  // cloth keeps to its own side of the middle, its inner wall `rest` off it
+  // (the two touching there, to drape apart). As one implicit surface the two
+  // legs' stand-offs met wherever the thighs were under twice it apart, and
+  // the shell spanned between them 14-16 cm below the body's crotch (a web, on
+  // jeans), however wide they were cut. The crotch is where the cloth under
+  // the body is (its stand-off below the crotch). The middle is a plane of the
+  // grid's nodes, so each wall falls in a cell of its own, at any grid.
+  if (legsApart) for (let k = 0, q = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++, q++) {
+    const a = apart(grid.min[0] + i * H, grid.min[2] + k * H);
+    if (a > field[q]) field[q] = a;
   }
   // Off the grid as fine as its thinnest part needs; then each part's
   // triangles as large as its own curvature allows.
   const net = surfaceNet(grid, field);
-  const fieldAt = (p: number[]) => sampleGrid(grid, field, p);
+  // The same field at any point, from each part's distance read there: each
+  // part's distance is smooth and reads true between the grid's nodes, but
+  // where two parts meet (an armpit, a crotch, a neck) the field is the
+  // nearer of the two, creased; read off the field's own grid the crease was
+  // rounded a cell wide, and the armhole moved with the grid.
+  const ws = new Float64Array(nCovers), ds = new Float64Array(nCovers);
+  // `only`: that part's own surface (its distance less the stand-off), smooth
+  // through a crease where the field takes the nearer part's.
+  let lastNearest = 0, lastSink = 0;
+  const coverNear = plan.covers.map((c) => nearTri.get(c.part)!), coverNbrs = plan.covers.map((c) => triNbrs.get(c.part)!), coverMesh = plan.covers.map((c) => meshes[c.part]), coverSpan = plan.covers.map((c) => closings.get(c.part));
+  const coverHint = plan.covers.map(() => ({ tri: -1, at: [0, 0, 0] }));
+  /**
+   * A part's distance at a point, from the grid's reading `dg` there: the
+   * exact distance to its mesh, where the grid knows which triangles are
+   * near, less what the closing took off there where it spanned a hollow
+   * (past SPAN_NOISE: under it, the closing's own sweep only); the grid's
+   * where no triangle is known (far off).
+   */
+  const partDist = (ci: number, px: number, py: number, pz: number, dg: number): number => {
+    if (dg <= 0) return dg;
+    const m = coverMesh[ci];
+    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci]);
+    if (de === null) return dg;
+    // A flared leg's distance as its grid's is: at least its tube's.
+    if (plan.covers[ci].flareAlong) de = Math.max(de, flareTube(plan.covers[ci], [px, py, pz]));
+    const sp = coverSpan[ci];
+    if (!sp) return de;
+    return de - spanned(spanAt(sp, px, py, pz));
+  };
+  const fieldPoint = (px: number, py: number, pz: number, only = -1, sinkOnly = false): number => {
+    let dmin = Infinity;
+    for (let ci = 0; ci < nCovers; ci++) { const v = sampleGridXYZ(grid, partSdfs[ci], px, py, pz); ds[ci] = v; if (v < dmin) dmin = v; }
+    // Read exactly, every part near enough to weigh in: the blend of their stand-offs moved with the grid too.
+    if (dmin <= EXACT_REACH) {
+      const g0 = dmin;
+      dmin = Infinity;
+      for (let ci = 0; ci < nCovers; ci++) { if (ds[ci] < g0 + EXACT_WEIGH) ds[ci] = partDist(ci, px, py, pz, ds[ci]); if (ds[ci] < dmin) dmin = ds[ci]; }
+    }
+    const kk = Math.min(nz - 1, Math.max(0, Math.round((pz - grid.min[2]) / H)));
+    lastSink = 0;
+    if (dmin > reachByK[kk]) return legsApart ? Math.max(dmin, apart(px, pz)) : dmin;
+    let w0 = 0, anyZDep = 0, constSinkSum = 0;
+    for (let ci = 0; ci < nCovers; ci++) {
+      const dd = ds[ci] - dmin;
+      if (dd > BLEND_REACH) { ws[ci] = 0; continue; }
+      const w = Math.exp(-dd * invBlend);
+      if (w < 1e-3) { ws[ci] = 0; continue; }
+      ws[ci] = w; w0 += w;
+      if (coverZDep[ci]) anyZDep = 1; else constSinkSum += w * coverConstSink[ci];
+    }
+    let sink = 0;
+    if (!anyZDep) sink = constSinkSum / w0;
+    else {
+      const q = [px, py, pz];
+      for (let it = 0; it < 3; it++) {
+        q[2] = pz + sink;
+        let next = constSinkSum;
+        for (let ci = 0; ci < nCovers; ci++) if (ws[ci] && coverZDep[ci]) next += ws[ci] * Math.max(0, partOff(plan.covers[ci], q, false) - rest);
+        sink = next / w0;
+      }
+    }
+    lastSink = sink;
+    // Asked only how far it is lifted (sinkAt): the rest of the reading is not needed.
+    if (sinkOnly) return NaN;
+    const zUp = pz + sink, q = [px, py, zUp];
+    let hung = Infinity;
+    if (sink > 0) {
+      let gmin = Infinity;
+      for (let ci = 0; ci < nCovers; ci++) { const v = sampleGridXYZ(grid, partSdfs[ci], px, py, zUp); ds[ci] = v; if (v < gmin) gmin = v; }
+      for (let ci = 0; ci < nCovers; ci++) if (ci === only || ds[ci] < gmin + EXACT_WEIGH) ds[ci] = partDist(ci, px, py, zUp, ds[ci]);
+    }
+    for (let ci = 0; ci < nCovers; ci++) if (ds[ci] < hung) { hung = ds[ci]; lastNearest = ci; }
+    let wsum = 0, esum = 0;
+    for (let ci = 0; ci < nCovers; ci++) {
+      const dd = ds[ci] - hung;
+      if (dd > BLEND_REACH) continue;
+      const w = Math.exp(-dd * invBlend);
+      if (w < 1e-3) continue;
+      wsum += w; esum += w * partOff(plan.covers[ci], q);
+    }
+    const off = esum / wsum, more = sculpt.at([px, py, pz]);
+    const v = (only >= 0 ? ds[only] : hung) - (more >= 0 ? off + more : Math.max(off + more, Math.min(off, rest)));
+    return legsApart ? Math.max(v, apart(px, pz)) : v;
+  };
+  /** The field off its grid: enough to size triangles by and to tell the two sides alike. */
+  const fieldGrid = (p: number[]) => sampleGrid(grid, field, p);
+  // Along the grid's gradient (near enough in direction; the value read exactly is what it converges to).
+  const gridGrad = fieldGradient(grid, field);
+  const ontoExact = (p: number[]) => {
+    for (let it = 0; it < 4; it++) {
+      const v = fieldPoint(p[0], p[1], p[2]);
+      if (Math.abs(v) < 1e-6) return;
+      const g = gridGrad(p), l2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+      if (l2 < 1e-12) return;
+      p[0] -= (v * g[0]) / l2; p[1] -= (v * g[1]) / l2; p[2] -= (v * g[2]) / l2;
+    }
+  };
+
   const fine = { points: net.points, tris: largestPieces(net.points.length, net.tris) };
   // On sweeping flared/trained garments (surface area past COARSEN_FROM_M2), let low-curvature
   // regions coarsen toward cloth spacing (~36 mm) while keeping curved regions fine.
@@ -479,8 +609,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // Only past COARSEN_FROM_M2: a jacket (2.8 m^2) or a shirt is everyday wear,
   // and its collar and stand, tacked a millimetre apart, cross each other on a
   // shell coarsened by even 6%. A gown with a train (6.2 m^2) is what this is for.
-  const maxEdge = fineArea > COARSEN_FROM_M2 ? Math.min(0.036, H_MAX * Math.sqrt(fineArea / 2.5)) : H_MAX;
-  const want = fine.points.map((p) => curvatureSize(fieldAt, p, H, H, maxEdge));
+  const maxEdge = fineArea > COARSEN_FROM_M2 ? Math.min(0.036, hMax * Math.sqrt(fineArea / 2.5)) : hMax;
+  const want = fine.points.map((p) => curvatureSize(fieldGrid, p, H, H, maxEdge));
   {
     const nbr: number[][] = fine.points.map(() => []);
     for (let t = 0; t < fine.tris.length; t += 3) for (let e = 0; e < 3; e++) nbr[fine.tris[t + e]].push(fine.tris[t + ((e + 1) % 3)]);
@@ -490,8 +620,15 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     }
   }
   const coarse = coarsenSurface(fine.points, fine.tris, want, ontoField(grid, field));
+  // Then onto the surface as it is between the grid's nodes; not through itself where it lies folded close (a crotch between two legs).
+  {
+    const onGrid = coarse.points.map((p) => p.slice());
+    for (const p of coarse.points) ontoExact(p);
+    uncrossTo(coarse.points, coarse.tris, onGrid);
+  }
   const points = coarse.points;
   let tris = coarse.tris;
+
   // Cut and seamed where the form says (a waist at the waist), so a girth
   // cut is the form's there with its ease: on the surface lifted back up by
   // what it hangs, and let down again once cut (below). Cut where it hangs,
@@ -499,7 +636,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // the hips (7 cm under a gathered skirt). Lifting only by how far a point
   // stands off past resting (so a shoulder is cut where it lies) put the
   // back of a waist at another height from its front: measured worse.
-  const sinkAt = (p: number[]) => Math.max(0, sampleGrid(grid, sinkGrid, p));
+  // What a point is lifted by, worked at the point as the surface is (fieldPoint): off the grid, it moved the seams cut on the lifted surface with it.
+  const sinkAt = (p: number[]) => { fieldPoint(p[0], p[1], p[2], -1, true); return Math.max(0, lastSink); };
   for (const p of points) p[2] += sinkAt(p);
 
   // ---- Openings.
@@ -586,6 +724,27 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // off the field, and a chord of a 2 cm edge strays well under a millimetre.
     tris = refineNear(points, tris, (p) => shaped.reduce((v, c) => Math.min(v, cutValue(c, p)), 1));
   }
+  // Where two cuts come within a triangle of each other (a strap between a
+  // neckline and an armhole), triangles a quarter the size, each new point on
+  // the surface: a strip one triangle wide was cut through, and the garment
+  // came apart there on one side and not the other.
+  if (plan.cuts.length > 1) {
+    const nextNearest = (p: number[]) => {
+      let a = Infinity, b = Infinity;
+      for (const c of plan.cuts) { const v = Math.abs(cutValue(c, p)); if (v < a) { b = a; a = v; } else if (v < b) b = v; }
+      return Math.max(b, 1e-6) / STRIP_REACH;
+    };
+    const before = points.length;
+    tris = refineNear(points, tris, nextNearest);
+    for (let i = before; i < points.length; i++) {
+      const p = points[i];
+      let z = p[2] - sinkAt(p);
+      z = p[2] - sinkAt([p[0], p[1], z]);
+      const u = [p[0], p[1], z];
+      ontoExact(u);
+      p[0] = u[0]; p[1] = u[1]; p[2] = u[2] + sinkAt(u);
+    }
+  }
   // The size of the triangles round each point (a cut point, the edge it cut):
   // a short edge where a cut crossed is short for the triangles there.
   const size = new Float64Array(points.length);
@@ -612,9 +771,11 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       if (Math.max(a, b) < -2 * H) continue;
       const u = [p[0], p[1], p[2] - sinkAt(p)];
       drafted = Math.max(drafted, Math.abs(sinkAt(m(p)) - sinkAt(p)), Math.abs(sculpt.at(m(u)) - sculpt.at(u)));
-      field = Math.max(field, Math.abs(fieldAt(m(u)) - fieldAt(u)));
+      // As the surface is read (fieldPoint): off the grid, whose nodes need not lie the same either side, a shell the same both sides read up to half a millimetre apart.
+      const mu = m(u);
+      field = Math.max(field, Math.abs(fieldPoint(mu[0], mu[1], mu[2]) - fieldPoint(u[0], u[1], u[2])));
     }
-    sameSides = Math.max(field, drafted) <= SAME_SIDES;
+    sameSides = field <= SAME_SURFACE && drafted <= SAME_SIDES;
   }
   const clipped = clipSurface(points, tris, cutsAt);
   tris = clipped.tris;
@@ -669,6 +830,13 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // Drawn cuts, with the openings: the smaller part each cuts off taken away,
   // its edge named for it. One that cuts nothing off is left as a slit.
   const slits: { name: string; path: [number, number] }[] = [];
+  // The function each named line was cut along (zero on it), to put its points back on it once all are cut.
+  const lineFns = new Map<string, ((p: number[]) => number)[]>();
+  const lineFn = (name: string, f: (p: number[]) => number) => { const l = lineFns.get(name); if (l) l.push(f); else lineFns.set(name, [f]); };
+  // Where a line ends short of any other (a dart's point): zero there.
+  const lineEnds = new Map<string, ((p: number[]) => number)[]>();
+  const lineEnd = (name: string, f: (p: number[]) => number) => { const l = lineEnds.get(name); if (l) l.push(f); else lineEnds.set(name, [f]); };
+  for (const c of plan.cuts) lineFn(cutName(c), (p) => cutValue(c, p));
   for (const line of shellLines(draft.curves)) {
     if (line.kind !== 'cut') continue;
     const curve = surfaceCurve(liftCurve(line), points, tris);
@@ -680,6 +848,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       shellWarnings.push(`curves '${line.name}' (cut): control points missed all garment panels (nearest surface ${Math.round((curve.minControlDist ?? 0) * 1000)} mm away).`);
     }
     const slit = curveSlit(curve);
+    lineFn(line.name, slit.f);
     const locked = new Set<number>(edges.flatMap((e) => e.path));
     const r = splitAlong(points, tris, slit.f, (c, corners) => slit.where(c, corners), locked);
     if (r.edges.length === 0) {
@@ -734,7 +903,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const frontOf = (c: PartCover, p: number[]) => { const limb = limbOf(c.part), leg = posedLegs.get(c.part); return limb && limb.name.startsWith('arm') ? limbPlane(limb, p) : front(leg ? straightOn(leg, p) : p); };
   const frontBlend = (p: number[]) => {
     let dmin = Infinity;
-    const ds = plan.covers.map((c) => { const v = sampleGrid(grid, sdf.get(c.part)!, p); dmin = Math.min(dmin, v); return v; });
+    // Each part's distance read exactly where it counts, as the surface's is: off the grid, the seam moved with it.
+    const g = plan.covers.map((c) => sampleGrid(grid, sdf.get(c.part)!, p)), gmin = Math.min(...g);
+    const ds = g.map((v, i) => { const d = v < gmin + EXACT_WEIGH ? partDist(i, p[0], p[1], p[2], v) : v; dmin = Math.min(dmin, d); return d; });
     let ws = 0, fs = 0;
     plan.covers.forEach((c, i) => { const w = Math.exp(-(ds[i] - dmin) / BLEND); if (w < 1e-3) return; ws += w; fs += w * frontOf(c, p); });
     return fs / ws;
@@ -778,7 +949,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     for (const s of seams) { locked.add(s.path[0]); locked.add(s.path[1]); }
     for (const e of edges) { locked.add(e.path[0]); locked.add(e.path[1]); }
 
-    const runSeam = (name: string, f: (p: number[]) => number, where: (c: number[], corners: number[][], t: number) => boolean, open?: boolean) => {
+    const runSeam = (name: string, f: (p: number[]) => number, where: (c: number[], corners: number[][], t: number) => boolean, open?: boolean, ends?: ((p: number[]) => number)[]) => {
+      lineFn(name, f);
+      for (const e of ends ?? []) lineEnd(name, e);
       const r = splitAlong(points, tris, f, where, locked);
       tris = r.tris;
       seams = carryThrough(seams, r.split);
@@ -805,9 +978,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       }
       case 'partBoundary': {
         const limb = limbs[sm.b], side = Math.sign(limb.path.at(0)[0]);
+        // Where the two parts are as near, each read exactly: off the grid, a crease's line moved with it.
+        const ia = plan.covers.findIndex((c) => c.part === sm.a), ib = plan.covers.findIndex((c) => c.part === sm.b);
+        const exactOf = (i: number, part: Part, p: number[]) => { const g = sampleGrid(grid, sdf.get(part)!, p); return i >= 0 ? partDist(i, p[0], p[1], p[2], g) : g; };
         // Carried out to a plane (a raglan's): b's beyond it too.
         const by = sm.beyond, past = (p: number[]) => (by ? (p[0] - by.point[0]) * by.normal[0] + (p[1] - by.point[1]) * by.normal[1] + (p[2] - by.point[2]) * by.normal[2] : -Infinity);
-        runSeam(sm.name, (p) => Math.max(sampleGrid(grid, sdf.get(sm.a)!, p) - sampleGrid(grid, sdf.get(sm.b)!, p), past(p)), (p) => Math.sign(p[0]) === side && alongLimb(sm.b, p) < sm.within * limb.length);
+        runSeam(sm.name, (p) => Math.max(exactOf(ia, sm.a, p) - exactOf(ib, sm.b, p), past(p)), (p) => Math.sign(p[0]) === side && alongLimb(sm.b, p) < sm.within * limb.length);
         break;
       }
       case 'alongLimb': {
@@ -884,7 +1060,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         // carried back to the root, where the pose has not turned it.
         const limb = limbs[sm.limb];
         const quarter = (c: number[]) => { const v = offRoot(limb, c); return v[0] * sm.toward[0] + v[1] * sm.toward[1] + v[2] * sm.toward[2] > 0 && underLimb(limb, c); };
-        runSeam(sm.name, (p) => alongLimb(sm.limb, p) - sm.s, (c, _, t) => triPart[t] === sm.limb && quarter(c));
+        runSeam(sm.name, (p) => alongLimb(sm.limb, p) - sm.s, (c, _, t) => triPart[t] === sm.limb && quarter(c), false, [(c) => { const v = offRoot(limb, c); return v[0] * sm.toward[0] + v[1] * sm.toward[1] + v[2] * sm.toward[2]; }]);
         break;
       }
       case 'plane':
@@ -979,6 +1155,551 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const ek = (p: number[]) => (p[0] < p[1] ? `${p[0]},${p[1]}` : `${p[1]},${p[0]}`);
     const opened = new Set(seams.filter((sm) => sm.open).map((sm) => ek(sm.path)));
     if (opened.size) seams = seams.filter((sm) => sm.open || !opened.has(ek(sm.path)));
+  }
+  // Every point a cut or a seam made, put back where it belongs: on the
+  // garment's surface and on each line it lies on (a corner, on two). Let in
+  // along an edge between two points, it lay on the chord, not the surface:
+  // across a crease (an armpit) a chord cuts the corner, and the armhole and
+  // the seams that meet it were placed a cell's width off, by the grid.
+  const divideFins = (): number[] => {
+    // No triangle with its corners all on one line: settled onto a line in a
+    // plane (a centre seam) it stood in that plane, across the surface, and no
+    // half of a shell the same either side could have it. Where two seams
+    // meet a line a step apart (a crotch, both legs' inseams on the centre
+    // seam), a run of it was cut round all three sides of one: the longest
+    // dropped (the line still runs round the other two). Then each such
+    // triangle's longest side that is no line's is flipped, or failing that
+    // divided, the new point on the surface.
+    const key = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+    const runOf = new Map<string, Set<string>>();
+    for (const l of [...seams, ...edges]) (runOf.get(key(l.path[0], l.path[1])) ?? runOf.set(key(l.path[0], l.path[1]), new Set()).get(key(l.path[0], l.path[1]))!).add(l.name);
+    const drop = new Set<string>();
+    for (let t = 0; t < tris.length; t += 3) {
+      const ks = [0, 1, 2].map((e) => key(tris[t + e], tris[t + ((e + 1) % 3)]));
+      const named = ks.map((k) => runOf.get(k));
+      if (!named.every(Boolean)) continue;
+      for (const n of named[0]!) {
+        if (!named[1]!.has(n) || !named[2]!.has(n)) continue;
+        const len = (k: string) => { const [a, b] = k.split(',').map(Number); return Math.hypot(points[a][0] - points[b][0], points[a][1] - points[b][1], points[a][2] - points[b][2]); };
+        const k = [...ks].sort((x, y) => len(y) - len(x))[0];
+        drop.add(`${n}|${k}`);
+        runOf.get(k)!.delete(n);
+        if (!runOf.get(k)!.size) runOf.delete(k);
+      }
+    }
+    // A line's last run lying along another line (a cap dart's end let onto
+    // its armhole and run along it a step): dropped from the line it ends,
+    // which meets the other there instead. Two seams on one edge sew one.
+    {
+      const deg = new Map<string, number>();
+      for (const l of [...seams, ...edges]) for (const q of l.path) deg.set(`${l.name}|${q}`, (deg.get(`${l.name}|${q}`) ?? 0) + 1);
+      for (const [k, names] of runOf) {
+        if (names.size < 2) continue;
+        const [a, b] = k.split(',').map(Number);
+        for (const n of [...names]) {
+          if (names.size < 2) break;
+          if (deg.get(`${n}|${a}`) === 1 || deg.get(`${n}|${b}`) === 1) { drop.add(`${n}|${k}`); names.delete(n); }
+        }
+      }
+    }
+    if (drop.size) {
+      const keep = (l: { name: string; path: number[] }) => !drop.has(`${l.name}|${key(l.path[0], l.path[1])}`);
+      seams = seams.filter(keep);
+      edges = edges.filter(keep);
+    }
+    const onPoint = new Map<number, Set<string>>();
+    for (const l of [...seams, ...edges]) for (const q of l.path) (onPoint.get(q) ?? onPoint.set(q, new Set()).get(q)!).add(l.name);
+    const owners = new Map<string, number[]>();
+    for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) { const k = key(tris[t + e], tris[t + ((e + 1) % 3)]); (owners.get(k) ?? owners.set(k, []).get(k)!).push(t); }
+    const split = new Map<string, number>(), claimed = new Set<number>();
+    for (let t = 0; t < tris.length; t += 3) {
+      const at = [0, 1, 2].map((e) => onPoint.get(tris[t + e]));
+      if (!at.every(Boolean) || ![...at[0]!].some((n) => at[1]!.has(n) && at[2]!.has(n))) continue;
+      const len = (e: number) => { const P = points[tris[t + e]], Q = points[tris[t + ((e + 1) % 3)]]; return Math.hypot(P[0] - Q[0], P[1] - Q[1], P[2] - Q[2]); };
+      const free = [0, 1, 2].filter((e) => !runOf.has(key(tris[t + e], tris[t + ((e + 1) % 3)]))).sort((e, f) => len(f) - len(e));
+      if (!free.length) continue;
+      const k = key(tris[t + free[0]], tris[t + ((free[0] + 1) % 3)]);
+      if ((owners.get(k) ?? []).some((o) => claimed.has(o))) continue;
+      // Flipped to the triangle across, if its far corner is off the line: on
+      // a line in a plane the fin's own side, divided, divides it in that plane.
+      {
+        const line = [...at[0]!].filter((n) => at[1]!.has(n) && at[2]!.has(n));
+        const x = tris[t + free[0]], y = tris[t + ((free[0] + 1) % 3)], apex = tris[t + ((free[0] + 2) % 3)];
+        const t2 = (owners.get(k) ?? []).find((o) => o !== t);
+        const d = t2 === undefined ? -1 : [tris[t2], tris[t2 + 1], tris[t2 + 2]].find((q) => q !== x && q !== y)!;
+        if (t2 !== undefined && (owners.get(k) ?? []).length === 2 && !line.some((n) => onPoint.get(d)?.has(n)) && !owners.has(key(apex, d))) {
+          const nrm = (i: number, j: number, l: number) => { const P = points[i], Q = points[j], R = points[l]; const u = [Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]], v = [R[0] - P[0], R[1] - P[1], R[2] - P[2]]; return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; };
+          const was = nrm(tris[t2], tris[t2 + 1], tris[t2 + 2]), n1 = nrm(x, d, apex), n2 = nrm(d, y, apex);
+          const dot = (p: number[], q: number[]) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+          if (dot(was, n1) > 0 && dot(was, n2) > 0) {
+            tris[t] = x; tris[t + 1] = d; tris[t + 2] = apex;
+            tris[t2] = d; tris[t2 + 1] = y; tris[t2 + 2] = apex;
+            claimed.add(t); claimed.add(t2);
+            continue;
+          }
+        }
+      }
+      const [a, b] = k.split(',').map(Number), A = points[a], B = points[b];
+      const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2];
+      let z = m[2] - sinkAt(m);
+      z = m[2] - sinkAt([m[0], m[1], z]);
+      const u = [m[0], m[1], z];
+      ontoExact(u);
+      split.set(k, points.length);
+      points.push([u[0], u[1], u[2] + sinkAt(u)]);
+      for (const o of owners.get(k) ?? []) claimed.add(o);
+    }
+    if (split.size) {
+      const next: number[] = [];
+      for (let t = 0; t < tris.length; t += 3) {
+        const v = [tris[t], tris[t + 1], tris[t + 2]];
+        let e = -1, c = -1;
+        for (let q = 0; q < 3; q++) { const hit = split.get(key(v[q], v[(q + 1) % 3])); if (hit !== undefined) { e = q; c = hit; break; } }
+        if (e < 0) { next.push(...v); continue; }
+        next.push(v[e], c, v[(e + 2) % 3], c, v[(e + 1) % 3], v[(e + 2) % 3]);
+      }
+      tris = next;
+    }
+    return [...split.values()];
+  };
+  divideFins();
+  // ---- Drafted the same either side (sameSides): only its left half (+x) is
+  // settled, and that half mirrored once settled (below), so the shell is the
+  // same either side by construction. Settled whole, the coarse mesh's two
+  // halves (triangulated differently) settled apart: a jacket's bust dart met
+  // its armhole 16 mm further along on one side than the other, and the shell
+  // could not be mirrored. The middle (x = 0) is a line while it settles, so
+  // what lies on it stays on it.
+  const MIDDLE = '\u0000middle';
+  let wholeSegs: { name: string; open: boolean; edge: boolean; mid: number[] }[] | null = null;
+  // And every line the same either side, as cut: each line's length off the
+  // middle on one side against its image's on the other (armholeL's against
+  // armholeR's, a hem's halves against each other). A seam or a curve drawn
+  // on one side only has none on the other; the halves of a coarse mesh,
+  // triangulated apart, differ by a few per cent (a dart, 182 against 198 mm).
+  if (sameSides) {
+    const len = new Map<string, number>();
+    for (const l of [...seams, ...edges]) {
+      // On the middle (a centre seam, cut a little off it where it met a locked point), not a side's.
+      const [a, b] = l.path.map((q) => points[q]), mx = (a[0] + b[0]) / 2;
+      if (Math.abs(mx) < 0.25 * H) continue;
+      const k = `${mx > 0 ? '+' : '-'}${l.name}`;
+      len.set(k, (len.get(k) ?? 0) + Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+    }
+    const other = (name: string) => name.replace(/L(?=\d*$)/, '\u0001').replace(/R(?=\d*$)/, 'L').replace('\u0001', 'R');
+    for (const [k, v] of len) {
+      const side = k[0], name = k.slice(1), img = (side === '+' ? '-' : '+') + other(name), self = (side === '+' ? '-' : '+') + name;
+      const w = Math.max(len.get(img) ?? 0, len.get(self) ?? 0);
+      // Not a few millimetres of a line by the middle: a line drawn one side runs triangles long.
+      if (v > 2 * H && w < LINE_SAME * v) { sameSides = false; break; }
+    }
+  }
+  if (sameSides) {
+    const segMid = (l: { path: number[] }) => [0, 1, 2].map((k) => (points[l.path[0]][k] + points[l.path[1]][k]) / 2);
+    wholeSegs = [...seams.map((l) => ({ l, edge: false })), ...edges.map((l) => ({ l, edge: true }))].map(({ l, edge }) => ({ name: l.name, open: !!(l as { open?: boolean }).open, edge, mid: segMid(l) })).filter((w) => w.mid[0] < 0);
+    const locked = new Set<number>([...seams, ...edges].flatMap((l) => l.path));
+    // Nor a point beside two on the middle: moved onto it, their triangle would lie on it.
+    for (let t = 0; t < tris.length; t += 3) {
+      const on = [0, 1, 2].filter((q) => Math.abs(points[tris[t + q]][0]) < 1e-9);
+      if (on.length === 2) locked.add(tris[t + [0, 1, 2].find((q) => !on.includes(q))!]);
+    }
+    const r = splitAlong(points, tris, (q) => q[0], () => true, locked);
+    seams = carryThrough(seams, r.split);
+    edges = carryThrough(edges, r.split);
+    const half: number[] = [];
+    for (let t = 0; t < r.tris.length; t += 3) {
+      const x = [0, 1, 2].map((q) => points[r.tris[t + q]][0]);
+      if (x[0] + x[1] + x[2] > 0) half.push(r.tris[t], r.tris[t + 1], r.tris[t + 2]);
+    }
+    tris = half;
+    const inHalf = new Set(tris);
+    for (const q of inHalf) if (Math.abs(points[q][0]) < 1e-9) points[q][0] = 0;
+    seams = seams.filter((l) => l.path.every((q) => inHalf.has(q)));
+    edges = edges.filter((l) => l.path.every((q) => inHalf.has(q)));
+    // The middle: each side of the half the whole had a triangle beyond (not
+    // an edge of the garment), its points put on x = 0 exactly (the cut lets
+    // them in a hair either side).
+    const runs = new Set([...seams, ...edges].map((l) => (l.path[0] < l.path[1] ? `${l.path[0]},${l.path[1]}` : `${l.path[1]},${l.path[0]}`)));
+    const countIn = (list: number[]) => { const c = new Map<string, number>(); for (let t = 0; t < list.length; t += 3) for (let e = 0; e < 3; e++) { const a = list[t + e], b = list[t + ((e + 1) % 3)], k = a < b ? `${a},${b}` : `${b},${a}`; c.set(k, (c.get(k) ?? 0) + 1); } return c; };
+    const inWhole = countIn(r.tris), inHalfCount = countIn(tris);
+    for (const [k, n] of inHalfCount) {
+      if (n !== 1 || (inWhole.get(k) ?? 0) < 2) continue;
+      const [a, b] = k.split(',').map(Number);
+      points[a][0] = 0; points[b][0] = 0;
+      if (!runs.has(k)) edges.push({ name: MIDDLE, path: [a, b] });
+    }
+    lineFn(MIDDLE, (q) => q[0]);
+  }
+  {
+    // Where every point was before any of this, to fall back to (below).
+    const origin = points.map((p) => p.slice());
+    const uncross = (safe: number[][]) => uncrossTo(points, tris, safe);
+    // Worked where a point was lifted from (the field's own place), its lines
+    // read where it is lifted to (where they were cut): one reading of the
+    // field gives both. On the surface of one part, the one nearest, smooth
+    // through a crease where the field takes the nearer of two.
+    const unlift = (p: number[]) => { let z = p[2] - sinkAt(p); z = p[2] - sinkAt([p[0], p[1], z]); return [p[0], p[1], z]; };
+    const lineFnsAt = (p: number[], names: Iterable<string>) => {
+      const fns: ((q: number[]) => number)[] = [];
+      for (const n of names) {
+        const list = lineFns.get(n);
+        if (!list?.length) continue;
+        let best = list[0], bv = Math.abs(list[0](p));
+        for (const f of list.slice(1)) { const v = Math.abs(f(p)); if (v < bv) { bv = v; best = f; } }
+        if (!fns.includes(best)) fns.push(best);
+      }
+      // A line's end on nothing else (a dart's point): there, exactly.
+      const only = [...names];
+      if (fns.length === 1 && only.length === 1 && endsAt.has(`${only[0]}|${endKey(p)}`)) {
+        const list = lineEnds.get(only[0]);
+        if (list?.length) { let best = list[0], bv = Math.abs(list[0](p)); for (const f of list.slice(1)) { const v = Math.abs(f(p)); if (v < bv) { bv = v; best = f; } } fns.push(best); }
+      }
+      return fns.slice(0, 2);
+    };
+    // Each line's ends (a point on one edge of it only), by place: refreshed with the lines.
+    const endKey = (p: number[]) => `${p[0]},${p[1]},${p[2]}`;
+    const endsAt = new Set<string>();
+    const refreshEnds = () => {
+      endsAt.clear();
+      const deg = new Map<string, number>();
+      for (const l of [...seams, ...edges]) for (const q of l.path) { const k = `${l.name}|${q}`; deg.set(k, (deg.get(k) ?? 0) + 1); }
+      for (const [k, n] of deg) if (n === 1) { const [name, q] = k.split('|'); endsAt.add(`${name}|${endKey(points[Number(q)])}`); }
+    };
+    // Each run's new middle, the plane halfway between the run's ends it is settled on (cleared once it is).
+    const halfway = new Map<number, (q: number[]) => number>();
+    /** `p` (lifted) moved onto its part's surface and the lines named, at most `most`. */
+    const settleOn = (p: number[], names: Iterable<string> | null, most: number, onPart = -1, across?: (q: number[]) => number) => {
+      const fns = names ? lineFnsAt(p, names) : [];
+      // A run's new middle: on the plane halfway between its ends too, where its line is on one plane only (two lines meet at a point already).
+      if (across && fns.length === 1) fns.push(across);
+      const u = unlift(p);
+      fieldPoint(u[0], u[1], u[2]);
+      const part = onPart >= 0 ? onPart : names ? lastNearest : -1;
+      const along = (only: number) => (q: number[]) => {
+        const f0 = fieldPoint(q[0], q[1], q[2], only), up = [q[0], q[1], q[2] + Math.max(0, lastSink)];
+        return [f0, ...fns.map((f) => f(up))];
+      };
+      const u0 = u.slice();
+      projectOnto(u, along(part), 0.25 * H, most);
+      // Read on the nearest part's own surface, the line may not meet it near
+      // the point: under a crotch, a point between the legs is nearest a leg,
+      // and the crotch line runs on the cloth under the body. Then on the
+      // surface as it is.
+      if (part >= 0 && u[0] === u0[0] && u[1] === u0[1] && u[2] === u0[2] && Math.abs(fieldPoint(u[0], u[1], u[2])) > 1e-5) projectOnto(u, along(-1), 0.25 * H, most);
+      fieldPoint(u[0], u[1], u[2]);
+      p[0] = u[0]; p[1] = u[1]; p[2] = u[2] + Math.max(0, lastSink);
+    };
+    // A crease cut across by a chord lies up to about half a cell in from it: a point may move that far, and more.
+    const MOST = 1.2 * H;
+    const lines = () => {
+      const on = new Map<number, Set<string>>();
+      for (const l of [...seams, ...edges]) for (const q of l.path) { let set = on.get(q); if (!set) on.set(q, (set = new Set())); set.add(l.name); }
+      return on;
+    };
+    const triNormal = (t: number) => { const [a, b, c] = [tris[t], tris[t + 1], tris[t + 2]].map((q) => points[q]); const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]; return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; };
+    // All moved; then a triangle turned over is righted by evening out the
+    // points round it that are on no line (each to the middle of its
+    // neighbours, back onto the surface), and only failing that are the
+    // line's points it has put back.
+    const settleAll = (on: Map<number, Set<string>>, only?: Set<number>) => {
+      refreshEnds();
+      const n0 = new Map<number, number[]>();
+      for (let t = 0; t < tris.length; t += 3) n0.set(t, triNormal(t));
+      const was = new Map<number, number[]>(), goal = new Map<number, number[]>();
+      for (const [q, names] of on) { if (only && !only.has(q)) continue; was.set(q, points[q].slice()); const g = points[q].slice(); settleOn(g, names, MOST, -1, halfway.get(q)); goal.set(q, g); }
+      const ring = new Map<number, Set<number>>();
+      for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) { const a = tris[t + e], b = tris[t + ((e + 1) % 3)]; for (const [x, y] of [[a, b], [b, a]]) { let r = ring.get(x); if (!r) ring.set(x, (r = new Set())); r.add(y); } }
+      // Moved there a share at a time, the points round them on no line
+      // evened out after each share and put back on the surface: those
+      // beside a line follow it onto its side, and nothing turns over (moved
+      // in one go a corner turned a triangle beside it over and was pulled back).
+      const near = new Set<number>();
+      for (const [q, g] of goal) {
+        const w = was.get(q)!;
+        if (Math.hypot(g[0] - w[0], g[1] - w[1], g[2] - w[2]) < 0.1 * H) continue;
+        for (const r of ring.get(q) ?? []) if (!on.has(r)) { near.add(r); for (const r2 of ring.get(r) ?? []) if (!on.has(r2)) near.add(r2); }
+      }
+      const STEPS = near.size ? 4 : 1;
+      for (let st = 1; st <= STEPS; st++) {
+        for (const [q, g] of goal) { const w = was.get(q)!, f = st / STEPS; for (let k = 0; k < 3; k++) points[q][k] = w[k] + (g[k] - w[k]) * f; }
+        for (let it = 0; it < 2; it++) for (const q of near) {
+          const r = [...(ring.get(q) ?? [])];
+          if (r.length < 3) continue;
+          const p = points[q];
+          for (let k = 0; k < 3; k++) p[k] = r.reduce((acc, x) => acc + points[x][k], 0) / r.length;
+          settleOn(p, null, MOST);
+        }
+      }
+      let panelPart: Map<number, number> | null = null;
+      // Turned over: facing against the surface where it lies (its gradient there), not
+      // merely against how it faced (a wall of a sharp crease faces well off the chord it replaced).
+      const facesOut = (t: number) => {
+        const n = triNormal(t), c = [0, 1, 2].map((k) => (points[tris[t]][k] + points[tris[t + 1]][k] + points[tris[t + 2]][k]) / 3), u = unlift(c), e = 0.1 * H;
+        const g = [0, 1, 2].map((k) => { const a = u.slice(), b = u.slice(); a[k] += e; b[k] -= e; return fieldPoint(a[0], a[1], a[2]) - fieldPoint(b[0], b[1], b[2]); });
+        return n[0] * g[0] + n[1] * g[1] + n[2] * g[2] > 0;
+      };
+      const flipped = () => { const out: number[] = []; for (let t = 0; t < tris.length; t += 3) { const n = triNormal(t), o = n0.get(t)!; if (n[0] * o[0] + n[1] * o[1] + n[2] * o[2] <= 0 && !facesOut(t)) out.push(t); } return out; };
+      for (let it = 0; it < 16; it++) {
+        const bad = flipped();
+        if (!bad.length) return;
+        const free = new Set<number>(), alongLine = new Set<number>();
+        for (const t of bad) for (let e = 0; e < 3; e++) {
+          const q = tris[t + e];
+          if (!on.has(q)) free.add(q); else if (on.get(q)!.size === 1) alongLine.add(q);
+          for (const r of ring.get(q) ?? []) if (!on.has(r)) free.add(r);
+        }
+        // On the surface of the part its panel covers (smooth through the
+        // crease the panel's seam runs along): put back on the nearer part's,
+        // a point across the crease stayed there and its triangle over.
+        if (free.size && !panelPart) {
+          panelPart = new Map();
+          for (const pt of splitPanels(points.length, tris, seams.map((sm) => sm.path))) {
+            const votes = new Map<number, number>();
+            for (let i = 0; i < pt.length; i += Math.max(1, Math.floor(pt.length / 24))) {
+              const t = pt[i], c = [0, 1, 2].map((k) => (points[tris[3 * t]][k] + points[tris[3 * t + 1]][k] + points[tris[3 * t + 2]][k]) / 3), u = unlift(c);
+              fieldPoint(u[0], u[1], u[2]);
+              votes.set(lastNearest, (votes.get(lastNearest) ?? 0) + 1);
+            }
+            const part = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1;
+            for (const t of pt) for (let e = 0; e < 3; e++) panelPart.set(tris[3 * t + e], part);
+          }
+        }
+        for (const q of it < 6 ? free : []) {
+          const r = [...(ring.get(q) ?? [])];
+          if (!r.length) continue;
+          const p = points[q];
+          for (let k = 0; k < 3; k++) p[k] = r.reduce((acc, x) => acc + points[x][k], 0) / r.length;
+          settleOn(p, null, MOST, panelPart?.get(q) ?? -1);
+        }
+        // A point on one line only slides along it, to the middle of its neighbours on the line, and back onto it.
+        for (const q of it < 6 ? alongLine : []) {
+          const name = [...on.get(q)!][0], r = [...(ring.get(q) ?? [])].filter((x) => on.get(x)?.has(name));
+          if (r.length !== 2) continue;
+          const p = points[q];
+          for (let k = 0; k < 3; k++) p[k] = (points[r[0]][k] + points[r[1]][k]) / 2;
+          settleOn(p, [name], MOST);
+        }
+        // Still over, with none of its own points free to even out (or past trying): its line points drawn back halfway, and in the end all the way.
+        for (const t of bad) {
+          if (it < 6 && [0, 1, 2].some((e) => !on.has(tris[t + e]))) continue;
+          for (let e = 0; e < 3; e++) { const q = tris[t + e], w = was.get(q); if (!w) continue; const f = it >= 14 ? 1 : 0.5; for (let k = 0; k < 3; k++) points[q][k] += (w[k] - points[q][k]) * f; }
+        }
+      }
+    };
+    settleAll(lines());
+    uncross(origin);
+    // Then each run of a line divided where it bends away from its chord, so
+    // it is as long as the line it follows (a cuff, a neckline, an armhole
+    // round a few points came out several millimetres short), each new point
+    // settled on the line as the others were.
+    const TOL = 2.5e-4;
+    // After the first pass only the halves of what was divided are looked at again: the rest lay on their lines.
+    let fresh: Set<string> | null = null;
+    for (let pass = 0; pass < 4; pass++) {
+      const before = points.map((p) => p.slice());
+      const on = lines(), split = new Map<string, number>(), claimed = new Set<number>(), later: string[] = [];
+      const owners = new Map<string, number[]>();
+      for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) { const a = tris[t + e], b = tris[t + ((e + 1) % 3)], k = a < b ? `${a},${b}` : `${b},${a}`; const l = owners.get(k); if (l) l.push(t); else owners.set(k, [t]); }
+      for (const l of [...seams, ...edges]) {
+        const [a, b] = l.path, k = a < b ? `${a},${b}` : `${b},${a}`;
+        if (fresh && !fresh.has(k)) continue;
+        if (split.has(k)) continue;
+        // A triangle of it divided already this pass: looked at again in the next.
+        if ((owners.get(k) ?? []).some((t) => claimed.has(t))) { later.push(k); continue; }
+        const A = points[a], B = points[b];
+        const len = Math.hypot(B[0] - A[0], B[1] - A[1], B[2] - A[2]);
+        if (len < 0.004) continue;
+        const shared = [...(on.get(a) ?? [])].filter((nm) => on.get(b)?.has(nm));
+        const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2], m0 = m.slice();
+        // Settled on its line where the plane halfway between the run's ends
+        // crosses it: let go along the line, a middle cut across a corner
+        // (where a crease meets a wall) slid most of the way to one end, or
+        // past it, and the line divided there doubled back on itself.
+        const ux = (B[0] - A[0]) / len, uy = (B[1] - A[1]) / len, uz = (B[2] - A[2]) / len;
+        const across = (q: number[]) => (q[0] - m0[0]) * ux + (q[1] - m0[1]) * uy + (q[2] - m0[2]) * uz;
+        settleOn(m, shared.length ? shared : [l.name], H, -1, across);
+        // Off its line by more than a point may move (a corner in the line, cut across): divided all the same.
+        const stuck = m[0] === m0[0] && m[1] === m0[1] && m[2] === m0[2] && Math.abs(fieldPoint(...unlift(m0) as [number, number, number])) > TOL;
+        const off = Math.hypot(m[0] - m0[0], m[1] - m0[1], m[2] - m0[2]);
+        if (!stuck && off <= TOL) continue;
+        // Not a tooth (a frayed hem's points, sharper than its triangles): divided, its point pulled out past its neighbours, and the triangles beside it crossed.
+        if (off > SPIKE * len) continue;
+        split.set(k, points.length);
+        halfway.set(points.length, across);
+        points.push(m0);
+        origin.push(m0.slice());
+        before.push(m0.slice());
+        for (const t of owners.get(k) ?? []) claimed.add(t);
+      }
+      if (!split.size) break;
+      const next: number[] = [];
+      for (let t = 0; t < tris.length; t += 3) {
+        const v = [tris[t], tris[t + 1], tris[t + 2]];
+        let e = -1, c = -1;
+        for (let q = 0; q < 3; q++) { const a = v[q], b = v[(q + 1) % 3], hit = split.get(a < b ? `${a},${b}` : `${b},${a}`); if (hit !== undefined) { e = q; c = hit; break; } }
+        if (e < 0) { next.push(...v); continue; }
+        // One split edge a triangle at a time (claimed above), so both sides of an edge split together.
+        const a = v[e], b = v[(e + 1) % 3], o = v[(e + 2) % 3];
+        next.push(a, c, o, c, b, o);
+      }
+      tris = next;
+      seams = carryThrough(seams, split);
+      edges = carryThrough(edges, split);
+      // Dividing a run beside a corner can leave a triangle with its corners all on the line: divided too.
+      for (const q of divideFins()) { origin.push(points[q].slice()); before.push(points[q].slice()); }
+      fresh = new Set(later);
+      for (const [k, c] of split) { const [a, b] = k.split(',').map(Number); fresh.add(a < c ? `${a},${c}` : `${c},${a}`); fresh.add(b < c ? `${b},${c}` : `${c},${b}`); }
+      settleAll(lines());
+      uncross(before);
+      halfway.clear();
+    }
+    const divided = points.map((p) => p.slice());
+    // Then the triangles round what moved made fair again: thin ones that
+    // settling the lines and dividing them left (under a degree, beside a
+    // corner) flipped across where that makes both fatter, and the points on
+    // no line evened out between their neighbours and put back on the
+    // surface. Thin triangles tangled the cloth as it settled, and flattened badly.
+    // A run of a line left very short beside a corner (two seams' ends a
+    // millimetre apart on the crease they meet at) is one point: the one on
+    // fewer lines merged into the other, unless that turns a triangle over.
+    {
+      const on = lines();
+      const sizeAt = new Map<number, number>();
+      for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) { const a = tris[t + e], b = tris[t + ((e + 1) % 3)], l = Math.hypot(points[a][0] - points[b][0], points[a][1] - points[b][1], points[a][2] - points[b][2]); sizeAt.set(a, Math.max(sizeAt.get(a) ?? 0, l)); sizeAt.set(b, Math.max(sizeAt.get(b) ?? 0, l)); }
+      const into = new Map<number, number>();
+      const root = (q: number) => { while (into.has(q)) q = into.get(q)!; return q; };
+      for (const l of [...seams, ...edges]) {
+        const a = root(l.path[0]), b = root(l.path[1]);
+        if (a === b) continue;
+        const A = points[a], B = points[b], len = Math.hypot(A[0] - B[0], A[1] - B[1], A[2] - B[2]);
+        if (len > SHORT_RUN * Math.min(sizeAt.get(a) ?? Infinity, sizeAt.get(b) ?? Infinity)) continue;
+        const la = on.get(a)!, lb = on.get(b)!;
+        // Merged the way that keeps every line each was on: the one on fewer lines, all of them also the other's.
+        const [gone, kept] = [...lb].every((x) => la.has(x)) ? [b, a] : [...la].every((x) => la.size <= lb.size && lb.has(x)) ? [a, b] : [-1, -1];
+        if (gone < 0) continue;
+        // Nor where a run of one line would lie on another's (a sleeve cap's
+        // end merged onto its armhole ran along it, two seams on one edge).
+        {
+          const runKey = (x: number, y: number) => { const a = root(x), b = root(y); return a < b ? `${a},${b}` : `${b},${a}`; };
+          const byRun = new Map<string, Set<string>>();
+          for (const l2 of [...seams, ...edges]) { const k = runKey(l2.path[0], l2.path[1]); (byRun.get(k) ?? byRun.set(k, new Set()).get(k)!).add(l2.name); }
+          const lands = (q: number) => (q === gone ? kept : root(q));
+          let onto = false;
+          for (const l2 of [...seams, ...edges]) {
+            if (!l2.path.some((q) => root(q) === gone)) continue;
+            const [a, b] = l2.path.map(lands);
+            if (a === b) continue;
+            const names = byRun.get(a < b ? `${a},${b}` : `${b},${a}`);
+            if (names && [...names].some((n) => n !== l2.name)) { onto = true; break; }
+          }
+          if (onto) continue;
+        }
+        // Not over: no triangle round it turned as it moves to the other.
+        let over = false;
+        for (let t = 0; t < tris.length && !over; t += 3) {
+          const v = [root(tris[t]), root(tris[t + 1]), root(tris[t + 2])];
+          if (!v.includes(gone) || v.includes(kept)) continue;
+          const before = [v[0], v[1], v[2]].map((q) => points[q]), after = v.map((q) => points[q === gone ? kept : q]);
+          const nrm = (x: number[][]) => { const u = [x[1][0] - x[0][0], x[1][1] - x[0][1], x[1][2] - x[0][2]], w = [x[2][0] - x[0][0], x[2][1] - x[0][1], x[2][2] - x[0][2]]; return [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]; };
+          const n0 = nrm(before), n1 = nrm(after);
+          if (n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] <= 0) over = true;
+        }
+        if (!over) into.set(gone, kept);
+      }
+      if (into.size) {
+        const merged = () => { const kept: number[] = []; for (let t = 0; t < tris.length; t += 3) { const a = root(tris[t]), b = root(tris[t + 1]), c = root(tris[t + 2]); if (a !== b && b !== c && a !== c) kept.push(a, b, c); } return kept; };
+        let kept = merged();
+        // Not where it puts the cloth through itself (a crotch, folded close): those merges undone.
+        for (let round = 0; round < 3 && into.size; round++) {
+          const crossed = findCrossings(Float64Array.from(points.flat()), untangleMesh(points.length, Int32Array.from(kept), new Int32Array(0)));
+          if (!crossed.length) break;
+          const at = new Set<number>();
+          for (const c of crossed) for (const q of [c.a, c.b, kept[3 * c.t], kept[3 * c.t + 1], kept[3 * c.t + 2]]) at.add(q);
+          let undone = 0;
+          for (const [gone, to] of [...into]) if (at.has(root(to)) || at.has(gone)) { into.delete(gone); undone++; }
+          if (!undone) break;
+          kept = merged();
+        }
+        tris = kept;
+        const relink = (list: GarmentShell['seams']) => list.map((sm) => ({ ...sm, path: sm.path.map(root) })).filter((sm) => sm.path[0] !== sm.path[1]);
+        seams = relink(seams);
+        edges = relink(edges);
+      }
+    }
+    const onLine = lines();
+    const lineEdge = new Set<string>();
+    for (const l of [...seams, ...edges]) { const [a, b] = l.path; lineEdge.add(a < b ? `${a},${b}` : `${b},${a}`); }
+    for (let round = 0; round < 3; round++) {
+      fairFlips(points, tris, lineEdge, onLine);
+      const ring = new Map<number, Set<number>>();
+      for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) { const a = tris[t + e], b = tris[t + ((e + 1) % 3)]; for (const [x, y] of [[a, b], [b, a]]) { let r = ring.get(x); if (!r) ring.set(x, (r = new Set())); r.add(y); } }
+      const thin = new Set<number>();
+      for (let t = 0; t < tris.length; t += 3) if (minAngle(points, tris, t) < FAIR_ANGLE) for (let e = 0; e < 3; e++) { const q = tris[t + e]; if (!onLine.has(q)) thin.add(q); for (const r of ring.get(q) ?? []) if (!onLine.has(r)) thin.add(r); }
+      if (!thin.size) break;
+      const n0 = new Map<number, number[]>(), trisOf = new Map<number, number[]>();
+      for (let t = 0; t < tris.length; t += 3) { n0.set(t, triNormal(t)); for (let e = 0; e < 3; e++) { const l = trisOf.get(tris[t + e]); if (l) l.push(t); else trisOf.set(tris[t + e], [t]); } }
+      for (const q of thin) {
+        const r = [...(ring.get(q) ?? [])];
+        if (r.length < 3) continue;
+        const p = points[q], was = p.slice();
+        for (let k = 0; k < 3; k++) p[k] = r.reduce((acc, x) => acc + points[x][k], 0) / r.length;
+        settleOn(p, null, MOST);
+        // Not if it turns a triangle round it over.
+        let over = false;
+        for (const t of trisOf.get(q) ?? []) { const n = triNormal(t), o = n0.get(t)!; if (n[0] * o[0] + n[1] * o[1] + n[2] * o[2] <= 0) { over = true; break; } }
+        if (over) { p[0] = was[0]; p[1] = was[1]; p[2] = was[2]; }
+      }
+    }
+    // Flipped fair or merged, a triangle can again have its corners all on one line: divided.
+    divideFins();
+    // Nothing put through the cloth by evening the thin triangles out either.
+    uncross(divided);
+  }
+  // The settled half and its mirror image: a point on the middle is both
+  // halves'; each line off it mirrored, named as the line the whole shell had
+  // there before it was halved (armholeL's image armholeR).
+  if (wholeSegs) {
+    const isMiddle = (l: { name: string }) => l.name === MIDDLE;
+    const axis = new Set<number>();
+    for (const l of [...seams, ...edges]) if (isMiddle(l) || l.path.every((q) => Math.abs(points[q][0]) < 1e-4)) for (const q of l.path) axis.add(q);
+    // A point settled over the middle (by the gap between two legs, closing
+    // at the crotch, it was put on the other leg's wall) is put back on its
+    // own side: the surface is the same either side, so its image is on it.
+    for (const q of new Set(tris)) if (!axis.has(q) && points[q][0] < 0) points[q][0] = -points[q][0];
+    const twin = new Map<number, number>();
+    for (const q of new Set(tris)) {
+      if (axis.has(q)) { points[q][0] = 0; twin.set(q, q); continue; }
+      twin.set(q, points.length);
+      points.push([-points[q][0], points[q][1], points[q][2]]);
+    }
+    const n = tris.length;
+    for (let t = 0; t < n; t += 3) tris.push(twin.get(tris[t])!, twin.get(tris[t + 2])!, twin.get(tris[t + 1])!);
+    const mirrorLines = <L extends { name: string; path: number[]; open?: boolean }>(list: L[], edge: boolean): L[] => {
+      const kept = list.filter((l) => !isMiddle(l));
+      const votes = new Map<string, Map<string, number>>(), images: L[] = [];
+      for (const l of kept) {
+        if (l.path.every((q) => axis.has(q))) continue;
+        const path = [twin.get(l.path[1])!, twin.get(l.path[0])!];
+        const m = [0, 1, 2].map((k) => (points[path[0]][k] + points[path[1]][k]) / 2);
+        // Where two lines share a run (an armhole and the cap sewn to it), its
+        // own name's other side first, then its own name.
+        const swapped = l.name.replace(/L(?=\d*$)/, '\u0001').replace(/R(?=\d*$)/, 'L').replace('\u0001', 'R');
+        let best = '', bd = Infinity, rank = 3;
+        for (const w of wholeSegs!) {
+          if (w.edge !== edge || w.open !== !!l.open) continue;
+          const d = (w.mid[0] - m[0]) ** 2 + (w.mid[1] - m[1]) ** 2 + (w.mid[2] - m[2]) ** 2;
+          const r = w.name === swapped ? 0 : w.name === l.name ? 1 : 2;
+          if (d < bd - 1e-12 || (Math.abs(d - bd) <= 1e-12 && r < rank)) { bd = d; best = w.name; rank = r; }
+        }
+        const v = votes.get(l.name) ?? votes.set(l.name, new Map()).get(l.name)!;
+        if (best) v.set(best, (v.get(best) ?? 0) + 1);
+        images.push({ ...l, path });
+      }
+      const nameOf = new Map([...votes].map(([nm, v]) => [nm, [...v].sort((a, b) => b[1] - a[1])[0]?.[0] ?? nm]));
+      return [...kept, ...images.map((l) => ({ ...l, name: nameOf.get(l.name) ?? l.name }))];
+    };
+    seams = mirrorLines(seams, false);
+    edges = mirrorLines(edges, true);
   }
   // Lines drawn only to mark (GarmentCurve kind 'line'): kept by name, not seams to part the panels at.
   const markNames = new Set(shellLines(draft.curves).filter((l) => l.kind === 'line').map((l) => l.name));
@@ -1144,7 +1865,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const linesOf = (part: Part, l: FormLimb) => {
     if (!carryLines.has(part)) {
       const c = covers.get(part), line = l.straight ?? l.path;
-      const radii = c ? l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + H_MAX; }) : null;
+      const radii = c ? l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + TURN_PAD; }) : null;
       const round = (path: LimbPath) => (radii && path.joints.some((j) => j.bend > 0) ? path.refillet(radii) : path);
       const room = l.room, rad = room && radii ? radii[radii.length - 1] : 0;
       carryLines.set(part, { posed: limbs[part as LimbName]?.path ?? l.path, line: round(line), ...(room ? { reach: room.reach.map(round) } : {}), width: room ? Math.max(room.width, 2 * rad * Math.tan((ELBOW_ROOM * Math.PI) / 360)) : 0 });
@@ -1386,4 +2107,173 @@ function largestPieces(nPoints: number, tris: number[]): number[] {
   const out: number[] = [];
   for (let t = 0; t < tris.length; t += 3) if ((size.get(find(tris[t])) ?? 0) >= 0.05 * biggest) out.push(tris[t], tris[t + 1], tris[t + 2]);
   return out;
+}
+
+/**
+ * A point moved the least way onto where every component of `F` is zero (up
+ * to three: a surface, and a line or two across it), by Gauss-Newton with
+ * central differences `e` wide; it moves no further than `most` in all (a
+ * line's function read far off it is not to be trusted), and not at all if
+ * the functions do not meet near it; no step longer than `most`, none that
+ * brings it no nearer, and never read further than twice that from where it began.
+ */
+export function projectOnto(p: number[], F: (q: number[]) => number[], e: number, most: number): void {
+  const p0 = p.slice();
+  let r = F(p);
+  for (let it = 0; it < 8; it++) {
+    const m = r.length;
+    // Ten micrometres is on it: a line read off a rounded table (a neckline's centre) never reads nearer.
+    if (r.every((v) => Math.abs(v) < 1e-5)) break;
+    // Forward differences: half the readings of central ones, as near at a quarter of a cell.
+    const J: number[][] = Array.from({ length: m }, () => [0, 0, 0]);
+    for (let k = 0; k < 3; k++) {
+      const a = p.slice();
+      a[k] += e;
+      const fa = F(a);
+      for (let j = 0; j < m; j++) J[j][k] = (fa[j] - r[j]) / e;
+    }
+    const A = J.map((u) => J.map((v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2]));
+    const y = solveSmall(A, r);
+    if (!y) break;
+    const d = [0, 1, 2].map((k) => { let v = 0; for (let j = 0; j < m; j++) v += J[j][k] * y[j]; return v; });
+    // No step longer than the point may move in all (a trust region): where
+    // two lines are all but parallel (a quilting ring beside a cuff) the step
+    // off their near-singular crossing went metres, and a curve's nearest
+    // segment, asked from that far, searched shell after shell of empty cells:
+    // the shell never finished building. And only a step that brings it
+    // nearer, halved till one does: over a crease (the top of the gap between
+    // two legs) a full step overshot, and the next came all the way back.
+    const len = Math.hypot(d[0], d[1], d[2]);
+    let scale = len > most ? most / len : 1, taken = false;
+    const norm = (v: number[]) => v.reduce((acc, x) => acc + x * x, 0);
+    const r0 = norm(r), base = p.slice();
+    for (let half = 0; half < 8; half++, scale /= 2) {
+      const q = [base[0] - d[0] * scale, base[1] - d[1] * scale, base[2] - d[2] * scale];
+      if (!(Math.hypot(q[0] - p0[0], q[1] - p0[1], q[2] - p0[2]) <= 2 * most)) continue;
+      const rq = F(q);
+      if (norm(rq) < r0) { p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; r = rq; taken = true; break; }
+    }
+    if (!taken) break;
+    if (len * scale < 1e-6) break;
+  }
+  const moved = Math.hypot(p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]);
+  if (!(moved <= most)) { p[0] = p0[0]; p[1] = p0[1]; p[2] = p0[2]; }
+}
+
+/** A small symmetric system solved by Gaussian elimination with pivoting; null if singular. */
+function solveSmall(A: number[][], b: number[]): number[] | null {
+  const n = b.length, M = A.map((row, i) => [...row, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let piv = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    if (Math.abs(M[piv][c]) < 1e-14) return null;
+    [M[c], M[piv]] = [M[piv], M[c]];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / M[c][c];
+      for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return M.map((row, i) => row[n] / row[i]);
+}
+
+/** A line is the same either side when its image is at least this share of its length (one drawn one side only has none). */
+const LINE_SAME = 0.5;
+
+/** Under this, degrees, a triangle is thin enough to be made fairer (fairFlips, and its points evened out). */
+const FAIR_ANGLE = 15;
+/**
+ * A line's run is divided only where its middle lies off the chord by less
+ * than this share of it: past it, a tooth too sharp for the triangles (a
+ * frayed hem's). A right-angled corner is 0.5: at 0.3 a trouser crotch's back
+ * corner (0.54) was left cut across, its centre seam 2.3 mm short of the one
+ * on a grid half the size (0.5 mm at 0.6). A tooth divided at 0.6 that
+ * crosses the cloth is put back (uncrossTo); none did on the urban cutoffs.
+ */
+const SPIKE = 0.6;
+/** A run of a line this short against the edges round its ends is merged into one point. */
+const SHORT_RUN = 0.2;
+
+/** The smallest angle of triangle `t` (index into tris), degrees. */
+function minAngle(P: number[][], T: number[], t: number): number {
+  const a = P[T[t]], b = P[T[t + 1]], c = P[T[t + 2]];
+  const L = (u: number[], v: number[]) => Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2]);
+  const la = L(b, c), lb = L(a, c), lc = L(a, b);
+  const ang = (x: number, y: number, z: number) => (y * z > 0 ? Math.acos(Math.max(-1, Math.min(1, (y * y + z * z - x * x) / (2 * y * z)))) : 0);
+  return (Math.min(ang(la, lb, lc), ang(lb, la, lc), ang(lc, la, lb)) * 180) / Math.PI;
+}
+
+/**
+ * Edges flipped, in place, where the two triangles either side are fatter for
+ * it (their smallest angle larger) and the surface does not fold: never an
+ * edge in `locked` (a seam, an open edge), never to an edge that is already one.
+ */
+export function fairFlips(P: number[][], T: number[], locked: Set<string>, onLine?: Map<number, Set<string>>): number {
+  // Nor to a triangle with its corners all on one line (on a line in a plane, it stands in that plane, across the surface).
+  const allOnOne = (a: number, b: number, c: number) => { const A = onLine?.get(a), B = onLine?.get(b), C = onLine?.get(c); return !!A && !!B && !!C && [...A].some((n) => B.has(n) && C.has(n)); };
+  const N = P.length, key = (a: number, b: number) => (a < b ? a * N + b : b * N + a), sKey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+  const normal = (a: number[], b: number[], c: number[]) => { const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]; return [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; };
+  const unit = (n: number[]) => { const l = Math.hypot(n[0], n[1], n[2]) || 1; return [n[0] / l, n[1] / l, n[2] / l]; };
+  let flips = 0;
+  for (let pass = 0; pass < 6; pass++) {
+    const owners = new Map<number, number[]>();
+    for (let t = 0; t < T.length; t += 3) for (let e = 0; e < 3; e++) { const k = key(T[t + e], T[t + ((e + 1) % 3)]); const l = owners.get(k); if (l) l.push(t); else owners.set(k, [t]); }
+    let did = 0;
+    const touched = new Set<number>(), made = new Set<number>();
+    for (const [k, ts] of owners) {
+      if (ts.length !== 2) continue;
+      const [t1, t2] = ts;
+      const ka = Math.floor(k / N), kb = k % N;
+      if (locked.has(sKey(ka, kb))) continue;
+      if (touched.has(t1) || touched.has(t2)) continue;
+      // t1 runs a -> b, t2 b -> a.
+      let e1 = -1;
+      for (let e = 0; e < 3; e++) { const x = T[t1 + e], y = T[t1 + ((e + 1) % 3)]; if (key(x, y) === k) { e1 = e; break; } }
+      const a = T[t1 + e1], b = T[t1 + ((e1 + 1) % 3)], c = T[t1 + ((e1 + 2) % 3)];
+      let d = -1;
+      for (let e = 0; e < 3; e++) { const x = T[t2 + e], y = T[t2 + ((e + 1) % 3)]; if (x === b && y === a) d = T[t2 + ((e + 2) % 3)]; }
+      // Not to an edge there is already, nor one an earlier flip this pass made (two triangles on it turned the mesh non-manifold).
+      if (d < 0 || c === d || owners.has(key(c, d)) || made.has(key(c, d))) continue;
+      if (allOnOne(c, a, d) || allOnOne(c, d, b)) continue;
+      const before = Math.min(minAngle(P, T, t1), minAngle(P, T, t2));
+      if (before >= FAIR_ANGLE * 2) continue;
+      const n1 = unit(normal(P[a], P[b], P[c])), n2 = unit(normal(P[b], P[a], P[d]));
+      const m1 = unit(normal(P[c], P[a], P[d])), m2 = unit(normal(P[c], P[d], P[b]));
+      // The two new ones face as the old ones did, and not folded on each other.
+      const navg = unit([n1[0] + n2[0], n1[1] + n2[1], n1[2] + n2[2]]);
+      if (m1[0] * navg[0] + m1[1] * navg[1] + m1[2] * navg[2] < 0.5 || m2[0] * navg[0] + m2[1] * navg[1] + m2[2] * navg[2] < 0.5) continue;
+      if (m1[0] * m2[0] + m1[1] * m2[1] + m1[2] * m2[2] < 0.5) continue;
+      const old1 = [T[t1], T[t1 + 1], T[t1 + 2]], old2 = [T[t2], T[t2 + 1], T[t2 + 2]];
+      T[t1] = c; T[t1 + 1] = a; T[t1 + 2] = d;
+      T[t2] = c; T[t2 + 1] = d; T[t2 + 2] = b;
+      if (Math.min(minAngle(P, T, t1), minAngle(P, T, t2)) <= before + 1e-9) { T.splice(t1, 3, ...old1); T.splice(t2, 3, ...old2); continue; }
+      touched.add(t1); touched.add(t2);
+      made.add(key(c, d));
+      did++;
+    }
+    flips += did;
+    if (!did) break;
+  }
+  return flips;
+}
+
+/**
+ * Nothing put through the cloth: where what was moved since `safe` (each
+ * point's place then) leaves the surface crossing itself, the points of each
+ * crossing put back there, until none is left. Each stage of the shell's
+ * settling puts back to where the stage before left it, uncrossed: put back
+ * to where the cuts left them, a crotch the cuts crossed was crossed again.
+ */
+function uncrossTo(points: number[][], tris: number[], safe: number[][]): void {
+  const mesh = untangleMesh(points.length, Int32Array.from(tris), new Int32Array(0));
+  for (let round = 0; round < 6; round++) {
+    const crossed = findCrossings(Float64Array.from(points.flat()), mesh);
+    if (!crossed.length) return;
+    let back = 0;
+    for (const c of crossed) for (const q of [c.a, c.b, tris[3 * c.t], tris[3 * c.t + 1], tris[3 * c.t + 2]]) {
+      const o = safe[q], p = points[q];
+      if (o && (p[0] !== o[0] || p[1] !== o[1] || p[2] !== o[2])) { p[0] = o[0]; p[1] = o[1]; p[2] = o[2]; back++; }
+    }
+    if (!back) return;
+  }
 }
