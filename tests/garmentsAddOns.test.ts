@@ -17,6 +17,8 @@ import { ballgownPreset, tailoredOutfitPreset } from '../src/presets/clothPreset
 import { clothRun, percentile } from './clothSimHarness';
 import { clothModel } from '../src/utils/cloth/clothModel';
 import * as THREE from 'three';
+import { findCrossings, untangleMesh } from '../src/utils/cloth/clothUntangle';
+import { clothInputs } from '../src/utils/cloth/clothInputs';
 
 describe('elastics, negative ease, pockets, and belts on garments', () => {
   it('gathers a waistband with embedded elastic and drapes a negative-ease spandex top', async () => {
@@ -71,6 +73,20 @@ describe('elastics, negative ease, pockets, and belts on garments', () => {
     // Cut as pieces too: in the pattern.
     expect(sp.flat!.outline.length).toBeGreaterThan(4);
   });
+
+  it('a pocket starts clear of the cloth it is sewn on, however that cloth curves under it', () => {
+    // Over a bust (the outfit's cardigan's chest pocket), a seat and hips (its jeans'), a sleeve:
+    // modelled through its panel, it starts crossed and is left to untangling.
+    const form = bodyFormNode('form', 'form', { figure: 'female' });
+    const jacket = garmentNode('jacket', 'jacket', { garment: 'jacket', pockets: [{ panel: 'sleeveL', at: [0.5, 0.5], width: 0.06, height: 0.08 }] }, form);
+    for (const nodes of [tailoredOutfitPreset.nodes, [form, jacket]]) {
+      for (const { node, world } of clothInputs(nodes)) {
+        const m = clothModel(node, world, nodes);
+        const n = m.invMass.length;
+        expect(findCrossings(Float64Array.from(m.x0), untangleMesh(n, Int32Array.from(m.tris), Int32Array.from(m.stitches))).length, node.name).toBe(0);
+      }
+    }
+  }, 180_000);
 
   it('a belt is cloth drawn in round the garment, through its loops, and holds it in', async () => {
     const form = bodyFormNode('form', 'form', { figure: 'male' });

@@ -315,6 +315,36 @@ const LOOP_OFF = 0.0085, BELT_OFF = 0.0032;
 export const LAP_OFF = 0.0035;
 
 /**
+ * How far the patch (flat `uv` + `c` on `panel`, its points at `start`, set
+ * out by its tacks' offsets) comes nearer the garment's points under it than
+ * half the offset there, metres: 0 where it clears every one by that much.
+ */
+function patchSag(panel: HostPanel, x: number[][], uv: number[][], tris: number[], c: number[], start: number[][], tacks: AddOnTack[]): number {
+  let worst = 0;
+  for (let i = 0; i < panel.uv.length; i++) {
+    const q = [panel.uv[i][0] - c[0], panel.uv[i][1] - c[1]];
+    for (let t = 0; t < tris.length; t += 3) {
+      const a = uv[tris[t]], b = uv[tris[t + 1]], d0 = uv[tris[t + 2]];
+      const d = (b[1] - d0[1]) * (a[0] - d0[0]) + (d0[0] - b[0]) * (a[1] - d0[1]);
+      if (Math.abs(d) < 1e-14) continue;
+      const l0 = ((b[1] - d0[1]) * (q[0] - d0[0]) + (d0[0] - b[0]) * (q[1] - d0[1])) / d;
+      const l1 = ((d0[1] - a[1]) * (q[0] - d0[0]) + (a[0] - d0[0]) * (q[1] - d0[1])) / d;
+      const l2 = 1 - l0 - l1;
+      if (l0 < -1e-9 || l1 < -1e-9 || l2 < -1e-9) continue;
+      const P = [start[tris[t]], start[tris[t + 1]], start[tris[t + 2]]], L = [l0, l1, l2];
+      const at = [0, 1, 2].map((k) => L[0] * P[0][k] + L[1] * P[1][k] + L[2] * P[2][k]);
+      // Its triangle's normal, the way the garment faces out there.
+      let n = unit(cross(sub(P[1], P[0]), sub(P[2], P[0])));
+      if (dot(n, panel.normal(i)) < 0) n = n.map((v) => -v);
+      const want = 0.5 * (L[0] * tacks[tris[t]].offset + L[1] * tacks[tris[t + 1]].offset + L[2] * tacks[tris[t + 2]].offset);
+      worst = Math.max(worst, want - dot(sub(at, x[panel.particles[i]]), n));
+      break;
+    }
+  }
+  return worst;
+}
+
+/**
  * A rectangle (with a slight point at the bottom, if `point`) laid on a
  * panel at flat `centre`, meshed at `spacing`; its `sewn` edges tacked
  * down, the rest lifting off at `freeOff`. Slid along the panel, away from
@@ -330,26 +360,40 @@ function patch(name: string, panel: HostPanel, centre: number[], w: number, h: n
   const box = bbox(panel.uv);
   const mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
   const r = Math.max(w, h + point) / 2;
-  const m = meshOutline(edges, Math.min(spacing, Math.min(w, h) / 3, hostEdge(panel, centre[0] - r, centre[1] - r, centre[0] + r, centre[1] + r)));
-  let c = centre.slice();
-  for (let k = 0; k < 12; k++) {
-    if (m.uv.every(([u, v]) => locateFlat(panel, [c[0] + u, c[1] + v]).inside)) break;
-    c = [c[0] + (mid[0] - c[0]) * 0.15, c[1] + (mid[1] - c[1]) * 0.15];
-  }
-  const onSewn = new Set<number>();
-  for (const id of sewn) for (const i of m.edgeVerts[id] ?? []) onSewn.add(i);
-  const tacks: AddOnTack[] = [], start: number[][] = [];
-  m.uv.forEach(([u, v], i) => {
-    const sewnHere = onSewn.has(i), q = [c[0] + u, c[1] + v];
-    let off = sewnHere ? SEWN_OFF : freeOff;
-    if (below.length) {
-      const pos = flatTack(panel, q, x, 0, false, i).at, n = unit(sub(flatTack(panel, q, x, 1, false, i).at, pos));
-      off = Math.max(off, heightOver(pos, n, below) + SEWN_OFF);
+  const onePass = (step: number) => {
+    const m = meshOutline(edges, step);
+    let c = centre.slice();
+    for (let k = 0; k < 12; k++) {
+      if (m.uv.every(([u, v]) => locateFlat(panel, [c[0] + u, c[1] + v]).inside)) break;
+      c = [c[0] + (mid[0] - c[0]) * 0.15, c[1] + (mid[1] - c[1]) * 0.15];
     }
-    const { tack, at } = flatTack(panel, q, x, off, !sewnHere, i);
-    tacks.push(tack);
-    start.push(at);
-  });
+    const onSewn = new Set<number>();
+    for (const id of sewn) for (const i of m.edgeVerts[id] ?? []) onSewn.add(i);
+    const tacks: AddOnTack[] = [], start: number[][] = [];
+    m.uv.forEach(([u, v], i) => {
+      const sewnHere = onSewn.has(i), q = [c[0] + u, c[1] + v];
+      let off = sewnHere ? SEWN_OFF : freeOff;
+      if (below.length) {
+        const pos = flatTack(panel, q, x, 0, false, i).at, n = unit(sub(flatTack(panel, q, x, 1, false, i).at, pos));
+        off = Math.max(off, heightOver(pos, n, below) + SEWN_OFF);
+      }
+      const { tack, at } = flatTack(panel, q, x, off, !sewnHere, i);
+      tacks.push(tack);
+      start.push(at);
+    });
+    return { m, c, tacks, start };
+  };
+  // No coarser than the garment under it (hostEdge), and fine enough that its
+  // flat triangles stand clear of the garment's points under them by half
+  // what each is set out at: the garment's triangles are chords too, and a
+  // point of it under the middle of one of the patch's stood up through it
+  // where the cloth curves (a cardigan's chest pocket over the bust, its
+  // 3 cm triangles over a garment point 2.1 mm higher than their corners'
+  // feet, through it in 17 places).
+  let step = Math.min(spacing, Math.min(w, h) / 3, hostEdge(panel, centre[0] - r, centre[1] - r, centre[0] + r, centre[1] + r));
+  let made = onePass(step);
+  for (let k = 0; k < 6 && patchSag(panel, x, made.m.uv, made.m.tris, made.c, made.start, made.tacks) > 0; k++) made = onePass((step *= 0.75));
+  const { m, tacks, start } = made;
   const outline = edges.flatMap((e) => m.edgeVerts[e.id].slice(0, -1));
   return { name, rgba: [0, 0, 0, 1], uv: m.uv, tris: m.tris, outline, start, tacks };
 }
