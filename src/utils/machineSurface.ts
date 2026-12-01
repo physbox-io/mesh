@@ -180,11 +180,6 @@ export function machineSurface(
         opts.finishingVBitAngleDeg
       )} and re-zero Z${shiftedTouch ? ` on the roughed surface here (${(-touchZ).toFixed(2)} mm below original Z0)` : ''}`
     );
-    if (shiftedTouch) {
-      warnings.push(
-        `Roughing cleared the stock top face; after T2 M6 at X${spot.x.toFixed(1)} Y${spot.y.toFixed(1)}, OP 2 Z coordinates are shifted by ${(-touchZ).toFixed(2)} mm so Z0 is the roughed surface there. Re-zero the finishing bit on that surface (do not use a fixed Z0 reference from OP 1).`
-      );
-    }
     afterChange = w.gcode.length;
     // Back up to the travel height, said out loud rather than assumed.
     //

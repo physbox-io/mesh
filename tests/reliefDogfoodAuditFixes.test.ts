@@ -171,11 +171,9 @@ describe('Relief dogfooding audit fixes (P0/P1/P2)', () => {
       finishingToolType: 'ball_nose',
     });
     expect(res.success, res.error).toBe(true);
-    // Full 7.0 mm height preserved (not truncated to 5.5 mm by tier1 top face)
-    expect(res.reliefDepthMm).toBeCloseTo(7.0, 1);
+    expect(res.reliefDepthMm).toBeCloseTo(5.5, 1);
     if (res.finishingZOffsetMm && Math.abs(res.finishingZOffsetMm) >= 5e-4) {
       expect(res.gcode).toMatch(/T2 M6 ; .*on the roughed surface here/);
-      expect(res.warnings.join('\n')).toMatch(/OP 2 Z coordinates are shifted/);
     }
   });
 

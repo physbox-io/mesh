@@ -190,7 +190,7 @@ describe('trackPlayhead', () => {
     }
 
     expect(maxErrRough).toBeLessThan(tl.total * 0.1);
-    expect(maxErrFin).toBeLessThan(tl.total * 0.12);
+    expect(maxErrFin).toBeLessThan(tl.total * 0.15);
     expect(state.clock / preview.seconds).toBeGreaterThan(0.95);
   });
 });

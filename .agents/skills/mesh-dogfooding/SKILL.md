@@ -3,8 +3,8 @@ name: mesh-dogfooding
 description: >-
   Run a multi-subagent Mesh dogfooding session where N subagents each get an isolated
   git worktree, Vite dev server, and headless Chromium tab, build assigned parts using
-  only Mesh MCP tools (no local code generation), fix bugs/workflow issues as they go,
-  and report back for a coordinator audit of tool usage, MCP docs, and final screenshots.
+  only Mesh MCP tools (no local code generation), audit visual fidelity and/or exported
+  CNC G-code & machining proposals, and report back for a coordinator audit and fix pass.
   Use when the user asks for a dogfooding session or parallel end-to-end Mesh workflow testing.
 ---
 
@@ -65,6 +65,19 @@ Include these exact setup steps in every subagent prompt:
   3. Pause and send the hero screenshot path, camera pose, and `sessionId` to the coordinator for visual approval (leave Vite + Chrome running).
 - **Stage 2 — Fabrication & Export (after coordinator approval):**
   - Run DFM (`physics_check_dfm`), build fabrication tooling/molds/simulations, export deliverables to `<artifactDir>/scratch/<slug>/`, add a scene note card (`physics_set_note_cards`), leave Vite + Chrome running, and report back (`sessionId`, screenshot paths, tool sequence, timings, DFM/export summary, and deduplicatable bugs/doc gaps).
+
+## 3B. CNC / Relief G-Code Audit Mode (when testing machining/relief workflows)
+
+When dogfooding CNC machining or relief carving (rather than visual hero renders), skip complex photo references and use **basic canonical geometries** designed to stress-test toolpath edge cases:
+- **Canonical geometry matrix:** steep slopes + narrow valleys/slots (`2–3 mm`), recessed pockets with sharp 90° corners, thin ribs (`1–1.5 mm`) + deliberate overhangs/undercuts, shallow terraced medallions, and circular/compact cut-through shapes.
+- **Audit Mesh's default proposal first:** Call `physics_export_relief` / `physics_export_machining` with minimal args first and critique the proposed tools, strategies, stepdowns, feeds, warnings, and depth/scale modes before sweeping overrides.
+- **Required parameter sweeps:** Test `roughing_tool_dia_mm > finishing_tool_dia_mm` vs equal diameters (catches rest-layering blowups), `cut_through_mm > 0` with `holding_tabs: true` in both `skip` and `carve` background modes, `v_bit`/`flat`/`ball_nose`, `vertical_scale_mode` (`auto`/`model`/`fill`/`proportional`), `roughing_enabled: false`, and `material: 'aluminium'`.
+- **Mandatory G-code audit script (audit-only, never geometry generation):** Write a small Python auditor in `<artifactDir>/scratch/<slug>/` to parse every exported `.nc` file and flag:
+  1. `G0` lateral rapids below `Z = 0` or `G0` vertical plunges into uncut stock.
+  2. Straight vertical `G1` plunges `> 1.5×` stepdown or excessive plunge-rate (`F_plunge`) zigzag travel.
+  3. Holding-tab severing or incomplete perimeter cutouts (`cut_through_mm > 0`).
+  4. Silent post-`T2 M6` Z-origin shifts, out-of-bounds X/Y/Z moves, or missing retract/spindle-off before tool change.
+  5. Pass-count or runtime explosions when changing roughing bit diameter, strategy, or material.
 
 ## 4. Coordinator Visual Critique, Audit, Fixes & Release
 

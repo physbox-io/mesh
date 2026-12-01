@@ -342,16 +342,9 @@ export function generateReliefCarveGcode(
   const exaggeration = Math.max(0.01, opts.verticalExaggeration);
   const backgroundMode =
     opts.backgroundMode === 'auto' ? (asModelled ? 'skip' : 'carve') : opts.backgroundMode;
-  // When carving the background around a 1:1 ('model') part, descend to the
-  // model's full bottom (`modelH`) rather than stopping at its lowest top face
-  // (`modelDepth`), so a base slab or bottom tier is not erased into the floor.
-  const effectiveModelDepth =
-    asModelled && backgroundMode === 'carve' && !opts.invertRelief && cutThrough <= 0
-      ? Math.max(modelDepth, modelH)
-      : modelDepth;
   let zScale = asModelled ? 1 : proportional ? scaleFactor * exaggeration : carveDepth / modelH;
-  const wantedDepth = asModelled ? effectiveModelDepth : modelH * zScale;
-  let reliefDepth = asModelled ? effectiveModelDepth : Math.min(carveDepth, wantedDepth);
+  const wantedDepth = asModelled ? modelDepth : modelH * zScale;
+  let reliefDepth = asModelled ? modelDepth : Math.min(carveDepth, wantedDepth);
 
   if (proportional && wantedDepth > carveDepth + 1e-6) {
     warnings.push(
