@@ -28,6 +28,8 @@ const LIE_OFF = 0.006;
 /** How far off the face of a garment's edge a piece sewn to that edge starts, metres: off it, not in it. */
 const EDGE_OFF = 0.0006;
 const DOWN = [0, 0, -1];
+/** Across a line running down, how far off level (the sine, on average along it) it still counts as level: no side of it is down. About a degree. */
+const LEVEL_ACROSS = 0.02;
 /** The finest a piece sewn on is meshed, metres. */
 const MIN_STEP = 0.008;
 /** The most a piece is lifted, point by point, to lie over what it hangs on; more, and it is moved clear and sewn on. */
@@ -540,7 +542,13 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         const across3 = (L: ReturnType<typeof line.at>) => unit([L.t[1] * L.n[2] - L.t[2] * L.n[1], L.t[2] * L.n[0] - L.t[0] * L.n[2], L.t[0] * L.n[1] - L.t[1] * L.n[0]]) ?? DOWN;
         let rise = 0;
         for (let k = 0; k <= 20; k++) rise += across3(line.at(f0 + ((f1 - f0) * k) / 20))[2];
-        const turnDown = rise > 0 ? -1 : 1;
+        // Level across it all along (a line drawn straight down, on the middle
+        // or off it), neither side is down: then always the same one, to the
+        // left of it as it runs down, seen from outside (the wearer's left on
+        // a back, right on a front). Decided by the faint tilt its facets read
+        // instead (a vent on the middle, 0.006 a sample), its cloth went to
+        // whichever side the triangulation leaned to.
+        const turnDown = rise > LEVEL_ACROSS * 21 ? -1 : 1;
         mesh.uv.forEach((_, i) => {
           const { f: f0i, along: al0, away } = flat[i], f = across && !onSewn.has(i) ? across[i].f : f0i, along = across ? 0 : al0;
           const L = line.at(f0 + (f1 - f0) * f);
