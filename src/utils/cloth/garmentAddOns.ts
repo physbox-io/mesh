@@ -691,7 +691,7 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
  * across anywhere, it runs off that front's far edge, and `pastEdge` is told
  * how far across it the front is at its narrowest.
  */
-export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = []): AddOnPiece | null {
+export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = [], stopAtEnd: [boolean, boolean] = [false, false]): AddOnPiece | null {
   const uLocal = run.map((g) => underShell.indexOf(g)), oLocal = run.map((g) => overShell.indexOf(g));
   if (uLocal.some((l) => l < 0) || oLocal.some((l) => l < 0) || run.length < 3) return null;
   const box = bbox(under.uv), mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
@@ -819,7 +819,7 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
   // or under the lapel.
   const ends = [0, 1].map((end) => {
     const { curve, goesOn } = carriedOn(end as 0 | 1), i0 = end ? N - 1 : 0, i1 = end ? N - 2 : 1;
-    if (goesOn || N < 3) return { curve, turn: 0 };
+    if (goesOn || stopAtEnd[end] || N < 3) return { curve, turn: 0 };
     const T = P[i0][0], a = unit(sub(T, P[i1][0])), w0 = sub(P[i0][ROWS], T), w = unit(sub(w0, a.map((v) => v * dot(w0, a))));
     // The highest it climbs while it still runs out across the stand.
     let turn = 0;

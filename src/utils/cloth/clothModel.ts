@@ -23,7 +23,7 @@ import { chain, clothBendRigidity, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, fabr
 import { anisotropicEdgeScale, specFabric } from './clothFabrics';
 export { anisotropicEdgeScale };
 import { clothLayerGap } from './clothSelf';
-import { LAYER_GAP, restOff } from './garmentPlan';
+import { LAYER_GAP, necklineCentreSlope, restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
 import { flattenPanel, mirrorFlat, symmetricFlat, type FlatPiece } from './garmentFlatten';
@@ -33,7 +33,7 @@ import { addRod, rodLines, type RodConstraints } from './clothRods';
 import { BOARD_STIFFNESS, type Board } from './clothBoards';
 import { garmentFabricName, garmentForm, garmentInterfacing, garmentSettings, interfacingOf, liningSettings, type GarmentPieceRole } from './garments';
 import { fused } from './clothFabricData';
-import { bodyFormGeoms, bodyLandmarks } from './bodyForm';
+import { bodyFormGeoms, bodyFormSection, bodyLandmarks } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces } from './garmentAttached';
 import { insertPieces } from './garmentInserts';
@@ -1734,8 +1734,12 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     }
     // Button stands: the lapping front run on over the other along a buttoned
     // opening. Made once the lapels are: where a lapel turns back from the
-    // break, the stand's top ends on its front edge.
+    // break, or where a V neckline turns sharply up from the centre, the
+    // stand's top ends there instead of climbing to the neck point.
     if (!asPieces) {
+      const neckPts = new Set(shell.edges.filter((e) => e.name === 'neckline').flatMap((e) => e.path));
+      const frontV = necklineCentreSlope(spec.garment, form.bodyForm!, standLayer, 'front') > 0.5;
+      const backV = necklineCentreSlope(spec.garment, form.bodyForm!, standLayer, 'back') > 0.5;
       for (const trim of settings.trims ?? []) {
         if (trim.kind !== 'button' || !trim.along || standWidth(trim) <= 0) continue;
         const buttons = new Set(trimList.filter((t) => t.trim === trim).map((t) => t.point));
@@ -1743,9 +1747,16 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           const holders = hostPanels.map((_, k) => k).filter((k) => wornPanels[k].particles.includes(run[Math.floor(run.length / 2)]));
           const overK = holders.find((k) => panelSide[k] === (trim.lap ?? 'right')), underK = holders.find((k) => panelSide[k] !== (trim.lap ?? 'right'));
           if (overK === undefined || underK === undefined) continue;
+          const stopAtEnd = [0, 1].map((end) => {
+            const g = run[end ? run.length - 1 : 0];
+            if (!neckPts.has(g)) return false;
+            const cy = bodyFormSection(form.bodyForm!, shell.points[g][2]).centreY;
+            return shell.points[g][1] < cy ? frontV : backV;
+          }) as [boolean, boolean];
           const stand = standPiece(`stand_${hostPanels[overK].name}`, run, hostPanels[overK], hostPanels[underK], wornPanels[overK].particles, wornPanels[underK].particles, standWidth(trim), buttons, { ...trim, size: trim.size ?? TRIM_DEFAULTS.button.size, rgba: trim.rgba ?? TRIM_DEFAULTS.button.rgba }, doneUp(trim) > 0, x0,
             (across) => warnings.push(`trims[${(settings.trims ?? []).indexOf(trim)}].stand ${standWidth(trim)} m laps past the edge of the front under it, which is about ${across.toFixed(2)} m across from the opening at its narrowest; a stand laps over that front only.`),
-            addOns.filter((pc) => pc.joinPanel === hostPanels[underK].name));
+            addOns.filter((pc) => pc.joinPanel === hostPanels[underK].name),
+            stopAtEnd);
           if (stand) { stand.rgba = colour; stand.tint = 1; stand.source = `trims.${(settings.trims ?? []).indexOf(trim)}.stand=0`; addOns.push(stand); }
         }
       }

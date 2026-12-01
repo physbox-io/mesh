@@ -60,7 +60,9 @@ function atStart(d: GarmentDraft, figure: 'female' | 'male') {
   const edge = [...uses].filter(([, n]) => n === 1).map(([k]) => k.split(',').map(Number));
   const bare = Math.max(...topEdge.filter((l) => uv[l][0] <= 0.06).map((l) => Math.min(...edge.map(([a, b]) => segDist(X(st.particles[l]), X(a), X(b))))));
   const pastBreak = Math.max(...topEdge.map((l) => uv[l][1] - breakAt));
-  return { crossings: clothCrossings(m.x0, m.tris, m.stitches, (i) => piece[i] ?? '').length, warnings: (m.warnings ?? []).filter((w) => w.includes('.stand ')), bare, pastBreak };
+  const apexZ = X(st.particles[outline[k0]])[2];
+  const topZ = Math.max(...topEdge.map((l) => X(st.particles[l])[2]));
+  return { crossings: clothCrossings(m.x0, m.tris, m.stitches, (i) => piece[i] ?? '').length, warnings: (m.warnings ?? []).filter((w) => w.includes('.stand ')), bare, pastBreak, apexZ, topZ };
 }
 
 describe('a button stand is modelled clear of the fronts', () => {
@@ -88,6 +90,23 @@ describe('a button stand is modelled clear of the fronts', () => {
       expect(r.crossings, `shawl ${what}`).toBe(0);
       expect(r.pastBreak, `shawl ${what}`).toBeLessThan(0.01);
     }
+  }, 600_000);
+
+  it('on a deep V neck, ends where the front turns into the V instead of climbing to the neck point', () => {
+    const vNeck = [{ along: 'neckline' as const, profile: { points: [[0, 1], [1, 0]] } }];
+    for (const neckline of [0.14, 0.18]) for (const stand of [undefined, 0.1, 0.18]) for (const figure of ['female', 'male'] as const) {
+      const what = `${figure} V neckline ${neckline} stand ${stand ?? 'default'}`;
+      const r = atStart({ garment: 'jacket', neckline, edges: vNeck, trims: buttons(stand) }, figure);
+      expect(r.crossings, what).toBe(0);
+      expect(r.warnings, what).toEqual([]);
+      expect(r.pastBreak, what).toBeLessThan(0.01);
+      expect(r.topZ - r.apexZ, what).toBeLessThan(0.015);
+    }
+    // A shaped round/scoop neckline (smooth across the centre) still follows the neckline.
+    const scoop = [{ along: 'neckline' as const, profile: { points: [[0, 1], [0.3, 0.954], [0.5, 0.866], [0.7, 0.714], [0.85, 0.527], [0.95, 0.312], [1, 0]] }, width: 0.035 }];
+    const r = atStart({ garment: 'tshirt', opening: true, neckline: 0.14, edges: scoop, trims: buttons(0.1) }, 'female');
+    expect(r.crossings, 'female scoop stand 0.1').toBe(0);
+    expect(r.bare, 'female scoop stand 0.1').toBeLessThan(0.006);
   }, 600_000);
 
   it('wider than the front it laps over, says so', () => {

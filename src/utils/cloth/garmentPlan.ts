@@ -19,7 +19,7 @@ import { garmentSettings, sleeveCut, sleevePieces } from './garments';
 import { fabricMaterial } from './clothMesh';
 import { bodiceDarts, dartLines, dartNear, formPlace, type DartLine } from './garmentDarts';
 import { lapelCuts } from './garmentCollars';
-import { edgeOf } from './edgeProfile';
+import { edgeOf, profileAt } from './edgeProfile';
 import { CAP_NEED, capEase } from './garmentFullness';
 import { diamondOutline } from './garmentInserts';
 
@@ -466,6 +466,23 @@ function neckOf(draft: GarmentDraft, form: BodyFormMeasurements, layer: number):
   const L = bodyLandmarks(form), s = form.height / 1.75, topOff = standOff(d.waistEase ?? 0.02, layer);
   const nf = edgeOf(draft, 'neckline', 'front'), nb = edgeOf(draft, 'neckline', 'back');
   return { half: L.neckRadius + topOff + 0.01 * s + Math.max(0, nf?.width ?? nb?.width ?? 0), front: Math.max(0.03, d.neckline) * s, back: 0.025 * s };
+}
+
+/**
+ * Rise-over-run slope dz/d|x| of the neckline as it leaves the centre line
+ * (`x = 0`), from its exact cut profile: 0 for the default round ellipse or a
+ * square neckline, positive where the neckline climbs into a V at the centre
+ * (the over front's neckline mirrors the under front's across `x = 0`).
+ */
+export function necklineCentreSlope(draft: GarmentDraft, form: BodyFormMeasurements, layer: number, side: 'front' | 'back' = 'front'): number {
+  const d = garmentSettings(draft);
+  if (d.top !== 'neck' || d.over) return 0;
+  const profile = edgeOf(draft, 'neckline', side)?.profile;
+  if (!profile) return 0;
+  const neck = neckOf(draft, form, layer);
+  const depth = side === 'front' ? neck.front : neck.back;
+  const eps = 1e-4;
+  return (depth / Math.max(1e-6, neck.half)) * ((profileAt(profile, 0) - profileAt(profile, eps)) / eps);
 }
 
 /** The cuts a draft's lapels make on its fronts (their roll lines), as draft `cuts` entries: what stays cut when the lapels are detached. */
