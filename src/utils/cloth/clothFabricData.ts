@@ -63,6 +63,10 @@ interface Measured {
   give: number;
   easeIn: number;
   damping?: number;
+  /** Cross-grain (weft) tensile stiffness relative to warp (default 1). */
+  weftScale?: number;
+  /** 45° bias tensile stiffness relative to warp (default 1 when isotropic, or 0.5*(1+weftScale)). */
+  biasScale?: number;
 }
 
 /** The solver's numbers for a measured fabric: E from E·t, and the bend factor that makes `bendFactor E t³ / 12` its measured rigidity. */
@@ -72,6 +76,8 @@ function fromMeasured(m: Measured): ClothMaterial {
     arealDensity: m.gsm / 1000, young, poisson: m.poisson, thickness, bending: true,
     bendFactor: (12 * m.bending * 1e-6) / (young * thickness ** 3),
     damping: m.damping ?? 0.2, friction: m.friction, windCd: m.windCd, give: m.give, easeIn: m.easeIn,
+    ...(m.weftScale !== undefined ? { weftScale: m.weftScale } : {}),
+    ...(m.biasScale !== undefined ? { biasScale: m.biasScale } : {}),
   };
 }
 
@@ -108,74 +114,74 @@ const RECALIBRATED = {
   // of its stretch and thickness; as a solid plate, a folded hood sprang back
   // up like neoprene, and modelled 2 mm thick it could not follow the form
   // into the armpit. Unchanged.
-  jersey: { gsm: 160, mm: 0.8, tensile: 2000, bending: 10.67, poisson: 0.2, friction: 0.6, windCd: 1.2, give: 0.15, easeIn: 0 },
+  jersey: { gsm: 160, mm: 0.8, tensile: 2000, bending: 10.67, poisson: 0.2, friction: 0.6, windCd: 1.2, give: 0.15, easeIn: 0, weftScale: 0.45, biasScale: 0.6 },
   // 2x2 rib knit: heavier and softer to stretch across the wales, for cuffs, waistbands, socks and close-fitting tops.
-  rib: { gsm: 220, mm: 1.2, tensile: 1800, bending: 15, poisson: 0.25, friction: 0.65, windCd: 1.2, give: 0.35, easeIn: 0 },
+  rib: { gsm: 220, mm: 1.2, tensile: 1800, bending: 15, poisson: 0.25, friction: 0.65, windCd: 1.2, give: 0.35, easeIn: 0, weftScale: 0.3, biasScale: 0.5 },
   // Elastane (spandex, Lycra) jersey: soft to stretch, and gives up to 60%.
-  spandex: { gsm: 190, mm: 0.7, tensile: 560, bending: 6, poisson: 0.35, friction: 0.65, windCd: 1.2, give: 0.6, easeIn: 0 },
+  spandex: { gsm: 190, mm: 0.7, tensile: 560, bending: 6, poisson: 0.35, friction: 0.65, windCd: 1.2, give: 0.6, easeIn: 0, weftScale: 0.65, biasScale: 0.7 },
   // Shirting or poplin.
-  woven: { gsm: 120, mm: 0.28, tensile: 6000, bending: 8, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.06 },
+  woven: { gsm: 120, mm: 0.28, tensile: 6000, bending: 8, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.06, weftScale: 0.9, biasScale: 0.45 },
   // 12 oz cotton duck.
-  canvas: { gsm: 400, mm: 0.8, tensile: 10000, bending: 300, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.01, easeIn: 0.03 },
+  canvas: { gsm: 400, mm: 0.8, tensile: 10000, bending: 300, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.01, easeIn: 0.03, weftScale: 0.95, biasScale: 0.55 },
   // 55 g/m2 marine ripstop nylon: ultralight, tight plain weave with a reinforcing grid, crisp in the wind. Its bending was right; unchanged.
-  ripstop: { gsm: 55, mm: 0.2, tensile: 1600, bending: 5.333, poisson: 0.22, friction: 0.30, windCd: 1.25, give: 0.01, easeIn: 0.01, damping: 0.16 },
+  ripstop: { gsm: 55, mm: 0.2, tensile: 1600, bending: 5.333, poisson: 0.22, friction: 0.30, windCd: 1.25, give: 0.01, easeIn: 0.01, damping: 0.16, weftScale: 0.95, biasScale: 0.6 },
   // 12 oz denim: heavy, stiff, barely gives.
-  denim: { gsm: 400, mm: 0.9, tensile: 10800, bending: 150, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.02, easeIn: 0.04 },
+  denim: { gsm: 400, mm: 0.9, tensile: 10800, bending: 150, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.02, easeIn: 0.04, weftScale: 0.88, biasScale: 0.5 },
   // Garment leather, about 1 mm: heavy and stiff to bend, no give to speak of.
   leather: { gsm: 700, mm: 1.2, tensile: 24000, bending: 400, poisson: 0.35, friction: 0.8, windCd: 1.2, give: 0.01, easeIn: 0, damping: 0.25 },
   // Silk taffeta: light and crisp, so a full skirt of it stands out in folds.
-  taffeta: { gsm: 90, mm: 0.2, tensile: 6000, bending: 15, poisson: 0.2, friction: 0.35, windCd: 1.2, give: 0.01, easeIn: 0.02 },
+  taffeta: { gsm: 90, mm: 0.2, tensile: 6000, bending: 15, poisson: 0.2, friction: 0.35, windCd: 1.2, give: 0.01, easeIn: 0.02, weftScale: 0.95, biasScale: 0.55 },
   // Velvet: heavy and soft, its pile thick.
-  velvet: { gsm: 300, mm: 1.2, tensile: 4000, bending: 30, poisson: 0.25, friction: 0.8, windCd: 1.2, give: 0.03, easeIn: 0.02, damping: 0.25 },
+  velvet: { gsm: 300, mm: 1.2, tensile: 4000, bending: 30, poisson: 0.25, friction: 0.8, windCd: 1.2, give: 0.03, easeIn: 0.02, damping: 0.25, weftScale: 0.9, biasScale: 0.5 },
 } satisfies Record<string, Measured>;
 
 /** Garment fabrics as measured (see the sources above). */
 const MEASURED = {
   // Light and sheer.
   // Silk or polyester chiffon: crepe-twisted yarns, open and limp; floats in folds, takes less air.
-  chiffon: { gsm: 40, mm: 0.12, tensile: 3000, bending: 0.8, poisson: 0.2, friction: 0.35, windCd: 1.0, give: 0.04, easeIn: 0.03 },
+  chiffon: { gsm: 40, mm: 0.12, tensile: 3000, bending: 0.8, poisson: 0.2, friction: 0.35, windCd: 1.0, give: 0.04, easeIn: 0.03, weftScale: 0.9, biasScale: 0.4 },
   // Silk or polyester organza: as light, but crisp; stands away in folds and barely eases.
-  organza: { gsm: 45, mm: 0.15, tensile: 5000, bending: 4, poisson: 0.2, friction: 0.35, windCd: 1.0, give: 0.01, easeIn: 0.01 },
+  organza: { gsm: 45, mm: 0.15, tensile: 5000, bending: 4, poisson: 0.2, friction: 0.35, windCd: 1.0, give: 0.01, easeIn: 0.01, weftScale: 0.95, biasScale: 0.5 },
   // Nylon tulle (bridal net): a hexagonal mesh, mostly air; the mesh gives on the bias.
-  tulle: { gsm: 25, mm: 0.3, tensile: 1500, bending: 0.6, poisson: 0.3, friction: 0.4, windCd: 0.5, give: 0.12, easeIn: 0 },
+  tulle: { gsm: 25, mm: 0.3, tensile: 1500, bending: 0.6, poisson: 0.3, friction: 0.4, windCd: 0.5, give: 0.12, easeIn: 0, weftScale: 0.75, biasScale: 0.45 },
   // Cotton lawn: fine, light plain weave (blouses, nightwear, linings).
-  cottonLawn: { gsm: 75, mm: 0.15, tensile: 4000, bending: 3, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.05 },
+  cottonLawn: { gsm: 75, mm: 0.15, tensile: 4000, bending: 3, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.05, weftScale: 0.9, biasScale: 0.45 },
   // Light and mid wovens.
   // Cotton poplin: shirting, fine cross-ribbed plain weave.
-  cottonPoplin: { gsm: 115, mm: 0.22, tensile: 6000, bending: 9, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.04 },
+  cottonPoplin: { gsm: 115, mm: 0.22, tensile: 6000, bending: 9, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.02, easeIn: 0.04, weftScale: 0.85, biasScale: 0.45 },
   // Chambray: plain weave, coloured warp on a white weft.
-  chambray: { gsm: 140, mm: 0.3, tensile: 6000, bending: 10, poisson: 0.2, friction: 0.55, windCd: 1.2, give: 0.02, easeIn: 0.05 },
+  chambray: { gsm: 140, mm: 0.3, tensile: 6000, bending: 10, poisson: 0.2, friction: 0.55, windCd: 1.2, give: 0.02, easeIn: 0.05, weftScale: 0.9, biasScale: 0.45 },
   // Mid-weight linen: crisp, creases, little give.
-  linen: { gsm: 185, mm: 0.4, tensile: 8000, bending: 20, poisson: 0.2, friction: 0.55, windCd: 1.2, give: 0.015, easeIn: 0.04 },
+  linen: { gsm: 185, mm: 0.4, tensile: 8000, bending: 20, poisson: 0.2, friction: 0.55, windCd: 1.2, give: 0.015, easeIn: 0.04, weftScale: 0.92, biasScale: 0.5 },
   // Silk charmeuse: satin face, crepe back; very fluid and slippery.
-  silkCharmeuse: { gsm: 90, mm: 0.15, tensile: 3500, bending: 1.5, poisson: 0.25, friction: 0.3, windCd: 1.2, give: 0.03, easeIn: 0.02 },
+  silkCharmeuse: { gsm: 90, mm: 0.15, tensile: 3500, bending: 1.5, poisson: 0.25, friction: 0.3, windCd: 1.2, give: 0.03, easeIn: 0.02, weftScale: 0.85, biasScale: 0.35 },
   // Satin (polyester or acetate): long floats, smooth and lustrous, a little body.
-  satin: { gsm: 130, mm: 0.25, tensile: 5000, bending: 6, poisson: 0.25, friction: 0.3, windCd: 1.2, give: 0.02, easeIn: 0.02 },
+  satin: { gsm: 130, mm: 0.25, tensile: 5000, bending: 6, poisson: 0.25, friction: 0.3, windCd: 1.2, give: 0.02, easeIn: 0.02, weftScale: 0.85, biasScale: 0.4 },
   // Crepe (wool or polyester): pebbly, matte, drapes well and gives a little.
-  crepe: { gsm: 150, mm: 0.35, tensile: 3500, bending: 5, poisson: 0.3, friction: 0.45, windCd: 1.2, give: 0.05, easeIn: 0.06 },
+  crepe: { gsm: 150, mm: 0.35, tensile: 3500, bending: 5, poisson: 0.3, friction: 0.45, windCd: 1.2, give: 0.05, easeIn: 0.06, weftScale: 0.85, biasScale: 0.4 },
   // Heavier wovens.
   // Cotton twill (drill, chino): firm diagonal weave for trousers and workwear.
-  twill: { gsm: 250, mm: 0.55, tensile: 10000, bending: 40, poisson: 0.25, friction: 0.6, windCd: 1.2, give: 0.02, easeIn: 0.04 },
+  twill: { gsm: 250, mm: 0.55, tensile: 10000, bending: 40, poisson: 0.25, friction: 0.6, windCd: 1.2, give: 0.02, easeIn: 0.04, weftScale: 0.9, biasScale: 0.45 },
   // Corduroy (11 wale): cut-pile ribs, heavy and soft, stiff across the wales.
-  corduroy: { gsm: 300, mm: 1.3, tensile: 9000, bending: 45, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.03, easeIn: 0.03, damping: 0.25 },
+  corduroy: { gsm: 300, mm: 1.3, tensile: 9000, bending: 45, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.03, easeIn: 0.03, damping: 0.25, weftScale: 0.85, biasScale: 0.5 },
   // Worsted wool suiting: smooth, springy, tailors and eases well with steam.
-  woolSuiting: { gsm: 260, mm: 0.45, tensile: 7000, bending: 9, poisson: 0.3, friction: 0.55, windCd: 1.2, give: 0.03, easeIn: 0.08 },
+  woolSuiting: { gsm: 260, mm: 0.45, tensile: 7000, bending: 9, poisson: 0.3, friction: 0.55, windCd: 1.2, give: 0.03, easeIn: 0.08, weftScale: 0.9, biasScale: 0.45 },
   // Wool melton (coating): dense, felted, thick; stands away from the body.
   woolMelton: { gsm: 550, mm: 2.5, tensile: 12000, bending: 150, poisson: 0.3, friction: 0.7, windCd: 1.2, give: 0.02, easeIn: 0.05, damping: 0.25 },
   // Wool flannel: brushed, soft and warm; eases well.
-  flannel: { gsm: 280, mm: 0.9, tensile: 6000, bending: 15, poisson: 0.3, friction: 0.65, windCd: 1.2, give: 0.03, easeIn: 0.08 },
+  flannel: { gsm: 280, mm: 0.9, tensile: 6000, bending: 15, poisson: 0.3, friction: 0.65, windCd: 1.2, give: 0.03, easeIn: 0.08, weftScale: 0.9, biasScale: 0.5 },
   // Knits.
   // Polyester fleece: a brushed knit, thick and light for its bulk, gives.
-  fleece: { gsm: 260, mm: 3.0, tensile: 1500, bending: 15, poisson: 0.3, friction: 0.8, windCd: 1.2, give: 0.25, easeIn: 0 },
+  fleece: { gsm: 260, mm: 3.0, tensile: 1500, bending: 15, poisson: 0.3, friction: 0.8, windCd: 1.2, give: 0.25, easeIn: 0, weftScale: 0.5, biasScale: 0.65 },
   // French terry: jersey face, looped back; sweatshirts.
-  frenchTerry: { gsm: 300, mm: 1.2, tensile: 2000, bending: 15, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.2, easeIn: 0 },
+  frenchTerry: { gsm: 300, mm: 1.2, tensile: 2000, bending: 15, poisson: 0.25, friction: 0.7, windCd: 1.2, give: 0.2, easeIn: 0, weftScale: 0.5, biasScale: 0.65 },
   // Ponte di Roma: a firm double knit, holds its shape; gives moderately.
-  ponte: { gsm: 320, mm: 1.0, tensile: 3000, bending: 18, poisson: 0.25, friction: 0.6, windCd: 1.2, give: 0.2, easeIn: 0 },
+  ponte: { gsm: 320, mm: 1.0, tensile: 3000, bending: 18, poisson: 0.25, friction: 0.6, windCd: 1.2, give: 0.2, easeIn: 0, weftScale: 0.6, biasScale: 0.7 },
   // Interfaced and padded.
   // A shirting fused to a woven interfacing: what a collar band, cuff or facing is cut as; stiff, no ease.
-  fusibleWoven: { gsm: 160, mm: 0.45, tensile: 9000, bending: 60, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.01, easeIn: 0.02 },
+  fusibleWoven: { gsm: 160, mm: 0.45, tensile: 9000, bending: 60, poisson: 0.2, friction: 0.5, windCd: 1.2, give: 0.01, easeIn: 0.02, weftScale: 0.95, biasScale: 0.6 },
   // A jersey fused to a knit (tricot) interfacing: firmer, still gives a little.
-  fusibleKnit: { gsm: 200, mm: 0.9, tensile: 3500, bending: 25, poisson: 0.25, friction: 0.55, windCd: 1.2, give: 0.06, easeIn: 0 },
+  fusibleKnit: { gsm: 200, mm: 0.9, tensile: 3500, bending: 25, poisson: 0.25, friction: 0.55, windCd: 1.2, give: 0.06, easeIn: 0, weftScale: 0.65, biasScale: 0.75 },
   // Quilted: a nylon shell and lining over ~100 g/m² batting, stitched through; a puffer's or a gilet's.
   quilted: { gsm: 350, mm: 6, tensile: 8000, bending: 400, poisson: 0.25, friction: 0.6, windCd: 1.2, give: 0.01, easeIn: 0.01, damping: 0.3 },
 } satisfies Record<string, Measured>;

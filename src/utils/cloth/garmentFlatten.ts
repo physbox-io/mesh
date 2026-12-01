@@ -37,6 +37,8 @@ export interface FlatPiece {
   darts?: number[][];
   /** Eased cloth: per triangle corner j (indices into `tris`), how much longer than it is the edge from corner j to j+1 lies flat by its ease. */
   edgeEase?: number[];
+  /** Grain angle in degrees relative to +v (0 = straight/warp, 90 = cross-grain, 45 = true bias). */
+  grain?: number;
 }
 
 type V2 = [number, number];

@@ -604,7 +604,7 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     out.push({
       name: pi.name, source: pi.source, sewnLine: pi.name,
       rgba: ins.rgba ?? colour, ...(ins.rgba ? {} : { tint: 1 }), ...(ins.material ? { material: ins.material } : {}),
-      ...(ins.pattern ? { pattern: ins.pattern } : {}), ...(ins.materialOverrides ? { materialOverrides: ins.materialOverrides } : {}),
+      ...(ins.pattern ? { pattern: ins.pattern } : {}), ...(ins.materialOverrides ? { materialOverrides: ins.materialOverrides } : {}), ...(ins.grain !== undefined ? { grain: ins.grain } : {}),
       uv: mesh.uv, tris: mesh.tris, outline: ins.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)),
       start, tacks: [], shared: [...shared].map(([local, particle]) => ({ local, particle })), strain95: 0,
     });

@@ -9,7 +9,7 @@
 
 import { signedArea2 } from '../polygonOffset';
 import { outlineDarts, type FlatEdge } from './patternEdges';
-import { bounds, clipHalf, deepPoint, offsetEdges, sameShape, verticalChord, type Pt } from './patternGeometry';
+import { bounds, clipHalf, deepPoint, lineChord, offsetEdges, sameShape, verticalChord, type Pt } from './patternGeometry';
 import { edgeRuns, placeNotches } from './patternNotches';
 import { fabricLabel } from './clothFabricData';
 
@@ -42,6 +42,8 @@ export interface PatternPiece {
   colour?: string;
   /** The piece it is the exact mirror image of (a garment the same either side), by name: the two cut as a pair. */
   mirror?: string;
+  /** Grain angle in degrees relative to +v (0 = straight/warp up the piece, 90 = cross-grain, 45 = true bias). */
+  grain?: number;
 }
 
 export interface PatternLayoutOptions {
@@ -89,8 +91,8 @@ export interface PatternLayout {
     seamLabels: { x: number; y: number; angle: number; text: string }[];
     /** Where its name goes, well inside it. */
     label: { x: number; y: number };
-    /** Its grain arrow, up and down the page (the body's up). */
-    grain?: { x: number; y0: number; y1: number };
+    /** Its grain arrow, tilted by `angle` degrees from straight up the page (+v). */
+    grain?: { x: number; x0: number; y0: number; x1: number; y1: number; angle?: number };
     /** Its fold line, when halved on it. */
     fold?: { x: number; y0: number; y1: number };
     /** Allowances and how far it must stretch to fit, for its label. */
@@ -132,7 +134,7 @@ export interface Drawn {
   notches: [Pt, Pt][];
   seamLabels: { x: number; y: number; angle: number; text: string }[];
   label: Pt;
-  grain?: { x: number; y0: number; y1: number };
+  grain?: { x: number; x0: number; y0: number; x1: number; y1: number; angle?: number };
   fold?: { x: number; y0: number; y1: number };
   info: string;
   garment?: string;
@@ -300,8 +302,19 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   const keptDarts = darts.map((dt) => ({ ...dt, points: dt.points.filter(kept) })).filter((dt) => dt.points.length || (dt.stitch && dt.stitch.some(kept)));
 
   const label = deepPoint(shown);
-  const chord = verticalChord(shown, label.x, label.y);
-  const grain = chord ? { x: label.x, y0: chord[0] + 0.12 * (chord[1] - chord[0]), y1: chord[1] - 0.12 * (chord[1] - chord[0]) } : undefined;
+  const gDeg = p.grain ?? 0;
+  const gRad = (gDeg * Math.PI) / 180;
+  const gDir = { x: -Math.sin(gRad), y: Math.cos(gRad) };
+  const chord = Math.abs(gDeg) < 1e-6
+    ? (() => { const vc = verticalChord(shown, label.x, label.y); return vc ? [vc[0] - label.y, vc[1] - label.y] as [number, number] : null; })()
+    : lineChord(shown, label, gDir);
+  const grain = chord ? (() => {
+    const t0 = chord[0] + 0.12 * (chord[1] - chord[0]);
+    const t1 = chord[1] - 0.12 * (chord[1] - chord[0]);
+    const x0 = label.x + gDir.x * t0, y0 = label.y + gDir.y * t0;
+    const x1 = label.x + gDir.x * t1, y1 = label.y + gDir.y * t1;
+    return { x: (x0 + x1) / 2, x0, y0, x1, y1, ...(Math.abs(gDeg) >= 1e-6 ? { angle: gDeg } : {}) };
+  })() : undefined;
   const sa = o.sa, hem = o.hem;
   const hasHem = (p.edges ?? []).some((e) => isHemLine(e.line));
   const info = [
@@ -337,7 +350,7 @@ function place(d: Drawn, x: number, y: number): PatternLayout['pieces'][number] 
     notches: d.notches.map(([a, b]) => ({ x1: a.x + dx, y1: a.y + dy, x2: b.x + dx, y2: b.y + dy })),
     seamLabels: d.seamLabels.map((l) => ({ ...l, x: l.x + dx, y: l.y + dy })),
     label: mv(d.label),
-    ...(d.grain ? { grain: { x: d.grain.x + dx, y0: d.grain.y0 + dy, y1: d.grain.y1 + dy } } : {}),
+    ...(d.grain ? { grain: { x: d.grain.x + dx, x0: d.grain.x0 + dx, y0: d.grain.y0 + dy, x1: d.grain.x1 + dx, y1: d.grain.y1 + dy, ...(d.grain.angle !== undefined ? { angle: d.grain.angle } : {}) } } : {}),
     ...(d.fold ? { fold: { x: d.fold.x + dx, y0: d.fold.y0 + dy, y1: d.fold.y1 + dy } } : {}),
     info: d.info,
     ...(d.garment ? { garment: d.garment } : {}),
@@ -411,7 +424,7 @@ function cutPlan(pieces: PatternPiece[], fold: boolean): { piece: PatternPiece; 
     // buttonholes on the other, are two patterns). Pieces only alike are not.
     let mate = -1;
     const j = pieces[i].mirror === undefined ? -1 : pieces.findIndex((q, k) => k !== i && !used.has(k) && q.name === pieces[i].mirror && q.mirror === pieces[i].name);
-    if (j >= 0 && pieces[j].garment === pieces[i].garment && (pieces[j].fabric ?? '') === (pieces[i].fabric ?? '') && pieces[j].use === pieces[i].use) {
+    if (j >= 0 && pieces[j].garment === pieces[i].garment && (pieces[j].fabric ?? '') === (pieces[i].fabric ?? '') && pieces[j].use === pieces[i].use && (pieces[j].grain ?? 0) === (pieces[i].grain ?? 0)) {
       const bj = boxes[j], mi = marksOf(i, bi, false), mj = marksOf(j, bj, true);
       const marksMatch = mi.length === mj.length && mi.every((mk) => mj.some((q) => q.kind === mk.kind && Math.hypot(q.x - mk.x, q.y - mk.y) <= PAIR_TOL));
       if (marksMatch && sameShape(norm(nets[i], bi, false), norm(nets[j], bj, true), PAIR_TOL)) mate = j;
@@ -427,7 +440,8 @@ function cutPlan(pieces: PatternPiece[], fold: boolean): { piece: PatternPiece; 
     const marks = (pieces[i].marks ?? []).filter((mk) => mk.kind !== 'stitch').map((mk) => ({ kind: mk.kind, x: pieces[i].uv[mk.particle][0] * MM, y: -pieces[i].uv[mk.particle][1] * MM }));
     const marksMirror = marks.every((mk) => marks.some((q) => q.kind === mk.kind && Math.hypot(q.x - (2 * c - mk.x), q.y - mk.y) <= 2 * tol));
     const mirrored = nets[i].map((q) => ({ x: 2 * c - q.x, y: q.y }));
-    if (marksMirror && sameShape(nets[i], mirrored, tol)) out.push({ piece: pieces[i], names: [pieces[i].name], cut: 'Cut 1 on fold', foldAt: c });
+    const grainSymmetric = Math.abs((pieces[i].grain ?? 0) % 90) < 1e-6;
+    if (grainSymmetric && marksMirror && sameShape(nets[i], mirrored, tol)) out.push({ piece: pieces[i], names: [pieces[i].name], cut: 'Cut 1 on fold', foldAt: c });
     else out.push({ piece: pieces[i], names: [pieces[i].name], cut: 'Cut 1' });
   }
   return out;
@@ -536,13 +550,26 @@ export function patternSvg(pieces: PatternPiece[], title = 'pattern', options?: 
       ...p.seamLabels.map((l) => `<text x="${f1(l.x)}" y="${f1(l.y)}" transform="rotate(${l.angle} ${f1(l.x)} ${f1(l.y)})" data-operation="etch" font-size="3.6" font-family="sans-serif" text-anchor="middle" dominant-baseline="middle" fill="#334155">${escXml(l.text)}</text>`),
       // The grain arrow, broken round the label so it does not cross the words out.
       ...(p.grain ? (() => {
-        const g = p.grain!, gapTop = ly - 13, gapBottom = ly + 13;
-        const segs: [number, number][] = g.y0 < gapTop && g.y1 > gapBottom ? [[g.y0, gapTop], [gapBottom, g.y1]] : [[g.y0, g.y1]];
-        return segs.map(([a, b], i) => `<line x1="${f1(g.x)}" y1="${f1(i ? a : b)}" x2="${f1(g.x)}" y2="${f1(i ? b : a)}" data-operation="etch" stroke="#555" stroke-width="0.4" marker-end="url(#arrow)"><title>grain: parallel to the selvedge</title></line>`);
+        const g = p.grain!;
+        const vx = g.x1 - g.x0, vy = g.y1 - g.y0, len = Math.hypot(vx, vy);
+        if (len < 1e-6) return [];
+        const ux = vx / len, uy = vy / len;
+        const tMid = (lx - g.x0) * ux + (ly - g.y0) * uy;
+        const tA = tMid - 13, tB = tMid + 13;
+        const pt = (t: number) => ({ x: g.x0 + ux * t, y: g.y0 + uy * t });
+        const segs: [Pt, Pt][] = tA > 0 && tB < len ? [[pt(tA), { x: g.x0, y: g.y0 }], [pt(tB), { x: g.x1, y: g.y1 }]] : [[{ x: g.x1, y: g.y1 }, { x: g.x0, y: g.y0 }]];
+        return segs.map(([a, b]) => `<line x1="${f1(a.x)}" y1="${f1(a.y)}" x2="${f1(b.x)}" y2="${f1(b.y)}" data-operation="etch" stroke="#555" stroke-width="0.4" marker-end="url(#arrow)"><title>grain: parallel to the selvedge</title></line>`);
       })() : []),
-      ...([[ly - 4, 8, 'font-weight="bold" ', p.name], [ly + 4, 5, '', sub], [ly + 10, 4, '', `${p.info} \u00b7 grain \u2195`]] as const).flatMap(([y, size, weight, text]) => [
-        `<text x="${f1(lx)}" y="${f1(y)}" data-operation="etch" font-size="${size}" ${weight}font-family="sans-serif" text-anchor="middle">${escXml(text)}</text>`,
-      ]),
+      ...(() => {
+        const gAngle = p.grain?.angle;
+        const norm = gAngle !== undefined ? ((gAngle % 180) + 180) % 180 : 0;
+        const grainTag = gAngle !== undefined && norm > 1e-3 && Math.abs(norm - 180) > 1e-3
+          ? (Math.abs(norm - 45) < 0.5 || Math.abs(norm - 135) < 0.5 ? `bias ${Math.round(norm)}\u00b0` : `grain ${Math.round(norm)}\u00b0`)
+          : 'grain \u2195';
+        return ([[ly - 4, 8, 'font-weight="bold" ', p.name], [ly + 4, 5, '', sub], [ly + 10, 4, '', `${p.info} \u00b7 ${grainTag}`]] as const).flatMap(([y, size, weight, text]) => [
+          `<text x="${f1(lx)}" y="${f1(y)}" data-operation="etch" font-size="${size}" ${weight}font-family="sans-serif" text-anchor="middle">${escXml(text)}</text>`,
+        ]);
+      })(),
     ].join('\n');
   }).join('\n');
   const t = L.title;

@@ -102,6 +102,8 @@ export interface AddOnPiece {
   sewnLine?: string;
   /** The piece it is cut as the mirror image of (an insert either side): the two cut as a pair. */
   mirror?: string;
+  /** Grain angle in degrees relative to +v (0 = straight/warp, 90 = cross-grain, 45 = true bias). */
+  grain?: number;
 }
 
 type V3 = number[];

@@ -96,7 +96,7 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
               : <circle key={i} cx={m.x} cy={m.y} r={Math.max(2 * u, m.r)} fill="#fff" stroke={OVERLAY.trim} strokeWidth={0.7 * u} />))}
             {p.notches.map((n, i) => <line key={`n${i}`} x1={n.x1} y1={n.y1} x2={n.x2} y2={n.y2} stroke="#334" strokeWidth={0.8 * u} />)}
             {p.fold && <line x1={p.fold.x} y1={p.fold.y0} x2={p.fold.x} y2={p.fold.y1} stroke="#16a34a" strokeWidth={1.2 * u} />}
-            {p.grain && <line x1={p.grain.x} y1={p.grain.y0} x2={p.grain.x} y2={p.grain.y1} stroke="#94a3b8" strokeWidth={0.6 * u} />}
+            {p.grain && <line x1={p.grain.x0} y1={p.grain.y0} x2={p.grain.x1} y2={p.grain.y1} stroke="#94a3b8" strokeWidth={0.6 * u} />}
             <text x={p.label.x} y={p.label.y} fontSize={Math.max(8, layout.width / 45)} textAnchor="middle" fill="#334155">{p.name}</text>
             <text x={p.label.x} y={p.label.y + Math.max(9, layout.width / 40)} fontSize={Math.max(6, layout.width / 60)} textAnchor="middle" fill="#64748b">{p.cut}</text>
           </g>
