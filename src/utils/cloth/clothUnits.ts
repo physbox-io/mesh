@@ -10,8 +10,8 @@
 import type {
   BodyFormMeasurements, ClothElastic, ClothFastening, ClothHole, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
   ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, FabricLook, GarmentAttachment, GarmentInsert, GarmentBelt, GarmentCollar,
-  GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentInterfacing, GarmentLapels, GarmentLining, GarmentOutline, GarmentPieceFabric,
-  GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim, SceneFabric,
+  GarmentCord, GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentInterfacing, GarmentLapels, GarmentLining, GarmentOutline, GarmentPieceFabric,
+  GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentStrap, GarmentTrim, SceneFabric,
 } from '../../types/cloth';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitTable } from '../unitTable';
 
@@ -76,6 +76,15 @@ const GARMENT_ELASTIC: UnitTable<GarmentElastic> = { along: 'text', ratio: 'rati
 const ROD: UnitTable<GarmentRod> = { along: 'text', kind: 'text', stiffness: 'ratio', z: 'len' };
 const POCKET: UnitTable<GarmentPocket> = { panel: 'text', at: 'fraction', width: 'len', height: 'len', rgba: 'rgba' };
 const BELT: UnitTable<GarmentBelt> = { width: 'len', ratio: 'ratio', at: 'len', material: 'text', rgba: 'rgba', buckle: 'flag' };
+const STRAP: UnitTable<GarmentStrap> = {
+  name: 'text', from: sub(() => GARMENT_POINT, 'len'), to: sub(() => GARMENT_POINT, 'len'), width: 'len',
+  over: sub(() => GARMENT_POINT, 'len'), mirror: 'flag', material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), grain: 'deg',
+};
+const CORD: UnitTable<GarmentCord> = {
+  name: 'text', kind: 'text', along: 'text', span: 'fraction',
+  from: sub(() => GARMENT_POINT, 'len'), to: sub(() => GARMENT_POINT, 'len'),
+  pairs: 'count', pull: 'fraction', bow: 'flag', radius: 'len', rgba: 'rgba', tail: 'len',
+};
 const COLLAR: UnitTable<GarmentCollar> = {
   stand: 'len', standFront: 'len', fall: 'len', point: 'len', round: 'len', separateStand: 'flag',
   material: 'text', materialOverrides: sub(() => MATERIAL_UNITS), rgba: 'rgba',
@@ -140,7 +149,7 @@ export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
   sleeve: 'len', sleeveL: 'len', sleeveR: 'len', cuff: 'len', sleevePieces: 'count', sleeveCut: 'text', sleeveCutL: 'text', sleeveCutR: 'text', armhole: 'len', neckline: 'len', opening: 'flag',
   cuts: sub(() => PLANE), seams: sub(() => PLANE), trims: sub(() => TRIM), rods: sub(() => ROD),
   fullness: sub(() => FULLNESS), elastics: sub(() => GARMENT_ELASTIC), pockets: sub(() => POCKET),
-  beltLoops: 'count', belt: sub(() => BELT), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),
+  beltLoops: 'count', belt: sub(() => BELT), straps: sub(() => STRAP), cords: sub(() => CORD), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),
   over: 'text', from: 'fraction', to: 'fraction', cap: 'flag', gores: 'count', fitted: 'flag', pressed: 'flag',
   darts: sub(() => DART), edges: sub(() => GARMENT_EDGE), sculpt: sub(() => SCULPT), curves: sub(() => CURVE),
   attached: sub(() => ATTACHED), inserts: sub(() => INSERT), pieceFabrics: sub(() => PIECE_FABRIC), pieceGrains: 'deg', interfacing: sub(() => INTERFACING), inside: sub(() => FACE), lining: sub(() => LINING), outlines: sub(() => OUTLINE),

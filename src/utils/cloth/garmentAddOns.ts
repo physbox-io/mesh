@@ -106,6 +106,8 @@ export interface AddOnPiece {
   mirror?: string;
   /** Grain angle in degrees relative to +v (0 = straight/warp, 90 = cross-grain, 45 = true bias). */
   grain?: number;
+  /** Omit from 2D sewing pattern export (e.g. bought cordage/laces, not cut fabric yardage). */
+  noPattern?: boolean;
 }
 
 type V3 = number[];

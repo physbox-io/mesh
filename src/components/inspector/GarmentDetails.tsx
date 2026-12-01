@@ -64,6 +64,18 @@ export function GarmentDetails({ draft, s, setDraft }: { draft: GarmentDraft; s:
           )}
         </div>
       )}
+      {!!draft.straps?.length && (
+        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <span>Straps ({draft.straps.length})</span>
+          <button type="button" className="text-[11px] text-rose-500 hover:underline cursor-pointer" onClick={() => setDraft({ ...draft, straps: undefined })}>Clear</button>
+        </div>
+      )}
+      {!!draft.cords?.length && (
+        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+          <span>Cords ({draft.cords.length})</span>
+          <button type="button" className="text-[11px] text-rose-500 hover:underline cursor-pointer" onClick={() => setDraft({ ...draft, cords: undefined })}>Clear</button>
+        </div>
+      )}
     </div>
   );
 }

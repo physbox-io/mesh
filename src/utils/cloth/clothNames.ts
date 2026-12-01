@@ -30,7 +30,7 @@ const listed = (names: Iterable<string>) => [...new Set(names)].sort().join(', '
  * panels, `panels` its panels and `pieces` every piece it was cut into, add-ons
  * included.
  */
-export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'pieceGrains' | 'outlines' | 'curves'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'> & { garment?: Pick<GarmentDraft, 'interfacing'> }, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
+export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'pieceGrains' | 'outlines' | 'curves' | 'cords'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'> & { garment?: Pick<GarmentDraft, 'interfacing'> }, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
   const out: string[] = [];
   const line = (where: string, along: string | undefined) => {
     if (along === undefined || lines.some((l) => linePicks(l, along))) return;
@@ -40,6 +40,7 @@ export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' |
   (draft.rods ?? []).forEach((r, i) => line(`rods[${i}].along`, r.along));
   (draft.elastics ?? []).forEach((e, i) => line(`elastics[${i}].along`, e.along));
   (draft.attached ?? []).forEach((a, i) => line(`attached[${i}].along`, a.along));
+  (draft.cords ?? []).forEach((c, i) => line(`cords[${i}].along`, c.along));
   (draft.fullness ?? []).forEach((f, i) => {
     if (seams.some((s) => linePicks(s, f.along))) return;
     out.push(lines.some((l) => linePicks(l, f.along))

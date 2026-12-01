@@ -508,6 +508,60 @@ export interface GarmentPocket {
 }
 
 /**
+ * A strap: a flat strip sewn at both ends to two places on a garment, routed
+ * clear over the body (shoulder, neck, back, direct, or explicit via-points).
+ */
+export interface GarmentStrap {
+  /** Piece name (a mirrored pair is named with L and R). */
+  name?: string;
+  /** Where the strap starts on the garment. */
+  from: GarmentPoint;
+  /** Where the strap ends on the garment. */
+  to: GarmentPoint;
+  /** Width of the strap, metres (default 0.02). */
+  width?: number;
+  /** How it routes over the body: 'shoulder' (default), 'neck', 'back', 'direct', or explicit via-points. */
+  over?: 'shoulder' | 'neck' | 'back' | 'direct' | GarmentPoint[];
+  /** Also its mirror image across the body's centre (x to -x): a left/right pair. */
+  mirror?: boolean;
+  material?: FabricName;
+  rgba?: number[];
+  pattern?: ClothPatternPrint;
+  /** Grain angle in degrees relative to +v (0 = straight/warp, 90 = cross-grain, 45 = true bias). */
+  grain?: number;
+}
+
+/**
+ * A cord threaded through or tied onto a garment: criss-cross lacing across
+ * an opening, a drawstring gathering a casing/edge, or a tie with optional bow.
+ */
+export interface GarmentCord {
+  /** Cord name. */
+  name?: string;
+  /** Lacing across an opening, drawstring along a casing/edge, or a tie anchored at a point/pair. */
+  kind: 'lacing' | 'drawstring' | 'tie';
+  /** Named garment line (e.g. 'opening', 'waist', 'hem', 'neckline', 'hoodFace', or a curve name). */
+  along?: GarmentLine;
+  /** Optional `[from, to]` fraction `0..1` along `along`. */
+  span?: [number, number];
+  /** Anchor point (for 'tie', or start point). */
+  from?: GarmentPoint;
+  /** Optional second anchor point (for 'tie' spanning two places). */
+  to?: GarmentPoint;
+  /** Number of eyelet pairs for lacing (default 5). */
+  pairs?: number;
+  /** How tight lacing or drawstring draws the opening/casing together (0..1, default 0.5). */
+  pull?: number;
+  /** Add a tied bow (two loops + hanging tails) at the end/exit/anchor (default false). */
+  bow?: boolean;
+  /** Cord radius, metres (default 0.002). */
+  radius?: number;
+  rgba?: number[];
+  /** Hanging tail length, metres (default 0.12). */
+  tail?: number;
+}
+
+/**
  * A belt round a garment, buckled at the front, drawn in so it takes the
  * garment in: along its top edge if it hangs from a band, else round the
  * waist; or round it at a height (round both legs, below the body).
@@ -1104,6 +1158,10 @@ export interface GarmentDraft {
   beltLoops?: boolean | number;
   /** A belt round the waist (with belt loops unless `beltLoops` is false/0). */
   belt?: boolean | GarmentBelt;
+  /** Straps sewn at both ends to different places on the garment, lying over the body (shoulder, halter, cross-back). */
+  straps?: GarmentStrap[];
+  /** Cords threaded or tied on the garment: lacing across openings, drawstrings along casings/edges, and ties/bows. */
+  cords?: GarmentCord[];
   /** Printed SVG pattern across the garment's pieces. */
   pattern?: ClothPatternPrint;
   /** A collar sewn to the neckline (a garment from the neck). */

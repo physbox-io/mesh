@@ -13,7 +13,7 @@
  */
 
 import type {
-  BodyHeight, ClothMaterialName, ClothSpec, FormLimbName, GarmentCurve, GarmentEdge, GarmentFullness, GarmentKind, GarmentRod, GarmentTrim,
+  BodyHeight, ClothMaterialName, ClothSpec, FormLimbName, GarmentCord, GarmentCurve, GarmentEdge, GarmentFullness, GarmentKind, GarmentRod, GarmentTrim,
 } from '../../types/cloth';
 import { CLOTH_MATERIALS } from './clothMesh';
 import { GARMENT_DEFAULTS, SLEEVE_CUTS } from './garments';
@@ -31,6 +31,8 @@ export const CURVE_KINDS = all<GarmentCurve['kind']>({ seam: true, open: true, c
 export const FORM_LIMBS = all<FormLimbName>({ armL: true, armR: true, legL: true, legR: true, head: true });
 export const BODY_HEIGHTS = all<BodyHeight>({ hps: true, shoulder: true, bust: true, waist: true, hip: true, crotch: true });
 export const POINT_LANDMARKS = all<'bustPoint' | 'shoulderPoint' | 'armOrigin'>({ bustPoint: true, shoulderPoint: true, armOrigin: true });
+export const STRAP_OVERS = all<'shoulder' | 'neck' | 'back' | 'direct'>({ shoulder: true, neck: true, back: true, direct: true });
+export const CORD_KINDS = all<GarmentCord['kind']>({ lacing: true, drawstring: true, tie: true });
 
 type Problems = string[];
 
@@ -217,6 +219,43 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     else for (const k of ['break', 'width', 'peak', 'rollAt', 'notch']) finite(out, `${at}.lapels.${k}`, g.lapels[k]);
   }
   if (isObj(g.belt)) material(out, `${at}.belt`, g.belt.material);
+  list(out, `${at}.straps`, g.straps, (st, w) => {
+    if (st.from == null) out.push(`${w}.from is missing.`);
+    else checkGarmentPoint(out, `${w}.from`, st.from);
+    if (st.to == null) out.push(`${w}.to is missing.`);
+    else checkGarmentPoint(out, `${w}.to`, st.to);
+    finite(out, `${w}.width`, st.width);
+    if (typeof st.width === 'number' && st.width <= 0) out.push(`${w}.width must be more than 0.`);
+    if (st.over != null) {
+      if (typeof st.over === 'string') oneOf(out, `${w}.over`, st.over, STRAP_OVERS);
+      else if (Array.isArray(st.over)) st.over.forEach((pt, i) => checkGarmentPoint(out, `${w}.over[${i}]`, pt));
+      else out.push(`${w}.over must be one of ${STRAP_OVERS.join(', ')} or a list of via-points.`);
+    }
+    if (st.mirror != null && typeof st.mirror !== 'boolean') out.push(`${w}.mirror must be true or false.`);
+    material(out, w, st.material);
+    finite(out, `${w}.grain`, st.grain);
+  });
+  list(out, `${at}.cords`, g.cords, (cd, w) => {
+    if (cd.kind == null) out.push(`${w}.kind is missing (one of: ${CORD_KINDS.join(', ')}).`);
+    else oneOf(out, `${w}.kind`, cd.kind, CORD_KINDS);
+    if (cd.along != null && (typeof cd.along !== 'string' || !cd.along)) out.push(`${w}.along must be a non-empty line name.`);
+    if (cd.span != null && (!Array.isArray(cd.span) || cd.span.length !== 2 || cd.span.some((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1))) {
+      out.push(`${w}.span must be [from, to] fractions between 0 and 1.`);
+    }
+    checkGarmentPoint(out, `${w}.from`, cd.from);
+    checkGarmentPoint(out, `${w}.to`, cd.to);
+    if (cd.kind === 'drawstring' && cd.along == null) out.push(`${w}.along is required for a drawstring cord.`);
+    if (cd.kind === 'tie' && cd.from == null && cd.along == null) out.push(`${w} needs \`from\` or \`along\` for a tie cord.`);
+    finite(out, `${w}.pairs`, cd.pairs);
+    if (typeof cd.pairs === 'number' && cd.pairs < 1) out.push(`${w}.pairs must be at least 1.`);
+    finite(out, `${w}.pull`, cd.pull);
+    if (typeof cd.pull === 'number' && (cd.pull < 0 || cd.pull > 1)) out.push(`${w}.pull must be between 0 and 1.`);
+    if (cd.bow != null && typeof cd.bow !== 'boolean') out.push(`${w}.bow must be true or false.`);
+    finite(out, `${w}.radius`, cd.radius);
+    if (typeof cd.radius === 'number' && cd.radius <= 0) out.push(`${w}.radius must be more than 0.`);
+    finite(out, `${w}.tail`, cd.tail);
+    if (typeof cd.tail === 'number' && cd.tail < 0) out.push(`${w}.tail must be 0 or more.`);
+  });
 }
 
 /**
