@@ -202,17 +202,47 @@ export function addHoldingTabs(
     }
   }
 
-  // Raise the slot floor over each tab: a disc wide enough to span the slot
-  // where it sits, and at least the tab's own width.
+  // Raise the slot floor over each tab: a rectangular bridge spanning the slot
+  // across (`dist[centre] + 1.5`) while staying strictly `tab.widthMm` wide
+  // along the slot (a circular disc widened tabs to ~2× the moat width).
   const topZ = stockBottomZ + Math.max(0.1, tab.heightMm);
+  const halfAlong = Math.max(1, tab.widthMm / 2 / resolutionMm);
   for (const centre of centres) {
-    const radius = Math.max(tab.widthMm / 2 / resolutionMm, dist[centre] + 1.5);
+    const halfAcross = dist[centre] + 1.5;
+    const reach = Math.ceil(Math.max(halfAlong, halfAcross));
     const r0 = Math.floor(centre / cols);
     const c0 = centre % cols;
-    const reach = Math.ceil(radius);
+    // Estimate the across-slot normal from the two owner regions meeting at `centre`.
+    const ownerA = owner[centre];
+    let ax = 0, ay = 0, ac = 0;
+    let bx = 0, by = 0, bc = 0;
+    const probeR = Math.max(2, Math.min(reach, 6));
+    for (let r = Math.max(0, r0 - probeR); r <= Math.min(rows - 1, r0 + probeR); r++) {
+      for (let c = Math.max(0, c0 - probeR); c <= Math.min(cols - 1, c0 + probeR); c++) {
+        const o = owner[r * cols + c];
+        if (o === ownerA) { ax += c - c0; ay += r - r0; ac++; }
+        else if (o >= 0) { bx += c - c0; by += r - r0; bc++; }
+      }
+    }
+    let nx = 0, ny = 0;
+    if (ac > 0 && bc > 0) {
+      const dx = bx / bc - ax / ac;
+      const dy = by / bc - ay / ac;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-6) { nx = dx / len; ny = dy / len; }
+    }
+    const useRect = nx !== 0 || ny !== 0;
     for (let r = Math.max(0, r0 - reach); r <= Math.min(rows - 1, r0 + reach); r++) {
       for (let c = Math.max(0, c0 - reach); c <= Math.min(cols - 1, c0 + reach); c++) {
-        if (Math.hypot(r - r0, c - c0) > radius) continue;
+        const dx = c - c0;
+        const dy = r - r0;
+        if (useRect) {
+          const across = Math.abs(dx * nx + dy * ny);
+          const along = Math.abs(dx * -ny + dy * nx);
+          if (across > halfAcross || along > halfAlong) continue;
+        } else if (Math.hypot(dx, dy) > Math.max(halfAlong, halfAcross)) {
+          continue;
+        }
         const i = r * cols + c;
         if (z[i] < topZ) z[i] = topZ;
       }

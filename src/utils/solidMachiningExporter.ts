@@ -1389,10 +1389,11 @@ function generateSolidSides(
     invertRelief: false,
   };
 
+  const actualFrameMm = Math.max(0, Math.min((stockW - partW) / 2 - moat, (stockD - partD) / 2 - moat));
   const common = [
     `; Stock       : ${f(stockW)} x ${f(stockD)} x ${f(stockT)} mm ${material.label.toLowerCase()}`,
     `; Part        : ${f(partW)} x ${f(partD)} x ${f(partH)} mm, model ${opts.up} up, ${opts.scalePercent}% scale`,
-    `; Channel     : ${f(moat)} mm round the part, ${f(frame)} mm frame beyond it`,
+    `; Channel     : ${f(moat)} mm round the part, ${f(actualFrameMm)} mm frame beyond it`,
     `; Tabs        : ${tabsPlaced} x ${f(opts.tabWidthMm)} mm wide, ${f(opts.tabThicknessMm)} mm thick`,
     '; Origin      : near-left corner of the stock, top face, Z0',
     `; Extents     : X0..${f(stockW)}  Y0..${f(stockD)} (all cuts are +X +Y of zero)`,
