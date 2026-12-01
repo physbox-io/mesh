@@ -453,12 +453,51 @@ export function closingSpan(points: number[][], tris: ArrayLike<number>, r: numb
     }
     grid = { min: grid.min.map((v, a) => v + i0[a] * h), h, dims: n as [number, number, number] };
   }
+  // What it gives depends on the mesh, the ball and the grid alone: every
+  // garment on the same form, whose box trims to the same nodes, reads the
+  // same closing (a jacket, its collar's crossings checked, and its lining).
+  const key = closingKey(points, tris, r, grid);
+  const kept = closings.get(key.hash);
+  if (kept && sameClosing(kept, key)) { closings.delete(key.hash); closings.set(key.hash, kept); return kept.out; }
   const d = meshSdf(grid, points, tris);
   const open = d.slice();
   closeSdf(grid, d, r);
   const span = new Float32Array(d.length);
   for (let q = 0; q < d.length; q++) { const v = open[q] - d[q]; if (v > 0 && open[q] > 0) span[q] = v; }
-  return { grid, span };
+  const out = { grid, span };
+  closings.set(key.hash, { ...key, out });
+  while (closings.size > CLOSINGS_KEPT) closings.delete(closings.keys().next().value!);
+  return out;
+}
+
+/** Closings worked lately (closingSpan), most recent last: read, never written, by those given them. */
+const closings = new Map<string, ClosingKey & { out: { grid: Grid; span: Float32Array } }>();
+/** How many: a form's parts each, for a few forms. */
+const CLOSINGS_KEPT = 32;
+interface ClosingKey { hash: string; pts: Float64Array; tris: Int32Array; r: number; min: number[]; h: number; dims: number[] }
+
+function closingKey(points: number[][], tris: ArrayLike<number>, r: number, g: Grid): ClosingKey {
+  const pts = new Float64Array(3 * points.length);
+  for (let i = 0; i < points.length; i++) { pts[3 * i] = points[i][0]; pts[3 * i + 1] = points[i][1]; pts[3 * i + 2] = points[i][2]; }
+  const ts = Int32Array.from(tris);
+  // FNV-1a over the bits; a hit is checked in full (sameClosing).
+  let h1 = 0x811c9dc5 | 0, h2 = 0x01000193 | 0;
+  const mix = (w: number) => { h1 = Math.imul(h1 ^ w, 0x01000193); h2 = Math.imul(h2 ^ w, 0x5bd1e995) ^ (h2 >>> 13); };
+  const words = new Uint32Array(pts.buffer);
+  for (let i = 0; i < words.length; i++) mix(words[i]);
+  for (let i = 0; i < ts.length; i++) mix(ts[i]);
+  const tail = new Float64Array([r, g.h, ...g.min, ...g.dims]);
+  const tw = new Uint32Array(tail.buffer);
+  for (let i = 0; i < tw.length; i++) mix(tw[i]);
+  return { hash: `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${pts.length}:${ts.length}`, pts, tris: ts, r, min: g.min.slice(), h: g.h, dims: g.dims.slice() };
+}
+
+function sameClosing(a: ClosingKey, b: ClosingKey): boolean {
+  if (a.r !== b.r || a.h !== b.h || a.pts.length !== b.pts.length || a.tris.length !== b.tris.length) return false;
+  for (let k = 0; k < 3; k++) if (a.min[k] !== b.min[k] || a.dims[k] !== b.dims[k]) return false;
+  for (let i = 0; i < a.pts.length; i++) if (a.pts[i] !== b.pts[i]) return false;
+  for (let i = 0; i < a.tris.length; i++) if (a.tris[i] !== b.tris[i]) return false;
+  return true;
 }
 
 /** A closing's span at a point (zero outside its grid). */
