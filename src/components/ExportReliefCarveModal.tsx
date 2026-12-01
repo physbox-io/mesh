@@ -419,7 +419,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
                     <NumberInput
                       step={0.1} min={0.1} max={5}
                       value={options.cutThroughMm ?? 0.3}
-                      onChange={(v) => set('cutThroughMm', Math.max(0.1, v))}
+                      onChange={(v) => set('cutThroughMm', Math.max(0.1, v ?? 0.3))}
                       className={inputClass}
                     />
                   </Field>
