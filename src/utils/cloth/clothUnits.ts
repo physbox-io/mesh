@@ -97,7 +97,7 @@ const GARMENT_EDGE: UnitTable<GarmentEdge> = {
 const SCULPT: UnitTable<GarmentSculpt> = { at: 'len', radius: 'len', amount: 'len', mirror: 'flag' };
 const CURVE: UnitTable<GarmentCurve> = { name: 'text', kind: 'text', points: 'len', closed: 'flag', mirror: 'flag', on: 'text' };
 const ATTACHED: UnitTable<GarmentAttachment> = {
-  name: 'text', outline: 'len', sewn: 'index', along: 'text', span: 'fraction', repeat: 'count', joins: 'index',
+  name: 'text', outline: 'len', sewn: 'index', along: 'text', lip: 'text', span: 'fraction', repeat: 'count', joins: 'index',
   material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL_UNITS), pattern: sub(() => PATTERN), bend: 'len',
   tacked: 'index', worn: 'len', wornTris: 'index', lies: 'flag', pressed: 'flag', fit: 'flag', pushedBack: 'flag', elastics: sub(() => ATTACHED_ELASTIC), trims: sub(() => ATTACHED_TRIM),
 };

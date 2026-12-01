@@ -754,6 +754,9 @@ export interface GarmentInsert {
  * goes along the line (gathered or eased by however much longer it is), the
  * rest hangs from there as the cloth falls.
  */
+/** Which lip of an opening a piece is sewn to (GarmentAttachment.lip): the one lying that way from the line, or both. */
+export type AttachLip = 'left' | 'right' | 'above' | 'below' | 'front' | 'back' | 'both';
+
 export interface GarmentAttachment {
   name: string;
   /** Its outline flat, metres, in order round. */
@@ -765,6 +768,14 @@ export interface GarmentAttachment {
    * Unset (with `worn`): sewn on where it lies, onto the garment under its sewn side (a patch pocket on a panel).
    */
   along?: string;
+  /**
+   * Along an opening (a line left open: a slit, a vent, a jacket's front), which of its two lips it is sewn to:
+   * the one lying that way from the line (`left`/`right` the wearer's, `above`, `below`, `front`, `back`), or
+   * `both` (sewn in between them, closing the opening along its span). Default: the lip on the side away from
+   * where the piece's own cloth lies, so it laps over the opening (a flap on a slit's upper lip, a stand off one
+   * front over the other). Ignored on a line with one side.
+   */
+  lip?: AttachLip;
   /**
    * From where to where along the line, as fractions of its length. Default the whole of it.
    * Round a closed line (a hem, a neckline, a cuff) 0 is the point of it furthest to the front, and it runs toward

@@ -1107,7 +1107,10 @@ What to know before changing it:
   it, drawn to its cut lengths with its joins closed, kept clear of form and garment, untangled), or
   straight out from a loop round none; otherwise it hangs, and a hung piece stretched past its cut
   lengths is drawn to them where that leaves it clear. Pieces sewn along one line start layered (each
-  seam a layer over the last, each piece clear of those before). `elastics` on a piece draw in
+  seam a layer over the last, each piece clear of those before). Along an opening (a slit, a vent, a front) a piece is
+  sewn to one lip, the garment hosting it by particle so each lip is its own cloth: `lip` names it
+  (`left`/`right`/`above`/`below`/`front`/`back`) or `both` (sewn in between, closing it); by default the lip
+  away from where its cloth lies, so it laps over the opening. `elastics` on a piece draw in
   stretches of its own outline, as a garment's do its lines. `sewOnShapes.ts` writes shapes as plain
   `attached` data sized to a line and what it goes round (a tube, a hood); `sewOnSleeve.ts` takes a
   set-in sleeve off the garment modelled with its own sleeves (the engine's cap, ease and elbow room),
