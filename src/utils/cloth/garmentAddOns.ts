@@ -641,44 +641,88 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
  * (tacked down to it where `fastened`), the buttons through its holes down
  * its middle. `run` is the opening's shell points in order; `over` and
  * `under` the fronts either side (each with its shell points, `wornOf`);
- * `buttonAt` the run's points with a button.
+ * `buttonAt` the run's points with a button. Wider than the under front is
+ * across anywhere, it runs off that front's far edge, and `pastEdge` is told
+ * how far across it the front is at its narrowest.
  */
-export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][]): AddOnPiece | null {
+export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][], pastEdge?: (across: number) => void): AddOnPiece | null {
   const uLocal = run.map((g) => underShell.indexOf(g)), oLocal = run.map((g) => overShell.indexOf(g));
   if (uLocal.some((l) => l < 0) || oLocal.some((l) => l < 0) || run.length < 3) return null;
   const box = bbox(under.uv), mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
-  const ROWS = 2, uv: number[][] = [], flat: number[][] = [], tacks: AddOnTack[] = [], start: number[][] = [], stitches: { local: number; particle: number }[] = [];
-  let arc = 0;
+  // Rows across it no farther apart than the under front is meshed where it
+  // lies (an even number, the buttons down the middle one): its triangles are
+  // chords of the front's curve, and two rows across a wide stand dipped
+  // through it (0.18 m: 9 cm chords round the chest sagged ~7 mm through a
+  // strip held 3.5 mm off, 241-679 crossings at the start).
+  const runBox = bbox(uLocal.map((l) => under.uv[l]));
+  const ROWS = 2 * Math.max(1, Math.ceil(width / (2 * hostEdge(under, runBox.u0 - width, runBox.v0 - width, runBox.u1 + width, runBox.v1 + width)))), uv: number[][] = [], flat: number[][] = [], tacks: AddOnTack[] = [], start: number[][] = [], stitches: { local: number; particle: number }[] = [];
+  // Each column laid across the under front as it is worn, a row's step at a
+  // time, each point the nearest on the front's worn cloth to one step on
+  // from the last: a stand is the over front's cloth lying over the under
+  // front made up, not cut into it. Found through the under front's flat
+  // pattern instead, a wide stand's far rows fell in the wedge a dart takes
+  // out of it and all came to rest on one leg of the dart, the strip folded
+  // over itself there (0.18 m, female: 3 crossings, 27-42 at 0.25 m).
+  const OFF = LAP_OFF, step = width / ROWS;
+  const localOf = new Map(under.particles.map((pt, l) => [pt, l]));
+  const underTris = under.tris.map((l) => under.particles[l]);
+  const normalOf = (pt: number) => under.normal(localOf.get(pt) ?? 0);
+  const onCloth = (tk: AddOnTack) => [0, 1, 2].map((k) => tk.bary[0] * x[tk.tri[0]][k] + tk.bary[1] * x[tk.tri[1]][k] + tk.bary[2] * x[tk.tri[2]][k]);
+  const tangent = (d: V3, n: V3) => { const k = dot(d, n); return unit([d[0] - n[0] * k, d[1] - n[1] * k, d[2] - n[2] * k]); };
+  const runAt = (i: number) => x[under.particles[uLocal[Math.max(0, Math.min(run.length - 1, i))]]];
+  let arc = 0, across = Infinity;
   run.forEach((_, i) => {
     const q = under.uv[uLocal[i]], a = under.uv[uLocal[Math.max(0, i - 1)]], b = under.uv[uLocal[Math.min(run.length - 1, i + 1)]];
     if (i > 0) arc += Math.hypot(q[0] - under.uv[uLocal[i - 1]][0], q[1] - under.uv[uLocal[i - 1]][1]);
     const t = [b[0] - a[0], b[1] - a[1]], tl = Math.hypot(t[0], t[1]) || 1;
     let n = [-t[1] / tl, t[0] / tl];
     if (n[0] * (mid[0] - q[0]) + n[1] * (mid[1] - q[1]) < 0) n = [-n[0], -n[1]];
-    for (let j = 0; j <= ROWS; j++) {
-      const local = uv.length, off = (width * j) / ROWS;
+    // Its edge is the over front's edge, lapping over the under front's:
+    // started (and, fastened, held) its offset off it like the rest of the
+    // strip, the over front's edge raised with it. Left where the fronts
+    // meet, in the under front's own surface, the strip's edge started
+    // through it and contact kept it there (108 crossings on the shirt, all
+    // on this row).
+    const local0 = uv.length, edge = flatTack(under, q, x, OFF, true, local0);
+    const p = over.particles[oLocal[i]];
+    uv.push(q.slice());
+    flat.push([0, arc]);
+    if (fastened) tacks.push(edge.tack);
+    x[p] = edge.at.slice();
+    stitches.push({ local: local0, particle: p });
+    start.push(edge.at);
+    // Square off the opening on the worn cloth, toward the under front.
+    let prev = onCloth(edge.tack);
+    const nEdge = unit(sub(edge.at, prev));
+    const toward = sub(onCloth(flatTack(under, [q[0] + n[0] * step, q[1] + n[1] * step], x, 0, true, local0).tack), prev);
+    let d = unit(cross(nEdge, sub(runAt(i + 1), runAt(i - 1))));
+    if (dot(d, toward) < 0) d = [-d[0], -d[1], -d[2]];
+    for (let j = 1; j <= ROWS; j++) {
+      const local = uv.length, off = step * j;
       uv.push([q[0] + n[0] * off, q[1] + n[1] * off]);
       flat.push([off, arc]);
-      if (j === 0) {
-        // Its edge is the over front's edge, lapping over the under front's:
-        // started (and, fastened, held) its offset off it like the rest of
-        // the strip, the over front's edge raised with it. Left where the
-        // fronts meet, in the under front's own surface, the strip's edge
-        // started through it and contact kept it there (108 crossings on
-        // the shirt, all on this row).
-        const p = over.particles[oLocal[i]];
-        const { tack, at } = flatTack(under, uv[local], x, 0.0035, true, local);
-        if (fastened) tacks.push(tack);
-        x[p] = at.slice();
-        stitches.push({ local, particle: p });
-        start.push(at);
-      } else {
-        const { tack, at } = flatTack(under, uv[local], x, 0.0035, true, local);
-        if (fastened) tacks.push(tack);
-        start.push(at);
+      const aim = [prev[0] + d[0] * step, prev[1] + d[1] * step, prev[2] + d[2] * step];
+      let got = nearestTack(aim, underTris, x, normalOf, OFF, true, local);
+      let here = onCloth(got.tack);
+      // A step that finds no cloth under it has run off the under front's far edge.
+      if (Math.hypot(...(sub(aim, here) as [number, number, number])) > 0.3 * step) across = Math.min(across, off - step);
+      // Once more along the cloth it found, so each step is a step long on it.
+      const moved = sub(here, prev);
+      if (Math.hypot(moved[0], moved[1], moved[2]) > 0.5 * step) {
+        const e = unit(moved);
+        got = nearestTack([prev[0] + e[0] * step, prev[1] + e[1] * step, prev[2] + e[2] * step], underTris, x, normalOf, OFF, true, local);
+        here = onCloth(got.tack);
       }
+      const nHere = unit(sub(got.at, here)), went = sub(here, prev);
+      // Carried on the way it went, in the cloth's plane there (past the front's edge, as it was).
+      if (Math.hypot(went[0], went[1], went[2]) > 0.5 * step) d = tangent(unit(went), nHere);
+      else d = tangent(d, nHere);
+      if (fastened) tacks.push(got.tack);
+      start.push(got.at);
+      prev = here;
     }
   });
+  if (across < width) pastEdge?.(across);
   const tris: number[] = [], R = ROWS + 1;
   for (let i = 0; i + 1 < run.length; i++) for (let j = 0; j < ROWS; j++) {
     const a = i * R + j, b = (i + 1) * R + j;

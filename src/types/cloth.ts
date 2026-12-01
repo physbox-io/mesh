@@ -379,7 +379,7 @@ export interface GarmentTrim {
   fastened?: boolean | number;
   /** For buttons on an opening: the wearer's side whose front laps over and carries the holes (default 'right'). */
   lap?: 'left' | 'right';
-  /** For buttons on an opening: how far the lapping front runs on over the other, metres (default 2.2 buttons; 0 for edge to edge). */
+  /** For buttons on an opening: how far the lapping front runs on over the other, metres (default 2.2 buttons; 0 for edge to edge; no wider than the front it laps over is across, warned if it is). */
   stand?: number;
   /**
    * Set off across the line, metres: into the cloth from an edge (from a seam, into one side of it, the same all
