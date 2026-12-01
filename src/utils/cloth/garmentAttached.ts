@@ -47,9 +47,17 @@ const FIT_CLEAR = 0.008;
 const FIT_SEAM_NEAR = 0.03;
 /** A hung piece started stretched more than this past its cut lengths (95th percentile of its edges) is drawn to them before it starts. */
 const HUNG_STRAIN = 0.05;
-/** How much further off its line a piece's seam lies for each piece sewn along the line before it, metres: a cloth's thickness and a little. */
-const STACK_OFF = 0.0045;
-/** A piece sewn on before counts as on the same stretch where it starts this near the line there, metres. */
+/** Minimum clearance added per stacked sewn-on layer beyond the two sheets' thicknesses, metres (matches garmentLining.liningStart). */
+const STACK_CLEAR = 0.002;
+/**
+ * How much further off its line a piece's seam lies past a prior piece sewn
+ * along the same stretch, metres: both sheets' thicknesses plus clearance so
+ * stacked seams start clear of self-contact and mesh sagitta (for equal
+ * thicknesses `t`, `2 * t + 0.002`, matching `garmentLining.liningStart`).
+ */
+export const stackLayerOffset = (priorThickness: number, selfThickness = priorThickness): number =>
+  priorThickness + selfThickness + STACK_CLEAR;
+/** A piece sewn on before counts as on the same stretch where it starts this near the line laterally, metres. */
 const STACK_NEAR = 0.006;
 /** The share of its points that may start not quite clear, for it to start laid on all the same. */
 const STRAY = 0.03;
@@ -359,6 +367,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     // garment only see what lies over it, not what hangs past its edge.
     const priorPieces = [...below, ...out].filter((pc) => pc.tris.length);
     const prior = priorPieces.map((pc) => { const nrm = pieceNormals(pc.start, pc.tris); return hostSurface(pc.start, pc.tris, (i) => nrm[i]); });
+    const priorThickness = priorPieces.map((pc) => resolveClothMaterial(fabricMaterial(pc.material ?? hostMaterial, fabrics), pc.materialOverrides).thickness);
     const clearOfPrior = (q: number[]) => prior.every((o) => { const h = o(q, 0.03); return !h || Math.hypot(h.h, h.side) > LIE_OFF; });
     runs.forEach(({ run, closed }, r) => {
       // Sewn to a garment's edge, its sewn side on the edge itself, as a seam
@@ -397,10 +406,22 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         const chordDir = unit(sub(line.at(f1).p, line.at(f0).p)) ?? line.at(f0).t;
         // Over what is sewn along this stretch of the line already, a layer
         // further off for each (two pieces' seams on one line lie one on the
-        // other); pieces sewn beside it, along other stretches, not.
-        const here = [0.1, 0.3, 0.5, 0.7, 0.9].map((t) => line.at(f0 + (f1 - f0) * t).p);
-        const sewnHere = prior.filter((o) => here.some((q) => { const h = o(q, 2 * STACK_NEAR); return !!h && Math.hypot(h.h, h.side) < STACK_NEAR; })).length;
-        const off = offBase + sewnHere * STACK_OFF;
+        // other), scaled by the stacked fabrics' thicknesses; pieces sewn
+        // beside it, along other stretches, not.
+        const here = [0.1, 0.3, 0.5, 0.7, 0.9].map((t) => line.at(f0 + (f1 - f0) * t));
+        let off = offBase;
+        for (let j = 0; j < prior.length; j++) {
+          const o = prior[j];
+          const reach = Math.max(2 * STACK_NEAR, off + STACK_NEAR);
+          const onStretch = here.some((L) => {
+            const h = o(L.p, reach);
+            if (!h) return false;
+            const d = sub(h.p, L.p), dn = dot(d, L.n);
+            const dLat = Math.hypot(d[0] - L.n[0] * dn, d[1] - L.n[1] * dn, d[2] - L.n[2] * dn);
+            return dLat < STACK_NEAR && dn > -STACK_NEAR && dn < off + STACK_NEAR;
+          });
+          if (onStretch) off += stackLayerOffset(priorThickness[j], pm.thickness);
+        }
         if (axis) {
           const start: number[][] = [], facing: number[][] = [], tacks: AddOnTack[] = [];
           // Round the whole of its line, each point round the part by its share
