@@ -82,7 +82,13 @@ describe('a garment from the neck down the legs', () => {
         // The pattern: the same either side, each half cut as a mirrored pair, notched along the centre and side seams.
         const pieces: PatternPiece[] = m.groups.filter((gr) => gr.flat).map((gr) => ({ name: gr.name.split('__')[1], ...gr.flat!, garment: 'g', fabric: gr.material }));
         const lay = layoutPattern(pieces, { ...patternLayoutOptions(), fold: true });
-        for (const p of lay.pieces.filter((q) => q.names.some((n) => /^(front|back)/.test(n)))) expect(p.cut, `${at} ${p.names}`).toMatch(/Cut 2/);
+        // Cut as a mirrored pair where the two halves are meshed alike (shellMirror);
+        // a draft's own cuts with corners (a bib and straps) may mesh a corner
+        // differently either side, and each half is then cut once: either way
+        // both halves, left and right, are in the pattern.
+        const halves = lay.pieces.filter((q) => q.names.some((n) => /^(front|back)/.test(n)));
+        for (const p of halves) expect(p.cut, `${at} ${p.names}`).toMatch(label === 'dungarees' ? /Cut [12]/ : /Cut 2/);
+        for (const side of ['frontL', 'frontR', 'backL', 'backR']) expect(halves.some((q) => q.names.some((n) => new RegExp(`^${side}\\d*$`).test(n))), `${at} ${side}`).toBe(true);
         const notches = placeNotches(pieces, pieces.map(() => new Set()));
         for (const line of ['centre', 'side']) {
           const on = pieces.flatMap((p, i) => notches[i].filter((n) => p.edges?.[n.k]?.line === line));

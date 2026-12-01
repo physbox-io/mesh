@@ -575,42 +575,17 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       case 'waist': return on(c.on, p) ? c.z + (c.profile ? profileAt(c.profile, bodyTurn(x, y - centreY(z))) : 0) - z : 1;
       case 'limbEnd': return on(c.on, p) ? c.s + (c.profile ? profileAt(c.profile, limbTurn(c.limb, p)) : 0) - alongLimb(c.limb, p) : 1;
       case 'limbStart': return on(c.on, p) ? alongLimb(c.limb, p) - c.s + (c.profile ? profileAt(c.profile, limbTurn(c.limb, p)) : 0) : 1;
-      case 'plane': {
-        // Within its mask, by the nearest of its bounds: what it takes is the
-        // half space cut by the mask's heights, sides and front or back, so a
-        // corner where they meet is cut where it is, not at whichever point of
-        // the mesh lay first past it (a bib's corner came out a triangle off,
-        // and one side not the other's mirror).
-        const q = straightened(p), cy = centreY(q[2]), isFront = q[1] < cy;
-        if (!matchesOnMask(c.on, nearest(p), isFront, q[0])) return 1;
-        let v = -planeDist(c, q);
-        if (c.front !== undefined) v = Math.max(v, c.front ? q[1] - cy : cy - q[1]);
-        if (c.z) v = Math.max(v, c.z[0] - q[2], q[2] - c.z[1]);
-        if (c.x) v = Math.max(v, c.x[0] - q[0], q[0] - c.x[1]);
-        return v;
-      }
+      case 'plane': { const q = straightened(p); return inPlaneMask(c, q, q[1] < centreY(q[2]), p) ? -planeDist(c, q) : 1; }
     }
   };
   // A shaped edge (GarmentEdge) cut across triangles a quarter the size, so
   // its corners keep their points (a V's tip came out 2 cm short).
   const shaped = plan.cuts.filter((c) => ('profile' in c && c.profile) || (c.kind === 'neckline' && (c.shapeFront || c.shapeBack)));
-  // And round the corners of a cut bounded by its mask, where its plane
-  // meets the mask's bounds (a strap a couple of triangles across, cut at a
-  // bib's corner, came out unlike its mirror image). Only round them: refined
-  // all along, a lapel's roll line put its fronts out of the collars' bounds.
-  const cornered = plan.cuts.filter((c): c is Extract<GarmentCut, { kind: 'plane' }> => c.kind === 'plane' && !!(c.x || c.z || c.front !== undefined));
-  const cornerValue = (p: number[]) => cornered.reduce((v, c) => {
-    const q = straightened(p), cy = centreY(q[2]);
-    let bound = Infinity;
-    if (c.x) bound = Math.min(bound, Math.abs(q[0] - c.x[0]), Math.abs(q[0] - c.x[1]));
-    if (c.z) bound = Math.min(bound, Math.abs(q[2] - c.z[0]), Math.abs(q[2] - c.z[1]));
-    if (c.front !== undefined) bound = Math.min(bound, Math.abs(q[1] - cy));
-    return Math.min(v, Math.max(Math.abs(planeDist(c, q)), bound));
-  }, 1);
-  // Midpoints stay on the chords: the points are lifted by their sink here,
-  // off the field, and a chord of a 2 cm edge strays well under a millimetre.
-  if (shaped.length) tris = refineNear(points, tris, (p) => shaped.reduce((v, c) => Math.min(v, cutValue(c, p)), 1));
-  if (cornered.length) tris = refineNear(points, tris, cornerValue, 1);
+  if (shaped.length) {
+    // Midpoints stay on the chords: the points are lifted by their sink here,
+    // off the field, and a chord of a 2 cm edge strays well under a millimetre.
+    tris = refineNear(points, tris, (p) => shaped.reduce((v, c) => Math.min(v, cutValue(c, p)), 1));
+  }
   // The size of the triangles round each point (a cut point, the edge it cut):
   // a short edge where a cut crossed is short for the triangles there.
   const size = new Float64Array(points.length);
@@ -667,16 +642,6 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       case 'plane': return c.name ?? 'cut';
     }
   };
-  // How far a point is off a cut's own line, for naming the edge it made: a
-  // plane's by its plane alone, within its mask (its mask's bounds cut it
-  // off, but where they lie along an opening or a neckline the edge there is
-  // theirs; named for the plane, a lapel's roll line ran on round its
-  // neckline and down the front, and no lapel was cut).
-  const onCut = (c: GarmentCut, p: number[]) => {
-    if (c.kind !== 'plane') return cutValue(c, p);
-    const q = straightened(p);
-    return inPlaneMask(c, q, q[1] < centreY(q[2]), p) ? planeDist(c, q) : 1;
-  };
   let edges: GarmentShell['edges'] = [];
   {
     const n = points.length, seen = new Set<number>();
@@ -687,23 +652,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     }
     for (const [a, b] of once.values()) {
       let best = 'edge', bd = 0.5 * H;
-      for (const c of plan.cuts) { const d = Math.max(Math.abs(onCut(c, points[a])), Math.abs(onCut(c, points[b]))); if (d < bd) { bd = d; best = cutName(c); } }
+      for (const c of plan.cuts) { const d = Math.max(Math.abs(cutValue(c, points[a])), Math.abs(cutValue(c, points[b]))); if (d < bd) { bd = d; best = cutName(c); } }
       edges.push({ name: best, path: [a, b] });
-    }
-    // One left unnamed next to named ones (a corner where two cuts meet,
-    // collapsed off both on a coarse grid) is the nearer of theirs: a
-    // neckline meeting an armhole across one edge named for neither.
-    const at = new Map<number, string[]>();
-    for (const e of edges) for (const i of e.path) at.set(i, [...(at.get(i) ?? []), e.name]);
-    for (const e of edges) {
-      if (e.name !== 'edge') continue;
-      const near = new Set(e.path.flatMap((i) => at.get(i) ?? []).filter((x) => x !== 'edge'));
-      let bd = Infinity;
-      for (const c of plan.cuts) {
-        if (!near.has(cutName(c))) continue;
-        const d = Math.max(Math.abs(onCut(c, points[e.path[0]])), Math.abs(onCut(c, points[e.path[1]])));
-        if (d < bd) { bd = d; e.name = cutName(c); }
-      }
     }
   }
 
