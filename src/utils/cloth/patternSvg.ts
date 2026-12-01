@@ -7,7 +7,7 @@
  * title block with a test square. Millimetres, as a cutter reads them.
  */
 
-import { signedArea2 } from '../polygonOffset';
+import { offsetLoop, signedArea2 } from '../polygonOffset';
 import { outlineDarts, type FlatEdge } from './patternEdges';
 import { bounds, clipHalf, deepPoint, lineChord, offsetEdges, sameShape, verticalChord, type Pt } from './patternGeometry';
 import { edgeRuns, placeNotches } from './patternNotches';
@@ -19,6 +19,8 @@ export interface PatternPiece {
   uv: [number, number][];
   /** Indices into `uv`, in order round the piece. */
   outline: number[];
+  /** Interior cutout holes, each a closed loop of indices into `uv`: cut out on the pattern (unlike `darts`, which are stitched). */
+  holes?: number[][];
   strain95: number;
   /** Trims on the piece, by point index. */
   marks?: { kind: string; particle: number; size: number }[];
@@ -75,6 +77,8 @@ export interface PatternLayout {
     path: string;
     /** Inner net sewing line when an allowance is on (or a dart is cut into the edge), else undefined. */
     sewPath?: string;
+    /** Interior cutout holes: cutting path (inset by seam allowance when set) and optional net stitching path. */
+    holes?: { cut: string; sew?: string }[];
     marks: { kind: string; x: number; y: number; r: number }[];
     channels: string[];
     /** Darts: their stitching lines (a double-ended dart's loop; a wedge's legs are on sewPath) and where to mark their points. */
@@ -128,6 +132,7 @@ export interface Drawn {
   strain95: number;
   cutLines: Pt[][];
   sew?: Pt[];
+  holes: { cut: Pt[]; sew?: Pt[] }[];
   marks: { kind: string; x: number; y: number; r: number }[];
   channels: Pt[][];
   darts: { stitch?: Pt[]; points: Pt[] }[];
@@ -301,7 +306,27 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   const channels = (p.lines ?? []).map((run) => run.map(at).filter(kept)).filter((c) => c.length > 1);
   const keptDarts = darts.map((dt) => ({ ...dt, points: dt.points.filter(kept) })).filter((dt) => dt.points.length || (dt.stitch && dt.stitch.some(kept)));
 
-  const label = deepPoint(shown);
+  // Interior cutout holes: cut out on the pattern (inset by seam allowance when set, with the net line etched).
+  const holes: Drawn['holes'] = [];
+  for (const h of p.holes ?? []) {
+    if (h.length < 3) continue;
+    let hPts = h.map(at);
+    if (o.foldAt !== undefined) hPts = clipHalf(hPts, hPts.map(() => 0), o.foldAt, 0).pts;
+    if (hPts.length < 3) continue;
+    if (o.sa > 0) {
+      const inset = offsetLoop(hPts, -o.sa).filter((l) => l.length >= 3);
+      if (inset.length > 0) {
+        const best = inset.reduce((a, b) => (Math.abs(signedArea2(b)) > Math.abs(signedArea2(a)) ? b : a));
+        holes.push({ cut: best, sew: hPts });
+      } else {
+        holes.push({ cut: hPts });
+      }
+    } else {
+      holes.push({ cut: hPts });
+    }
+  }
+
+  const label = deepPoint(shown, holes.map((h) => h.sew ?? h.cut));
   const gDeg = p.grain ?? 0;
   const gRad = (gDeg * Math.PI) / 180;
   const gDir = { x: -Math.sin(gRad), y: Math.cos(gRad) };
@@ -327,7 +352,7 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   const b = bounds([...cutLines.flat(), ...shown, ...notches.flat()]);
   return {
     name: o.names.join(' + '), names: o.names, cut: o.cut, strain95: p.strain95,
-    cutLines, sew, marks, channels, darts: keptDarts, notches, seamLabels, label, grain, fold, info,
+    cutLines, sew, holes, marks, channels, darts: keptDarts, notches, seamLabels, label, grain, fold, info,
     garment: p.garment, fabric: p.fabric, ...(p.use ? { use: p.use } : {}), ...(p.interfacing ? { interfacing: p.interfacing } : {}), ...b,
   };
 }
@@ -343,6 +368,7 @@ function place(d: Drawn, x: number, y: number): PatternLayout['pieces'][number] 
     name: d.name, names: d.names, cut: d.cut, strain95: d.strain95, x, y, w: d.x1 - d.x0, h: d.y1 - d.y0,
     path: d.cutLines.map((l) => pathOf(l, dx, dy)).join(' '),
     sewPath: d.sew ? pathOf(d.sew, dx, dy) : undefined,
+    ...(d.holes.length ? { holes: d.holes.map((h) => ({ cut: pathOf(h.cut, dx, dy), ...(h.sew ? { sew: pathOf(h.sew, dx, dy) } : {}) })) } : {}),
     marks: d.marks.map((mk) => ({ ...mk, x: mk.x + dx, y: mk.y + dy })),
     channels: d.channels.map((c) => pathOf(c, dx, dy, false)),
     darts: d.darts.map((dt) => ({ ...(dt.stitch ? { stitch: pathOf(dt.stitch, dx, dy) } : {}), points: dt.points.map(mv) })),
@@ -441,7 +467,7 @@ function cutPlan(pieces: PatternPiece[], fold: boolean): { piece: PatternPiece; 
     const marksMirror = marks.every((mk) => marks.some((q) => q.kind === mk.kind && Math.hypot(q.x - (2 * c - mk.x), q.y - mk.y) <= 2 * tol));
     const mirrored = nets[i].map((q) => ({ x: 2 * c - q.x, y: q.y }));
     const grainSymmetric = Math.abs((pieces[i].grain ?? 0) % 90) < 1e-6;
-    if (grainSymmetric && marksMirror && sameShape(nets[i], mirrored, tol)) out.push({ piece: pieces[i], names: [pieces[i].name], cut: 'Cut 1 on fold', foldAt: c });
+    if (grainSymmetric && !(pieces[i].holes?.length) && marksMirror && sameShape(nets[i], mirrored, tol)) out.push({ piece: pieces[i], names: [pieces[i].name], cut: 'Cut 1 on fold', foldAt: c });
     else out.push({ piece: pieces[i], names: [pieces[i].name], cut: 'Cut 1' });
   }
   return out;
@@ -533,6 +559,10 @@ export function patternSvg(pieces: PatternPiece[], title = 'pattern', options?: 
     return [
       `<path d="${p.path}" data-operation="cut" fill="none" stroke="#000" stroke-width="0.5"/>`,
       ...(p.sewPath ? [`<path d="${p.sewPath}" data-operation="etch" fill="none" stroke="#64748b" stroke-width="0.35" stroke-dasharray="2.5 1.5"><title>stitching line</title></path>`] : []),
+      ...(p.holes ?? []).flatMap((h) => [
+        `<path d="${h.cut}" data-operation="cut" fill="none" stroke="#000" stroke-width="0.5"><title>cutout</title></path>`,
+        ...(h.sew ? [`<path d="${h.sew}" data-operation="etch" fill="none" stroke="#64748b" stroke-width="0.35" stroke-dasharray="2.5 1.5"><title>cutout stitching line</title></path>`] : []),
+      ]),
       ...p.notches.map((n) => `<line x1="${f1(n.x1)}" y1="${f1(n.y1)}" x2="${f1(n.x2)}" y2="${f1(n.y2)}" data-operation="etch" stroke="#000" stroke-width="0.5"><title>notch: match to the same notch on the piece it sews to</title></line>`),
       ...p.channels.map((d) => `<path d="${d}" data-operation="etch" fill="none" stroke="#000" stroke-width="0.4" stroke-dasharray="3 1.5"><title>boning channel</title></path>`),
       ...p.darts.flatMap((d) => [

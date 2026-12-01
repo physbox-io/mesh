@@ -50,6 +50,8 @@ export interface AddOnPiece {
   uv: number[][];
   tris: number[];
   outline: number[];
+  /** Interior cutout holes, each a closed loop of local vertex indices. */
+  holes?: number[][];
   /** Where each point starts, as the garment's particles are given. */
   start: number[][];
   tacks: AddOnTack[];

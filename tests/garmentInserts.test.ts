@@ -24,6 +24,7 @@ import { garmentPlan } from '../src/utils/cloth/garmentPlan';
 import { clampBodyForm } from '../src/utils/cloth/bodyForm';
 import { changeGarmentKind } from '../src/utils/cloth/garmentKindChange';
 import { detachOnNode, planInserts } from '../src/utils/cloth/garmentDetachNode';
+import { godetOutline } from '../src/utils/cloth/garmentInserts';
 import { layoutPattern, type PatternPiece } from '../src/utils/cloth/patternSvg';
 import { edgeRuns, placeNotches } from '../src/utils/cloth/patternNotches';
 import { patternLayoutOptions } from '../src/utils/cloth/patternExport';
@@ -156,4 +157,53 @@ describe('an insert let into a slit', () => {
     expect(withIt.rise).toBeLessThanOrEqual(without.rise + 0.003);
     expect(withIt.p99).toBeLessThanOrEqual(without.p99 + 0.01);
   }, 900_000);
+
+  it('hem-slit godets: 3-point triangle and curved-base godets inserted into both lips of an open hem slit, clear and flat', () => {
+    // 3-point triangular godet (no explicit ends) into an open front hem slit.
+    const triSlit = modelled({
+      garment: 'skirt',
+      curves: [{ name: 'frontSlit', kind: 'open', points: [[0, -0.25, 0.72], [0, -0.25, 0.45]] }],
+      inserts: [{ name: 'godet', along: 'frontSlit', outline: [[0, 0], [0.22, -0.09], [0.22, 0.09]] }],
+    }, 'female');
+    expect(triSlit.crossings).toBe(0);
+    const gp = triSlit.pieces.find((p) => p.name === 'godet')!;
+    expect(gp).toBeDefined();
+    expect(gp.strain95).toBe(0);
+    // Both slit lips lie on the front panel, so the two sewn sides meet at the apex as one continuous sewn run (~2 * 0.22 m) while the base stays free.
+    const sewnRuns = edgeRuns(gp).filter((r) => r.edge.sewn);
+    expect(sewnRuns.reduce((s, r) => s + r.length, 0)).toBeGreaterThan(0.35);
+    expect(sewnRuns.flatMap((r) => r.edge.to ?? [])).toContain('front');
+    expect((gp.edges ?? []).some((e) => !e.sewn)).toBe(true);
+    for (const p of triSlit.pieces) expect(p.strain95, p.name).toBeLessThan(0.05);
+
+    // Curved-base godets along side seams at the hem.
+    const curved = modelled({
+      garment: 'skirt',
+      inserts: [{ name: 'godet', along: 'side', at: 1, outline: godetOutline(0.22, 0.18, 0.03) }],
+    }, 'female');
+    expect(curved.crossings).toBe(0);
+    expect(curved.pieces.map((p) => p.name).sort()).toEqual(['back', 'front', 'godetL', 'godetR']);
+    for (const n of ['godetL', 'godetR']) {
+      const p = curved.pieces.find((q) => q.name === n)!;
+      expect(p.strain95).toBe(0);
+      expect(edgeRuns(p).filter((r) => r.edge.sewn).length).toBe(2);
+      expect((p.edges ?? []).some((e) => !e.sewn)).toBe(true);
+    }
+  }, 300_000);
+
+  it('drapes: a skirt with hem-slit godets settles cleanly with zero crossings', async () => {
+    const form = bodyFormNode('form', 'form', { figure: 'female' });
+    const g = garmentNode('g', 'g', {
+      garment: 'skirt',
+      inserts: [{ name: 'godet', along: 'side', at: 1, outline: godetOutline(0.22, 0.16, 0.02) }],
+    }, form);
+    const r = await clothRun([form, g]);
+    r.run(2.0);
+    const s = r.strains();
+    expect(r.speedOver(0.4)).toBeLessThan(0.01);
+    expect(r.clearance()).toBeGreaterThan(CLOTH_THICKNESS - 0.001);
+    expect(r.crossings().length).toBe(0);
+    expect(percentile(s, 0.95)).toBeLessThan(0.03);
+    expect(percentile(s, 0.99)).toBeLessThan(0.08);
+  }, 300_000);
 });

@@ -147,6 +147,20 @@ function outlineIndex(poly: UV[], cell: number) {
   };
 }
 
+/** Resample a closed interior hole loop: preserve corners when `count` is unset, or resample uniformly around the loop when `count` is matched to a seam. */
+export function resampleHole(pts: UV[], step: number, count?: number): UV[] {
+  if (pts.length < 3) throw new Error('cloth hole needs at least three points');
+  if (count !== undefined) {
+    return resample([...pts, pts[0]], step, Math.max(3, count)).slice(0, -1);
+  }
+  const out: UV[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const seg = resample([pts[i], pts[(i + 1) % pts.length]], step);
+    for (let k = 0; k < seg.length - 1; k++) out.push(seg[k]);
+  }
+  return out;
+}
+
 export interface PieceMesh {
   /** Pattern-space points; the outline's come first, in order. */
   uv: UV[];
@@ -156,8 +170,10 @@ export interface PieceMesh {
   start: number[][];
   /** Triangles, wound counter-clockwise in pattern space. */
   tris: number[];
-  /** Point indices along each edge, first to last; the last is the next edge's first. */
+  /** Point indices along each edge (and named hole loops), first to last; the last is the next edge's first (or the hole's first). */
   edgeVerts: Record<string, number[]>;
+  /** Interior cutout hole vertex loops (indices into `uv`, in order round each hole). */
+  holeVerts?: number[][];
 }
 
 /**
@@ -193,8 +209,15 @@ export function meshOutline(edges: ClothEdge[], step: number, counts: Record<str
       if (index.inside(p) && index.clearOf(p, step * 0.55) && !inHole(p) && holeIndex.every((h) => h.clearOf(p, step * 0.55))) uv.push(p);
     }
   }
-  const all = delaunay(uv);
+  const constraints: [number, number][] | undefined = holes.length > 0 ? (() => {
+    const cs: [number, number][] = [];
+    for (let i = 0; i < outline.length; i++) cs.push([i, (i + 1) % outline.length]);
+    for (const hv of holeVerts) for (let i = 0; i < hv.length; i++) cs.push([hv[i], hv[(i + 1) % hv.length]]);
+    return cs;
+  })() : undefined;
+  const all = delaunay(uv, constraints);
   const tris: number[] = [];
+  const minArea = holes.length > 0 ? 1e-10 : 0.05 * step * step;
   for (let t = 0; t < all.length; t += 3) {
     const a = all[t], b = all[t + 1], c = all[t + 2];
     const cx = (uv[a][0] + uv[b][0] + uv[c][0]) / 3, cy = (uv[a][1] + uv[b][1] + uv[c][1]) / 3;
@@ -202,7 +225,7 @@ export function meshOutline(edges: ClothEdge[], step: number, counts: Record<str
     // Three collinear points along a straight edge make a zero-area sliver,
     // and a flex element with no area has no defined stiffness.
     const cross = (uv[b][0] - uv[a][0]) * (uv[c][1] - uv[a][1]) - (uv[c][0] - uv[a][0]) * (uv[b][1] - uv[a][1]);
-    if (Math.abs(cross) / 2 < 0.05 * step * step) continue;
+    if (Math.abs(cross) / 2 < minArea) continue;
     // Counter-clockwise in (u, v), so every piece faces the same way out of its pattern.
     if (cross > 0) tris.push(a, b, c); else tris.push(a, c, b);
   }
@@ -447,8 +470,11 @@ function matchedCounts(spec: ClothSpec, spacing: number): Record<string, Record<
   const out: Record<string, Record<string, number>> = {};
   const piece = (name: string) => (spec.pieces ?? []).find((p) => p.name === name);
   const len = (side: SeamSide[number]) => {
-    const e = piece(side.piece)?.edges.find((x) => x.id === side.edge);
-    return e ? polyLen(e.pts) : 0;
+    const pc = piece(side.piece);
+    const e = pc?.edges.find((x) => x.id === side.edge);
+    if (e) return polyLen(e.pts);
+    const h = pc?.holes?.find((x) => x.id === side.edge);
+    return h && h.pts.length >= 3 ? polyLen([...h.pts, h.pts[0]]) : 0;
   };
   const step = (side: SeamSide[number]) => spacing * (piece(side.piece)?.spacingScale ?? 1);
   for (const s of spec.seams ?? []) {
@@ -479,7 +505,15 @@ export function meshCloth(spec: ClothSpec): ClothMesh {
   const counts = matchedCounts(spec, spacing);
   for (const p of spec.pieces ?? []) {
     if (pieces[p.name]) throw new Error(`two cloth pieces are called "${p.name}"`);
-    const m = meshOutline(p.edges, spacing * (p.spacingScale ?? 1), counts[p.name]);
+    const pieceStep = spacing * (p.spacingScale ?? 1);
+    const holeLoops = (p.holes ?? []).map((h) => resampleHole(h.pts, pieceStep, h.id ? counts[p.name]?.[h.id] : undefined));
+    const m = meshOutline(p.edges, pieceStep, counts[p.name], holeLoops);
+    (p.holes ?? []).forEach((h, hi) => {
+      if (!h.id) return;
+      if (m.edgeVerts[h.id]) throw new Error(`cloth piece "${p.name}" has duplicate edge/hole id "${h.id}"`);
+      const hv = m.holeVerts[hi];
+      if (hv.length >= 3) m.edgeVerts[h.id] = [...hv, hv[0]];
+    });
     const outline = p.edges.flatMap((e) => e.pts.slice(0, -1));
     const pts = m.uv.map(placer(p.placement, outline));
     const start = p.start && p.start.kind !== 'along' ? m.uv.map(placer(p.start, outline)) : pts;

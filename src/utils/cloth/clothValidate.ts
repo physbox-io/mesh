@@ -99,6 +99,14 @@ function checkWornPoint(out: Problems, where: string, q: unknown): boolean {
   return false;
 }
 
+function checkHoles(out: Problems, where: string, value: unknown): void {
+  list(out, where, value, (h, hw) => {
+    if (h.id != null && (typeof h.id !== 'string' || !h.id)) out.push(`${hw}.id must be a non-empty edge name.`);
+    const pts = Array.isArray(h.pts) && h.pts.length >= 3 && h.pts.every((q) => Array.isArray(q) && q.length === 2 && q.every((c) => typeof c === 'number' && Number.isFinite(c)));
+    if (!pts) out.push(`${hw}.pts must be 3 or more points [u, v].`);
+  });
+}
+
 /** A list field: unset, or an array of plain objects, each checked by `each`. */
 function list(out: Problems, where: string, value: unknown, each: (item: Record<string, unknown>, at: string) => void): void {
   if (value == null) return;
@@ -156,6 +164,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
       }
     }
     if (a.wornTris != null && (!Array.isArray(a.worn) || !Array.isArray(a.wornTris) || a.wornTris.length % 3 !== 0 || a.wornTris.some((i) => !Number.isInteger(i) || i < 0 || i >= (a.worn as unknown[]).length))) out.push(`${w}.wornTris must be triangles of its worn points, three indices each.`);
+    checkHoles(out, `${w}.holes`, a.holes);
     list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); });
   });
   if (g.inserts != null && typeof g.inserts !== 'boolean') list(out, `${at}.inserts`, g.inserts, (a, w) => {
@@ -241,6 +250,7 @@ function specProblems(cloth: Record<string, unknown>, at: string): string[] {
   list(out, `${at}.pieces`, cloth.pieces, (p, w) => {
     material(out, w, p.material);
     finite(out, `${w}.grain`, p.grain);
+    checkHoles(out, `${w}.holes`, p.holes);
     list(out, `${w}.trims`, p.trims, (t, tw) => oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS));
   });
   list(out, `${at}.fasten`, cloth.fasten, (f, w) => { if (isObj(f.trim)) oneOf(out, `${w}.trim.kind`, f.trim.kind, TRIM_KINDS); });

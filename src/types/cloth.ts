@@ -18,6 +18,14 @@ export interface ClothEdge {
   pts: UV[];
 }
 
+/** An interior cutout hole in a flat piece: a closed loop of 3 or more 2D points in pattern space (metres). */
+export interface ClothHole {
+  /** Optional edge name so seams, ties, trims or elastics can reference this hole's boundary loop. */
+  id?: string;
+  /** Closed polygon vertices in order round the hole (the closing segment back to pts[0] is implicit). */
+  pts: UV[];
+}
+
 /**
  * Where a flat piece is put before anything is sewn. Pattern (u, v) maps to:
  *  - plane: origin + u*uAxis + v*vAxis.
@@ -90,6 +98,8 @@ export interface ClothPatternPrint {
 export interface ClothPiece {
   name: string;
   edges: ClothEdge[];
+  /** Interior cutout holes, each a closed loop in pattern space (metres). Optional `id` exposes the hole loop as a named edge for seams, ties, trims and elastics. */
+  holes?: ClothHole[];
   /**
    * Where the piece is cut: its rest shape, flat as the pattern was, which
    * is what its stretch and bend are measured against.
@@ -834,6 +844,8 @@ export interface GarmentAttachment {
   name: string;
   /** Its outline flat, metres, in order round. */
   outline: [number, number][];
+  /** Optional interior cutout holes, each a closed loop in pattern space (metres). */
+  holes?: ClothHole[];
   /** The stretch of the outline sewn on: from point `sewn[0]` round the way the outline runs to point `sewn[1]`. Default [0, 1], its first side. */
   sewn?: [number, number];
   /**

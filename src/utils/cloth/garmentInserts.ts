@@ -40,6 +40,31 @@ export function diamondOutline(length: number, width: number): [number, number][
   return [[0, 0], [length / 2, -width / 2], [length, 0], [length / 2, width / 2]];
 }
 
+/** A triangular or curved-base godet `length` along its slit and `baseWidth` across its free base. */
+export function godetOutline(length: number, baseWidth: number, curveDepth = 0): [number, number][] {
+  const hw = baseWidth / 2;
+  if (Math.abs(curveDepth) < 1e-6) return [[0, 0], [length, -hw], [length, 0], [length, hw]];
+  return [
+    [0, 0],
+    [length, -hw],
+    [length + curveDepth * 0.75, -hw * 0.5],
+    [length + curveDepth, 0],
+    [length + curveDepth * 0.75, hw * 0.5],
+    [length, hw],
+  ];
+}
+
+/**
+ * Normalize a 3-point triangular outline with no explicit `ends` by inserting
+ * the midpoint of its opposite base edge (1->2) so index 0 is the apex and
+ * index 2 is the base midpoint along the slit axis.
+ */
+function normalizeInsert(ins: GarmentInsert): GarmentInsert {
+  if (ins.ends || ins.outline.length !== 3) return ins;
+  const [p0, p1, p2] = ins.outline;
+  return { ...ins, outline: [p0, p1, [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2], p2] };
+}
+
 /** Half an outline's width across its slit. */
 const width0 = (ins: GarmentInsert) => { const fr = slitFrame(ins); return ins.outline.reduce((m, q) => Math.max(m, Math.abs(fr.local(q)[1])), 0); };
 
@@ -160,10 +185,13 @@ function slitFrame(ins: GarmentInsert): { local: (q: [number, number]) => [numbe
  */
 export function cutInserts(points: number[][], tris: number[], seams: Line[], edges: Line[], marks: Line[], list: { ins: GarmentInsert; source: string }[], carry: (split: Map<string, number>) => void, warnings: string[], form?: BodyFormMeasurements): { tris: number[]; seams: Line[]; edges: Line[]; placed: ShellInsert[] } {
   const placed: ShellInsert[] = [];
-  for (const { ins, source } of list) {
-    if (!Array.isArray(ins.outline) || ins.outline.length < 3) { warnings.push(`inserts '${ins.name}': its outline needs 3 points or more; left out.`); continue; }
+  for (const { ins: rawIns, source } of list) {
+    if (!Array.isArray(rawIns.outline) || rawIns.outline.length < 3) { warnings.push(`inserts '${rawIns.name}': its outline needs 3 points or more; left out.`); continue; }
+    const ins = normalizeInsert(rawIns);
     const runs = lineRuns([...seams, ...edges, ...marks], ins.along).filter((r) => r.run.length >= 2);
     if (!runs.length) { warnings.push(`inserts '${ins.name}': no line '${ins.along}' on the garment; left out.`); continue; }
+    const boundaryVerts = new Set<number>();
+    for (const e of edges) for (const i of e.path) boundaryVerts.add(i);
     const frame = slitFrame(ins), poly = ins.outline.map((q) => frame.local(q));
     const L = frame.length;
     let width = 0;
@@ -171,7 +199,10 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
     const reach = 0.6 * Math.max(L, 2 * width);
     // Which runs it goes on: the nearest to `near`, or each.
     const nearPt = ins.near ? resolveGarmentPoint(ins.near, form) : undefined;
-    const lines = runs.map((r) => ({ ...r, line: polyline(orientRun(r.run, r.closed, points).map((i) => points[i]), r.closed) }));
+    const lines = runs.map((r) => {
+      const ord = orientRun(r.run, r.closed, points);
+      return { ...r, ord, line: polyline(ord.map((i) => points[i]), r.closed) };
+    });
     const chosen = nearPt ? [lines.reduce((best, l) => (l.line.nearest(nearPt).d < best.line.nearest(nearPt).d ? l : best))] : lines;
     chosen.forEach((ln, ri) => {
       const pl = ln.line;
@@ -181,12 +212,20 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
       // as they are. Measured as a chord instead, a gusset across an underarm's
       // corner took up 4 cm of its seam, and the garment rode up 5 cm.
       const h = Math.min(L / 2, ln.closed ? pl.length / 2 : pl.length / 2);
-      // At a line's end (asked for there), its end there stays put as it is scaled; else its middle.
+      // At a line's end (asked for there, or an open slit reaching a hem/edge), its end there stays put as it is scaled; else its middle.
       let endSign = 0;
       if (!ln.closed) {
         sc = Math.max(h, Math.min(pl.length - h, sc));
         // Asked for at a line's very end (a godet up from a hem): run on a little past it, so the opening reaches the edge and leaves no sliver of cloth there.
-        if (!ins.near && ((ins.at ?? 0.5) >= 1 || (ins.at ?? 0.5) <= 0)) { endSign = (ins.at ?? 0.5) >= 1 ? 1 : -1; sc += endSign * EDGE_PAST * L; }
+        if (!ins.near && ((ins.at ?? 0.5) >= 1 || (ins.at ?? 0.5) <= 0)) {
+          endSign = (ins.at ?? 0.5) >= 1 ? 1 : -1;
+          sc += endSign * EDGE_PAST * L;
+        } else if (!ins.near) {
+          const startOnEdge = boundaryVerts.has(ln.ord[0]);
+          const endOnEdge = boundaryVerts.has(ln.ord[ln.ord.length - 1]);
+          if (endOnEdge && !startOnEdge && sc + h >= pl.length - 1e-3) { endSign = 1; sc += EDGE_PAST * L; }
+          else if (startOnEdge && !endOnEdge && sc - h <= 1e-3) { endSign = -1; sc -= EDGE_PAST * L; }
+        }
       }
       const e0 = pl.at(sc - h), e1 = pl.at(sc + h), t = unit(sub(e1, e0)), mid = e0.map((v, c) => (v + e1[c]) / 2);
       // The way the cloth faces about the slit, square to it.
@@ -432,7 +471,7 @@ export function cutInserts(points: number[][], tris: number[], seams: Line[], ed
  * to the host panels' lip particles over `sewTime` instead of sharing them.
  * In world coordinates (`x`, `normalOf` the way the cloth faces out, by particle; `toWorld` the form frame's).
  */
-export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { run: number[]; closed: boolean }[], lineOf: (name: string) => Set<number>, x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], toWorld: (p: number[]) => number[], warnings: string[], laidOut?: { standOff: number; lipParticles: (lip: number[]) => Map<number, number[]> }): AddOnPiece[] {
+export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { run: number[]; closed: boolean }[], lineOf: (name: string) => Set<number>, x: number[][], hostTris: number[], normalOf: (p: number) => number[], spacing: number, colour: number[], toWorld: (p: number[]) => number[], warnings: string[], laidOut?: { standOff: number; lipParticles: (lip: number[]) => Map<number, number[]>; hostX?: number[][]; hostTris?: number[] }): AddOnPiece[] {
   const out: AddOnPiece[] = [];
   for (const pi of placed) {
     // Laid face down, cut from its outline mirrored, so it is laid face up.
@@ -448,14 +487,23 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     const onLine = lineOf(pi.spec.along), meets = run.map((_, k) => k).filter((k) => onLine.has(run[k]));
     const nearestOn = (q: V3) => (meets.length ? meets : run.map((_, k) => k)).reduce((best, k) => (dist(x[run[k]], q) < dist(x[run[best]], q) ? k : best), (meets.length ? meets : [0])[0]);
     const k0 = nearestOn(e0), k1 = nearestOn(e1), m = run.length;
-    // The lips, each from the slit's first end: round a closed opening to its other end both ways; an open one (run out past an edge) each way from it.
+    // The lips, each from the slit's first end: round a closed opening to its other end both ways; an open one (run out past an edge) each way from its interior apex.
     let lips: number[][];
+    let openAtStart = false;
     if (closed) {
       const fwd: number[] = [], back: number[] = [];
       for (let k = k0; ; k = (k + 1) % m) { fwd.push(run[k]); if (k === k1) break; }
       for (let k = k0; ; k = (k - 1 + m) % m) { back.push(run[k]); if (k === k1) break; }
       lips = [fwd, back];
-    } else lips = [run.slice(0, k0 + 1).reverse(), run.slice(k0)];
+    } else {
+      const d0 = Math.min(k0, m - 1 - k0), d1 = Math.min(k1, m - 1 - k1);
+      if (d1 > d0) {
+        openAtStart = true;
+        lips = [run.slice(0, k1 + 1), run.slice(k1).reverse()];
+      } else {
+        lips = [run.slice(0, k0 + 1).reverse(), run.slice(k0)];
+      }
+    }
     lips = lips.filter((l) => l.length >= 2);
     if (lips.length < 2) { warnings.push(`inserts '${pi.name}': its slit has one lip only; left out.`); continue; }
     // Its frame on the garment: along the slit, and across it as it was cut (the other way for an outline mirrored).
@@ -483,13 +531,30 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     const segLen = (k: number) => Math.hypot(ins.outline[(k + 1) % n][0] - ins.outline[k][0], ins.outline[(k + 1) % n][1] - ins.outline[k][1]);
     // Its edges that meet the lip, as far along the side as the lip runs (the rest past the cloth's edge stays free), and their point counts by length along both.
     const counts: Record<string, number> = {}, sewnEdges: { edges: number[]; lip: number[] }[] = [];
+    const atOpenEnd = (q: [number, number]) => {
+      const lx = frame.local(q)[0];
+      return openAtStart ? lx <= frame.length * 1e-3 : lx >= frame.length * (1 - 1e-3);
+    };
     for (const [es, lip] of [[right, lipR], [left, lipL]] as const) {
       const cum = [0];
       for (let k = 1; k < lip.length; k++) cum.push(cum[k - 1] + dist(x[lip[k]], x[lip[k - 1]]));
       const lipLen = cum[cum.length - 1];
-      const use: number[] = [];
-      let acc = 0;
-      for (const k of es) { if (acc >= 0.75 * lipLen) break; use.push(k); acc += segLen(k); }
+      let use: number[];
+      if (closed) {
+        use = es.slice();
+      } else {
+        const walked = openAtStart ? [...es].reverse() : es;
+        use = [];
+        let acc = 0;
+        for (const k of walked) {
+          const sl = segLen(k);
+          const bothAtEnd = atOpenEnd(ins.outline[k]) && atOpenEnd(ins.outline[(k + 1) % n]);
+          if (use.length > 0 && (bothAtEnd || acc + 0.5 * sl > lipLen * 1.05)) break;
+          use.push(k);
+          acc += sl;
+        }
+        if (openAtStart) use.reverse();
+      }
       // Each edge's share of the lip's points: to the lip's point nearest
       // where its corner was laid (by its share of the length, a gusset's
       // corner fell beside the opening's, and its corner folded over it).
@@ -558,12 +623,30 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     };
     if (laidOut) {
       // Laid out as a flat piece: rigid in the slit's frame (t, bv), stood off along the slit's outward normal, and stitched to the panels' lip particles over sewTime.
-      const mid = e0.map((v, c) => (v + e1[c]) / 2 + out3[c] * laidOut.standOff);
       const halfL = frame.length / 2;
-      const start = mesh.uv.map((q) => {
-        const [lx, ly] = frame.local(q as [number, number]);
-        return mid.map((v, c) => v + t[c] * (lx - halfL) + bv[c] * ly);
-      });
+      const atOff = (off: number) => {
+        const mid = e0.map((v, c) => (v + e1[c]) / 2 + out3[c] * off);
+        return mesh.uv.map((q) => {
+          const [lx, ly] = frame.local(q as [number, number]);
+          return mid.map((v, c) => v + t[c] * (lx - halfL) + bv[c] * ly);
+        });
+      };
+      let start = atOff(laidOut.standOff);
+      if (laidOut.hostX && laidOut.hostTris?.length) {
+        const emptyShared = new Map<number, number>();
+        let best = start;
+        let bestN = startCrossings(start, mesh.tris, emptyShared, nearTris(laidOut.hostTris, laidOut.hostX, start), laidOut.hostX);
+        if (bestN > 0) {
+          const s0 = laidOut.standOff;
+          for (const off of [s0 + 0.025, s0 + 0.05, s0 + 0.08, s0 + 0.12, -s0, -(s0 + 0.03), -(s0 + 0.06), -(s0 + 0.10), s0 + 0.18]) {
+            const cand = atOff(off);
+            const nCross = startCrossings(cand, mesh.tris, emptyShared, nearTris(laidOut.hostTris, laidOut.hostX, cand), laidOut.hostX);
+            if (nCross < bestN) { bestN = nCross; best = cand; }
+            if (bestN === 0) break;
+          }
+          start = best;
+        }
+      }
       const lipMap = new Map<number, Set<number>>();
       for (const { lip } of sewnEdges) {
         for (const [g, ps] of laidOut.lipParticles(lip)) {

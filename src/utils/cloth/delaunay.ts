@@ -7,7 +7,7 @@
  * triangle for each point, 23.6k points took 29 s. Returns a flat list of
  * point indices, three per triangle, wound counter-clockwise.
  */
-export function delaunay(pts: [number, number][]): number[] {
+export function delaunay(pts: [number, number][], constraints?: [number, number][]): number[] {
   const n = pts.length;
   if (n < 3) return [];
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -18,14 +18,16 @@ export function delaunay(pts: [number, number][]): number[] {
   const eps = 1e-9 * d, cell = 1 / eps;
   const seen = new Map<string, number>();
   const unique: number[] = [];
+  const canon = new Int32Array(n).fill(-1);
   for (let i = 0; i < n; i++) {
     const gx = Math.round((pts[i][0] - mx) * cell), gy = Math.round((pts[i][1] - my) * cell);
-    let dup = false;
-    for (let ox = -1; ox <= 1 && !dup; ox++) for (let oy = -1; oy <= 1 && !dup; oy++) {
+    let dup = -1;
+    for (let ox = -1; ox <= 1 && dup < 0; ox++) for (let oy = -1; oy <= 1 && dup < 0; oy++) {
       const prev = seen.get(`${gx + ox},${gy + oy}`);
-      if (prev !== undefined && Math.hypot(pts[i][0] - pts[prev][0], pts[i][1] - pts[prev][1]) < eps) dup = true;
+      if (prev !== undefined && Math.hypot(pts[i][0] - pts[prev][0], pts[i][1] - pts[prev][1]) < eps) dup = prev;
     }
-    if (!dup) { seen.set(`${gx},${gy}`, i); unique.push(i); }
+    if (dup < 0) { seen.set(`${gx},${gy}`, i); unique.push(i); canon[i] = i; }
+    else canon[i] = dup;
   }
   if (unique.length < 3) return [];
   // Normalize coordinates around (mx, my) with sub-picometre deterministic perturbation
@@ -125,6 +127,75 @@ export function delaunay(pts: [number, number][]): number[] {
     }
   }
   void mark;
+  // Constrained edge recovery (Sloan 1993): flip diagonals crossing each constrained segment until every constraint is an edge.
+  if (constraints && constraints.length > 0) {
+    const stride = n + 3;
+    const edgeTri = new Map<number, number>();
+    const setTriEdges = (t: number) => {
+      const a = V[3 * t], b = V[3 * t + 1], c = V[3 * t + 2];
+      edgeTri.set(a * stride + b, t);
+      edgeTri.set(b * stride + c, t);
+      edgeTri.set(c * stride + a, t);
+    };
+    for (let t = 0; t < count; t++) if (alive[t]) setTriEdges(t);
+    const orientV = (u: number, v: number, w: number) => orient(u, v, P[w][0], P[w][1]);
+    const strictCross = (p1: number, p2: number, q1: number, q2: number) => {
+      if (p1 === q1 || p1 === q2 || p2 === q1 || p2 === q2) return false;
+      const o1 = orientV(p1, p2, q1), o2 = orientV(p1, p2, q2);
+      if ((o1 >= 0 && o2 >= 0) || (o1 <= 0 && o2 <= 0)) return false;
+      const o3 = orientV(q1, q2, p1), o4 = orientV(q1, q2, p2);
+      return (o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0);
+    };
+    const oppVert = (t: number, u: number, v: number) => {
+      const a = V[3 * t], b = V[3 * t + 1], c = V[3 * t + 2];
+      return a !== u && a !== v ? a : b !== u && b !== v ? b : c;
+    };
+    for (const [rawA, rawB] of constraints) {
+      if (rawA < 0 || rawA >= n || rawB < 0 || rawB >= n) continue;
+      const a = canon[rawA], b = canon[rawB];
+      if (a < 0 || b < 0 || a === b) continue;
+      if (edgeTri.has(a * stride + b) || edgeTri.has(b * stride + a)) continue;
+      // Collect all existing edges that strictly intersect segment (a, b).
+      const queue: [number, number][] = [];
+      const seenE = new Set<number>();
+      for (let t = 0; t < count; t++) {
+        if (!alive[t]) continue;
+        for (let k = 0; k < 3; k++) {
+          const u = V[3 * t + k], v = V[3 * t + ((k + 1) % 3)];
+          const lo = u < v ? u : v, hi = u < v ? v : u, ek = lo * stride + hi;
+          if (seenE.has(ek)) continue;
+          seenE.add(ek);
+          if (strictCross(a, b, u, v)) queue.push([u, v]);
+        }
+      }
+      const maxFlips = queue.length * queue.length + 64;
+      let flips = 0;
+      while (queue.length > 0 && flips++ < maxFlips) {
+        const [u, v] = queue.shift()!;
+        const t1 = edgeTri.get(u * stride + v);
+        const t2 = edgeTri.get(v * stride + u);
+        if (t1 === undefined || t2 === undefined) continue;
+        const e = oppVert(t1, u, v);
+        const f = oppVert(t2, v, u);
+        // Flip (u, v) -> (e, f) only when quad (u, f, v, e) is strictly convex.
+        if (!(orientV(f, e, u) > 0 && orientV(e, f, v) > 0)) {
+          queue.push([u, v]);
+          continue;
+        }
+        edgeTri.delete(u * stride + v);
+        edgeTri.delete(v * stride + u);
+        V[3 * t1] = f; V[3 * t1 + 1] = e; V[3 * t1 + 2] = u;
+        V[3 * t2] = e; V[3 * t2 + 1] = f; V[3 * t2 + 2] = v;
+        C[3 * t1 + 2] = 1;
+        C[3 * t2 + 2] = 1;
+        setTriEdges(t1);
+        setTriEdges(t2);
+        if (!((e === a && f === b) || (e === b && f === a)) && strictCross(a, b, e, f)) {
+          queue.push([e, f]);
+        }
+      }
+    }
+  }
   const out: number[] = [];
   for (let t = 0; t < count; t++) {
     if (!alive[t]) continue;

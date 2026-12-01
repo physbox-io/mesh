@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { clothModel } from '../src/utils/cloth/clothModel';
 import { pieceDetails } from '../src/utils/cloth/garmentReadBack';
+import { godetOutline } from '../src/utils/cloth/garmentInserts';
 import { layoutPattern, type PatternPiece } from '../src/utils/cloth/patternSvg';
 import { edgeRuns, placeNotches } from '../src/utils/cloth/patternNotches';
 import { patternLayoutOptions } from '../src/utils/cloth/patternExport';
@@ -191,5 +192,36 @@ describe('inserts in layout: pieces', () => {
       }
     }
     expect(stitched).toBeGreaterThan(4);
+  });
+
+  it('places a curved-base hem-slit godet on an open slit flat with sewTime stitches and no crossings', () => {
+    const draft: GarmentDraft = {
+      garment: 'skirt',
+      curves: [{ name: 'frontSlit', kind: 'open', points: [[0, -0.25, 0.72], [0, -0.25, 0.45]] }],
+      inserts: [{ name: 'godet', along: 'frontSlit', outline: godetOutline(0.22, 0.18, 0.03) }],
+    };
+    const { m, pieces, details, crossings } = buildPieces(draft, 'female');
+    expect((m.warnings ?? []).some((w) => /not placed/i.test(w))).toBe(false);
+    expect(crossings).toBe(0);
+    expect(details.some((d) => d.name === 'godet')).toBe(true);
+
+    const gr = m.groups.find((g) => g.name === 'g__godet')!;
+    expectFlatAndUnstretched(m.x0, gr.particles, gr.tris, gr.flat!.uv);
+
+    const godetSet = new Set(gr.particles);
+    let stitched = 0;
+    for (let k = 0; k < m.stitchSew.length; k++) {
+      if (godetSet.has(m.stitches[2 * k]) || godetSet.has(m.stitches[2 * k + 1])) {
+        stitched++;
+        expect(m.stitchSew[k]).toBe(m.sewTime);
+      }
+    }
+    expect(stitched).toBeGreaterThan(4);
+
+    const gp = pieces.find((p) => p.name === 'godet')!;
+    const sewnRuns = edgeRuns(gp).filter((r) => r.edge.sewn);
+    expect(sewnRuns.reduce((s, r) => s + r.length, 0)).toBeGreaterThan(0.35);
+    expect(sewnRuns.flatMap((r) => r.edge.to ?? [])).toContain('front');
+    expect((gp.edges ?? []).some((e) => !e.sewn)).toBe(true);
   });
 });

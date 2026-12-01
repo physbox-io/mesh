@@ -74,6 +74,8 @@ export interface FlatPattern {
   parts?: { name: string; source: string; points: number[]; outline: number[]; /** The panel's point count before it: its points from here on are its own. */ from: number }[];
   /** Grain angle in degrees relative to +v (0 = straight/warp, 90 = cross-grain, 45 = true bias). */
   grain?: number;
+  /** Interior cutout holes, each a closed loop of local vertex indices. */
+  holes?: number[][];
 }
 
 /** A stud, button, bead or zipper tooth riding on one of a group's points (its local index), `size` across. */
@@ -1845,7 +1847,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         (along) => chainLineRuns(shell.edges, along),
         (along) => new Set([...shell.seams, ...shell.edges, ...(shell.marks ?? [])].filter((l) => linePicks(l.name, along)).flatMap((l) => l.path)),
         insertX, asPieces ? [] : tris, (i) => shellNormals[i], spacing, colour, toWorld, warnings,
-        lipParticles ? { standOff: PIECE_STAND_OFF, lipParticles } : undefined,
+        lipParticles ? { standOff: PIECE_STAND_OFF, lipParticles, hostX: x0, hostTris: tris } : undefined,
       ));
     }
     overlayTrisStart = tris.length;
@@ -2006,7 +2008,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       groups.push({
         name: `${name}__${piece.name}`, rgba: piece.rgba, ...(piece.tint !== undefined ? { tint: piece.tint } : {}), material: piece.material ?? materialName, ...(pieceFused ? { interfacing: pieceFused } : {}),
         particles: piece.uv.map((_, i) => particleOf(i)), tris: wound,
-        flat: { uv: uv.map(([u, vv]) => [u, vv]), outline: piece.outline.slice(), strain95: piece.strain95 ?? 0, marks: trims, ...(piece.source ? { source: piece.source } : {}), ...(piece.mirror ? { mirror: piece.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
+        flat: { uv: uv.map(([u, vv]) => [u, vv]), outline: piece.outline.slice(), ...(piece.holes?.length ? { holes: piece.holes.map((h) => h.slice()) } : {}), strain95: piece.strain95 ?? 0, marks: trims, ...(piece.source ? { source: piece.source } : {}), ...(piece.mirror ? { mirror: piece.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
         ...(trims.length ? { trims } : {}),
         ...(piece.pattern ? { pattern: piece.pattern } : {}),
       });
@@ -2055,7 +2057,9 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       }
       if (material.bending) addBends(m.tris, m.uv, particleOf, bends, bend);
       addLimits(m.tris, m.uv, particleOf, limits, pm, grainDeg);
-      const edgeLines = Object.entries(m.edgeVerts).map(([ename, path]) => ({ name: ename, path }));
+      const edgeLines = Object.entries(m.edgeVerts).flatMap(([ename, path]) =>
+        path.slice(1).map((b, k) => ({ name: ename, path: [path[k], b] })),
+      );
       const trims: ClothTrim[] = p.trims?.length
         ? trimPoints(m.start, edgeLines, p.trims, m.tris).flatMap((pl) => placedTrim(pl, (q) => q) ?? [])
         : [];
@@ -2063,7 +2067,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         name: `${name}__${p.name}`, rgba: p.rgba ?? [0.25, 0.5, 0.85, 1], material: p.material ?? materialName,
         particles: m.uv.map((_, i) => off + i), tris: m.tris.slice(),
         // Its flat shape, for a print's coordinates and the pattern.
-        flat: { uv: m.uv.map(([u, vv]) => [u, vv]), outline: Object.values(m.edgeVerts).flatMap((ev) => ev.slice(0, -1)), strain95: 0, ...(trims.length ? { marks: trims } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
+        flat: { uv: m.uv.map(([u, vv]) => [u, vv]), outline: p.edges.flatMap((e) => m.edgeVerts[e.id].slice(0, -1)), ...(m.holeVerts?.length ? { holes: m.holeVerts.map((h) => h.slice()) } : {}), strain95: 0, ...(trims.length ? { marks: trims } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
         ...(trims.length ? { trims } : {}),
         // Only a piece's own print rides on its group; the cloth's is read from the node.
         ...(p.pattern ? { pattern: p.pattern } : {}),

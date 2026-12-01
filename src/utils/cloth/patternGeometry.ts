@@ -98,15 +98,16 @@ export function bounds(pts: Pt[]): { x0: number; y0: number; x1: number; y1: num
   return { x0, y0, x1, y1 };
 }
 
-/** A point well inside the loop (the deepest of a grid over it): where its label goes. */
-export function deepPoint(loop: Pt[]): Pt {
+/** A point well inside the loop (and outside any cutout holes): where its label goes. */
+export function deepPoint(loop: Pt[], holes: Pt[][] = []): Pt {
   const b = bounds(loop);
   let best = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 }, bd = -1;
   const N = 24;
   for (let i = 1; i < N; i++) for (let j = 1; j < N; j++) {
     const p = { x: b.x0 + ((b.x1 - b.x0) * i) / N, y: b.y0 + ((b.y1 - b.y0) * j) / N };
-    if (!pointInPolygon(p, loop)) continue;
-    const d = distToLoop(p, loop);
+    if (!pointInPolygon(p, loop) || holes.some((h) => pointInPolygon(p, h))) continue;
+    let d = distToLoop(p, loop);
+    for (const h of holes) d = Math.min(d, distToLoop(p, h));
     if (d > bd) { bd = d; best = p; }
   }
   return best;

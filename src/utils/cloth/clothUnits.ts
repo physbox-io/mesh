@@ -8,7 +8,7 @@
  */
 
 import type {
-  BodyFormMeasurements, ClothElastic, ClothFastening, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
+  BodyFormMeasurements, ClothElastic, ClothFastening, ClothHole, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
   ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, FabricLook, GarmentAttachment, GarmentInsert, GarmentBelt, GarmentCollar,
   GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentInterfacing, GarmentLapels, GarmentLining, GarmentOutline, GarmentPieceFabric,
   GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentRod, GarmentSculpt, GarmentTrim, SceneFabric,
@@ -55,11 +55,12 @@ const PLACEMENT: UnitTable<ClothPlacement> = {
 };
 
 const PIECE: UnitTable<ClothPiece> = {
-  name: 'text', edges: sub(() => EDGE), placement: sub(() => PLACEMENT), start: sub(() => PLACEMENT),
+  name: 'text', edges: sub(() => EDGE), holes: sub(() => HOLE), placement: sub(() => PLACEMENT), start: sub(() => PLACEMENT),
   rgba: 'rgba', material: 'text', pattern: sub(() => PATTERN), trims: sub(() => TRIM),
   spacingScale: 'ratio', stiffnessScale: 'ratio', grain: 'deg',
 };
 const EDGE: UnitTable<{ id: string; pts: number[][] }> = { id: 'text', pts: 'len' };
+const HOLE: UnitTable<ClothHole> = { id: 'text', pts: 'len' };
 
 const TIE: UnitTable<ClothTie> = {
   name: 'text', piece: 'text', edge: 'text', line: 'text', span: 'fraction', at: 'fraction',
@@ -107,7 +108,7 @@ const GARMENT_EDGE: UnitTable<GarmentEdge> = {
 const SCULPT: UnitTable<GarmentSculpt> = { at: sub(() => GARMENT_POINT, 'len'), radius: 'len', amount: 'len', mirror: 'flag' };
 const CURVE: UnitTable<GarmentCurve> = { name: 'text', kind: 'text', points: sub(() => GARMENT_POINT, 'len'), closed: 'flag', mirror: 'flag', on: 'text' };
 const ATTACHED: UnitTable<GarmentAttachment> = {
-  name: 'text', outline: 'len', sewn: 'index', along: 'text', lip: 'text', span: 'fraction', repeat: 'count', joins: 'index',
+  name: 'text', outline: 'len', holes: sub(() => HOLE), sewn: 'index', along: 'text', lip: 'text', span: 'fraction', repeat: 'count', joins: 'index',
   material: 'text', rgba: 'rgba', materialOverrides: sub(() => MATERIAL_UNITS), pattern: sub(() => PATTERN), bend: 'len', grain: 'deg',
   tacked: 'index', worn: sub(() => GARMENT_POINT, 'len'), wornTris: 'index', lies: 'flag', pressed: 'flag', fit: 'flag', pushedBack: 'flag', elastics: sub(() => ATTACHED_ELASTIC), trims: sub(() => ATTACHED_TRIM),
 };
