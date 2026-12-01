@@ -75,6 +75,13 @@ export interface LiningPiece {
   /** Where each point lies on the shell (garment frame), and the shell's outward normal there. */
   at: number[][];
   normal: number[][];
+  /**
+   * How much further than its depth a point stands in along its normal, to
+   * lie that deep inside every face of the shell round it: 1 where the shell
+   * is flat, more at a crease (an underarm, where sleeve and side meet at a
+   * seam), mitred as a cutting line's corner is (to MITRE_LIMIT).
+   */
+  inset: number[];
   /** Points with one key are one particle: sewn. */
   keys: string[];
   /** Each point's id for the pattern: its shell point, or one past them of its own. */
@@ -199,8 +206,8 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
     return id;
   };
 
-  interface Cut { panel: number; role: 'lining' | 'facing'; uv: [number, number][]; tris: number[]; at: number[][]; normal: number[][]; keys: string[]; ids: number[]; on: boolean[]; shellOf: number[]; hTermOf: number[]; fTermOf: number[]; from: string[]; src: [number, number, number][] }
-  const normals = vertexNormals(points, tris);
+  interface Cut { panel: number; role: 'lining' | 'facing'; uv: [number, number][]; tris: number[]; at: number[][]; normal: number[][]; inset: number[]; keys: string[]; ids: number[]; on: boolean[]; shellOf: number[]; hTermOf: number[]; fTermOf: number[]; from: string[]; src: [number, number, number][] }
+  const { normals, insets } = vertexNormals(points, tris);
   const cuts: Cut[] = [];
   flats.forEach((flat, k) => {
     const girth = shell.girth;
@@ -212,7 +219,7 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
       const f = role === 'lining' ? liningF : facingF;
       const fl = (l: number) => f(flat.points[l]);
       const local = new Map<string, number>();
-      const cut: Cut = { panel: k, role, uv: [], tris: [], at: [], normal: [], keys: [], ids: [], on: [], shellOf: [], hTermOf: [], fTermOf: [], from: [], src: [] };
+      const cut: Cut = { panel: k, role, uv: [], tris: [], at: [], normal: [], inset: [], keys: [], ids: [], on: [], shellOf: [], hTermOf: [], fTermOf: [], from: [], src: [] };
       const vertex = (cp: CutPoint) => {
         let { a, b, t } = cp;
         if (t <= 1e-9) b = a;
@@ -233,6 +240,7 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
         cut.at.push(mix(points[ga], points[gb]));
         const n = mix(normals[ga], normals[gb]), nl = Math.hypot(n[0], n[1], n[2]) || 1;
         cut.normal.push([n[0] / nl, n[1] / nl, n[2] / nl]);
+        cut.inset.push(insets[ga] + (insets[gb] - insets[ga]) * t);
         cut.keys.push(key);
         cut.ids.push(idOf(key, a === b ? ga : -1));
         const fv = a === b ? f(ga) : 0;
@@ -285,14 +293,14 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
       const map = new Map<number, number>(), keep: number[] = [];
       const piece: LiningPiece = {
         name: `${cut.role}_${shell.panels[cut.panel].name}${i ? `_${i + 1}` : ''}`, role: cut.role, panel: cut.panel,
-        uv: [], tris: [], outline: [], at: [], normal: [], keys: [], ids: [], tacked: [], src: [], edges: [], strain95: flats[cut.panel].strain95,
+        uv: [], tris: [], outline: [], at: [], normal: [], inset: [], keys: [], ids: [], tacked: [], src: [], edges: [], strain95: flats[cut.panel].strain95,
       };
       const terms = { hTerm: [] as number[], fTerm: [] as number[], from: [] as string[], shellOf: [] as number[] };
       const lv = (v: number) => {
         let m = map.get(v);
         if (m === undefined) {
           m = piece.uv.length; map.set(v, m); keep.push(v);
-          piece.uv.push(cut.uv[v]); piece.at.push(cut.at[v]); piece.normal.push(cut.normal[v]); piece.keys.push(cut.keys[v]); piece.ids.push(cut.ids[v]);
+          piece.uv.push(cut.uv[v]); piece.at.push(cut.at[v]); piece.normal.push(cut.normal[v]); piece.inset.push(cut.inset[v]); piece.keys.push(cut.keys[v]); piece.ids.push(cut.ids[v]);
           piece.tacked.push(cut.role === 'facing' || cut.on[v]);
           piece.src.push(cut.src[v]);
           terms.hTerm.push(cut.hTermOf[v]); terms.fTerm.push(cut.fTermOf[v]); terms.from.push(cut.from[v]); terms.shellOf.push(cut.shellOf[v]);
@@ -374,16 +382,45 @@ export function liningPieces(shell: LiningShell, flats: FlatPiece[], keyOf: (pan
 
 const keyPair = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
-/** Each point's outward normal from its triangles (wound outward), area-weighted. */
-function vertexNormals(points: number[][], tris: number[]): number[][] {
+/** A mitred stand-in no further than this many times its depth, as a cutting line's corners are (patternGeometry offsetEdges). */
+const MITRE_LIMIT = 2;
+
+/**
+ * Each point's outward normal from its triangles (wound outward), weighted by
+ * the angle each makes there; and how far along it a point stands in, per
+ * metre of depth, to be that deep inside every one of its triangles' planes
+ * (1 / the least cosine between them and the normal, mitred to MITRE_LIMIT).
+ * Weighted by area, one long triangle of a side panel outweighed a sleeve's
+ * small ones at the underarm, where the two meet at a seam: the normal lay
+ * along the side's, and a lining stood in along it at the seam lay outside
+ * the sleeve (a done-up jacket's lining started crossing the shell there).
+ */
+function vertexNormals(points: number[][], tris: number[]): { normals: number[][]; insets: number[] } {
   const n = points.map(() => [0, 0, 0]);
+  const faces: number[][] = [], star: number[][] = points.map(() => []);
   for (let t = 0; t < tris.length; t += 3) {
     const [a, b, c] = [tris[t], tris[t + 1], tris[t + 2]];
     const u = [points[b][0] - points[a][0], points[b][1] - points[a][1], points[b][2] - points[a][2]], v = [points[c][0] - points[a][0], points[c][1] - points[a][1], points[c][2] - points[a][2]];
-    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    for (const i of [a, b, c]) for (let k = 0; k < 3; k++) n[i][k] += f[k];
+    const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], fl = Math.hypot(f[0], f[1], f[2]);
+    if (fl < 1e-14) continue;
+    const fn = [f[0] / fl, f[1] / fl, f[2] / fl];
+    faces.push(fn);
+    for (const [i, j, k] of [[a, b, c], [b, c, a], [c, a, b]]) {
+      const e1 = [points[j][0] - points[i][0], points[j][1] - points[i][1], points[j][2] - points[i][2]], e2 = [points[k][0] - points[i][0], points[k][1] - points[i][1], points[k][2] - points[i][2]];
+      const l1 = Math.hypot(e1[0], e1[1], e1[2]), l2 = Math.hypot(e2[0], e2[1], e2[2]);
+      if (l1 < 1e-14 || l2 < 1e-14) continue;
+      const ang = Math.acos(Math.max(-1, Math.min(1, (e1[0] * e2[0] + e1[1] * e2[1] + e1[2] * e2[2]) / (l1 * l2))));
+      for (let q = 0; q < 3; q++) n[i][q] += ang * fn[q];
+      star[i].push(faces.length - 1);
+    }
   }
-  return n.map((q) => { const l = Math.hypot(q[0], q[1], q[2]) || 1; return [q[0] / l, q[1] / l, q[2] / l]; });
+  const normals = n.map((q) => { const l = Math.hypot(q[0], q[1], q[2]) || 1; return [q[0] / l, q[1] / l, q[2] / l]; });
+  const insets = normals.map((q, i) => {
+    let least = 1;
+    for (const f of star[i]) least = Math.min(least, q[0] * faces[f][0] + q[1] * faces[f][1] + q[2] * faces[f][2]);
+    return least > 1 / MITRE_LIMIT ? 1 / least : MITRE_LIMIT;
+  });
+  return { normals, insets };
 }
 
 /** The longest loop of a mesh's boundary edges, in order round it, anticlockwise flat. */

@@ -1441,7 +1441,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
             const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
             heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
             x0.push(held);
-          } else x0.push([at[0] - nWorld.x * liningDepth, at[1] - nWorld.y * liningDepth, at[2] - nWorld.z * liningDepth]);
+          } else { const dep = liningDepth * piece.inset[l]; x0.push([at[0] - nWorld.x * dep, at[1] - nWorld.y * dep, at[2] - nWorld.z * dep]); }
           mass.push(0);
           shellNormals.push(nWorld.toArray());
           return p;
