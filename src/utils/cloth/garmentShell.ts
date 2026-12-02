@@ -23,7 +23,7 @@ import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
 import { contourStep, edgeStep, findCrossings, regionStep, untangleMesh } from './clothUntangle';
 import { clothMemoised } from './clothMemo';
-import { closingSpan, exactMeshDistance, gridOver, meshSdfWithin, packTriangles, sampleGrid, sampleGridXYZ, spanAt, triangleNeighbours, type Grid } from './formSdf';
+import { closingSpan, exactMeshDistance, gridOver, isCreaseFree, meshSdfWithin, nearestSeededPacked, packTriangles, sampleGrid, sampleGridXYZ, sheetSeeds, spanAt, triangleNeighbours, type Grid, type NearestHit } from './formSdf';
 import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
 import { ontoField, surfaceNet } from './surfaceNets';
@@ -624,6 +624,121 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const coverPacked = plan.covers.map((c) => packTriangles(meshes[c.part].points, meshes[c.part].tris));
   const coverHint = plan.covers.map(() => ({ tri: -1, at: [0, 0, 0] }));
   const pdQ = [0, 0, 0];
+  const footScratch = new Float64Array(3);
+  const creaseAt = [0, 0, 0];
+  const nearHit: NearestHit = { tri: -1, d: 0, x: 0, y: 0, z: 0 };
+  // Each part's walks' starts (sheetSeeds), made when first asked for, on a
+  // fixed 20 mm grid strictly symmetric around x = 0.
+  const seedsOf = new Map<number, ReturnType<typeof sheetSeeds>>();
+  const seedFor = (ci: number) => {
+    let sd = seedsOf.get(ci);
+    if (sd === undefined) {
+      const b = boxes.get(plan.covers[ci].part)!;
+      sd = sheetSeeds(coverMesh[ci].points, coverMesh[ci].tris, Math.min(EXACT_REACH, b.band) + bridge, b, coverPacked[ci]);
+      seedsOf.set(ci, sd);
+    }
+    return sd;
+  };
+  /**
+   * Cloth cannot follow a concave crease sharper than it bends. A part's
+   * surface stood off by the cloth's stand-off folds into a crease wherever
+   * it stands off further than the form under it curves in. There the cloth
+   * runs round the ball it bridges with (`bridge`), resting where the cloth
+   * is: the surface closed by it at the cloth's level, solved by two cutting
+   * planes on packed triangles seeded from the fixed, X-symmetric 20 mm grid.
+   */
+  const creaseRounded = (ci: number, px: number, py: number, pz: number, de: number, read: number): number => {
+    const footTri = coverHint[ci].tri;
+    if (bridge <= 0 || footTri < 0 || de <= 1e-9) return read;
+    creaseAt[0] = px; creaseAt[1] = py; creaseAt[2] = pz;
+    const R = partOff(plan.covers[ci], creaseAt) + bridge;
+    if (de >= R) return read;
+    const sd = seedFor(ci);
+    if (!sd) return read;
+    const packed = coverPacked[ci], nb = coverNbrs[ci];
+    const invDe = 1 / de;
+    const nfx = (px - footScratch[0]) * invDe;
+    const nfy = (py - footScratch[1]) * invDe;
+    const nfz = (pz - footScratch[2]) * invDe;
+    const reach = R - de;
+    const c0x = px + reach * nfx;
+    const c0y = py + reach * nfy;
+    const c0z = pz + reach * nfz;
+    if (isCreaseFree(sd, packed, c0x, c0y, c0z, nfx, nfy, nfz, R)) return read;
+    nearestSeededPacked(sd.grid, sd.near, packed, nb, c0x, c0y, c0z, footTri, nearHit);
+    if (nearHit.tri < 0 || nearHit.d < 1e-9) return read;
+    const firstGap = R - nearHit.d;
+    // Straight out a bridge from the cloth there, nothing nearer it: the cloth follows its surface.
+    if (firstGap <= 1e-9) return read;
+
+    let tri = nearHit.tri;
+    const invD0 = 1 / nearHit.d;
+    let p0gx = (c0x - nearHit.x) * invD0, p0gy = (c0y - nearHit.y) * invD0, p0gz = (c0z - nearHit.z) * invD0;
+    let p0cx = c0x + firstGap * p0gx, p0cy = c0y + firstGap * p0gy, p0cz = c0z + firstGap * p0gz;
+    let p1gx = 0, p1gy = 0, p1gz = 0, p1cx = 0, p1cy = 0, p1cz = 0;
+    let nPlanes = 1;
+
+    // Initial q: projection of p onto plane 0.
+    const v0Init = (p0cx - px) * p0gx + (p0cy - py) * p0gy + (p0cz - pz) * p0gz;
+    let qx = px + v0Init * p0gx, qy = py + v0Init * p0gy, qz = pz + v0Init * p0gz;
+    let best = Infinity, lastGap = firstGap;
+
+    for (let it = 0; it < 32; it++) {
+      nearestSeededPacked(sd.grid, sd.near, packed, nb, qx, qy, qz, tri, nearHit);
+      if (nearHit.tri < 0 || nearHit.d < 1e-9) break;
+      tri = nearHit.tri;
+      const gap = R - nearHit.d;
+      lastGap = gap;
+      if (Math.abs(gap) < 1e-8) { best = Math.hypot(qx - px, qy - py, qz - pz); break; }
+      const invD = 1 / nearHit.d;
+      const gx = (qx - nearHit.x) * invD, gy = (qy - nearHit.y) * invD, gz = (qz - nearHit.z) * invD;
+      const cx = qx + gap * gx, cy = qy + gap * gy, cz = qz + gap * gz;
+      if (nPlanes < 2) {
+        p1gx = gx; p1gy = gy; p1gz = gz; p1cx = cx; p1cy = cy; p1cz = cz;
+        nPlanes = 2;
+      } else {
+        const like0 = p0gx * gx + p0gy * gy + p0gz * gz;
+        const like1 = p1gx * gx + p1gy * gy + p1gz * gz;
+        if (like0 >= like1) {
+          p0gx = gx; p0gy = gy; p0gz = gz; p0cx = cx; p0cy = cy; p0cz = cz;
+        } else {
+          p1gx = gx; p1gy = gy; p1gz = gz; p1cx = cx; p1cy = cy; p1cz = cz;
+        }
+      }
+      // Nearest point to p inside the active half-spaces.
+      const v0 = (p0cx - px) * p0gx + (p0cy - py) * p0gy + (p0cz - pz) * p0gz;
+      let nx0: number, ny0: number, nz0: number;
+      if (nPlanes === 1) {
+        nx0 = px + v0 * p0gx; ny0 = py + v0 * p0gy; nz0 = pz + v0 * p0gz;
+      } else {
+        const v1 = (p1cx - px) * p1gx + (p1cy - py) * p1gy + (p1cz - pz) * p1gz;
+        const cc = p0gx * p1gx + p0gy * p1gy + p0gz * p1gz;
+        const ok0 = -v1 + v0 * cc >= -1e-12;
+        const ok1 = -v0 + v1 * cc >= -1e-12;
+        if (ok0 && (!ok1 || Math.abs(v0) <= Math.abs(v1))) {
+          nx0 = px + v0 * p0gx; ny0 = py + v0 * p0gy; nz0 = pz + v0 * p0gz;
+        } else if (ok1) {
+          nx0 = px + v1 * p1gx; ny0 = py + v1 * p1gy; nz0 = pz + v1 * p1gz;
+        } else {
+          const det = 1 - cc * cc;
+          if (det > 1e-12) {
+            const al = (v0 - cc * v1) / det, be = (v1 - cc * v0) / det;
+            nx0 = px + al * p0gx + be * p1gx;
+            ny0 = py + al * p0gy + be * p1gy;
+            nz0 = pz + al * p0gz + be * p1gz;
+          } else {
+            nx0 = p0cx; ny0 = p0cy; nz0 = p0cz;
+          }
+        }
+      }
+      const moved = Math.hypot(nx0 - qx, ny0 - qy, nz0 - qz);
+      qx = nx0; qy = ny0; qz = nz0;
+      if (moved < 1e-8) { best = Math.hypot(qx - px, qy - py, qz - pz); break; }
+    }
+    if (!Number.isFinite(best) && Math.abs(lastGap) < 1e-4) best = Math.hypot(qx - px, qy - py, qz - pz);
+    if (!Number.isFinite(best)) return read;
+    return Math.min(read, R - best + (read - de));
+  };
   /**
    * A part's distance at a point, from the grid's reading `dg` there: the
    * exact distance to its mesh, where the grid knows which triangles are
@@ -634,13 +749,17 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const partDist = (ci: number, px: number, py: number, pz: number, dg: number): number => {
     if (dg <= 0) return dg;
     const m = coverMesh[ci];
-    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci], coverPacked[ci]);
+    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci], coverPacked[ci], bridge > 0 ? footScratch : undefined);
     if (de === null) return dg;
     // A flared leg's distance as its grid's is: at least its tube's.
+    const onMesh = de;
     if (plan.covers[ci].flareAlong) { pdQ[0] = px; pdQ[1] = py; pdQ[2] = pz; de = Math.max(de, flareTube(plan.covers[ci], pdQ)); }
     const sp = coverSpan[ci];
-    if (!sp) return de;
-    return de - spanned(spanAt(sp, px, py, pz));
+    const read = sp ? de - spanned(spanAt(sp, px, py, pz)) : de;
+    // Only the body skin has intra-part concave creases (clefts, spine, cleavage);
+    // limb tubes are convex lofts refilleted at their joints (rounding a bent
+    // elbow or knee webs across the crook), and flared tubes are already round.
+    return de > onMesh || plan.covers[ci].part !== 'skin' ? read : creaseRounded(ci, px, py, pz, de, read);
   };
   const fpQ = [0, 0, 0];
   const fieldPoint = (px: number, py: number, pz: number, only = -1, sinkOnly = false): number => {
@@ -2248,7 +2367,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       const n = [din[0] + dout[0], din[1] + dout[1], din[2] + dout[2]], dir = (p[0] - C[0]) * n[0] + (p[1] - C[1]) * n[1] + (p[2] - C[2]) * n[2] > 0 ? dout : din;
       const along = Math.abs((p[0] - C[0]) * dir[0] + (p[1] - C[1]) * dir[1] + (p[2] - C[2]) * dir[2]);
       const reach = r * Math.max(1, Math.tan((jt.bend * Math.PI) / 360)), far = reach + TURN_FADE * r;
-      const ta = Math.max(0, Math.min(1, (far - along) / (far - r)));
+      const ta = Math.max(0, Math.min(1, (far - along) / (far - reach)));
       turn = Math.max(turn, ta * ta * (3 - 2 * ta));
     });
     return { at: [c[0] + v[0], c[1] + v[1], c[2] + v[2]], turn };
