@@ -691,11 +691,12 @@ export const sceneCommands: McpCommands = {
       const put = (list: SceneNode[]): SceneNode[] => list.map((n) => (n.id === freshReplacing.id ? swapped : { ...n, children: put(n.children || []) }));
       updatedNodes = put(currentNodes);
     } else {
-      // Given no pos, it stands on the floor at the origin, stepped aside
-      // past anything already there.
+      // Given no pos (and unless the caller explicitly opted out of recentring
+      // with center: false to keep raw file coordinates), it stands on the
+      // floor at the origin, stepped aside past anything already there.
       // Measured on the parsed mesh: an OpenSCAD-mode body has no vertices
       // until its compile lands, so it had no extent to step aside by.
-      if (!isFiniteVec3(pos)) {
+      if (!isFiniteVec3(pos) && center !== false) {
         const extent = { ...newNode, pos: [0, 0, 0], geoms: [{ type: 'mesh', renderVertices: parsed.renderVertices, faces: parsed.faces } as SceneGeom] };
         newNode.pos = restingPos(extent, currentNodes, [0, 0]);
       }

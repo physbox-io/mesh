@@ -164,8 +164,12 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
   subjectLabel,
   }) => {
   useEscapeToClose(isOpen, onClose);
+  const probeStock = useStore((s) => s.stock);
   const [jointMode, setJointMode] = useState<'finger' | 'slot' | 'glue'>('finger');
-  const [materialThicknessMm, setMaterialThicknessMm] = useState<number>(3.0);
+  const [materialThicknessOverride, setMaterialThicknessMm] = useState<number | null>(null);
+  const materialThicknessMm =
+    materialThicknessOverride ??
+    (probeStock.thicknessMm > 0 && probeStock.thicknessMm <= 100 ? probeStock.thicknessMm : 3.0);
   const [fingerWidthMm, setFingerWidthMm] = useState<number>(10.0);
   /**
    * Whether the finger width follows the stock instead of the number above.
@@ -183,8 +187,10 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
   const [bitDiameterMm, setBitDiameterMm] = useState<number>(3.175);
   const [tabOverhangMm, setTabOverhangMm] = useState<number>(0);
   const [jointClearanceMm, setJointClearanceMm] = useState<number>(0);
-  const [sheetWidthMm, setSheetWidthMm] = useState<number>(600);
-  const [sheetHeightMm, setSheetHeightMm] = useState<number>(400);
+  const [sheetWidthOverride, setSheetWidthMm] = useState<number | null>(null);
+  const [sheetHeightOverride, setSheetHeightMm] = useState<number | null>(null);
+  const sheetWidthMm = sheetWidthOverride ?? (probeStock.widthMm >= 10 ? probeStock.widthMm : 600);
+  const sheetHeightMm = sheetHeightOverride ?? (probeStock.depthMm >= 10 ? probeStock.depthMm : 400);
   /**
    * Extra pieces of stock, beyond the one the Sheet Size fields describe.
    *
@@ -273,7 +279,6 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
   const [isProbing, setIsProbing] = useState<boolean>(false);
   const [machineState, setMachineState] = useState<MachineState>(webSerialManager.getState());
   // Dropped by a re-zero or another stock, which leave it describing somewhere else.
-  const probeStock = useStore((s) => s.stock);
   const probedGrid = gridStillHolds(heldGrid, probedGridStamp(machineState.datumEpoch, probeStock));
   const { laserMaxPower, laserPower, engravePower, pickLaserMaxPower, setLaserPower, setEngravePower } = useLaserPowers(machineMode, machineState);
 
@@ -640,13 +645,21 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto overflow-x-clip p-4 sm:p-6 space-y-5">
-          
+
+          {/* Blocking errors at the top so disabled footer actions are immediately explained */}
+          {failure && (
+            <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/40 flex items-start space-x-2 text-xs text-red-700 dark:text-red-300">
+              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+              <span className="leading-relaxed">{failure}</span>
+            </div>
+          )}
+
           {/* Machine & material */}
           <div className={sectionClass}>
             <h3 className={sectionTitleClass}>
               Machine &amp; Material
               <span className="ml-2 normal-case tracking-normal font-normal text-slate-400 dark:text-slate-500">
-                (the first and third are set in the status bar)
+                (machine and material are set in the status bar)
               </span>
             </h3>
             {/* Twelve columns rather than six. The two readouts hold words and
@@ -695,34 +708,36 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
               </Field>
 
 
-              <Field
-                className="lg:col-span-2"
-                label="Laser Power"
-                hint={`Beam power as a GRBL S-value, currently ${Math.round((laserPower / Math.max(1, laserMaxPower)) * 100)}% of this machine's S${laserMaxPower} maximum. Ignored on a CNC router.`}
-              >
-                <NumberInput
-                  step={laserMaxPower >= 10000 ? 500 : 50} min={0} max={laserMaxPower} integer
-                  disabled={machineMode !== 'laser'}
-                  value={laserPower}
-                  onChange={(v) => v !== undefined && setLaserPower(v)}
-                  className={inputClass}
-                />
-              </Field>
+              {machineMode === 'laser' && (
+                <>
+                  <Field
+                    className="lg:col-span-2"
+                    label="Laser Power"
+                    hint={`Beam power as a GRBL S-value, currently ${Math.round((laserPower / Math.max(1, laserMaxPower)) * 100)}% of this machine's S${laserMaxPower} maximum. Ignored on a CNC router.`}
+                  >
+                    <NumberInput
+                      step={laserMaxPower >= 10000 ? 500 : 50} min={0} max={laserMaxPower} integer
+                      value={laserPower}
+                      onChange={(v) => v !== undefined && setLaserPower(v)}
+                      className={inputClass}
+                    />
+                  </Field>
 
-              <Field
-                className="lg:col-span-2"
-                label="Passes"
-                hintAlign="end"
-                hint="How many times the laser retraces each cut path. Raise it when one pass scores but does not cut through; slowing the feedrate is the other lever."
-              >
-                <NumberInput
-                  step={1} min={1} max={20} integer
-                  disabled={machineMode !== 'laser'}
-                  value={laserPasses}
-                  onChange={(v) => v !== undefined && setLaserPasses(v)}
-                  className={inputClass}
-                />
-              </Field>
+                  <Field
+                    className="lg:col-span-2"
+                    label="Passes"
+                    hintAlign="end"
+                    hint="How many times the laser retraces each cut path. Raise it when one pass scores but does not cut through; slowing the feedrate is the other lever."
+                  >
+                    <NumberInput
+                      step={1} min={1} max={20} integer
+                      value={laserPasses}
+                      onChange={(v) => v !== undefined && setLaserPasses(v)}
+                      className={inputClass}
+                    />
+                  </Field>
+                </>
+              )}
 
               {hasEngraving && (
                 <>
@@ -1251,13 +1266,6 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
               </Field>
             </Advanced>
           </div>
-
-          {failure && (
-            <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/40 flex items-start space-x-2 text-xs text-red-700 dark:text-red-300">
-              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
-              <span className="leading-relaxed">{failure}</span>
-            </div>
-          )}
 
           {/* Nesting & joint warnings — these decide whether the cut is usable */}
           {exportResult?.success && exportResult.warnings && exportResult.warnings.length > 0 && (

@@ -44,7 +44,7 @@ export const BuildMenu: React.FC<{ items: BuildItem[] }> = ({ items }) => {
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div
             role="menu"
-            className="absolute bottom-full right-0 mb-1.5 z-50 w-64 max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg p-1"
+            className="absolute bottom-full left-0 mb-1.5 z-50 w-64 max-h-[calc(100dvh-6rem)] overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg p-1"
           >
             {items.map((item) => (
               <button

@@ -615,3 +615,82 @@ describe('Audit Fixes L-C1..L-L2', () => {
     expect(transform.modelMaxMm[2]).toBeCloseTo(6, 5);
   });
 });
+
+describe('SVG CNC Dogfooding Regression Fixes', () => {
+  it('inward offset of 24-gon holes returns exactly one clean loop with zero micro-slivers or duplicates', () => {
+    const circle = (r: number, segs = 24): Point2D[] =>
+      Array.from({ length: segs }, (_, i) => {
+        const a = (2 * Math.PI * i) / segs;
+        return { x: r * Math.cos(a), y: r * Math.sin(a) };
+      });
+    // 4.5 mm Ø hole with 3.175 mm bit (r = 1.5875 mm): previously emitted 24 micro-slivers + 2 duplicates
+    const small = offsetLoop(circle(2.25), -1.5875);
+    expect(small).toHaveLength(1);
+    // 10.0 mm Ø hole with 6.0 mm bit (r = 3.0 mm): previously emitted 2 identical back-to-back loops
+    const pot = offsetLoop(circle(5.0), -3.0);
+    expect(pot).toHaveLength(1);
+  });
+
+  it('oversized panels on small stock do not create an empty Sheet 1 and expand viewBox to avoid sheet overlaps', () => {
+    const twoBig = sceneOf(
+      bodyNode('p1', [{ name: 'p1', type: 'box', size: [0.11, 0.09, 0.003] }], [0, 0, 0.003]),
+      bodyNode('p2', [{ name: 'p2', type: 'box', size: [0.11, 0.09, 0.003] }], [0, 0, 0.05]),
+    );
+    const res = exportLaserCutSvg(twoBig, {
+      ...DEFAULT_LASER_OPTIONS,
+      materialThickness: 0.006,
+      sheetWidth: 0.15,
+      sheetHeight: 0.15,
+    });
+    expect(res.success).toBe(true);
+    expect(res.panels).toHaveLength(2);
+    // Sheet 0 (Sheet 1) must not be abandoned empty!
+    expect(res.panels!.some((p) => (p.sheetIndex ?? 0) === 0)).toBe(true);
+    expect(res.sheetCount).toBe(2);
+    // SVG viewBox width must accommodate the 220 mm panel + margin (> 150 mm)
+    const vbMatch = /viewBox="0 0 (\d+) (\d+)"/.exec(res.svg!);
+    expect(vbMatch).not.toBeNull();
+    expect(Number(vbMatch![1])).toBeGreaterThanOrEqual(220);
+    expect(Number(vbMatch![2])).toBeGreaterThanOrEqual(360);
+  });
+
+  it('3-way intersecting half-lap panels never silently sever and drop a quadrant', () => {
+    const triCross = sceneOf(
+      bodyNode('leg_x', [{ name: 'lx', type: 'box', size: [0.12, 0.006, 0.15] }], [0, 0, 0.15]),
+      bodyNode('leg_y', [{ name: 'ly', type: 'box', size: [0.006, 0.12, 0.15] }], [0, 0, 0.15]),
+      bodyNode('shelf', [{ name: 'sh', type: 'box', size: [0.10, 0.10, 0.006] }], [0, 0, 0.15]),
+    );
+    const res = exportLaserCutSvg(triCross, {
+      ...DEFAULT_LASER_OPTIONS,
+      materialThickness: 0.012,
+      jointMode: 'finger',
+      cornerRelief: 'dogbone',
+      bitDiameter: 0.003175,
+      sheetWidth: 1.0,
+      sheetHeight: 1.0,
+    });
+    expect(res.success).toBe(true);
+    expect(res.panels).toHaveLength(3);
+    const shelf = res.panels!.find((p) => p.name.includes('sh'))!;
+    // Shelf is 200x200 mm (40,000 mm^2); severing a quadrant would drop ~25% (~10,000 mm^2).
+    expect(shelf.width2D).toBeGreaterThan(195);
+    expect(shelf.height2D).toBeGreaterThan(195);
+  });
+
+  it('CNC mode emits a warning for interior cutouts too narrow for the selected bit diameter', () => {
+    const plate = sceneOf(
+      bodyNode('plate', [
+        { name: 'base', type: 'box', size: [0.06, 0.04, 0.003] },
+        { name: 'small_hole', type: 'cylinder', size: [0.002, 0.02], pos: [0, 0, 0], csg: 'difference' },
+      ]),
+    );
+    const res = exportLaserCutSvg(plate, {
+      ...DEFAULT_LASER_OPTIONS,
+      materialThickness: 0.006,
+      cornerRelief: 'dogbone',
+      bitDiameter: 0.006,
+    });
+    expect(res.success).toBe(true);
+    expect((res.warnings ?? []).join(' ')).toMatch(/too narrow for a 6 mm bit/i);
+  });
+});

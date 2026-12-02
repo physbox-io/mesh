@@ -587,7 +587,7 @@ export const ExportSheetUnfoldModal: React.FC<ExportSheetUnfoldModalProps> = ({
               </Field>
 
               <Field
-                className="lg:col-span-2"
+                className="lg:col-span-3"
                 hintAlign="end"
                 label="Annotations"
                 hint="Show or hide edge-pair match numbers, bend angle callouts, and dashed sheet borders."

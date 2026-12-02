@@ -248,6 +248,7 @@ export function FinishingPassFields({
         )}
 
         <Field
+          className="lg:col-span-2"
           label="Bit Ø (mm)"
           hint="Diameter of the finishing cutter. It sets both the stepover and how much detail survives: nothing narrower than the bit can be cut. For a V-bit this is the diameter at the top of the cone, which is only reached at full depth."
         >
@@ -599,6 +600,7 @@ export function RoughingPassFields({
       <h3 className={sectionTitleClass}>Roughing Pass</h3>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <Field
+          className="lg:col-span-2"
           label="Flat End Mill Ø (mm)"
           hint="Diameter of the flat end mill used for bulk material removal before the finishing pass."
         >

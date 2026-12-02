@@ -61,7 +61,7 @@ export function AppHeader({
         not want to export an STL on a phone is how a mobile layout ends up
         being a demo of the app rather than the app.
       */}
-      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 md:px-6 py-2 flex items-center justify-between shadow-xs z-10 transition-colors shrink-0 max-lg:flex-wrap max-lg:justify-start max-lg:gap-y-1.5">
+      <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 md:px-6 py-2 flex items-center justify-between shadow-xs z-10 transition-colors shrink-0 max-xl:flex-wrap max-xl:justify-start max-xl:gap-y-1.5">
         {/* Left: Logo, Title & Preset Selector */}
         <div className="flex items-center gap-2 md:gap-4 min-w-0 max-lg:w-full">
           {/* Mobile Sidebar Toggle */}
@@ -257,7 +257,7 @@ export function AppHeader({
           </div>
 
           {/* Right Utilities (Dark Mode, Docs, Settings, Copilot, User Profile, GitHub) */}
-          <div data-tour="copilot-docs" className="flex flex-wrap items-center justify-end gap-1.5 max-sm:gap-1 max-w-full">
+          <div data-tour="copilot-docs" className="flex items-center justify-end gap-1.5 max-sm:gap-1 shrink-0">
             {/* Dark Mode Toggle - immediately left of Docs button */}
             <button
               onClick={onToggleDarkMode}

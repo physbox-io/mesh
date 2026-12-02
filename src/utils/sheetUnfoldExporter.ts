@@ -3269,8 +3269,21 @@ function unfoldSurfaceToIslands(
   }
 
   if (omittedGlueTabPairs.length > 0) {
+    const sorted = [...omittedGlueTabPairs].sort((a, b) => a - b);
+    const ranges: string[] = [];
+    let runStart = sorted[0];
+    let runEnd = sorted[0];
+    for (let k = 1; k < sorted.length; k++) {
+      if (sorted[k] === runEnd + 1) {
+        runEnd = sorted[k];
+      } else {
+        ranges.push(runStart === runEnd ? `${runStart}` : `${runStart}–${runEnd}`);
+        runStart = runEnd = sorted[k];
+      }
+    }
+    ranges.push(runStart === runEnd ? `${runStart}` : `${runStart}–${runEnd}`);
     warnings.push(
-      `Omitted ${omittedGlueTabPairs.length} colliding glue tab(s) on "${surface.nodeName}" (seam pair ${omittedGlueTabPairs.join(', ')}) where adjacent unfolded faces leave insufficient clearance.`
+      `Omitted ${omittedGlueTabPairs.length} colliding glue tab(s) on "${surface.nodeName}" (seam pair${omittedGlueTabPairs.length === 1 ? '' : 's'} ${ranges.join(', ')}) where adjacent unfolded faces leave insufficient clearance.`
     );
   }
 

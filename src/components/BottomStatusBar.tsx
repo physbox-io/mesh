@@ -684,12 +684,12 @@ export const BottomStatusBar: React.FC<{ onOpenMachineConfig: () => void; export
       machine are what the feeds are derived from and a running job's stop
       button is a safety control, so none of it is dropped on a narrow screen.
     */
-    <footer className="h-8 shrink-0 w-full bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800/80 px-4 flex items-center justify-between z-20 text-[11px] text-slate-500 dark:text-slate-400 font-mono select-none transition-colors max-lg:h-auto max-lg:flex-wrap max-lg:justify-start max-lg:px-2 max-lg:py-1 max-lg:gap-x-3 max-lg:gap-y-1">
+    <footer className="h-8 shrink-0 w-full bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800/80 px-4 flex items-center justify-between z-20 text-[11px] text-slate-500 dark:text-slate-400 font-mono select-none transition-colors max-2xl:h-auto max-2xl:flex-wrap max-2xl:justify-start max-2xl:px-2 max-2xl:py-1 max-2xl:gap-x-3 max-2xl:gap-y-1">
       {/* What the keyboard is doing right now */}
       <ModeStatusChip />
 
       {/* What it is cut on, and what out of */}
-      <div data-tour="bench-bar" className="flex items-center gap-2 max-lg:w-full max-lg:min-w-0 max-lg:order-3">
+      <div data-tour="bench-bar" className="flex items-center gap-2 max-2xl:w-full max-2xl:min-w-0 max-2xl:order-3">
         {/* Its own pill, outside the machine's: built by hand from bought
             stock, it does not change with the machine, the stock or the
             material, and inside that group it read as one of its exports. */}

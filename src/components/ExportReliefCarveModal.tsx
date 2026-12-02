@@ -348,7 +348,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
               </Field>
 
               <Field
-                className="lg:col-span-2"
+                className="lg:col-span-3"
                 label="Height Scale"
                 hint="True Size cuts the model exactly as modelled, 1:1 in every direction, as deep as it goes. Auto uses True Size when the model fits the stock and Fill when it does not. Fill stretches the model's height onto the relief depth. Proportional puts Z on the plan scale, times the exaggeration."
               >

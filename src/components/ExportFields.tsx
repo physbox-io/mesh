@@ -163,6 +163,7 @@ export function HintAnchor({
       onFocus={() => setOpen(true)}
       onBlur={() => setOpen(false)}
       onClick={(e) => {
+        if ((e.target as HTMLElement | null)?.closest('label')) return;
         e.preventDefault();
         e.stopPropagation();
         setOpen((o) => !o);

@@ -492,16 +492,43 @@ export const cutCommands: McpCommands = {
     const client = new ExportWorkerClient();
     try {
       if (kind === 'panels') {
-        // As the Etch button lays it out: the bench's machine and stock.
-        const layoutOpts = etchLayoutOptions({ machine, stock });
+        const t1 = checkPos(msg.thicknessMm, 'thicknessMm');
+        if (!t1.ok) return t1;
+        const t2 = checkPos(msg.materialThicknessMm, 'materialThicknessMm');
+        if (!t2.ok) return t2;
+        const bit = checkPos(msg.bitDiameterMm ?? msg.bit_diameter_mm, 'bitDiameterMm');
+        if (!bit.ok) return bit;
+        const rawRelief = msg.cornerRelief ?? msg.corner_relief;
+        if (
+          rawRelief !== undefined &&
+          rawRelief !== null &&
+          rawRelief !== 'dogbone' &&
+          rawRelief !== 'tbone' &&
+          rawRelief !== 'none'
+        ) {
+          return { ok: false, error: "cornerRelief is 'dogbone', 'tbone' or 'none'." };
+        }
+        const panelThicknessMm = t1.value ?? t2.value ?? stock.thicknessMm;
+        const panelStock = { ...stock, thicknessMm: panelThicknessMm };
+        // As the Etch button lays it out: the bench's machine and stock (with explicit overrides).
+        const layoutOpts = etchLayoutOptions({ machine, stock: panelStock });
         if (typeof msg.jointMode === 'string') {
           layoutOpts.jointMode = msg.jointMode as typeof layoutOpts.jointMode;
+        }
+        if (bit.value !== undefined) {
+          const bitM = bit.value / 1000;
+          layoutOpts.bitDiameter = bitM;
+          layoutOpts.margin = layoutMargin(machine, bitM);
+          layoutOpts.cutOutset = layoutCutOutset(machine, bitM);
+        }
+        if (typeof rawRelief === 'string') {
+          layoutOpts.cornerRelief = rawRelief;
         }
         const res: LaserCutResult = await client.run('laser', subject.scene, layoutOpts);
         if (!res.success || !res.svg || !res.panels?.length) {
           return { ok: false, error: res.error || 'Nothing here lays flat into panels to cut.', warnings: res.warnings ?? [] };
         }
-        return pack(res.svg, stock.thicknessMm, { panels: res.panels.length, sheets: res.sheets?.length ?? 1 }, res.warnings ?? [], res.sheets);
+        return pack(res.svg, panelThicknessMm, { panels: res.panels.length, sheets: res.sheets?.length ?? 1 }, res.warnings ?? [], res.sheets);
       }
       // A contour layer is one sheet of the bench stock (or explicit thicknessMm override), as in its dialog.
       const t1 = checkPos(msg.thicknessMm, 'thicknessMm');

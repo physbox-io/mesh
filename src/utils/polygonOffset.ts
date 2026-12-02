@@ -724,9 +724,41 @@ export function offsetLoop(
       for (const r of result) if (Math.abs(signedArea2(r)) > Math.abs(signedArea2(best))) best = r;
       return [best];
     }
-    const crumb = 4 * opt.arcTolerance;
-    const real = result.filter((r) => loopSpan(r) > crumb);
-    if (real.length > 0) return real;
+    const crumbSpan = Math.max(8 * opt.arcTolerance, 0.15);
+    const maxArea = result.reduce((m, r) => Math.max(m, Math.abs(signedArea2(r))), 0);
+    const real = result.filter((r) => {
+      const span = loopSpan(r);
+      const area = Math.abs(signedArea2(r));
+      if (span <= crumbSpan) return false;
+      if (span < 0.25 && maxArea > 0 && area < 0.01 * maxArea) return false;
+      return true;
+    });
+    const pool = real.length > 0 ? real : result;
+    // Inward offset of a single simple loop produces pairwise disjoint positive-area lobes.
+    // Multi-fold self-intersections (e.g. a 24-gon hole with diameter < 2 * bitDiameter) can
+    // emit coincident duplicate loops or concentric ghost loops inside the true offset; keep
+    // the largest loop of any overlapping/nested pair.
+    const sorted = [...pool].sort((a, b) => Math.abs(signedArea2(b)) - Math.abs(signedArea2(a)));
+    const kept: Point2D[][] = [];
+    const dupTol = Math.max(opt.arcTolerance * 2, 1e-3);
+    for (const cand of sorted) {
+      let cx = 0, cy = 0;
+      for (const p of cand) { cx += p.x; cy += p.y; }
+      const centroid = { x: cx / cand.length, y: cy / cand.length };
+      const dupOrNested = kept.some((k) => {
+        if (pointInPolygon(centroid, k) || pointInPolygon(cand[0], k)) return true;
+        // Exact/near-coincident boundary check: require two opposite vertices to coincide
+        // so two legitimate tangent lobes sharing a single pinch vertex are never dropped.
+        const p0 = cand[0];
+        const pMid = cand[Math.floor(cand.length / 2)];
+        return (
+          k.some((kp) => Math.hypot(kp.x - p0.x, kp.y - p0.y) <= dupTol) &&
+          k.some((kp) => Math.hypot(kp.x - pMid.x, kp.y - pMid.y) <= dupTol)
+        );
+      });
+      if (!dupOrNested) kept.push(cand);
+    }
+    return kept;
   }
 
   return result;

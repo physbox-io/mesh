@@ -1199,7 +1199,7 @@ export function generateLaserCutGcode(
         for (const i of comp.droppedHoles) {
           const dropped = holePaths[i];
           warnings.push(
-            `${panel.name}: a cutout ${f(featureWidth(dropped))}mm across is narrower than the ` +
+            `${panel.name}: a cutout ${f(featureWidth(dropped))}mm across is too narrow for the ` +
               `${f(options.bitDiameterMm)}mm cutter and has been left out of the program.`
           );
         }

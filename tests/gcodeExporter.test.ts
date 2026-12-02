@@ -440,7 +440,7 @@ describe('Cutter compensation', () => {
     });
 
     expect(res.warnings).toBeDefined();
-    expect(res.warnings!.join(' ')).toMatch(/4\.000mm across is narrower than the 6\.000mm cutter/);
+    expect(res.warnings!.join(' ')).toMatch(/4\.000mm across is too narrow for the 6\.000mm cutter/);
     // The cutout that does fit is still cut.
     expect(res.operations.filter((o) => o.id.includes('cutout'))).toHaveLength(1);
   });

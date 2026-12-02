@@ -551,7 +551,7 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
             <h3 className={sectionTitleClass}>
               Machine &amp; Material
               <span className="ml-2 normal-case tracking-normal font-normal text-slate-400 dark:text-slate-500">
-                (the first and third are set in the status bar)
+                (machine, material, and stock are set in the status bar)
               </span>
             </h3>
             {/* Twelve columns rather than six. The two readouts hold words and
@@ -583,33 +583,35 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
               </Field>
 
 
-              <Field
-                className="lg:col-span-2"
-                label="Laser Power"
-                hint={`Beam power as a GRBL S-value, currently ${Math.round((laserPower / Math.max(1, laserMaxPower)) * 100)}% of this machine's S${laserMaxPower} maximum. Ignored on a CNC router.`}
-              >
-                <NumberInput
-                  step={laserMaxPower >= 10000 ? 500 : 50} min={0} max={laserMaxPower} integer
-                  disabled={machineMode !== 'laser'}
-                  value={laserPower}
-                  onChange={(v) => v !== undefined && setLaserPower(v)}
-                  className={inputClass}
-                />
-              </Field>
+              {machineMode === 'laser' && (
+                <>
+                  <Field
+                    className="lg:col-span-2"
+                    label="Laser Power"
+                    hint={`Beam power as a GRBL S-value, currently ${Math.round((laserPower / Math.max(1, laserMaxPower)) * 100)}% of this machine's S${laserMaxPower} maximum. Ignored on a CNC router.`}
+                  >
+                    <NumberInput
+                      step={laserMaxPower >= 10000 ? 500 : 50} min={0} max={laserMaxPower} integer
+                      value={laserPower}
+                      onChange={(v) => v !== undefined && setLaserPower(v)}
+                      className={inputClass}
+                    />
+                  </Field>
 
-              <Field
-                className="lg:col-span-2"
-                label="Passes"
-                hint="How many times the laser retraces each contour. Raise it when one pass scores but does not cut through; slowing the feedrate is the other lever."
-              >
-                <NumberInput
-                  step={1} min={1} max={20} integer
-                  disabled={machineMode !== 'laser'}
-                  value={laserPasses}
-                  onChange={(v) => v !== undefined && setLaserPasses(v)}
-                  className={inputClass}
-                />
-              </Field>
+                  <Field
+                    className="lg:col-span-2"
+                    label="Passes"
+                    hint="How many times the laser retraces each contour. Raise it when one pass scores but does not cut through; slowing the feedrate is the other lever."
+                  >
+                    <NumberInput
+                      step={1} min={1} max={20} integer
+                      value={laserPasses}
+                      onChange={(v) => v !== undefined && setLaserPasses(v)}
+                      className={inputClass}
+                    />
+                  </Field>
+                </>
+              )}
 
               <Field
                 className="lg:col-span-2"
@@ -969,7 +971,10 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                   <span className="flex items-center space-x-1.5 font-medium">
                     <Layers className="w-4 h-4 text-emerald-500" />
-                    <span>{exportResult.layers?.length ?? 0} layers</span>
+                    <span>
+                      {exportResult.layers?.length ?? 0}{' '}
+                      {(exportResult.layers?.length ?? 0) === 1 ? 'layer' : 'layers'}
+                    </span>
                   </span>
                   <span>Sheets: {exportResult.sheetCount}</span>
                   <span>Model {mm(exportResult.modelHeight)} tall → stack {mm(exportResult.stackHeight)}</span>
@@ -989,11 +994,13 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
                     </span>
                   )}
                 </div>
-                <Segmented
-                  value={preview}
-                  onChange={(v) => v !== undefined && setPreview(v)}
-                  options={[['sheets', 'Cut sheets'], ['map', 'Relief map']] as const}
-                />
+                <div className="shrink-0 min-w-[180px]">
+                  <Segmented
+                    value={preview}
+                    onChange={(v) => v !== undefined && setPreview(v)}
+                    options={[['sheets', 'Cut sheets'], ['map', 'Relief map']] as const}
+                  />
+                </div>
               </div>
 
               <div className="relative rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden">
