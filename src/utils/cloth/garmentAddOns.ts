@@ -141,7 +141,7 @@ function panelFlatGrid(panel: HostPanel) {
 }
 
 /** A point in a panel's flat layout: the triangle it is in (or nearest), and where. */
-function locateFlat(panel: HostPanel, q: number[]): { t: number; bary: [number, number, number]; inside: boolean } {
+export function locateFlat(panel: HostPanel, q: number[]): { t: number; bary: [number, number, number]; inside: boolean } {
   const g = panelFlatGrid(panel);
   const iu = Math.floor((q[0] - g.u0) / g.cell), iv = Math.floor((q[1] - g.v0) / g.cell);
   const hit = g.buckets.get((iu + 2048) * 4096 + (iv + 2048));
@@ -195,7 +195,7 @@ export function flatTack(panel: HostPanel, q: number[], x: number[][], offset: n
 }
 
 /** Panels a name picks: itself, or with an L or R after it (`front` takes frontL and frontR, as `cuff` takes both cuffs). */
-const panelsNamed = (panels: HostPanel[], name: string) => panels.filter((p) => p.name === name || (p.name.length === name.length + 1 && p.name.startsWith(name) && /[LR]$/.test(p.name)));
+export const panelsNamed = (panels: HostPanel[], name: string) => panels.filter((p) => p.name === name || (p.name.length === name.length + 1 && p.name.startsWith(name) && /[LR]$/.test(p.name)));
 
 const bbox = (uv: number[][]) => {
   let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
@@ -212,7 +212,7 @@ const bbox = (uv: number[][]) => {
  * panel's triangles with a corner in the box (u0, v0)-(u1, v1); of the
  * whole panel if none.
  */
-function hostEdge(panel: HostPanel, u0: number, v0: number, u1: number, v1: number): number {
+export function hostEdge(panel: HostPanel, u0: number, v0: number, u1: number, v1: number): number {
   const inBox = (q: number[]) => q[0] >= u0 && q[0] <= u1 && q[1] >= v0 && q[1] <= v1;
   const lens: number[] = [], all: number[] = [];
   for (let t = 0; t < panel.tris.length; t += 3) {
@@ -325,7 +325,7 @@ export const LAP_OFF = 0.0035;
  * out by its tacks' offsets) comes nearer the garment's points under it than
  * half the offset there, metres: 0 where it clears every one by that much.
  */
-function patchSag(panel: HostPanel, x: number[][], uv: number[][], tris: number[], c: number[], start: number[][], tacks: AddOnTack[]): number {
+export function patchSag(panel: HostPanel, x: number[][], uv: number[][], tris: number[], c: number[], start: number[][], tacks: AddOnTack[]): number {
   let worst = 0;
   for (let i = 0; i < panel.uv.length; i++) {
     const q = [panel.uv[i][0] - c[0], panel.uv[i][1] - c[1]];

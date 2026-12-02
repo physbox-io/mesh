@@ -153,8 +153,10 @@ export interface ClothPiece {
   material?: FabricName;
   /** Printed SVG pattern on this piece (overrides the cloth's own). */
   pattern?: ClothPatternPrint;
-  /** Trims along this piece's edges (`button`, `buckle`, `stud`, `bead`, `zipper`). */
+  /** Trims along this piece's edges or scattered across its area. */
   trims?: GarmentTrim[];
+  /** Placed appliqué motifs on this piece (by pattern-space [u, v] or 3D point). */
+  motifs?: GarmentMotif[];
   /** Mesh finer or coarser than the cloth's spacing, e.g. 0.5 for a narrow band. */
   spacingScale?: number;
   /** Stiffer or softer than the cloth's material, e.g. 0.1 for rib knit. */
@@ -459,17 +461,44 @@ export interface ClothSpec {
  */
 export type GarmentLine = string;
 
+/** Trim hardware and decorative notions placed along lines, at points, or scattered across panels. */
+export type TrimKind =
+  | 'stud' | 'button' | 'buttonhole' | 'bead' | 'zipper' | 'buckle' | 'stitch'
+  | 'sequin' | 'rhinestone' | 'pearl' | 'eyelet' | 'hook' | 'pompom' | 'tassel' | 'piping' | 'ribbon';
+
 /**
- * Something fixed along a line of a garment: studs, buttons (with matching
- * buttonholes across an open seam) or beads at a spacing (`size` across them);
- * a zipper, whose teeth run the whole line.
+ * Area scatter configuration for distributing trims across panel interiors
+ * using deterministic Poisson-disk / blue-noise sampling in flat UV space.
+ */
+export interface GarmentTrimScatter {
+  /** Panel name(s) to scatter over (`'front'`, `'backL'`, `'sleeve'`, ...); unset scatters over all panels. */
+  on?: string | string[];
+  /** Target number of trims to place across the selected area (subject to minimum spacing). */
+  count?: number;
+  /** Minimum UV distance between adjacent scattered trims, metres (default from count or trim spacing). */
+  spacing?: number;
+  /** Deterministic PRNG seed (default 1). */
+  seed?: number;
+  /** Organic blue-noise jitter 0..1 within Poisson rings (default 0.85). */
+  jitter?: number;
+  /** Optional garment-frame height band `[zMin, zMax]` in metres. */
+  z?: [number, number];
+}
+
+/**
+ * Something fixed along a line of a garment, at a point, or scattered over an
+ * area: studs, buttons (with matching buttonholes across an open seam), beads,
+ * sequins, rhinestones, pearls, eyelets, hooks, pompoms, tassels, piping,
+ * ribbons, buckles, topstitching, or a zipper whose teeth run the whole line.
  */
 export interface GarmentTrim {
-  kind: 'stud' | 'button' | 'buttonhole' | 'bead' | 'zipper' | 'buckle' | 'stitch';
+  kind: TrimKind;
   /** The line they go along. */
   along?: GarmentLine;
   /** Instead of along a line, one at this point on the garment (a place on the form or [x, y, z] metres: a cap's button where its panels meet). */
   at?: GarmentPoint;
+  /** Scatter trims deterministically over panel area(s) via Poisson-disk sampling in flat UV space. */
+  scatter?: GarmentTrimScatter;
   /** Between one and the next, metres; a zipper's teeth set their own. */
   spacing?: number;
   /** Across one, metres. */
@@ -496,6 +525,56 @@ export interface GarmentTrim {
    * along; negative, the other); several, a row at each (topstitching in a double row: [0.003, 0.009]).
    */
   offset?: number | number[];
+}
+
+/** Silhouette shape of a placed appliqué motif. */
+export type MotifKind = 'star' | 'heart' | 'diamond' | 'circle' | 'crest' | 'flower' | 'badge' | 'patch';
+
+/**
+ * A placed appliqué motif sewn flat or raised onto a garment or cloth piece,
+ * following its host triangles via barycentric tacks with 0 crossings.
+ */
+export interface GarmentMotif {
+  /** Optional piece name (defaults to `motif_<index>`). */
+  name?: string;
+  /** Optional panel name to restrict placement (`'front'`, `'frontL'`, `'back'`, `'sleeveL'`, ...). */
+  on?: string;
+  /** Where to place the motif: a GarmentPoint on a garment, or `[u, v]` (metres) on a flat ClothPiece. */
+  at: GarmentPoint;
+  /** Across the motif, metres (default 0.06). */
+  size?: number;
+  /** Motif silhouette shape (default `'star'`). */
+  kind?: MotifKind;
+  rgba?: number[];
+  /** Fabric material for the appliqué (defaults to the garment's material). */
+  material?: FabricName;
+  /** In-plane rotation in degrees (default 0). */
+  rotation?: number;
+  /** Extra outward raised relief height at the motif center, metres (default 0: flat appliqué). */
+  raised?: number;
+  /** Also place its mirror across the body's centre (x to -x). */
+  mirror?: boolean;
+}
+
+/** Quilting stitch pattern in flat pattern space. */
+export type QuiltingPattern = 'diamond' | 'channel' | 'box' | 'grid';
+
+/**
+ * Physical quilting puff between an outer shell and an inner backing/lining
+ * layer: stitched tight along the quilting grid while chamber interiors puff
+ * outward by `puff` with lofted rest lengths and dynamic XPBD tacks.
+ */
+export interface GarmentQuilting {
+  /** Stitch pattern in flat UV space (default `'diamond'`). */
+  pattern?: QuiltingPattern;
+  /** Distance between adjacent quilting stitch lines, metres (default 0.08). */
+  spacing?: number;
+  /** Outward puff loft at the center of each quilted chamber, metres (default 0.012). */
+  puff?: number;
+  /** Draw topstitching along quilting stitch lines (default true). */
+  stitch?: boolean;
+  /** Optional panel name(s) to quilt (`'front'`, `'back'`, `'sleeve'`, ...); unset quilts all panels. */
+  panels?: string[];
 }
 
 /**
@@ -1104,6 +1183,8 @@ export interface GarmentLining {
   turnUp?: number;
   /** The jump pleat at a turn-up: lining cut this much longer than where it is sewn, a fold that lets the shell move, metres (default 0.015; pattern only). */
   jump?: number;
+  /** Optional quilting puff stitching the shell and lining together into puffed chambers. */
+  quilting?: boolean | GarmentQuilting;
 }
 
 export interface GarmentDraft {
@@ -1176,8 +1257,10 @@ export interface GarmentDraft {
   cuts?: (GarmentPlane & { name?: string })[];
   /** More seams, each cutting the garment along a plane: princess lines, a yoke, a centre-back opening. */
   seams?: GarmentPlaneSeam[];
-  /** Studs, buttons (with buttonholes on openings), a zipper, beads: along the garment's edges and seams. */
+  /** Studs, buttons, zippers, beads, sequins, pearls, etc.: along lines, at points, or scattered over panels. */
   trims?: GarmentTrim[];
+  /** Placed appliqué motifs (star, heart, diamond, circle, crest, flower, badge, patch) sewn onto panels. */
+  motifs?: GarmentMotif[];
   /** Boning in channels along the garment's lines (`side`, a draft seam's name, `top`, `hem`, ...). */
   rods?: GarmentRod[];
   /**
@@ -1274,6 +1357,8 @@ export interface GarmentDraft {
   inside?: GarmentFace;
   /** Lined: true for the default lining, or one of these. Unset or false: unlined. */
   lining?: boolean | GarmentLining;
+  /** Quilted puff between outer shell and inner backing/lining: true for default diamond quilting, or a GarmentQuilting spec. */
+  quilting?: boolean | GarmentQuilting;
   material?: FabricName;
   rgba?: number[];
 }

@@ -33,11 +33,13 @@ import { mirrorPanels } from './shellMirror';
 import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
 import { BOARD_STIFFNESS, type Board } from './clothBoards';
-import { garmentFabricName, garmentForm, garmentInterfacing, garmentSettings, interfacingOf, liningSettings, type GarmentPieceRole } from './garments';
+import { garmentFabricName, garmentForm, garmentInterfacing, garmentSettings, interfacingOf, LINING_DEFAULTS, LINING_SHADE, liningSettings, quiltingSettings, type GarmentPieceRole } from './garments';
 import { fused } from './clothFabricData';
 import { bodyFormGeoms, bodyFormProfile, bodyFormSection, bodyLandmarks, clampBodyForm } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces, stackLayerOffset } from './garmentAttached';
+import { motifPieces, pieceMotifPieces, scatterTrimsOnPanels } from './garmentMotifs';
+import { panelQuilted, quiltProfile, quiltStitchTrims, quiltVertexHeights } from './garmentQuilting';
 import { strapPieces } from './garmentStraps';
 import { cordPieces } from './garmentCords';
 import { insertPieces } from './garmentInserts';
@@ -91,6 +93,9 @@ export interface ClothTrim {
   /** Between `particle` and this one, `t` of the way (finer than the cloth's points). */
   toward?: number;
   t?: number;
+  /** Optional barycentric placement inside a local triangle `[a, b, c]` with weights `[w0, w1, w2]`. */
+  tri?: [number, number, number];
+  bary?: [number, number, number];
   /** Set off across its line, metres. */
   offset?: number;
   /** Its run along a line, in order (a zip's tape is drawn through one), and whether it ends one (where a zip's slider sits). */
@@ -127,6 +132,15 @@ const TRIM_DEFAULTS: Record<GarmentTrim['kind'], { size: number; spacing: number
   buckle: { size: 0.038, spacing: 1, rgba: [0.82, 0.78, 0.65, 1] },
   // Topstitching: a dash of thread `size` long every `spacing`.
   stitch: { size: 0.0032, spacing: 0.0048, rgba: [0.86, 0.68, 0.32, 1] },
+  sequin: { size: 0.006, spacing: 0.009, rgba: [0.95, 0.85, 0.35, 1] },
+  rhinestone: { size: 0.005, spacing: 0.012, rgba: [0.94, 0.96, 1.0, 1] },
+  pearl: { size: 0.007, spacing: 0.014, rgba: [0.96, 0.94, 0.9, 1] },
+  eyelet: { size: 0.009, spacing: 0.03, rgba: [0.78, 0.74, 0.62, 1] },
+  hook: { size: 0.012, spacing: 0.04, rgba: [0.76, 0.76, 0.8, 1] },
+  pompom: { size: 0.02, spacing: 0.035, rgba: [0.92, 0.88, 0.82, 1] },
+  tassel: { size: 0.028, spacing: 0.035, rgba: [0.85, 0.72, 0.35, 1] },
+  piping: { size: 0.0045, spacing: 0.005, rgba: [0.18, 0.18, 0.2, 1] },
+  ribbon: { size: 0.018, spacing: 0.08, rgba: [0.78, 0.18, 0.25, 1] },
 };
 
 /**
@@ -565,8 +579,8 @@ class EdgeSet {
   }
 }
 
-/** Each point to every point two edges from it in the same flat layout, at their flat distance (relaxed along softer anisotropic directions). */
-function addLimits(tris: number[], uv: number[][], particleOf: (local: number) => number, out: EdgeSet, pm?: Pick<ClothMaterial, 'weftScale' | 'biasScale' | 'give'>, grainDeg = 0) {
+/** Each point to every point two edges from it in the same flat layout, at their flat distance (relaxed along softer anisotropic directions, or lofted for quilting). */
+function addLimits(tris: number[], uv: number[][], particleOf: (local: number) => number, out: EdgeSet, pm?: Pick<ClothMaterial, 'weftScale' | 'biasScale' | 'give'>, grainDeg = 0, loft?: number[]) {
   const nbr = new Map<number, Set<number>>();
   for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
     const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
@@ -581,10 +595,10 @@ function addLimits(tris: number[], uv: number[][], particleOf: (local: number) =
       const next: number[] = [];
       for (const b of frontier) for (const c of nbr.get(b) ?? []) if (!seen.has(c)) { seen.add(c); next.push(c); }
       if (ring >= 2) for (const c of next) if (c > a) {
-        const du = uv[a][0] - uv[c][0], dv = uv[a][1] - uv[c][1];
+        const du = uv[a][0] - uv[c][0], dv = uv[a][1] - uv[c][1], dh = loft ? loft[a] - loft[c] : 0;
         const aniso = pm ? anisotropicEdgeScale(pm, du, dv, grainDeg) : 1;
         const limitScale = aniso < 1 && pm ? 1 + Math.min(0.25, pm.give * (1 - aniso)) : 1;
-        out.add(particleOf(a), particleOf(c), Math.hypot(du, dv) * limitScale);
+        out.add(particleOf(a), particleOf(c), Math.hypot(du, dv, dh) * limitScale);
       }
       frontier = next;
     }
@@ -976,8 +990,9 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     if (!form.bodyForm) throw new Error(`the garment '${name}' is fitted to '${spec.garment.fitTo}', which is not a body form here`);
     fitTo = spec.garment.fitTo;
     loose = !spec.garment.fitTo;
-    // Lined, it stands off the body further by the lining's room, as if worn a little further out.
-    const standLayer = (spec.layer ?? 0) + (spec.garment.lining ? liningRoom(material.thickness) / LAYER_GAP : 0);
+    // Lined or quilted, it stands off the body further by the lining's room, as if worn a little further out.
+    const quilting = quiltingSettings(spec.garment);
+    const standLayer = (spec.layer ?? 0) + (spec.garment.lining || quilting ? liningRoom(material.thickness) / LAYER_GAP : 0);
     const shell = paintlessShell({ ...spec.garment, material: materialName }, form.bodyForm, standLayer, material, Object.keys(fabrics ?? {}));
     if (shell.warnings?.length) warnings.push(...shell.warnings);
     if (shell.part?.length) garmentParts = [...new Set(shell.part)];
@@ -1059,6 +1074,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     };
 
     const panelSide: ('left' | 'right')[] = [];
+    const puffByParticle = new Map<number, number>();
     const standWidth = (trim: GarmentTrim) => trim.stand ?? 2.2 * (trim.size ?? TRIM_DEFAULTS.button.size);
     const shellNormals = vertexNormals(shell.points, shell.tris, world);
     const hostPanels: HostPanel[] = [], wornPanels: HostPanel[] = [];
@@ -1197,6 +1213,19 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const pm = fusedTo ? fused(own, fusedTo) : own;
       const grainDeg = grainOf(panel.name);
       const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
+      const isQuiltedPanel = !asPieces && !!quilting && quilting.puff > 0 && panelQuilted(panel.name, quilting);
+      const qHeights = isQuiltedPanel ? quiltVertexHeights(piece.uv, piece.outline, quilting!.pattern, quilting!.spacing, quilting!.puff) : undefined;
+      if (qHeights) {
+        for (let i = 0; i < piece.uv.length; i++) {
+          const h = qHeights[i];
+          if (h <= 0) continue;
+          const p = particleOf(i);
+          if (puffByParticle.has(p)) continue;
+          puffByParticle.set(p, h);
+          const n = shellNormals[piece.points[i]];
+          x0[p] = [x0[p][0] + n[0] * h, x0[p][1] + n[1] * h, x0[p][2] + n[2] * h];
+        }
+      }
       for (let t = 0; t < piece.tris.length; t += 3) {
         const [i, j, l] = [piece.tris[t], piece.tris[t + 1], piece.tris[t + 2]];
         const [a, b, c] = [particleOf(i), particleOf(j), particleOf(l)];
@@ -1204,7 +1233,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         panelOf.push(k);
         for (const [p, q] of [[i, j], [j, l], [l, i]]) {
           const du = piece.uv[p][0] - piece.uv[q][0], dv = piece.uv[p][1] - piece.uv[q][1];
-          edges.add(particleOf(p), particleOf(q), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+          const dh = qHeights ? qHeights[p] - qHeights[q] : 0;
+          edges.add(particleOf(p), particleOf(q), Math.hypot(du, dv, dh), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
         }
         addMass(a, b, c, flatArea(piece.uv[i], piece.uv[j], piece.uv[l]), pm.arealDensity);
       }
@@ -1212,7 +1242,9 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       if (piece.edgeEase) piece.edgeEase.forEach((e, c) => { if (e > 0) edges.setMinRatio(particleOf(piece.tris[c]), particleOf(piece.tris[c - (c % 3) + ((c + 1) % 3)]), 1 / (1 + e)); });
       if (material.bending) {
         const before = bends.quads.length / 4;
-        const pressedRest = settings.pressed && !spread ? piece.points.map((g) => toWorld(shell.points[g])) : undefined;
+        const pressedRest = (settings.pressed || isQuiltedPanel) && !spread
+          ? piece.points.map((g, i) => (isQuiltedPanel ? x0[particleOf(i)] : toWorld(shell.points[g])))
+          : undefined;
         addBends(piece.tris, piece.uv, particleOf, bends, bendScale, pressedRest);
         // Gathered or pleated cloth keeps the set of its folds as sewn, as a seam
         // keeps its modelled curve (addSeamBends): resting flat, a spread piece
@@ -1240,7 +1272,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           }
         }
       }
-      addLimits(piece.tris, piece.uv, particleOf, limits, pm, grainDeg);
+      addLimits(piece.tris, piece.uv, particleOf, limits, pm, grainDeg, qHeights);
       if (spread) {
         // Sewn into its seam: along it, crushed into the seam finer than the mesh; each point held to where it is sewn.
         for (const [a, b, ratio] of spread.crushed) edges.setMinRatio(particleOf(a), particleOf(b), ratio);
@@ -1284,6 +1316,9 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           if (tr) trims.push(tr);
         }
       }
+      if (isQuiltedPanel && quilting!.stitch) {
+        trims.push(...quiltStitchTrims(piece.uv, piece.tris, quilting!.pattern, quilting!.spacing));
+      }
       const tint = panel.name.startsWith('back') ? 0.85 : 1;
       const ids = spread ? spread.points.slice() : piece.points.slice();
       let near: number[] | undefined;
@@ -1308,6 +1343,14 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       ];
       const classified = cutEdges(cutPieces, lines);
       cutPieces.forEach((c, i) => { const f = groups[c.group].flat; if (f) { f.ids = c.ids; f.edges = classified[i]; } });
+    }
+    // Area-scattered trims (Poisson-disk sampling in flat UV space per panel).
+    if (settings.trims?.some((tr) => tr.scatter)) {
+      const scattered = scatterTrimsOnPanels(hostPanels, x0, settings.trims, TRIM_DEFAULTS);
+      for (const [pIdx, list] of scattered) {
+        const grp = groups[cutPieces[pIdx].group];
+        (grp.trims ??= []).push(...list);
+      }
     }
     // A spread piece hangs from the seam it is tacked to, whose points no
     // longer share its triangles' mass: half of each tacked point's mass is
@@ -1486,7 +1529,13 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // moves the shell's points has (a button stand raises the lapping front's
     // edge after they are cut).
     let reseatHeld = () => {};
-    const lining = liningSettings(spec.garment);
+    const lining = liningSettings(spec.garment) ?? (quilting ? {
+      ...LINING_DEFAULTS,
+      facing: 0,
+      turnUp: 0,
+      jump: 0,
+      rgba: [colour[0] * LINING_SHADE, colour[1] * LINING_SHADE, colour[2] * LINING_SHADE, colour[3] ?? 1],
+    } : null);
     if (lining) {
       const lineNames = [...shell.edges, ...shell.seams].map((l) => l.name);
       for (const f of lining.faced ?? []) if (!lineNames.some((l) => linePicks(l, f))) warnings.push(`lining.faced '${f}' names no line of this garment (its lines: ${[...new Set(lineNames)].sort().join(', ')}).`);
@@ -1501,7 +1550,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const stretchOf = redrawnStretch.size ? (a: number, b: number) => redrawnStretch.get(a < b ? `${a},${b}` : `${b},${a}`) ?? 1 : undefined;
       const cut = liningPieces(stretchOf ? { ...shell, stretchOf } : shell, flats, keyOf, {
         facing: lining.facing, faced: lining.faced, turnUp: lining.turnUp, jump: lining.jump,
-        ease: lining.ease ?? 2 * Math.PI * liningDepth,
+        ease: lining.ease ?? (quilting ? 0 : 2 * Math.PI * liningDepth),
       }, mirroredOf);
       // The shell's triangles, by panel, as particles: what each point is held to.
       const hostTris = hostPanels.map((hp) => hp.tris.map((l) => hp.particles[l]));
@@ -1547,6 +1596,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       };
       for (const piece of cut.pieces) {
         const panelName = shell.panels[piece.panel].name;
+        const isQuiltedLining = !asPieces && piece.role === 'lining' && !!quilting && quilting.puff > 0 && panelQuilted(panelName, quilting);
         const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
         const matName: FabricName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
         const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
@@ -1580,6 +1630,24 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           } else if (flat) {
             // Not on its panel as laid out (a point a gathered panel's spread left out): flat with it.
             x0.push(flat);
+          } else if (isQuiltedLining) {
+            // Quilted chamber: tack stitch lines tightly at -t and chamber peaks
+            // (where the dome normal is flat/un-tilted) at -(t + hShell) so
+            // quilted volume is held in XPBD without lateral flank distortion.
+            const prof = quiltProfile(piece.uv[l][0], piece.uv[l][1], quilting!.pattern, quilting!.spacing);
+            if (piece.tacked[l] || prof <= 0.25 || prof >= 0.75) {
+              const probe = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, 0, false, 0);
+              const hShell = piece.tacked[l] ? 0 : probe.tack.tri.reduce((acc, q, j) => acc + probe.tack.bary[j] * (puffByParticle.get(q) ?? 0), 0);
+              const qOff = -(t + hShell);
+              const n = [0, 1, 2].map((c) => probe.tack.tri.reduce((acc, q, j) => acc + probe.tack.bary[j] * normalOf(q)[c], 0));
+              const nl = Math.hypot(n[0], n[1], n[2]) || 1;
+              const held = [0, 1, 2].map((c) => probe.at[c] + (n[c] / nl) * qOff);
+              heldAt.set(p, { particle: p, tri: probe.tack.tri, bary: probe.tack.bary, offset: qOff });
+              x0.push(held);
+            } else {
+              const dep = liningDepth * piece.inset[l];
+              x0.push([at[0] - nWorld.x * dep, at[1] - nWorld.y * dep, at[2] - nWorld.z * dep]);
+            }
           } else if (piece.tacked[l]) {
             // Held inside the shell where it lies: the sheets' gap in from it.
             const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
@@ -1662,9 +1730,12 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     }
     // Elastic in its casings along the garment's lines.
     for (const el of settings.elastics ?? []) for (const { run, closed } of chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], el.along)) addElasticRun(run, closed, el);
-    // Sewn on: pockets on their panels; a belt round it and its loops.
+    // Sewn on: pockets on their panels; placed appliqué motifs; a belt round it and its loops.
     const spacing = spec.spacing ?? DEFAULT_CLOTH_SPACING;
     const addOns = pocketPieces(settings.pockets ?? [], hostPanels, x0, spacing, colour);
+    if (settings.motifs?.length) {
+      addOns.push(...motifPieces(settings.motifs, hostPanels, x0, spacing, form.bodyForm, toWorld, addOns));
+    }
     const beltSpec: GarmentBelt | null = settings.belt ? (typeof settings.belt === 'object' ? settings.belt : {}) : null;
     const loopCount = settings.beltLoops === undefined ? (beltSpec ? 5 : 0) : typeof settings.beltLoops === 'number' ? Math.max(0, Math.round(settings.beltLoops)) : settings.beltLoops ? 5 : 0;
     if (beltSpec || loopCount) {
@@ -2387,6 +2458,21 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const trims: ClothTrim[] = p.trims?.length
         ? trimPoints(m.start, edgeLines, p.trims, m.tris).flatMap((pl) => placedTrim(pl, (q) => q) ?? [])
         : [];
+      const needHost = p.trims?.some((tr) => tr.scatter) || !!p.motifs?.length;
+      const pieceHost: HostPanel | undefined = needHost ? (() => {
+        const pNormals = vertexNormals(m.start, m.tris, world);
+        return {
+          name: p.name,
+          uv: m.uv,
+          tris: m.tris,
+          particles: m.uv.map((_, i) => off + i),
+          normal: (l: number) => pNormals[l] ?? [0, 0, 1],
+        };
+      })() : undefined;
+      if (pieceHost && p.trims?.some((tr) => tr.scatter)) {
+        const sc = scatterTrimsOnPanels([pieceHost], x0, p.trims, TRIM_DEFAULTS).get(0);
+        if (sc?.length) trims.push(...sc);
+      }
       groups.push({
         name: `${name}__${p.name}`, rgba: p.rgba ?? [0.25, 0.5, 0.85, 1], material: p.material ?? materialName,
         particles: m.uv.map((_, i) => off + i), tris: m.tris.slice(),
@@ -2396,6 +2482,38 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         // Only a piece's own print rides on its group; the cloth's is read from the node.
         ...(p.pattern ? { pattern: p.pattern } : {}),
       });
+      if (pieceHost && p.motifs?.length) {
+        const pieceSpacing = (spec.spacing ?? DEFAULT_CLOTH_SPACING) * (p.spacingScale ?? 1);
+        for (const motifPiece of pieceMotifPieces(p.motifs, pieceHost, x0, pieceSpacing, toWorld)) {
+          const mBase = x0.length;
+          const mParticleOf = (local: number) => mBase + local;
+          const mMat = motifPiece.material ? fabricMaterial(motifPiece.material, fabrics) : pm;
+          const mStretch = (mMat.young * mMat.thickness) / (material.young * material.thickness);
+          const mBend = clothBendRigidity(mMat) / Math.max(1e-12, clothBendRigidity(material));
+          for (const q of motifPiece.start) { x0.push(q); mass.push(0); }
+          for (let t = 0; t < motifPiece.tris.length; t += 3) {
+            const [i, j, l] = [motifPiece.tris[t], motifPiece.tris[t + 1], motifPiece.tris[t + 2]];
+            tris.push(mBase + i, mBase + j, mBase + l);
+            for (const [a, b] of [[i, j], [j, l], [l, i]]) {
+              const du = motifPiece.uv[a][0] - motifPiece.uv[b][0], dv = motifPiece.uv[a][1] - motifPiece.uv[b][1];
+              edges.add(mBase + a, mBase + b, Math.hypot(du, dv), mStretch * anisotropicEdgeScale(mMat, du, dv, 0));
+            }
+            const mm = (mMat.arealDensity * flatArea(motifPiece.uv[i], motifPiece.uv[j], motifPiece.uv[l])) / 3;
+            mass[mBase + i] += mm; mass[mBase + j] += mm; mass[mBase + l] += mm;
+          }
+          if (material.bending) addBends(motifPiece.tris, motifPiece.uv, mParticleOf, bends, mBend, motifPiece.pressed ? motifPiece.start : undefined);
+          addLimits(motifPiece.tris, motifPiece.uv, mParticleOf, limits, mMat, 0);
+          for (const tk of motifPiece.tacks) tacks.push({ particle: mBase + tk.local, tri: tk.tri, bary: tk.bary, offset: tk.offset, lift: tk.lift });
+          groups.push({
+            name: `${name}__${motifPiece.name}`,
+            rgba: motifPiece.rgba,
+            material: motifPiece.material ?? p.material ?? materialName,
+            particles: motifPiece.uv.map((_, i) => mBase + i),
+            tris: motifPiece.tris.slice(),
+            flat: { uv: motifPiece.uv.map(([u, vv]) => [u, vv]), outline: motifPiece.outline.slice(), strain95: 0, ...(motifPiece.source ? { source: motifPiece.source } : {}) },
+          });
+        }
+      }
     }
     for (const s of mesh.stitches) addStitch(base[s.a[0]] + s.a[1], base[s.b[0]] + s.b[1], sewTime);
     for (const el of spec.elastics ?? []) {

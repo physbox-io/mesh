@@ -5,12 +5,12 @@
  * (garmentFlatten.ts).
  */
 
-import type { BodyFormMeasurements, ClothPatternPrint, FabricName, GarmentDraft, GarmentFace, GarmentInterfacing, GarmentKind, GarmentLine, InterfacingKind, SleeveCut } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothPatternPrint, FabricName, GarmentDraft, GarmentFace, GarmentInterfacing, GarmentKind, GarmentLine, InterfacingKind, QuiltingPattern, SleeveCut } from '../../types/cloth';
 import { CAP_NEED } from './garmentFullness';
 import type { SceneNode } from '../../types/scene';
 import { pieceNamePicks } from './clothNames';
 
-type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'straps' | 'cords' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'sleevePieces' | 'sleeveCut' | 'sleeveCutL' | 'sleeveCutR' | 'inserts' | 'pieceFabrics' | 'pieceGrains' | 'inside' | 'lining' | 'outlines' | 'interfacing';
+type OptionalGarmentFields = 'collar' | 'lapels' | 'top' | 'legs' | 'over' | 'from' | 'to' | 'cap' | 'gores' | 'opening' | 'trims' | 'motifs' | 'waistEase' | 'elastics' | 'pockets' | 'beltLoops' | 'belt' | 'straps' | 'cords' | 'pattern' | 'cuts' | 'seams' | 'rods' | 'darts' | 'fullness' | 'edges' | 'sculpt' | 'curves' | 'attached' | 'pressed' | 'sleeveL' | 'sleeveR' | 'sleevePieces' | 'sleeveCut' | 'sleeveCutL' | 'sleeveCutR' | 'inserts' | 'pieceFabrics' | 'pieceGrains' | 'inside' | 'lining' | 'quilting' | 'outlines' | 'interfacing';
 
 /** Settings every garment has; what it covers (`top`, `legs`, or a tube's `over`, `from`, `to`, `cap`) says which kind it is. */
 export type GarmentSettings = Required<Omit<GarmentDraft, 'garment' | 'fitTo' | 'form' | OptionalGarmentFields>> & Pick<GarmentDraft, OptionalGarmentFields>;
@@ -105,6 +105,37 @@ export function liningSettings(draft: GarmentDraft): LiningSettings | null {
   const given = l === true ? {} : Object.fromEntries(Object.entries(l).filter(([, v]) => v != null));
   const c = garmentSettings(draft).rgba;
   return { ...LINING_DEFAULTS, rgba: [c[0] * LINING_SHADE, c[1] * LINING_SHADE, c[2] * LINING_SHADE, c[3] ?? 1], ...given } as LiningSettings;
+}
+
+export interface QuiltingSettings {
+  pattern: QuiltingPattern;
+  spacing: number;
+  puff: number;
+  stitch: boolean;
+  panels?: string[];
+}
+
+export const QUILTING_DEFAULTS = {
+  pattern: 'diamond' as QuiltingPattern,
+  spacing: 0.08,
+  puff: 0.012,
+  stitch: true,
+};
+
+/** A draft's quilting puff settings (from `draft.quilting` or `draft.lining.quilting`), or null if unquilted. */
+export function quiltingSettings(draft: GarmentDraft): QuiltingSettings | null {
+  const raw = draft.quilting ?? (typeof draft.lining === 'object' && draft.lining ? draft.lining.quilting : undefined);
+  if (!raw) return null;
+  const given = raw === true ? {} : Object.fromEntries(Object.entries(raw).filter(([, v]) => v != null));
+  const spacing = Math.max(0.01, typeof given.spacing === 'number' ? given.spacing : QUILTING_DEFAULTS.spacing);
+  const puff = Math.max(0, typeof given.puff === 'number' ? given.puff : QUILTING_DEFAULTS.puff);
+  return {
+    ...QUILTING_DEFAULTS,
+    ...given,
+    spacing,
+    puff,
+    stitch: given.stitch !== false,
+  } as QuiltingSettings;
 }
 
 /** What a garment's piece is beyond its panels and add-ons: one of its lining's pieces, or a facing. */

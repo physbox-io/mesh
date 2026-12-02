@@ -30,13 +30,28 @@ const listed = (names: Iterable<string>) => [...new Set(names)].sort().join(', '
  * panels, `panels` its panels and `pieces` every piece it was cut into, add-ons
  * included.
  */
-export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'pieceGrains' | 'outlines' | 'curves' | 'cords'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'> & { garment?: Pick<GarmentDraft, 'interfacing'> }, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
+export function garmentNameWarnings(draft: Pick<GarmentDraft, 'trims' | 'motifs' | 'quilting' | 'lining' | 'rods' | 'elastics' | 'attached' | 'fullness' | 'pockets' | 'pieceFabrics' | 'pieceGrains' | 'outlines' | 'curves' | 'cords'>, spec: Pick<ClothSpec, 'arrange' | 'fasten'> & { garment?: Pick<GarmentDraft, 'interfacing'> }, lines: string[], seams: string[], panels: string[], pieces: string[]): string[] {
   const out: string[] = [];
   const line = (where: string, along: string | undefined) => {
     if (along === undefined || lines.some((l) => linePicks(l, along))) return;
     out.push(`${where} '${along}' names no line of this garment (its lines: ${listed(lines)}).`);
   };
-  (draft.trims ?? []).forEach((t, i) => line(`trims[${i}].along`, t.along));
+  (draft.trims ?? []).forEach((t, i) => {
+    line(`trims[${i}].along`, t.along);
+    if (t.scatter?.on) {
+      const names = Array.isArray(t.scatter.on) ? t.scatter.on : [t.scatter.on];
+      for (const p of names) if (!panels.some((q) => piecePicks(q, p))) out.push(`trims[${i}].scatter.on '${p}' names no panel (its panels: ${listed(panels)}).`);
+    }
+  });
+  (draft.motifs ?? []).forEach((m, i) => {
+    if (m.on && !panels.some((q) => piecePicks(q, m.on!))) out.push(`motifs[${i}].on '${m.on}' names no panel (its panels: ${listed(panels)}).`);
+  });
+  const qCfg = typeof draft.quilting === 'object' && draft.quilting
+    ? draft.quilting
+    : typeof draft.lining === 'object' && draft.lining && typeof draft.lining.quilting === 'object' && draft.lining.quilting
+      ? draft.lining.quilting
+      : null;
+  for (const p of qCfg?.panels ?? []) if (!panels.some((q) => piecePicks(q, p))) out.push(`quilting.panels '${p}' names no panel (its panels: ${listed(panels)}).`);
   (draft.rods ?? []).forEach((r, i) => line(`rods[${i}].along`, r.along));
   (draft.elastics ?? []).forEach((e, i) => line(`elastics[${i}].along`, e.along));
   (draft.attached ?? []).forEach((a, i) => line(`attached[${i}].along`, a.along));

@@ -55,9 +55,45 @@ const TRIM_GEOMETRY: Record<string, () => THREE.BufferGeometry> = {
     outer.holes.push(hole);
     return new THREE.ExtrudeGeometry(outer, { depth: 0.14, bevelEnabled: true, bevelThickness: 0.025, bevelSize: 0.025, bevelSegments: 2 }).rotateX(-Math.PI / 2);
   },
+  sequin: () => new THREE.CylinderGeometry(0.5, 0.5, 0.08, 8).translate(0, 0.06, 0),
+  rhinestone: () => new THREE.CylinderGeometry(0.28, 0.5, 0.34, 8).translate(0, 0.17, 0),
+  pearl: () => new THREE.SphereGeometry(0.5, 12, 10).translate(0, 0.42, 0),
+  eyelet: () => new THREE.TorusGeometry(0.36, 0.14, 8, 16).rotateX(Math.PI / 2).translate(0, 0.1, 0),
+  hook: () => {
+    const parts = [
+      new THREE.BoxGeometry(0.65, 0.14, 0.14).translate(0, 0.12, 0.12),
+      new THREE.TorusGeometry(0.22, 0.08, 6, 12, Math.PI).rotateX(Math.PI / 2).translate(0.32, 0.12, 0),
+      new THREE.BoxGeometry(0.45, 0.12, 0.12).translate(0.1, 0.12, -0.18),
+    ];
+    const merged = mergeGeometries(parts)!;
+    for (const p of parts) p.dispose();
+    return merged;
+  },
+  pompom: () => new THREE.IcosahedronGeometry(0.5, 1).translate(0, 0.45, 0),
+  tassel: () => {
+    // Hanging down -z (local +z is up the body).
+    const parts = [
+      new THREE.CylinderGeometry(0.14, 0.18, 0.25, 8).rotateX(Math.PI / 2).translate(0, 0.16, -0.12),
+      new THREE.ConeGeometry(0.32, 0.78, 10).rotateX(Math.PI / 2).translate(0, 0.16, -0.62),
+    ];
+    const merged = mergeGeometries(parts)!;
+    for (const p of parts) p.dispose();
+    return merged;
+  },
+  piping: () => new THREE.CylinderGeometry(0.48, 0.48, 1.15, 8).rotateZ(Math.PI / 2).translate(0, 0.32, 0),
+  ribbon: () => {
+    const parts = [
+      new THREE.ConeGeometry(0.26, 0.52, 6).rotateZ(Math.PI / 2).scale(1, 0.45, 1).translate(-0.28, 0.14, 0),
+      new THREE.ConeGeometry(0.26, 0.52, 6).rotateZ(-Math.PI / 2).scale(1, 0.45, 1).translate(0.28, 0.14, 0),
+      new THREE.BoxGeometry(0.2, 0.18, 0.2).translate(0, 0.14, 0),
+    ];
+    const merged = mergeGeometries(parts)!;
+    for (const p of parts) p.dispose();
+    return merged;
+  },
 };
 /** Turned along its line rather than up the body. */
-const ALONG = new Set(['zipper', 'stitch', 'slider']);
+const ALONG = new Set(['zipper', 'stitch', 'slider', 'piping']);
 /** Rigid and wider than the cloth's spacing: raised onto the highest cloth under it (a cap's button onto the tips of its gores, not among them). */
 const RESTS_ON = new Set(['buckle', 'button']);
 /** A slider is this many teeth across. */
@@ -100,8 +136,16 @@ export function buildClothTrims(flex: FlexInfo): BuiltClothTrims {
     if (items.length === 0) continue;
     const geom = cloneTrimGeometry(kind);
     const c = items[0].rgba;
-    const matte = kind === 'button' || kind === 'buttonhole' || kind === 'stitch';
-    const mat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(c[0], c[1], c[2]), metalness: matte ? 0 : 0.9, roughness: matte ? 0.6 : 0.3 });
+    const matte = kind === 'button' || kind === 'buttonhole' || kind === 'stitch' || kind === 'pompom' || kind === 'tassel' || kind === 'piping' || kind === 'ribbon';
+    const isPearl = kind === 'pearl';
+    const isGem = kind === 'rhinestone';
+    const isSequin = kind === 'sequin';
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(c[0], c[1], c[2]),
+      metalness: isSequin ? 0.95 : isGem ? 0.4 : isPearl ? 0.1 : matte ? 0 : 0.9,
+      roughness: isGem ? 0.05 : isSequin ? 0.12 : isPearl ? 0.18 : matte ? 0.65 : 0.3,
+      ...(isPearl || isGem ? { clearcoat: isGem ? 1.0 : 0.8, clearcoatRoughness: 0.08 } : {}),
+    });
     const mesh = new THREE.InstancedMesh(geom, mat, items.length);
     mesh.frustumCulled = false; mesh.castShadow = kind !== 'stitch';
     // Decorative stitches/teeth/buttons are skipped in STL/3MF exports so
@@ -146,6 +190,31 @@ const _tz = new THREE.Vector3();
 let _tapeScratch = new Float64Array(0);
 
 function evalTrimFrame(t: Trim, p: ArrayLike<number>, n: ArrayLike<number>, h: number) {
+  if (t.tri && t.bary) {
+    const i0 = 3 * t.tri[0], i1 = 3 * t.tri[1], i2 = 3 * t.tri[2];
+    const w0 = t.bary[0], w1 = t.bary[1], w2 = t.bary[2];
+    _at.set(
+      w0 * p[i0] + w1 * p[i1] + w2 * p[i2],
+      w0 * p[i0 + 1] + w1 * p[i1 + 1] + w2 * p[i2 + 1],
+      w0 * p[i0 + 2] + w1 * p[i1 + 2] + w2 * p[i2 + 2],
+    );
+    _nv.set(
+      w0 * n[i0] + w1 * n[i1] + w2 * n[i2],
+      w0 * n[i0 + 1] + w1 * n[i1 + 1] + w2 * n[i2 + 1],
+      w0 * n[i0 + 2] + w1 * n[i1 + 2] + w2 * n[i2 + 2],
+    );
+    if (_nv.lengthSq() < 1e-12) _nv.set(0, 0, 1);
+    _nv.normalize();
+    if (t.flip) _nv.negate();
+    _tan.set(p[i1] - p[i0], p[i1 + 1] - p[i0 + 1], p[i1 + 2] - p[i0 + 2]);
+    _tan.addScaledVector(_nv, -_tan.dot(_nv));
+    if (_tan.lengthSq() < 1e-14) _tan.set(0, 0, 1).addScaledVector(_nv, -_nv.z);
+    if (_tan.lengthSq() < 1e-14) _tan.set(1, 0, 0);
+    _tan.normalize();
+    _side.crossVectors(_nv, _tan);
+    _at.addScaledVector(_nv, h).addScaledVector(_side, t.offset ?? 0);
+    return;
+  }
   const a = 3 * t.particle, b = t.toward !== undefined ? 3 * t.toward : a, u = t.t ?? 0;
   _at.set(p[a] + (p[b] - p[a]) * u, p[a + 1] + (p[b + 1] - p[a + 1]) * u, p[a + 2] + (p[b + 2] - p[a + 2]) * u);
   _nv.set(n[a] + (n[b] - n[a]) * u, n[a + 1] + (n[b + 1] - n[a + 1]) * u, n[a + 2] + (n[b + 2] - n[a + 2]) * u);

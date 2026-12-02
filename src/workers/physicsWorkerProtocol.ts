@@ -6,7 +6,7 @@
 import type { OverloadCause } from '../utils/breakThresholds';
 import type { SceneGraph, ShakeLevel } from '../types/scene';
 import type { HydroBodyModel, WaterBasinWorld } from '../utils/hydrostatics';
-import type { ClothPatternPrint, FabricName, InterfacingKind } from '../types/cloth';
+import type { ClothPatternPrint, FabricName, InterfacingKind, TrimKind } from '../types/cloth';
 import type { ClothModel } from '../utils/cloth/clothModel';
 import type { FlatEdge } from '../utils/cloth/patternEdges';
 import type { CoSimChannel } from '../utils/coSimLink';
@@ -111,7 +111,7 @@ export interface FlexInfo {
 }
 
 export interface ClothTrimInfo {
-  kind: 'stud' | 'button' | 'buttonhole' | 'bead' | 'zipper' | 'buckle' | 'stitch';
+  kind: TrimKind;
   /** Local vertex index. */
   particle: number;
   size: number;
@@ -119,6 +119,9 @@ export interface ClothTrimInfo {
   /** Between `particle` and this one (local), `t` of the way: placed finer than the cloth's points. */
   toward?: number;
   t?: number;
+  /** Optional barycentric placement inside a local triangle `[a, b, c]` with weights `[w0, w1, w2]` (area scatter, quilting stitches). */
+  tri?: [number, number, number];
+  bary?: [number, number, number];
   /** Set off across its line, metres (left going along it). */
   offset?: number;
   /** Which run along a line it is in, in order: a zip's tape is drawn through its run. */

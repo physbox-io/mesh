@@ -13,7 +13,7 @@
  */
 
 import type {
-  BodyHeight, ClothMaterialName, ClothSpec, FormLimbName, GarmentCord, GarmentCurve, GarmentEdge, GarmentFullness, GarmentKind, GarmentRod, GarmentTrim,
+  BodyHeight, ClothMaterialName, ClothSpec, FormLimbName, GarmentCord, GarmentCurve, GarmentEdge, GarmentFullness, GarmentKind, GarmentRod, GarmentTrim, MotifKind, QuiltingPattern,
 } from '../../types/cloth';
 import { CLOTH_MATERIALS } from './clothMesh';
 import { GARMENT_DEFAULTS, SLEEVE_CUTS } from './garments';
@@ -23,7 +23,12 @@ const all = <T extends string>(r: Record<T, true>) => Object.keys(r) as T[];
 
 export const GARMENT_KINDS = Object.keys(GARMENT_DEFAULTS) as GarmentKind[];
 export const CLOTH_MATERIAL_NAMES = Object.keys(CLOTH_MATERIALS) as ClothMaterialName[];
-export const TRIM_KINDS = all<GarmentTrim['kind']>({ stud: true, button: true, buttonhole: true, bead: true, zipper: true, buckle: true, stitch: true });
+export const TRIM_KINDS = all<GarmentTrim['kind']>({
+  stud: true, button: true, buttonhole: true, bead: true, zipper: true, buckle: true, stitch: true,
+  sequin: true, rhinestone: true, pearl: true, eyelet: true, hook: true, pompom: true, tassel: true, piping: true, ribbon: true,
+});
+export const MOTIF_KINDS = all<MotifKind>({ star: true, heart: true, diamond: true, circle: true, crest: true, flower: true, badge: true, patch: true });
+export const QUILTING_PATTERNS = all<QuiltingPattern>({ diamond: true, channel: true, box: true, grid: true });
 export const ROD_KINDS = all<NonNullable<GarmentRod['kind']>>({ spiralSteel: true, flatSteel: true, plastic: true, hoopSteel: true });
 export const FULLNESS_KINDS = all<NonNullable<GarmentFullness['kind']>>({ ease: true, gather: true, knife: true, box: true, inverted: true });
 export const EDGE_ALONG = all<GarmentEdge['along']>({ neckline: true, hem: true, top: true, cuff: true, end: true });
@@ -125,6 +130,55 @@ const material = (out: Problems, where: string, v: unknown) => oneOf(out, `${whe
 
 const DRAFT_NUMBERS = ['ease', 'waistEase', 'length', 'flare', 'train', 'sleeve', 'sleeveL', 'sleeveR', 'cuff', 'armhole', 'neckline', 'from', 'to', 'gores'] as const;
 
+function checkTrimScatter(out: Problems, where: string, value: unknown): void {
+  if (value == null) return;
+  if (!isObj(value)) { out.push(`${where} must be an object.`); return; }
+  if (value.on != null && typeof value.on !== 'string' && !(Array.isArray(value.on) && value.on.every((s) => typeof s === 'string'))) {
+    out.push(`${where}.on must be a panel name or list of panel names.`);
+  }
+  finite(out, `${where}.count`, value.count);
+  if (typeof value.count === 'number' && value.count < 0) out.push(`${where}.count must be 0 or more.`);
+  finite(out, `${where}.spacing`, value.spacing);
+  if (typeof value.spacing === 'number' && value.spacing <= 0) out.push(`${where}.spacing must be more than 0.`);
+  finite(out, `${where}.seed`, value.seed);
+  finite(out, `${where}.jitter`, value.jitter);
+  if (typeof value.jitter === 'number' && (value.jitter < 0 || value.jitter > 1)) out.push(`${where}.jitter must be between 0 and 1.`);
+  if (value.z != null && (!Array.isArray(value.z) || value.z.length !== 2 || value.z.some((v) => typeof v !== 'number' || !Number.isFinite(v)))) {
+    out.push(`${where}.z must be [zMin, zMax].`);
+  }
+}
+
+function checkMotif(out: Problems, m: Record<string, unknown>, w: string, allowUv2: boolean): void {
+  oneOf(out, `${w}.kind`, m.kind, MOTIF_KINDS);
+  material(out, w, m.material);
+  if (m.at == null) out.push(`${w}.at is missing.`);
+  else if (allowUv2 && Array.isArray(m.at) && m.at.length === 2 && m.at.every((c) => typeof c === 'number' && Number.isFinite(c))) {
+    // Valid 2D [u, v] point on a flat ClothPiece.
+  } else {
+    checkGarmentPoint(out, `${w}.at`, m.at);
+  }
+  finite(out, `${w}.size`, m.size);
+  if (typeof m.size === 'number' && m.size <= 0) out.push(`${w}.size must be more than 0.`);
+  finite(out, `${w}.rotation`, m.rotation);
+  finite(out, `${w}.raised`, m.raised);
+  if (typeof m.raised === 'number' && m.raised < 0) out.push(`${w}.raised must be 0 or more.`);
+  if (m.mirror != null && typeof m.mirror !== 'boolean') out.push(`${w}.mirror must be true or false.`);
+}
+
+function checkQuilting(out: Problems, where: string, value: unknown): void {
+  if (value == null || typeof value === 'boolean') return;
+  if (!isObj(value)) { out.push(`${where} must be true, false or an object.`); return; }
+  oneOf(out, `${where}.pattern`, value.pattern, QUILTING_PATTERNS);
+  finite(out, `${where}.spacing`, value.spacing);
+  if (typeof value.spacing === 'number' && value.spacing <= 0) out.push(`${where}.spacing must be more than 0.`);
+  finite(out, `${where}.puff`, value.puff);
+  if (typeof value.puff === 'number' && value.puff < 0) out.push(`${where}.puff must be 0 or more.`);
+  if (value.stitch != null && typeof value.stitch !== 'boolean') out.push(`${where}.stitch must be true or false.`);
+  if (value.panels != null && (!Array.isArray(value.panels) || value.panels.some((p) => typeof p !== 'string'))) {
+    out.push(`${where}.panels must be a list of panel names.`);
+  }
+}
+
 function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void {
   if (g.garment == null) out.push(`${at}.garment is missing: give the kind, one of: ${GARMENT_KINDS.join(', ')}.`);
   else oneOf(out, `${at}.garment`, g.garment, GARMENT_KINDS);
@@ -136,7 +190,16 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   oneOf(out, `${at}.over`, g.over, FORM_LIMBS);
   for (const k of ['sleeveCut', 'sleeveCutL', 'sleeveCutR']) oneOf(out, `${at}.${k}`, g[k], SLEEVE_CUTS);
   if (g.sleevePieces != null && g.sleevePieces !== 1 && g.sleevePieces !== 2) out.push(`${at}.sleevePieces is ${JSON.stringify(g.sleevePieces)}: use 1 (one piece, an underarm seam) or 2 (a top and under sleeve), or leave it unset.`);
-  list(out, `${at}.trims`, g.trims, (t, w) => { oneOf(out, `${w}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${w}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); oneOf(out, `${w}.lap`, t.lap, ['left', 'right']); finite(out, `${w}.spacing`, t.spacing); finite(out, `${w}.size`, t.size); checkGarmentPoint(out, `${w}.at`, t.at); });
+  list(out, `${at}.trims`, g.trims, (t, w) => {
+    oneOf(out, `${w}.kind`, t.kind, TRIM_KINDS);
+    if (t.kind == null) out.push(`${w}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`);
+    oneOf(out, `${w}.lap`, t.lap, ['left', 'right']);
+    finite(out, `${w}.spacing`, t.spacing);
+    finite(out, `${w}.size`, t.size);
+    checkGarmentPoint(out, `${w}.at`, t.at);
+    checkTrimScatter(out, `${w}.scatter`, t.scatter);
+  });
+  list(out, `${at}.motifs`, g.motifs, (m, w) => checkMotif(out, m, w, false));
   list(out, `${at}.rods`, g.rods, (r, w) => oneOf(out, `${w}.kind`, r.kind, ROD_KINDS));
   list(out, `${at}.fullness`, g.fullness, (f, w) => {
     oneOf(out, `${w}.kind`, f.kind, FULLNESS_KINDS);
@@ -196,8 +259,10 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
         if (k !== 'ease' && typeof g.lining[k] === 'number' && (g.lining[k] as number) < 0) out.push(`${at}.lining.${k} must be 0 or more.`);
       }
       if (g.lining.faced != null && (!Array.isArray(g.lining.faced) || g.lining.faced.some((l) => typeof l !== 'string'))) out.push(`${at}.lining.faced must be a list of line names.`);
+      checkQuilting(out, `${at}.lining.quilting`, g.lining.quilting);
     }
   }
+  checkQuilting(out, `${at}.quilting`, g.quilting);
   list(out, `${at}.interfacing`, g.interfacing, (f, w) => { oneOf(out, `${w}.kind`, f.kind, ['woven', 'knit']); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   list(out, `${at}.pieceFabrics`, g.pieceFabrics, (f, w) => { material(out, w, f.material); face(f.inside, `${w}.inside`); if (typeof f.piece !== 'string' || !f.piece) out.push(`${w}.piece must name a piece (a panel, or a piece sewn on).`); });
   if (g.pieceGrains != null) {
@@ -290,7 +355,8 @@ function specProblems(cloth: Record<string, unknown>, at: string): string[] {
     material(out, w, p.material);
     finite(out, `${w}.grain`, p.grain);
     checkHoles(out, `${w}.holes`, p.holes);
-    list(out, `${w}.trims`, p.trims, (t, tw) => oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS));
+    list(out, `${w}.trims`, p.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); checkTrimScatter(out, `${tw}.scatter`, t.scatter); });
+    list(out, `${w}.motifs`, p.motifs, (m, mw) => checkMotif(out, m, mw, true));
   });
   list(out, `${at}.fasten`, cloth.fasten, (f, w) => { if (isObj(f.trim)) oneOf(out, `${w}.trim.kind`, f.trim.kind, TRIM_KINDS); });
   list(out, `${at}.ties`, cloth.ties, (t, w) => {
