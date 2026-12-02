@@ -2535,11 +2535,42 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       }
     }
   }
-  for (const p of points) {
-    if (p[2] >= FLOOR) continue;
-    const cy = centreY(L.hipZ), dx = p[0], dy = p[1] - cy, l = Math.hypot(dx, dy) || 1;
-    p[0] += (dx / l) * (FLOOR - p[2]); p[1] += (dy / l) * (FLOOR - p[2]); p[2] = FLOOR;
-    offSurfacePts.add(p);
+  // Floor pooling: lay any part of the shell below FLOOR onto z = FLOOR by its
+  // true meridional arc length past the floor-crossing ring, isotropically in
+  // all directions. Moving outward by the full drop = FLOOR - z ignored the
+  // radial flare already present below FLOOR (dr = r - rFloor), stretching a
+  // flared skirt/train to rFloor + dr + drop instead of rFloor + hypot(dr, drop).
+  if (points.some((p) => p[2] < FLOOR)) {
+    const cy = centreY(L.hipZ), N_BIN = 72;
+    const sumR = new Float64Array(N_BIN), cntR = new Int32Array(N_BIN);
+    for (const p of points) {
+      if (Math.abs(p[2] - FLOOR) > 0.06) continue;
+      const dx = p[0], dy = p[1] - cy, r = Math.hypot(dx, dy);
+      if (r < 1e-4) continue;
+      const th = Math.atan2(dy, dx), b = Math.floor((((th < 0 ? th + 2 * Math.PI : th) / (2 * Math.PI)) * N_BIN)) % N_BIN;
+      sumR[b] += r; cntR[b]++;
+    }
+    const rFloor = new Float64Array(N_BIN);
+    for (let b = 0; b < N_BIN; b++) {
+      if (cntR[b] > 0) { rFloor[b] = sumR[b] / cntR[b]; continue; }
+      for (let off = 1; off <= N_BIN / 2; off++) {
+        const b1 = (b + off) % N_BIN, b2 = (b - off + N_BIN) % N_BIN;
+        if (cntR[b1] > 0 && cntR[b2] > 0) { rFloor[b] = 0.5 * (sumR[b1] / cntR[b1] + sumR[b2] / cntR[b2]); break; }
+        if (cntR[b1] > 0) { rFloor[b] = sumR[b1] / cntR[b1]; break; }
+        if (cntR[b2] > 0) { rFloor[b] = sumR[b2] / cntR[b2]; break; }
+      }
+    }
+    for (const p of points) {
+      if (p[2] >= FLOOR) continue;
+      const dx = p[0], dy = p[1] - cy, l = Math.hypot(dx, dy) || 1;
+      const th = Math.atan2(dy, dx), fb = (((th < 0 ? th + 2 * Math.PI : th) / (2 * Math.PI)) * N_BIN);
+      const b0 = Math.floor(fb) % N_BIN, b1 = (b0 + 1) % N_BIN, tf = fb - Math.floor(fb);
+      const r0 = rFloor[b0] * (1 - tf) + rFloor[b1] * tf;
+      const dr = Math.max(0, l - r0), drop = FLOOR - p[2];
+      const push = Math.hypot(dr, drop) - dr;
+      p[0] += (dx / l) * push; p[1] += (dy / l) * push; p[2] = FLOOR;
+      offSurfacePts.add(p);
+    }
   }
   const shell: GarmentShell = compact({ points, cut, tris, seams, panels, edges, ...(marks.length ? { marks } : {}) });
   // Each insert's slit ends where it was cut, let down as the cloth there was.
