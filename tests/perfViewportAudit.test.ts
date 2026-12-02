@@ -188,7 +188,7 @@ describe('Viewport GPU disposal, useFrame hygiene, and Zustand selector regressi
   });
 
   it('avoids per-frame Matrix4 and setFromPoints GPU churn in hot useFrame loops', () => {
-    for (const file of ['src/components/scene/ColliderOverlay.tsx', 'src/components/scene/CsgGhosts.tsx']) {
+    for (const file of ['src/components/scene/CsgGhosts.tsx']) {
       const src = readSrc(file);
       const start = src.indexOf('useFrame(');
       const end = src.indexOf('\n  });', start);

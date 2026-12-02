@@ -99,7 +99,6 @@ beforeEach(() => {
     cameraView: 'perspective',
     cameraOverride: null,
   });
-  useViewQuality.setState({ showColliders: false });
   useCapture.setState({ clean: false });
 });
 
@@ -638,22 +637,19 @@ describe('View & Section command audit fixes', () => {
 
     try {
       useStore.setState({ showEdges: true, wireframe: false });
-      useViewQuality.setState({ showColliders: false });
-
       const [r1, r2] = await Promise.all([
         viewCommands.SCREENSHOT({ showEdges: false, wireframe: true, clean: true }, makeCtx()),
-        viewCommands.SCREENSHOT({ showColliders: true }, makeCtx()),
+        viewCommands.SCREENSHOT({ wireframe: true }, makeCtx()),
       ]) as Array<{ ok: boolean; view: Record<string, boolean> }>;
 
       expect(r1.ok).toBe(true);
       expect(r2.ok).toBe(true);
-      expect(r1.view).toEqual({ colliders: false, edges: false, wireframe: true, clean: true });
-      expect(r2.view).toEqual({ colliders: true, edges: true, wireframe: false, clean: false });
+      expect(r1.view).toEqual({ edges: false, wireframe: true, clean: true });
+      expect(r2.view).toEqual({ edges: true, wireframe: true, clean: false });
 
       // Global flags restored cleanly after overlapping calls
       expect(useStore.getState().showEdges).toBe(true);
       expect(useStore.getState().wireframe).toBe(false);
-      expect(useViewQuality.getState().showColliders).toBe(false);
       expect(useCapture.getState().clean).toBe(false);
     } finally {
       (globalThis as Record<string, unknown>).window = origWindow;

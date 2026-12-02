@@ -235,27 +235,23 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
   const prepareOnly = msg.prepareOnly === true || msg.prepare_only === true;
   const viewQuality = useViewQuality.getState();
   const before = {
-    colliders: viewQuality.showColliders,
     edges: useStore.getState().showEdges,
     wireframe: useStore.getState().wireframe,
     render: viewQuality.pathTrace,
   };
   const wanted = {
-    colliders: typeof msg.showColliders === 'boolean' ? msg.showColliders : before.colliders,
     edges: typeof msg.showEdges === 'boolean' ? msg.showEdges : before.edges,
     wireframe: typeof msg.wireframe === 'boolean' ? msg.wireframe : before.wireframe,
     render: prepareOnly ? true : (typeof msg.render === 'boolean' ? msg.render : before.render),
   };
   const apply = (v: typeof before) => {
     const vq = useViewQuality.getState();
-    if (vq.showColliders !== v.colliders) vq.setShowColliders(v.colliders);
     if (vq.pathTrace !== v.render) vq.setPathTrace(v.render);
     const s = useStore.getState();
     if (s.showEdges !== v.edges) s.toggleShowEdges();
     if (s.wireframe !== v.wireframe) s.toggleWireframe();
   };
-  const overridden = wanted.colliders !== before.colliders
-    || wanted.edges !== before.edges || wanted.wireframe !== before.wireframe
+  const overridden = wanted.edges !== before.edges || wanted.wireframe !== before.wireframe
     || wanted.render !== before.render;
   const clean = msg.clean === true;
   if (overridden) apply(wanted);
@@ -453,9 +449,6 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
   if (wanted.wireframe && !wanted.render) {
     notes.push('Wireframe view is on: bodies are drawn as their triangle edges, see-through, not as shaded solids. Pass wireframe: false for a shaded frame.');
   }
-  if (wanted.colliders && !wanted.render) {
-    notes.push('Collider overlay is on: coloured outlines are what the physics collides, drawn over the bodies.');
-  }
   return {
     ok: true,
     dataUrl,
@@ -465,7 +458,6 @@ async function takeScreenshot(msg: Record<string, unknown>, waitedInQueue = fals
     // canvas happened to be holding.
     rendered: Boolean(win?._physics_scene && win?._physics_camera),
     view: {
-      colliders: wanted.colliders,
       edges: wanted.edges,
       wireframe: wanted.wireframe,
       clean,

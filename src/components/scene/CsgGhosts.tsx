@@ -147,7 +147,7 @@ export const CsgGhostOutline = ({ geom, color, bounds, csgCentroid }: { geom: Sc
       case 'hfield': {
         const hf = geom.hfield;
         if (!hf || hf.nrow < 2 || hf.ncol < 2 || s.length < 3) return null;
-        // Downsample overlay to at most 32×32 so show_colliders stays crisp and fast.
+        // Downsample the outline to at most 32×32 so it stays crisp and fast.
         const stepR = Math.max(1, Math.floor(hf.nrow / 32));
         const stepC = Math.max(1, Math.floor(hf.ncol / 32));
         const rows: number[] = [];

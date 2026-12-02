@@ -3,7 +3,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '../../store/useStore';
-import { useViewQuality } from '../../store/viewQualityStore';
 import { callLlm, type LlmImage } from '../../utils/llmCall';
 import { drawableToLlmImage, llmImageUrl } from '../../utils/llmImageInput';
 import { decodeImageUrl } from '../../utils/decodeImage';
@@ -132,11 +131,10 @@ async function renderFrom(view: View, signal?: AbortSignal): Promise<LlmImage | 
   const d = viewDirection({ ...view, elevationDeg: Math.min(view.elevationDeg, 89) });
   const dist = diag * 1.8;
   const store = useStore.getState();
-  const before = { edges: store.showEdges, wire: store.wireframe, colliders: useViewQuality.getState().showColliders };
+  const before = { edges: store.showEdges, wire: store.wireframe };
   try {
     if (before.edges) store.toggleShowEdges();
     if (before.wire) store.toggleWireframe();
-    if (before.colliders) useViewQuality.getState().setShowColliders(false);
     store.setCameraOverride({ position: [centre[0] + d[0] * dist, centre[1] + d[1] * dist, centre[2] + d[2] * dist], target: centre });
     await settle(3, signal);
     if (signal?.aborted) return null;
@@ -146,7 +144,6 @@ async function renderFrom(view: View, signal?: AbortSignal): Promise<LlmImage | 
     const s = useStore.getState();
     if (before.edges && !s.showEdges) s.toggleShowEdges();
     if (before.wire && !s.wireframe) s.toggleWireframe();
-    if (before.colliders) useViewQuality.getState().setShowColliders(true);
   }
 }
 
