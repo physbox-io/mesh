@@ -1588,22 +1588,147 @@ export class ClothSim {
           rank.set(c, r);
           return r;
         };
-        const byRank: number[][] = [];
+        const selfByRank: number[][] = [];
+        const interSeed: number[] = [];
         let first = 0;
         for (let k = 0; k < this.stitchGap.length; k++) {
           if (!open(k)) continue;
           const pa = this.stitches[2 * k], pb = this.stitches[2 * k + 1];
-          if (laidOut[pa] && laidOut[pb] && find(pa) === find(pb)) (byRank[rankOf(find(pa))] ??= []).push(k);
-          else first = Math.max(first, this.stitchSew[k]);
+          if (laidOut[pa] && laidOut[pb] && find(pa) === find(pb)) (selfByRank[rankOf(find(pa))] ??= []).push(k);
+          else { first = Math.max(first, this.stitchSew[k]); interSeed.push(pa, pb); }
         }
         // Nothing sewn first: its seams to itself from the start, as before.
         let from = first;
-        if (from > 0) for (const ks of byRank) {
-          if (!ks?.length) continue;
-          let longest = 0;
-          for (const k of ks) { this.stitchOn[k] = 0; longest = Math.max(longest, this.stitchSew[k]); }
-          phases.push({ from, ks });
-          from += longest;
+        if (from > 0 && selfByRank.some((ks) => ks?.length)) {
+          // Mesh adjacency (for topological dart detection and geodesic zipping from sewn seams).
+          const adj: [number, number][][] = Array.from({ length: n }, () => []);
+          const nbr: Set<number>[] = Array.from({ length: n }, () => new Set<number>());
+          const E = this.edges, ER = this.edgeRest;
+          for (let e = 0; e < ER.length; e++) {
+            const a = E[2 * e], b = E[2 * e + 1], l = ER[e];
+            adj[a].push([b, l]); adj[b].push([a, l]);
+            nbr[a].add(b); nbr[b].add(a);
+          }
+          // Identify dart chains: self-stitches whose endpoints are joined by parallel mesh edges
+          // into a chain that meets at a dart tip (endpoints sharing a mesh neighbor, or a mesh edge).
+          // Darts shape a piece (e.g. an elbow bend or shoulder cap) without closing it into a tube,
+          // so sewing them in phase 0 (as a tailor sews darts flat) pre-shapes the piece before its
+          // tube-closing seam zips around the limb.
+          const isDartStitch = new Uint8Array(this.stitchGap.length);
+          for (const ks of selfByRank) {
+            if (!ks?.length) continue;
+            const m = ks.length;
+            const byVert = new Map<number, number[]>();
+            for (let i = 0; i < m; i++) {
+              const pa = this.stitches[2 * ks[i]], pb = this.stitches[2 * ks[i] + 1];
+              (byVert.get(pa) ?? byVert.set(pa, []).get(pa)!).push(i);
+              (byVert.get(pb) ?? byVert.set(pb, []).get(pb)!).push(i);
+            }
+            const chainAdj: number[][] = Array.from({ length: m }, () => []);
+            const isTip = new Uint8Array(m);
+            for (let i = 0; i < m; i++) {
+              const a1 = this.stitches[2 * ks[i]], b1 = this.stitches[2 * ks[i] + 1];
+              if (nbr[a1].has(b1)) isTip[i] = 1;
+              else for (const v of nbr[a1]) if (nbr[b1].has(v)) { isTip[i] = 1; break; }
+              const cand = new Set<number>();
+              for (const v of nbr[a1]) for (const j of byVert.get(v) ?? []) if (j > i) cand.add(j);
+              for (const j of cand) {
+                const a2 = this.stitches[2 * ks[j]], b2 = this.stitches[2 * ks[j] + 1];
+                if ((nbr[a1].has(a2) && nbr[b1].has(b2)) || (nbr[a1].has(b2) && nbr[b1].has(a2))) {
+                  chainAdj[i].push(j); chainAdj[j].push(i);
+                }
+              }
+            }
+            const seen = new Uint8Array(m);
+            for (let i = 0; i < m; i++) {
+              if (seen[i]) continue;
+              const comp: number[] = [];
+              let hasTip = false;
+              const q = [i]; seen[i] = 1;
+              while (q.length) {
+                const u = q.pop()!; comp.push(u);
+                if (isTip[u]) hasTip = true;
+                for (const v of chainAdj[u]) if (!seen[v]) { seen[v] = 1; q.push(v); }
+              }
+              if (hasTip) for (const u of comp) isDartStitch[ks[u]] = 1;
+            }
+          }
+          // Geodesic distance along each piece's mesh from its already-sewn inter-panel seams,
+          // so a tube-closing self-seam (a sleeve's underarm) zips closed progressively from the
+          // sewn boundary outward instead of pulling the far end shut across a bent limb.
+          const dist = new Float64Array(n).fill(Infinity);
+          const heap: [number, number][] = [];
+          const push = (d: number, u: number) => {
+            heap.push([d, u]);
+            let i = heap.length - 1;
+            while (i > 0) {
+              const p = (i - 1) >> 1;
+              if (heap[p][0] <= heap[i][0]) break;
+              const tmp = heap[p]; heap[p] = heap[i]; heap[i] = tmp; i = p;
+            }
+          };
+          const pop = (): [number, number] => {
+            const top = heap[0], last = heap.pop()!;
+            if (heap.length) {
+              heap[0] = last;
+              let i = 0;
+              for (;;) {
+                const l = 2 * i + 1, r = l + 1;
+                let s = i;
+                if (l < heap.length && heap[l][0] < heap[s][0]) s = l;
+                if (r < heap.length && heap[r][0] < heap[s][0]) s = r;
+                if (s === i) break;
+                const tmp = heap[i]; heap[i] = heap[s]; heap[s] = tmp; i = s;
+              }
+            }
+            return top;
+          };
+          for (const u of interSeed) if (dist[u] > 0) { dist[u] = 0; push(0, u); }
+          while (heap.length) {
+            const [d, u] = pop();
+            if (d > dist[u]) continue;
+            for (const [v, l] of adj[u]) {
+              const nd = d + l;
+              if (nd < dist[v]) { dist[v] = nd; push(nd, v); }
+            }
+          }
+          const WAVES = 12;
+          for (const rawKs of selfByRank) {
+            const ks = rawKs?.filter((k) => !isDartStitch[k]);
+            if (!ks?.length) continue;
+            let longest = 0;
+            const compMax = new Map<number, number>();
+            for (const k of ks) {
+              this.stitchOn[k] = 0;
+              longest = Math.max(longest, this.stitchSew[k]);
+              const pa = this.stitches[2 * k], pb = this.stitches[2 * k + 1], c = find(pa);
+              const dk = Math.min(dist[pa], dist[pb]);
+              if (Number.isFinite(dk)) compMax.set(c, Math.max(compMax.get(c) ?? 0, dk));
+            }
+            const stagger = longest;
+            const buckets: number[][] = Array.from({ length: WAVES }, () => []);
+            let usedWaves = 1;
+            for (const k of ks) {
+              const pa = this.stitches[2 * k], pb = this.stitches[2 * k + 1], c = find(pa);
+              const dm = compMax.get(c) ?? 0, dk = Math.min(dist[pa], dist[pb]);
+              const u = dm > 1e-6 && Number.isFinite(dk) ? Math.min(1, dk / dm) : 0;
+              const b = Math.min(WAVES - 1, Math.floor(u * WAVES));
+              buckets[b].push(k);
+              if (b + 1 > usedWaves) usedWaves = b + 1;
+            }
+            let maxEnd = from + longest;
+            for (let b = 0; b < WAVES; b++) {
+              if (!buckets[b].length) continue;
+              const start = from + (usedWaves > 1 ? (b / (WAVES - 1)) * stagger : 0);
+              for (const k of buckets[b]) {
+                if (usedWaves > 1) this.stitchSew[k] *= 0.4;
+                maxEnd = Math.max(maxEnd, start + this.stitchSew[k]);
+              }
+              phases.push({ from: start, ks: buckets[b] });
+            }
+            from = maxEnd;
+          }
+          phases.sort((a, b) => a.from - b.from);
         }
         sewing = Math.max(sewing, from);
       }
@@ -2028,11 +2153,11 @@ export class ClothSim {
       // by then, and friction after it holds what this sets.
       if (this.self.active && pass === STRETCH_PASSES - 1) this.self.collide(x, prev, true, this.settled);
       this.solveTacks();
-      this.applyFriction();
+      if (!skipSettleCheck || t >= this.maxFloatUntil) this.applyFriction();
     }
     this.collide(CLOTH_THICKNESS, true);
     this.solveTacks();
-    this.applyFriction();
+    if (!skipSettleCheck || t >= this.maxFloatUntil) this.applyFriction();
     this.collide(CLOTH_THICKNESS, false);
     // Velocities from the post-contact, post-friction positions: strongly
     // damped and bounded to terminal free-fall speed over the post-float release
