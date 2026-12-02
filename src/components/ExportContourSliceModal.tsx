@@ -112,7 +112,7 @@ function Advanced({ label = 'Advanced', children }: { label?: string; children: 
         <span>{label}</span>
       </button>
       {open && (
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">{children}</div>
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">{children}</div>
       )}
     </div>
   );
@@ -559,9 +559,8 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
                 the number boxes hold at most five digits, so an even split gave
                 "Hardwood (oak, maple, walnut)" four lines of wrapping while
                 `Passes` sat in a column wide enough for a sentence. */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <Field
-                className="lg:col-span-3"
                 label="Target Cutter Type"
                 hint="Chosen in the status bar along the bottom of the window, because it is the same machine for every export. Laser fires a beam and cuts sharp inside corners. CNC spins an end mill, so it needs corner relief and cuts in depth passes."
               >
@@ -574,7 +573,6 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
                   bar: each layer is one sheet of it. */}
 
               <Field
-                className="lg:col-span-3"
                 label="Material"
                 hint="What is on the bed, chosen in the status bar. In routing mode it sets the spindle speed and the feed: surface speed over cutter diameter gives the RPM, and chip-per-tooth times teeth times RPM gives the feed. Both are shown under Before You Start once a machine is connected."
               >
@@ -587,7 +585,6 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
               {machineMode === 'laser' && (
                 <>
                   <Field
-                    className="lg:col-span-2"
                     label="Laser Power"
                     hint={`Beam power as a GRBL S-value, currently ${Math.round((laserPower / Math.max(1, laserMaxPower)) * 100)}% of this machine's S${laserMaxPower} maximum. Ignored on a CNC router.`}
                   >
@@ -600,7 +597,6 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
                   </Field>
 
                   <Field
-                    className="lg:col-span-2"
                     label="Passes"
                     hint="How many times the laser retraces each contour. Raise it when one pass scores but does not cut through; slowing the feedrate is the other lever."
                   >
@@ -615,7 +611,6 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
               )}
 
               <Field
-                className="lg:col-span-2"
                 hintAlign="end"
                 label="Layers"
                 hint="Leave empty to slice one layer per sheet thickness, so the stack matches the model's height. A number overrides that, which stretches or squashes the finished stack."
@@ -917,7 +912,7 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
             </div>
             <Advanced>
               <Field
-                className="lg:col-span-3"
+                className="sm:col-span-2"
                 hintAlign="end"
                 label="Annotations"
                 hint="What the SVG carries besides cut lines. Layer numbers and sheet outlines are what let you stack the pieces in order, but they are engraved. Strip to Cuts only before sending real material."

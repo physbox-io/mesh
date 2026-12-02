@@ -327,7 +327,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
           {/* Relief */}
           <div className={sectionClass}>
             <h3 className={sectionTitleClass}>Relief</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {/* The stock is not shown here: it is the bench's, set once in the
                   status bar for every export. */}
               {/* Material is set once, in the status bar, and every export reads
@@ -336,7 +336,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
                   every feed and speed below is derived from it and a number
                   whose origin is off-screen looks arbitrary. */}
               <Field
-                className="lg:col-span-3"
+                className="sm:col-span-2"
                 label="Material"
                 hint="What is clamped on the bed, chosen in the status bar along the bottom of the window. Every feed and speed follows from it: surface speed over cutter diameter gives the spindle RPM, and chip-per-tooth times teeth times RPM gives the feed. 18,000 RPM is right for pine and ruinous for aluminium, and nothing about a mesh can tell the difference."
               >
@@ -349,7 +349,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
               </Field>
 
               <Field
-                className="lg:col-span-3"
+                className="sm:col-span-2"
                 label="Height Scale"
                 hint="True Size cuts the model exactly as modelled, 1:1 in every direction, as deep as it goes. Auto uses True Size when the model fits the stock and Fill when it does not. Fill stretches the model's height onto the relief depth. Proportional puts Z on the plan scale, times the exaggeration."
               >
@@ -386,7 +386,6 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
                   through, so they are not offered with it. */}
               {!options.invertRelief && (<>
               <Field
-                className="lg:col-span-2"
                 hintAlign="end"
                 label="Background"
                 hint="What happens to the stock the model does not cover. Carve takes it down to the floor so the model stands proud of a flat field; Leave keeps it at full height and only cuts where the model dips, which is far quicker. Auto leaves it for a model cut at true size and carves it otherwise."
@@ -399,7 +398,6 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
               </Field>
 
               <Field
-                className="lg:col-span-2"
                 hintAlign="end"
                 label="Cut Through"
                 hint="Keep Base stops inside the stock under the deepest cut (at least 1 mm in Fill mode, or whatever stock remains in True Size). Through cuts the model's holes right through the stock and 0.3 mm into the spoilboard."
@@ -479,7 +477,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
 
 
               <Field
-                className="lg:col-span-3"
+                className="sm:col-span-2"
                 hintAlign="end"
                 label="Fitted Size"
                 hint="The footprint the carve actually occupies on the stock."

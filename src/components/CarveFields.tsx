@@ -113,7 +113,7 @@ export function Advanced({ label = 'Advanced', children }: { label?: string; chi
         <span>{label}</span>
       </button>
       {open && (
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">{children}</div>
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">{children}</div>
       )}
     </div>
   );
@@ -219,9 +219,9 @@ export function FinishingPassFields({
           Suggest tooling
         </button>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <Field
-          className="lg:col-span-3"
+          className={options.finishingToolType === 'v_bit' ? 'sm:col-span-2' : ''}
           label="Cutter Shape"
           hint="A ball nose leaves a smooth surface on curves, and the toolpath is lifted to keep its round tip on the surface. A flat mill has to clear the highest point under its whole diameter, so it rounds off fine detail. A V-bit is a cone: it drops into corners and grooves no round cutter can enter and holds detail far finer than its diameter, so lettering and ornament are cut with one. It only cuts as deep as the cone is tall, and it leaves a ridge between passes."
         >
@@ -248,7 +248,6 @@ export function FinishingPassFields({
         )}
 
         <Field
-          className="lg:col-span-2"
           label="Bit Ø (mm)"
           hint="Diameter of the finishing cutter. It sets both the stepover and how much detail survives: nothing narrower than the bit can be cut. For a V-bit this is the diameter at the top of the cone, which is only reached at full depth."
         >
@@ -305,7 +304,7 @@ export function FinishingPassFields({
           />
         </Field>
         <Field
-          className="lg:col-span-3"
+          className="sm:col-span-2"
           label="Helix"
           hint="Which way the flutes throw the chip. Upcut lifts it out of the cut and is what clears depth. Downcut presses it down: a clean top edge, but the chips pack into the bottom of a deep relief and burn. Compression is upcut low and downcut high, which in a relief means it never leaves its upcut section. This does not change the coordinates, but it does change what the app will let a feed, a plunge and a stepdown be without warning you."
         >
@@ -571,22 +570,19 @@ export function PassesField({
   const value = !options.roughingEnabled ? 'finish' : options.finishingEnabled ? 'both' : 'rough';
   return (
     <div className={sectionClass}>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
-        <Field
-          className="lg:col-span-3"
-          label="Passes"
-          hint="Rough + Finish clears the bulk with the flat mill, then the finishing bit smooths every wall. Rough only stops after the flat mill: stepped walls, a job hours shorter. Finish only makes the finishing bit take the full depth, which snaps small cutters."
-        >
-          <Segmented
-            value={value}
-            onChange={(v) => {
-              set('roughingEnabled', v !== 'finish');
-              set('finishingEnabled', v !== 'rough');
-            }}
-            options={[['both', 'Rough + Finish'], ['rough', 'Rough only'], ['finish', 'Finish only']] as const}
-          />
-        </Field>
-      </div>
+      <Field
+        label="Passes"
+        hint="Rough + Finish clears the bulk with the flat mill, then the finishing bit smooths every wall. Rough only stops after the flat mill: stepped walls, a job hours shorter. Finish only makes the finishing bit take the full depth, which snaps small cutters."
+      >
+        <Segmented
+          value={value}
+          onChange={(v) => {
+            set('roughingEnabled', v !== 'finish');
+            set('finishingEnabled', v !== 'rough');
+          }}
+          options={[['both', 'Rough + Finish'], ['rough', 'Rough only'], ['finish', 'Finish only']] as const}
+        />
+      </Field>
     </div>
   );
 }
@@ -598,9 +594,8 @@ export function RoughingPassFields({
   return (
     <div className={sectionClass}>
       <h3 className={sectionTitleClass}>Roughing Pass</h3>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <Field
-          className="lg:col-span-2"
           label="Bit Ø (mm)"
           hint="Diameter of the flat end mill used for bulk material removal before the finishing pass."
         >
@@ -625,7 +620,6 @@ export function RoughingPassFields({
         </Field>
 
         <Field
-          className="lg:col-span-2"
           hintAlign="end"
           label="Clearing Path"
           hint="Raster sweeps back and forth in parallel lines. Its stepover only describes the bite on a long straight run: every time a line meets a corner or crosses a narrow channel the tool is suddenly cutting full width, so the depth per pass has to be set for that worst case and paid for over the whole job. Adaptive walks the region's own contours instead, outermost ring first, so the bite is the stepover everywhere, and the depth per pass can go up several times over."
@@ -671,7 +665,7 @@ export function RoughingPassFields({
           />
         </Field>
         <Field
-          className="lg:col-span-3"
+          className="sm:col-span-2"
           label="Helix"
           hint="Roughing wants an upcut: the whole job of this pass is to get waste out of a pocket, and upcut is the only geometry that lifts it. A downcut here packs its own chips into the floor it is trying to clear."
         >

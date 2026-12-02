@@ -114,7 +114,7 @@ function Advanced({ label = 'Advanced', children }: { label?: string; children: 
         <span>{label}</span>
       </button>
       {open && (
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">{children}</div>
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">{children}</div>
       )}
     </div>
   );
@@ -659,9 +659,8 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
                 the three number boxes hold at most five digits, so an even
                 split gave "Hardwood (oak, maple, walnut)" four lines of wrapping
                 while `Passes` sat in a column wide enough for a sentence. */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <Field
-                className="lg:col-span-3"
                 label="Target Cutter Type"
                 hint="Chosen in the status bar along the bottom of the window, because it is the same machine for every export. Laser fires a beam and cuts sharp inside corners. CNC spins an end mill, so it needs corner relief and cuts in depth passes."
               >
@@ -671,7 +670,6 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
               </Field>
 
               <Field
-                className="lg:col-span-2"
                 label="Thickness (mm)"
                 hint="Thickness of the stock you are actually cutting. Finger length, slot depth and CNC cut depth are all derived from it."
               >
@@ -691,7 +689,7 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
               </Field>
 
               <Field
-                className="lg:col-span-3"
+                className="sm:col-span-2"
                 label="Material"
                 hint="What is on the bed, chosen in the status bar. In routing mode it sets the spindle speed and the feed: surface speed over cutter diameter gives the RPM, and chip-per-tooth times teeth times RPM gives the feed. Both are shown under Before You Start once a machine is connected."
               >
@@ -704,7 +702,6 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
               {machineMode === 'laser' && (
                 <>
                   <Field
-                    className="lg:col-span-2"
                     label="Laser Power"
                     hint={`Beam power as a GRBL S-value, currently ${Math.round((laserPower / Math.max(1, laserMaxPower)) * 100)}% of this machine's S${laserMaxPower} maximum. Ignored on a CNC router.`}
                   >
@@ -717,7 +714,6 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
                   </Field>
 
                   <Field
-                    className="lg:col-span-2"
                     label="Passes"
                     hintAlign="end"
                     hint="How many times the laser retraces each cut path. Raise it when one pass scores but does not cut through; slowing the feedrate is the other lever."
@@ -980,7 +976,6 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
 
             <Advanced>
               <Field
-                className="lg:col-span-3"
                 label="Joint Fit (mm)"
                 hint="Fit adjustment across each finger. Negative makes tabs wider than their slots for a press fit; positive leaves clearance for glue or a loose fit."
               >
@@ -994,7 +989,6 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
               </Field>
 
               <Field
-                className="lg:col-span-3"
                 hintAlign="end"
                 label="Overhang (mm)"
                 hint="Extra tab length past flush. At 0 a tab finishes level with the mating panel's outer face; raising it leaves tabs proud so they can be sanded back."
@@ -1009,7 +1003,7 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
               </Field>
 
               <Field
-                className="lg:col-span-4"
+                className="sm:col-span-2"
                 label="Inside Corner Relief"
                 hint="A round end mill cannot cut a sharp inside corner, so a tab will not seat. Dogbone overcuts along the corner bisector; T-Bone hides the same overcut in the wall, keeping the mating face flat. Use None for a laser."
               >
@@ -1246,7 +1240,7 @@ export const ExportLaserCutModal: React.FC<ExportLaserCutModalProps> = ({
             </div>
             <Advanced>
               <Field
-                className="lg:col-span-3"
+                className="sm:col-span-2"
                 hintAlign="end"
                 label="Annotations"
                 hint="Label panels and matching finger joints"

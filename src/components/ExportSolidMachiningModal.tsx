@@ -381,9 +381,9 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
           {/* Part & stock */}
           <div className={sectionClass}>
             <h3 className={sectionTitleClass}>Part &amp; Stock</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <Field
-                className="lg:col-span-2"
+                className="sm:col-span-2"
                 label="Setups"
                 hint="How many times the block is clamped. Auto looks at the part from all six sides and picks the fewest setups that reach all of it: one for a part with nothing hidden from the top, the flip for shape underneath, and standing it on an end or a side for a slot that leans or a hole that goes in sideways. It shows each setup below with a picture."
               >
@@ -398,7 +398,6 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
                 />
               </Field>
               <Field
-                className="lg:col-span-2"
                 label="Which Way Up"
                 hint="Which way the model lies in the block for the first setup. Auto lets the plan choose, which usually means the face with the most work on it faces the spindle. Otherwise pick the one that puts the part's flat face down and its tallest dimension across the bed rather than up: the deeper the cut the longer and whippier the cutter has to be."
               >
@@ -418,7 +417,6 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
                 </select>
               </Field>
               <Field
-                className="lg:col-span-2"
                 label="Part Size"
                 hint="The part this way up, in mm: across, back, and tall. It is cut at its modelled size; resize it in the scene to change that. Tall is the depth the cutter has to reach, halved on a two-sided job."
               >
@@ -428,7 +426,7 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
               </Field>
 
               <Field
-                className="lg:col-span-2"
+                className="sm:col-span-2"
                 label="Stock (mm)"
                 hint="The board in the status bar, the same one every export uses. If it cannot hold the part the job is refused and says what it needs. If it is much bigger than the part wants, or a side setup needs the block flush with the part, it says what to cut the board down to first."
               >
@@ -442,6 +440,7 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
                   <p className="mt-1 text-[10px] leading-snug text-amber-600 dark:text-amber-400">{result.boardPrep}</p>
                 )}
               </Field>
+              <div className="sm:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Field
                 label="Top Skin (mm)"
                 hint="Extra stock thickness left above the part's top face (and below it on a two-sided job), skimmed flat first so a sawn or uneven blank still cleans up."
@@ -479,7 +478,7 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
               </Field>
               {options.setups === 'auto' && (
                 <Field
-                  label="Room Under Spindle (mm)"
+                  label="Spindle Room (mm)"
                   hint="From the bed to the bottom of the collet with Z all the way up. A block stood on its end has to fit under there with the bit in, so Auto will not plan a setup that does not. Leave empty if you do not know; you will be asked to check before the block is stood up."
                 >
                   <NumberInput
@@ -492,6 +491,7 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
                   />
                 </Field>
               )}
+              </div>
             </div>
 
             {result?.success && (
@@ -517,7 +517,7 @@ export const ExportSolidMachiningModal: React.FC<Props> = ({ isOpen, onClose, sc
           {/* Holding */}
           <div className={sectionClass}>
             <h3 className={sectionTitleClass}>Holding the Part</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
               <Field
                 label="Holding Tabs"
                 hint="Holds the part in the stock frame until cut free after machining."
