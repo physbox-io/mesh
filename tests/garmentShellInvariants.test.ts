@@ -1,102 +1,80 @@
-// Invariant-gated checks for garmentShell output: topology, manifoldness,
-// exact mirror pairing, panel partitioning, line integrity, and zero
-// self-crossings across representative garments and both figures.
+// Invariant-gated checks for garmentShell output: exact surface residual,
+// exact cut/seam line function residual, topology, manifoldness, winding,
+// exact mirror pairing, panel partitioning, stage postconditions, and zero
+// self-crossings across diverse garments and both figures.
 
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { garmentShell } from '../src/utils/cloth/garmentShell';
+import { verifyShellInvariants } from '../src/utils/cloth/shellInvariants';
 import { clothModel } from '../src/utils/cloth/clothModel';
 import { clothCrossings } from './clothIntersections';
 import type { BodyFormMeasurements, GarmentDraft } from '../src/types/cloth';
 
-function checkShellInvariants(label: string, draft: GarmentDraft, formMeas: Partial<BodyFormMeasurements>) {
+interface InvariantCase {
+  label: string;
+  draft: GarmentDraft;
+  formMeas: Partial<BodyFormMeasurements>;
+  expectMirror?: boolean;
+}
+
+function checkShellInvariants({ label, draft, formMeas, expectMirror }: InvariantCase) {
   const form = bodyFormNode('form', 'form', formMeas);
-  const shell = garmentShell(draft, form.bodyForm!);
-  const nPts = shell.points.length;
-  const nTris = shell.tris.length / 3;
-  expect(nPts, `${label}: points`).toBeGreaterThan(20);
-  expect(nTris, `${label}: tris`).toBeGreaterThan(20);
+  const shell = garmentShell(draft, form.bodyForm!, 0, undefined, [], { checkInvariants: true });
+  const inv = shell.invariants!;
+  expect(inv, `${label}: shell.invariants populated`).toBeDefined();
 
-  // 1. No degenerate, out-of-range, or fused (duplicate-vertex-set) triangles.
-  const triKeys = new Set<string>();
-  const edgeUse = new Map<string, number>();
-  const dirEdges = new Map<string, number>();
-  const usedVerts = new Set<number>();
-  for (let t = 0; t < shell.tris.length; t += 3) {
-    const a = shell.tris[t], b = shell.tris[t + 1], c = shell.tris[t + 2];
-    expect(a >= 0 && a < nPts && b >= 0 && b < nPts && c >= 0 && c < nPts, `${label}: tri ${t / 3} bounds`).toBe(true);
-    expect(a !== b && b !== c && c !== a, `${label}: tri ${t / 3} distinct`).toBe(true);
-    usedVerts.add(a); usedVerts.add(b); usedVerts.add(c);
-    const pa = shell.points[a], pb = shell.points[b], pc = shell.points[c];
-    const ux = pb[0] - pa[0], uy = pb[1] - pa[1], uz = pb[2] - pa[2];
-    const vx = pc[0] - pa[0], vy = pc[1] - pa[1], vz = pc[2] - pa[2];
-    const area2 = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
-    expect(area2, `${label}: tri ${t / 3} positive area`).toBeGreaterThan(1e-10);
+  // Standalone verifyShellInvariants agrees on topology, mirror, and crossings.
+  const standalone = verifyShellInvariants(shell);
+  expect(standalone.ok, `${label}: standalone invariants (${standalone.violations.join('; ')})`).toBe(true);
 
-    const sorted = [a, b, c].sort((x, y) => x - y).join(',');
-    expect(triKeys.has(sorted), `${label}: duplicate/fused tri ${sorted}`).toBe(false);
-    triKeys.add(sorted);
+  expect(inv.topology.points, `${label}: points`).toBeGreaterThan(20);
+  expect(inv.topology.tris, `${label}: tris`).toBeGreaterThan(20);
 
-    for (const [u, v] of [[a, b], [b, c], [c, a]]) {
-      const uk = u < v ? `${u},${v}` : `${v},${u}`;
-      edgeUse.set(uk, (edgeUse.get(uk) ?? 0) + 1);
-      const dk = `${u}->${v}`;
-      dirEdges.set(dk, (dirEdges.get(dk) ?? 0) + 1);
-    }
+  // 1. Topology, manifoldness, winding, panel partition, and line integrity.
+  expect(inv.topology.ok, `${label}: topology (${inv.topology.errors.join('; ')})`).toBe(true);
+  expect(inv.topology.degenerateTris, `${label}: degenerate tris`).toBe(0);
+  expect(inv.topology.fusedTris, `${label}: fused tris`).toBe(0);
+  expect(inv.topology.nonManifoldEdges, `${label}: non-manifold edges`).toBe(0);
+  expect(inv.topology.inconsistentWindingEdges, `${label}: inconsistent winding`).toBe(0);
+  expect(inv.topology.uncoveredTris, `${label}: uncovered tris`).toBe(0);
+  expect(inv.topology.multiPanelTris, `${label}: multi-panel tris`).toBe(0);
+  expect(inv.topology.unusedLineVerts, `${label}: unused line verts`).toBe(0);
+
+  // 2. Exact surface invariant: every non-pooled, non-carried vertex lies on fieldPoint === 0.
+  expect(inv.surface, `${label}: surface report`).toBeDefined();
+  expect(inv.surface!.checked, `${label}: surface vertices checked`).toBeGreaterThan(0);
+  expect(
+    inv.surface!.ok,
+    `${label}: surface p95=${(inv.surface!.p95Residual * 1000).toFixed(3)} mm, max=${(inv.surface!.maxResidual * 1000).toFixed(3)} mm`,
+  ).toBe(true);
+
+  // 3. Exact line invariant: every vertex on a cut/seam lies on its exact function f(p) === 0.
+  expect(inv.lines, `${label}: line report`).toBeDefined();
+  expect(inv.lines!.checked, `${label}: line vertices checked`).toBeGreaterThan(0);
+  expect(
+    inv.lines!.ok,
+    `${label}: lines p95=${(inv.lines!.p95Residual * 1000).toFixed(3)} mm, max=${(inv.lines!.maxResidual * 1000).toFixed(3)} mm`,
+  ).toBe(true);
+
+  // 4. Exact mirror pairing invariant.
+  if (expectMirror !== undefined) {
+    expect(inv.mirror.present, `${label}: mirror present`).toBe(expectMirror);
+  }
+  expect(inv.mirror.ok, `${label}: mirror (${inv.mirror.errors.join('; ')})`).toBe(true);
+  if (inv.mirror.present) {
+    expect(inv.mirror.maxError, `${label}: mirror max coord error`).toBeLessThan(1e-7);
+    expect(inv.mirror.missingMirroredTris, `${label}: missing mirrored tris`).toBe(0);
   }
 
-  // 2. Manifoldness: every edge used at most twice, and every directed edge used once (consistent winding).
-  for (const [ek, count] of edgeUse) {
-    expect(count, `${label}: non-manifold edge ${ek}`).toBeLessThanOrEqual(2);
+  // 5. Stage crossing invariants: 0 self-crossings after each uncross stage and on final shell.
+  expect(inv.crossings.count, `${label}: final shell crossings`).toBe(0);
+  expect(inv.stages?.length ?? 0, `${label}: stage snapshots recorded`).toBeGreaterThanOrEqual(4);
+  for (const st of inv.stages ?? []) {
+    expect(st.crossings, `${label}: stage '${st.stage}' crossings`).toBe(0);
   }
-  for (const [dk, count] of dirEdges) {
-    expect(count, `${label}: inconsistent winding on edge ${dk}`).toBe(1);
-  }
-
-  // 3. Panel partition: non-empty, unique names, covers every triangle exactly once.
-  const panelNames = shell.panels.map((p) => p.name);
-  expect(new Set(panelNames).size, `${label}: unique panel names`).toBe(panelNames.length);
-  const covered = new Uint8Array(nTris);
-  for (const p of shell.panels) {
-    expect(p.tris.length, `${label}: panel ${p.name} non-empty`).toBeGreaterThan(0);
-    for (const ti of p.tris) {
-      expect(ti >= 0 && ti < nTris, `${label}: panel ${p.name} tri ${ti} in range`).toBe(true);
-      expect(covered[ti], `${label}: tri ${ti} in multiple panels`).toBe(0);
-      covered[ti] = 1;
-    }
-  }
-  for (let ti = 0; ti < nTris; ti++) {
-    expect(covered[ti], `${label}: tri ${ti} uncovered by panels`).toBe(1);
-  }
-
-  // 4. Seam & edge line integrity: all path vertices exist and are used by the mesh.
-  for (const l of [...shell.seams, ...shell.edges]) {
-    expect(l.path.length, `${label}: line ${l.name} has >= 2 verts`).toBeGreaterThanOrEqual(2);
-    for (const q of l.path) {
-      expect(usedVerts.has(q), `${label}: line ${l.name} vert ${q} used`).toBe(true);
-    }
-  }
-
-  // 5. Exact mirror pairs (when shell.mirror is present).
-  if (shell.mirror) {
-    const m = shell.mirror;
-    expect(m.length, `${label}: mirror length`).toBe(nPts);
-    for (let i = 0; i < nPts; i++) {
-      const j = m[i];
-      expect(j >= 0 && j < nPts, `${label}: mirror[${i}] in range`).toBe(true);
-      expect(m[j], `${label}: mirror involution at ${i}`).toBe(i);
-      const pi = shell.points[i], pj = shell.points[j];
-      expect(Math.abs(pi[0] + pj[0]), `${label}: mirror X at ${i}`).toBeLessThan(1e-7);
-      expect(Math.abs(pi[1] - pj[1]), `${label}: mirror Y at ${i}`).toBeLessThan(1e-7);
-      expect(Math.abs(pi[2] - pj[2]), `${label}: mirror Z at ${i}`).toBeLessThan(1e-7);
-    }
-    for (let t = 0; t < shell.tris.length; t += 3) {
-      const ma = m[shell.tris[t]], mb = m[shell.tris[t + 1]], mc = m[shell.tris[t + 2]];
-      const key = [ma, mb, mc].sort((x, y) => x - y).join(',');
-      expect(triKeys.has(key), `${label}: mirrored tri ${key} exists`).toBe(true);
-    }
-  }
+  expect(inv.ok, `${label}: overall invariants (${inv.violations.join('; ')})`).toBe(true);
 
   // 6. Built model starts with 0 self-crossings.
   const g = garmentNode('g', 'g', draft, form);
@@ -107,21 +85,35 @@ function checkShellInvariants(label: string, draft: GarmentDraft, formMeas: Part
 }
 
 describe('garmentShell geometric & topological invariants', () => {
-  const cases: [string, GarmentDraft, Partial<BodyFormMeasurements>][] = [
-    ['tshirt female', { garment: 'tshirt' }, { figure: 'female' }],
-    ['tshirt male', { garment: 'tshirt' }, { figure: 'male' }],
-    ['dress female', { garment: 'dress' }, { figure: 'female' }],
-    ['skirt female', { garment: 'skirt' }, { figure: 'female' }],
-    ['jacket male', { garment: 'jacket', trims: [] }, { figure: 'male' }],
-    ['trousers female', { garment: 'trousers' }, { figure: 'female' }],
-    ['trousers male', { garment: 'trousers' }, { figure: 'male' }],
-    ['hat female', { garment: 'hat' }, { figure: 'female' }],
-    ['sock male', { garment: 'sock' }, { figure: 'male' }],
+  const cases: InvariantCase[] = [
+    { label: 'tshirt female', draft: { garment: 'tshirt' }, formMeas: { figure: 'female' }, expectMirror: true },
+    { label: 'tshirt male', draft: { garment: 'tshirt' }, formMeas: { figure: 'male' }, expectMirror: true },
+    { label: 'dress female', draft: { garment: 'dress' }, formMeas: { figure: 'female' }, expectMirror: true },
+    { label: 'skirt female', draft: { garment: 'skirt' }, formMeas: { figure: 'female' } },
+    { label: 'jacket male', draft: { garment: 'jacket', trims: [] }, formMeas: { figure: 'male' }, expectMirror: true },
+    {
+      label: 'jacket collared & lapped female',
+      draft: { garment: 'jacket', trims: [], collar: { stand: 0.03, fall: 0.045 }, lapel: { width: 0.075 } },
+      formMeas: { figure: 'female' },
+      expectMirror: true,
+    },
+    { label: 'raglan sleeved tshirt female', draft: { garment: 'tshirt', sleeveCut: 'raglan', sleeve: 0.45 }, formMeas: { figure: 'female' }, expectMirror: true },
+    { label: 'asymmetric tshirt female', draft: { garment: 'tshirt', sleeveL: 0.21 }, formMeas: { figure: 'female' }, expectMirror: false },
+    { label: 'trousers female', draft: { garment: 'trousers' }, formMeas: { figure: 'female' }, expectMirror: true },
+    { label: 'trousers male', draft: { garment: 'trousers' }, formMeas: { figure: 'male' }, expectMirror: true },
+    {
+      label: 'jumpsuit female',
+      draft: { garment: 'tshirt', legs: true, length: 0.95, flare: 0.8, material: 'woven', ease: 0.14 },
+      formMeas: { figure: 'female' },
+      expectMirror: true,
+    },
+    { label: 'hat female', draft: { garment: 'hat' }, formMeas: { figure: 'female' } },
+    { label: 'sock male', draft: { garment: 'sock' }, formMeas: { figure: 'male' } },
   ];
 
-  for (const [label, draft, formMeas] of cases) {
-    it(label, () => {
-      checkShellInvariants(label, draft, formMeas);
+  for (const c of cases) {
+    it(c.label, () => {
+      checkShellInvariants(c);
     }, 120_000);
   }
 });

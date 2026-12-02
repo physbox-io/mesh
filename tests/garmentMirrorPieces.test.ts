@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { GarmentDraft } from '../src/types/cloth';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { garmentShell } from '../src/utils/cloth/garmentShell';
+import { verifyShellInvariants } from '../src/utils/cloth/shellInvariants';
 import { clothModel } from '../src/utils/cloth/clothModel';
 import { bodyFormGeoms } from '../src/utils/cloth/bodyForm';
 import { layoutPattern, type PatternPiece } from '../src/utils/cloth/patternSvg';
@@ -19,6 +20,8 @@ describe('a garment the same either side is cut the same either side', () => {
   for (const kind of ['tshirt', 'jacket', 'dress', 'trousers'] as const) {
     it(`${kind}: its shell is one half and that half's mirror image, exactly`, () => {
       const s = shellOf(kind);
+      const inv = verifyShellInvariants(s);
+      expect(inv.ok, `${kind}: invariants (${inv.violations.join('; ')})`).toBe(true);
       expect(s.mirror, kind).toBeDefined();
       const m = s.mirror!;
       expect(m.length).toBe(s.points.length);
@@ -68,6 +71,8 @@ describe('a garment the same either side is cut the same either side', () => {
   for (const [what, kind, extra] of asymmetric) {
     it(`${kind} with ${what}: kept as built`, () => {
       const s = shellOf(kind, extra);
+      const inv = verifyShellInvariants(s);
+      expect(inv.ok, `${what}: invariants (${inv.violations.join('; ')})`).toBe(true);
       expect(s.mirror, what).toBeUndefined();
       expect(s.panels.length).toBeGreaterThan(1);
     });
