@@ -708,10 +708,59 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     };
     const hostNear = nearTris(hostTris, x, laid);
     let best: number[][] | null = null, bestN = Infinity;
-    for (const [inward, up, fromFlat] of [[SET_IN, rise, 0], [2 * SET_IN, rise, 0], [SET_IN, rise + 0.004, 0], [-SET_IN, rise, 0], [4 * SET_IN, rise, 0], [SET_IN, rise + 0.01, 0], [SET_IN, rise, 1], [-SET_IN, rise, 1], [4 * SET_IN, rise, 1]]) {
+    for (const [inward, up, fromFlat] of [
+      [SET_IN, rise, 0], [2 * SET_IN, rise, 0], [SET_IN, rise + 0.004, 0], [-SET_IN, rise, 0],
+      [4 * SET_IN, rise, 0], [SET_IN, rise + 0.01, 0], [SET_IN, -rise, 0], [-SET_IN, -rise, 0],
+      [SET_IN, rise, 1], [-SET_IN, rise, 1], [4 * SET_IN, rise, 1], [SET_IN, -rise, 1],
+    ]) {
       const st = layAt(inward, up, fromFlat ? flatLaid : laid), nCross = startCrossings(st, mesh.tris, shared, hostNear, x);
       if (nCross < bestN) { bestN = nCross; best = st; }
       if (!nCross) break;
+    }
+    // If every relaxed candidate still crosses (e.g. a gusset wider than a
+    // tight underarm saddle buckles when forced to full cut lengths at t = 0),
+    // try a smooth harmonic surface spanning the lips, domed out or in along
+    // `out3` without length-relax buckling: XPBD settles it to its cut lengths
+    // with self-collision active once the simulation starts.
+    if (bestN > 0) {
+      const nbrs: number[][] = Array.from({ length: mesh.uv.length }, () => []);
+      for (let q = 0; q < mesh.tris.length; q += 3) for (let e = 0; e < 3; e++) {
+        const a2 = mesh.tris[q + e], b2 = mesh.tris[q + ((e + 1) % 3)];
+        if (!nbrs[a2].includes(b2)) nbrs[a2].push(b2);
+        if (!nbrs[b2].includes(a2)) nbrs[b2].push(a2);
+      }
+      const harm = laid.map((q) => q.slice());
+      const nHarm = laid.map((_, l) => (shared.has(l) ? normalOf(shared.get(l)!).slice() : out3.slice()));
+      for (let it = 0; it < 60; it++) {
+        const next = harm.map((q) => q.slice());
+        const nNext = nHarm.map((q) => q.slice());
+        for (let l = 0; l < harm.length; l++) {
+          if (shared.has(l) || !nbrs[l].length) continue;
+          let ax = 0, ay = 0, az = 0, nx = 0, ny = 0, nz = 0;
+          for (const nb of nbrs[l]) {
+            ax += harm[nb][0]; ay += harm[nb][1]; az += harm[nb][2];
+            nx += nHarm[nb][0]; ny += nHarm[nb][1]; nz += nHarm[nb][2];
+          }
+          const inv = 1 / nbrs[l].length;
+          next[l] = [ax * inv, ay * inv, az * inv];
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          nNext[l] = [nx / nl, ny / nl, nz / nl];
+        }
+        for (let l = 0; l < harm.length; l++) { harm[l] = next[l]; nHarm[l] = nNext[l]; }
+      }
+      for (const [base, dome] of [
+        [0, 0], [0, 0.004], [0, 0.008], [0, 0.015], [0, 0.025], [0, -0.004], [0, -0.008], [0, -0.015], [0, -0.025],
+        [-SET_IN, 0.006], [-SET_IN, -0.006], [SET_IN, 0.006], [SET_IN, -0.006], [-2 * SET_IN, -0.012], [2 * SET_IN, 0.012],
+      ]) {
+        const st = harm.map((q, l) => {
+          if (shared.has(l)) return q.slice();
+          const by = base + dome * Math.sqrt(edgeDist[l] / deepest);
+          return q.map((v, c) => v + nHarm[l][c] * by);
+        });
+        const nCross = startCrossings(st, mesh.tris, shared, hostNear, x);
+        if (nCross < bestN) { bestN = nCross; best = st; }
+        if (!nCross) break;
+      }
     }
     // Any left through the cloth or itself (folded at a narrow point) drawn
     // out as the solver untangles cloth (its contours shrunk, its own points
@@ -790,14 +839,119 @@ function untangleStart(st: number[][], tris: number[], shared: Map<number, numbe
   write();
   const m = untangleMesh(n, Int32Array.from(T), []);
   const dx = new Float64Array(3 * n), count = new Float64Array(n);
+  // Local neighbor list on the insert mesh for Laplacian unfolding if edge/contour steps stall on a pinched self-fold.
+  const nbrs: number[][] = Array.from({ length: n0 }, () => []);
+  for (let q = 0; q < tris.length; q += 3) for (let e = 0; e < 3; e++) {
+    const a = tris[q + e], b = tris[q + ((e + 1) % 3)];
+    if (!nbrs[a].includes(b)) nbrs[a].push(b);
+    if (!nbrs[b].includes(a)) nbrs[b].push(a);
+  }
+  const smoothFree = (alpha: number) => {
+    const next = new Float64Array(3 * n0);
+    for (let l = 0; l < n0; l++) {
+      if (shared.has(l) || !nbrs[l].length) {
+        for (let c = 0; c < 3; c++) next[3 * l + c] = X[3 * l + c];
+        continue;
+      }
+      let ax = 0, ay = 0, az = 0;
+      for (const nb of nbrs[l]) {
+        const idx = idOf(nb);
+        ax += X[3 * idx]; ay += X[3 * idx + 1]; az += X[3 * idx + 2];
+      }
+      const inv = 1 / nbrs[l].length;
+      next[3 * l] = X[3 * l] + alpha * (ax * inv - X[3 * l]);
+      next[3 * l + 1] = X[3 * l + 1] + alpha * (ay * inv - X[3 * l + 1]);
+      next[3 * l + 2] = X[3 * l + 2] + alpha * (az * inv - X[3 * l + 2]);
+    }
+    for (let k = 0; k < 3 * n0; k++) X[k] = next[k];
+  };
   let crossings = findCrossings(X, m);
+  let bestC = crossings.length;
+  const bestX = X.slice(0, 3 * n0);
+  const keepBest = () => { if (crossings.length < bestC) { bestC = crossings.length; bestX.set(X.subarray(0, 3 * n0), 0); } };
   const modes = [contourStep, regionStep, edgeStep];
-  for (let it = 0, mode = 0; it < 300 && crossings.length && mode < modes.length; it++) {
+  for (let it = 0, mode = 0; it < 200 && crossings.length && mode < modes.length; it++) {
     if (!modes[mode](X, w, m, crossings, 0.001, dx, count)) { mode++; continue; }
     for (let k = 0; k < 3 * n0; k++) X[k] += dx[k];
-    if (it % 10 === 9) { for (let l = 0; l < n0; l++) if (!shared.has(l)) st[l] = [X[3 * l], X[3 * l + 1], X[3 * l + 2]]; relax(st); write(); }
-    crossings = findCrossings(X, m);
+    if (it < 80 && it % 20 === 19) {
+      const prevN = crossings.length;
+      const snap = X.slice(0, 3 * n0);
+      for (let l = 0; l < n0; l++) if (!shared.has(l)) st[l] = [X[3 * l], X[3 * l + 1], X[3 * l + 2]];
+      relax(st); write();
+      const after = findCrossings(X, m);
+      if (after.length > prevN) { X.set(snap, 0); crossings = findCrossings(X, m); }
+      else crossings = after;
+    } else {
+      crossings = findCrossings(X, m);
+    }
+    keepBest();
   }
+  // If a pinched self-fold resisted contour/region/edge steps, unfold the free
+  // interior via harmonic (Laplacian) smoothing so self-folds open out, then
+  // clear any remaining host crossings with small steps.
+  if (bestC > 0) {
+    X.set(bestX, 0);
+    for (let s = 0; s < 40; s++) smoothFree(0.5);
+    crossings = findCrossings(X, m);
+    keepBest();
+    for (let it = 0, mode = 0; it < 200 && crossings.length && mode < modes.length; it++) {
+      if (!modes[mode](X, w, m, crossings, 0.002, dx, count)) { mode++; continue; }
+      for (let k = 0; k < 3 * n0; k++) X[k] += dx[k];
+      crossings = findCrossings(X, m);
+      keepBest();
+    }
+  }
+  // If a few host-lip crossings remain (e.g. a concave lip notch where a free
+  // interior vertex sits barely on the outside of a host triangle), nudge only
+  // the free vertices of the crossing triangles along the host normal (trying
+  // inward first, then outward) and keep every step that reduces crossings.
+  if (bestC > 0) {
+    X.set(bestX, 0);
+    crossings = findCrossings(X, m);
+    for (const sign of [-1, 1]) {
+      for (let step = 0; step < 25 && bestC > 0; step++) {
+        const move = new Map<number, [number, number, number]>();
+        for (const c of crossings) {
+          const i0 = T[3 * c.t], i1 = T[3 * c.t + 1], i2 = T[3 * c.t + 2];
+          const ax = X[3 * i1] - X[3 * i0], ay = X[3 * i1 + 1] - X[3 * i0 + 1], az = X[3 * i1 + 2] - X[3 * i0 + 2];
+          const bx = X[3 * i2] - X[3 * i0], by = X[3 * i2 + 1] - X[3 * i0 + 1], bz = X[3 * i2 + 2] - X[3 * i0 + 2];
+          let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+          const nl = Math.hypot(nx, ny, nz);
+          if (nl < 1e-12) continue;
+          nx = (sign * nx) / nl; ny = (sign * ny) / nl; nz = (sign * nz) / nl;
+          for (const q of [c.a, c.b, i0, i1, i2]) {
+            if (q >= n0 || shared.has(q)) continue;
+            const cur = move.get(q) ?? [0, 0, 0];
+            cur[0] += nx; cur[1] += ny; cur[2] += nz;
+            move.set(q, cur);
+          }
+        }
+        if (!move.size) break;
+        // Include 1-ring free neighbors at half weight so the local patch shifts
+        // smoothly across the host sheet instead of creasing against its neighbors.
+        const stepVec = new Map<number, [number, number, number]>();
+        for (const [q, d] of move) {
+          const dl = Math.hypot(d[0], d[1], d[2]) || 1;
+          stepVec.set(q, [(d[0] / dl) * 0.002, (d[1] / dl) * 0.002, (d[2] / dl) * 0.002]);
+        }
+        for (const [q, v] of [...stepVec]) {
+          for (const nb of nbrs[q]) {
+            if (nb >= n0 || shared.has(nb) || stepVec.has(nb)) continue;
+            stepVec.set(nb, [v[0] * 0.5, v[1] * 0.5, v[2] * 0.5]);
+          }
+        }
+        for (const [q, v] of stepVec) {
+          X[3 * q] += v[0]; X[3 * q + 1] += v[1]; X[3 * q + 2] += v[2];
+        }
+        crossings = findCrossings(X, m);
+        keepBest();
+      }
+      if (bestC === 0) break;
+      X.set(bestX, 0);
+      crossings = findCrossings(X, m);
+    }
+  }
+  X.set(bestX, 0);
   for (let l = 0; l < n0; l++) if (!shared.has(l)) st[l] = [X[3 * l], X[3 * l + 1], X[3 * l + 2]];
-  return crossings.length;
+  return bestC;
 }

@@ -10,6 +10,7 @@
 
 import type { ClothMaterial, ClothPatternPrint, FabricName, GarmentBelt, GarmentPocket, GarmentTrim } from '../../types/cloth';
 import { meshOutline } from './clothMesh';
+import { contourStep, edgeStep, findCrossings, regionStep, untangleMesh } from './clothUntangle';
 
 /** A panel of the garment as the add-ons see it: flat, by particle. */
 export interface HostPanel {
@@ -913,6 +914,85 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
     if (fastened) tacks.push(got.tack);
     start.push(got.at);
   });
+  // Wide stands over a curved front (e.g. a deep V neck's far corner over the
+  // bust/armhole) can fold slightly over themselves where adjacent rows project
+  // onto the front's boundary: untangle any crossings with the opening edge and
+  // under-front triangles held fixed, and keep fastened tacks aligned.
+  {
+    const nV = start.length;
+    const hostMap = new Map<number, number>();
+    const T: number[] = tris.slice();
+    for (let t = 0; t < underTris.length; t++) {
+      const p = underTris[t];
+      let h = hostMap.get(p);
+      if (h === undefined) { h = nV + hostMap.size; hostMap.set(p, h); }
+      T.push(h);
+    }
+    const nAll = nV + hostMap.size;
+    const X = new Float64Array(3 * nAll), w = new Float64Array(nAll);
+    for (let l = 0; l < nV; l++) {
+      w[l] = runAtLocal.has(l) ? 0 : 1;
+      X[3 * l] = start[l][0]; X[3 * l + 1] = start[l][1]; X[3 * l + 2] = start[l][2];
+    }
+    for (const [p, h] of hostMap) {
+      X[3 * h] = x[p][0]; X[3 * h + 1] = x[p][1]; X[3 * h + 2] = x[p][2];
+    }
+    const um = untangleMesh(nAll, Int32Array.from(T), []);
+    let cx = findCrossings(X, um);
+    if (cx.length) {
+      let bestC = cx.length;
+      const bestX = X.slice(0, 3 * nV);
+      // First lift any stand vertices crossing the under front outward along the under front's normal.
+      for (let lift = 0; lift < 10 && cx.length; lift++) {
+        const liftVerts = new Set<number>();
+        for (const c of cx) {
+          const i0 = T[3 * c.t], i1 = T[3 * c.t + 1], i2 = T[3 * c.t + 2];
+          if (c.a >= nV || c.b >= nV || i0 >= nV || i1 >= nV || i2 >= nV) {
+            for (const q of [c.a, c.b, i0, i1, i2]) if (q < nV && !runAtLocal.has(q)) liftVerts.add(q);
+          }
+        }
+        if (!liftVerts.size) break;
+        for (const l of liftVerts) {
+          const p = [X[3 * l], X[3 * l + 1], X[3 * l + 2]];
+          const proj = nearestTack(p, underTris, x, normalOf, 0, true, 0);
+          const nVec = unit([0, 1, 2].map((q) => proj.tack.bary[0] * normalOf(proj.tack.tri[0])[q] + proj.tack.bary[1] * normalOf(proj.tack.tri[1])[q] + proj.tack.bary[2] * normalOf(proj.tack.tri[2])[q]));
+          X[3 * l] += nVec[0] * 0.0015;
+          X[3 * l + 1] += nVec[1] * 0.0015;
+          X[3 * l + 2] += nVec[2] * 0.0015;
+        }
+        cx = findCrossings(X, um);
+        if (cx.length < bestC) { bestC = cx.length; bestX.set(X.subarray(0, 3 * nV), 0); }
+      }
+      if (bestC > 0) {
+        X.set(bestX, 0);
+        cx = findCrossings(X, um);
+      }
+      const dx = new Float64Array(3 * nAll), count = new Float64Array(nAll);
+      const modes = [contourStep, regionStep, edgeStep];
+      for (let it = 0, mode = 0; it < 120 && cx.length && mode < modes.length; it++) {
+        if (!modes[mode](X, w, um, cx, 0.001, dx, count)) { mode++; continue; }
+        for (let k = 0; k < 3 * nV; k++) X[k] += dx[k];
+        cx = findCrossings(X, um);
+        if (cx.length < bestC) { bestC = cx.length; bestX.set(X.subarray(0, 3 * nV), 0); }
+      }
+      const tackByLocal = new Map(tacks.map((tk) => [tk.local, tk]));
+      for (let l = 0; l < nV; l++) {
+        if (runAtLocal.has(l)) continue;
+        const p = [bestX[3 * l], bestX[3 * l + 1], bestX[3 * l + 2]];
+        if (Math.hypot(p[0] - start[l][0], p[1] - start[l][1], p[2] - start[l][2]) < 1e-9) continue;
+        start[l] = p;
+        const tk = tackByLocal.get(l);
+        if (tk) {
+          const proj = nearestTack(p, underTris, x, normalOf, 0, true, 0);
+          const on = onCloth(proj.tack);
+          const nVec = unit([0, 1, 2].map((q) => proj.tack.bary[0] * normalOf(proj.tack.tri[0])[q] + proj.tack.bary[1] * normalOf(proj.tack.tri[1])[q] + proj.tack.bary[2] * normalOf(proj.tack.tri[2])[q]));
+          tk.tri = proj.tack.tri;
+          tk.bary = proj.tack.bary;
+          tk.offset = Math.max(OFF, dot(sub(p, on), nVec));
+        }
+      }
+    }
+  }
   const outline = outlineEdges.flatMap((e) => m.edgeVerts[e.id].slice(0, -1));
   // The buttons and their holes down its middle, level with the opening's points that have one.
   const middle = (s: number) => {

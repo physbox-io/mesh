@@ -216,6 +216,8 @@ describe('elastics, negative ease, pockets, and belts on garments', () => {
 
   it('holds a bow sewn onto the back of a gown, and the gown on the form', async () => {
     const r = await clothRun(ballgownPreset.nodes);
+    // The bow starts clear of the flared, trained purple skirt and itself at t = 0.
+    expect(r.crossings()).toEqual([]);
     r.run(3);
     const gown = r.models.find((m) => m.name === 'gown')!, bow = r.models.find((m) => m.name === 'bow')!;
     const x = r.sim.x, gb = 0, bb = gown.invMass.length;

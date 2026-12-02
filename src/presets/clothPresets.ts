@@ -74,32 +74,37 @@ function bow(id: string, onto: string, backY: number, z: number, layer: number, 
   // below the knot rather than inside it; moved out at the top by as much,
   // so the loops above stay off it.
   const vMin = -0.40, vMax = 0.055, vMid = (vMin + vMax) / 2, z0 = z + vMid;
-  const ac = [0, 0, 1], tail = [0, -lean / Math.hypot(1, lean), 1 / Math.hypot(1, lean)];
+  const leanL = Math.hypot(1, lean), cosT = 1 / leanL, sinT = lean / leanL;
+  const tail = [0, -sinT, cosT];
+  const st = (x: number, dy: number) => {
+    const dz = z0 - z;
+    return { p: [x, backY + dy * cosT - dz * sinT, z + dy * sinT + dz * cosT], across: tail };
+  };
   const stations: { p: number[]; across: number[] }[] = [
     // Right back pinch (0..1), tied to the gown.
-    { p: [-0.006, backY + 0.005, z0], across: ac },
-    { p: [-0.024, backY + 0.006, z0], across: ac },
+    st(-0.006, 0.005),
+    st(-0.024, 0.006),
     // Right tail & back of right loop (1..5).
-    { p: [-0.058, backY + 0.008 + lean * 0.040, z0], across: tail },
-    { p: [-0.068, backY + 0.009 + lean * 0.044, z0], across: tail },
-    { p: [-0.135, backY + 0.014 + lean * 0.053, z0], across: tail },
+    st(-0.058, 0.008),
+    st(-0.068, 0.009),
+    st(-0.135, 0.014),
     // Right loop outer tip (5) and front sheet (6..7).
-    { p: [-0.155, backY + 0.025, z0], across: ac },
-    { p: [-0.092, backY + 0.038, z0], across: ac },
+    st(-0.155, 0.025),
+    st(-0.092, 0.038),
     // Front center knot (7..9), wrapping in front (+y) of the back pinch.
-    { p: [-0.026, backY + 0.022, z0], across: ac },
-    { p: [0, backY + 0.027, z0], across: ac },
-    { p: [0.026, backY + 0.022, z0], across: ac },
+    st(-0.026, 0.022),
+    st(0, 0.027),
+    st(0.026, 0.022),
     // Left loop front sheet (9..10) and outer tip (11).
-    { p: [0.092, backY + 0.038, z0], across: ac },
-    { p: [0.155, backY + 0.025, z0], across: ac },
+    st(0.092, 0.038),
+    st(0.155, 0.025),
     // Left tail & back of left loop (11..15).
-    { p: [0.135, backY + 0.014 + lean * 0.053, z0], across: tail },
-    { p: [0.068, backY + 0.009 + lean * 0.044, z0], across: tail },
-    { p: [0.058, backY + 0.008 + lean * 0.040, z0], across: tail },
+    st(0.135, 0.014),
+    st(0.068, 0.009),
+    st(0.058, 0.008),
     // Left back pinch (15..16), tied to the gown.
-    { p: [0.024, backY + 0.006, z0], across: ac },
-    { p: [0.006, backY + 0.005, z0], across: ac },
+    st(0.024, 0.006),
+    st(0.006, 0.005),
   ];
   const { stationS: s } = samplePathStations(stations);
   const vTop = [
@@ -169,10 +174,16 @@ function ballgown(): SceneGraph {
   const off = GARMENT_DEFAULTS.gown.ease / (2 * Math.PI) + 0.004;
   const backAt = (z: number) => { const q = bodyFormSection(m, z); return q.centreY + q.radii[Math.round(q.radii.length / 4)]; };
   const back = backAt(L.waistZ) + off, knot = L.waistZ + 0.02;
-  // The tails lean back along the line from the knot that clears the back below it.
+  // The tails lean back along the line from the knot that clears the flared, trained skirt below it.
+  const gownCfg = GARMENT_DEFAULTS.gown;
+  const skirtSpan = Math.max(0.2, L.waistZ - 0.04);
+  const skirtFlare = (m.hip / (2 * Math.PI)) * Math.max(0, gownCfg.flare - 1) + gownCfg.train * 0.4;
   let lean = 0;
-  for (let dz = 0.02; dz <= 0.4; dz += 0.02) lean = Math.max(lean, (backAt(knot - dz) + off - (back + 0.006)) / dz);
-  return { nodes: [form, gown, bow('bow', 'gown', back + 0.006, knot, 1, [0.08, 0.08, 0.1, 1], lean)] } as SceneGraph;
+  for (let dz = 0.02; dz <= 0.42; dz += 0.02) {
+    const skirtBack = backAt(knot - dz) + off + skirtFlare * (dz / skirtSpan);
+    lean = Math.max(lean, (skirtBack + 0.012 - (back + 0.012)) / dz);
+  }
+  return { nodes: [form, gown, bow('bow', 'gown', back + 0.012, knot, 1, [0.08, 0.08, 0.1, 1], lean)] } as SceneGraph;
 }
 
 /**

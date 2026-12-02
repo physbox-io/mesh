@@ -21,6 +21,7 @@ import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, ClothPlace
 import type { SceneNode } from '../../types/scene';
 import { chain, clothBendRigidity, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, fabricMaterial, meshCloth, resolveClothMaterial, wrapSpiralStep } from './clothMesh';
 import { buildSdf, closestOnTri } from './clothColliders';
+import { findCrossings, untangleMesh } from './clothUntangle';
 import type { ContactOut, SdfGrid } from './clothShapes';
 import { anisotropicEdgeScale, specFabric } from './clothFabrics';
 export { anisotropicEdgeScale };
@@ -1336,6 +1337,37 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         trims,
       });
     });
+    // In `pieces` layout, wide adjacent flat panels angled toward the same side
+    // (e.g. trouser frontL and backL at the hip) can intersect along their outer
+    // edge at default PIECE_STAND_OFF: rigidly shift any crossing panels further
+    // out along their outward normal until all flat panels start clear.
+    const panelExtraStandOff = new Float64Array(shell.panels.length);
+    if (asPieces && hostPanels.length > 1) {
+      const partOwner = new Int32Array(x0.length).fill(-1);
+      hostPanels.forEach((hp, k) => { for (const p of hp.particles) partOwner[p] = k; });
+      const um = untangleMesh(x0.length, Int32Array.from(tris), []);
+      for (let pass = 0; pass < 8; pass++) {
+        const X = Float64Array.from(x0.flat());
+        const cx = findCrossings(X, um);
+        if (!cx.length) break;
+        const push = new Set<number>();
+        for (const c of cx) {
+          const ka = partOwner[c.a], kt = partOwner[tris[3 * c.t]];
+          if (ka >= 0) push.add(ka);
+          if (kt >= 0) push.add(kt);
+        }
+        if (!push.size) break;
+        for (const k of push) {
+          const n = hostPanels[k].normal(0);
+          panelExtraStandOff[k] += 0.025;
+          for (const p of hostPanels[k].particles) {
+            x0[p][0] += n[0] * 0.025;
+            x0[p][1] += n[1] * 0.025;
+            x0[p][2] += n[2] * 0.025;
+          }
+        }
+      }
+    }
     {
       const lines = [
         ...shell.seams.map((sm) => ({ name: sm.name, path: sm.path, sewn: !sm.open, ...(sm.open ? { open: true } : {}) })),
@@ -1569,7 +1601,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         for (const tt of panel.tris) for (let q = 0; q < 3; q++) { const a = shell.points[shell.tris[3 * tt + q]]; for (let c = 0; c < 3; c++) centre[c] += a[c] / (3 * panel.tris.length); }
         const nl = Math.hypot(centre[0], centre[1]);
         const n = nl > 0.02 ? [centre[0] / nl, centre[1] / nl, 0] : [0, -1, 0];
-        f = { n, right: [-n[1], n[0], 0], along: centre[0] * n[0] + centre[1] * n[1] + PIECE_STAND_OFF, zc: centre[2], zMean: flats[k].uv.reduce((acc, q) => acc + q[1], 0) / flats[k].uv.length };
+        f = { n, right: [-n[1], n[0], 0], along: centre[0] * n[0] + centre[1] * n[1] + PIECE_STAND_OFF + panelExtraStandOff[k], zc: centre[2], zMean: flats[k].uv.reduce((acc, q) => acc + q[1], 0) / flats[k].uv.length };
         frames.set(k, f);
         return f;
       };

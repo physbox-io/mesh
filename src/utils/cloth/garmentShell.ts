@@ -21,7 +21,7 @@ import { ELBOW_ROOM, formLimbs, limbSections, type FormLimb, type LimbName, type
 import { limbLoft } from './limbLoft';
 import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
-import { findCrossings, untangleMesh } from './clothUntangle';
+import { contourStep, edgeStep, findCrossings, regionStep, untangleMesh } from './clothUntangle';
 import { clothMemoised } from './clothMemo';
 import { closingSpan, exactMeshDistance, gridOver, meshSdfWithin, packTriangles, sampleGrid, sampleGridXYZ, spanAt, triangleNeighbours, type Grid } from './formSdf';
 import { fabricMaterial } from './clothMesh';
@@ -1784,6 +1784,44 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // fewer lines merged into the other, unless that turns a triangle over.
     {
       const on = lines();
+      // A seam vertex spiked sharply off its seam (a hairpin fin where its two
+      // neighbours on that seam lie almost on top of each other, leaving a
+      // folded fin of opposite-facing triangles along the seam) is pulled back
+      // to the midpoint of its two neighbours before short-run merging.
+      {
+        const lineNbr = new Map<number, Map<string, Set<number>>>();
+        for (const l of seams) {
+          const [a, b] = l.path;
+          for (const [u, v] of [[a, b], [b, a]]) {
+            let m = lineNbr.get(u);
+            if (!m) lineNbr.set(u, (m = new Map()));
+            let s = m.get(l.name);
+            if (!s) m.set(l.name, (s = new Set()));
+            s.add(v);
+          }
+        }
+        for (const [q, names] of on) {
+          const byName = lineNbr.get(q);
+          if (!byName) continue;
+          for (const name of names) {
+            const nbrs = [...(byName.get(name) ?? [])];
+            if (nbrs.length !== 2) continue;
+            // Only straighten if any other seam meeting at `q` terminates there (T-junction), not a 4-way seam crossing.
+            if ([...names].some((other) => other !== name && (byName.get(other)?.size ?? 0) >= 2)) continue;
+            const [a, b] = nbrs, p = points[q], pa = points[a], pb = points[b];
+            const ux = pa[0] - p[0], uy = pa[1] - p[1], uz = pa[2] - p[2];
+            const vx = pb[0] - p[0], vy = pb[1] - p[1], vz = pb[2] - p[2];
+            const ul = Math.hypot(ux, uy, uz), vl = Math.hypot(vx, vy, vz);
+            if (ul < 1e-9 || vl < 1e-9) continue;
+            if ((ux * vx + uy * vy + uz * vz) / (ul * vl) > 0.85) {
+              p[0] = (pa[0] + pb[0]) / 2;
+              p[1] = (pa[1] + pb[1]) / 2;
+              p[2] = (pa[2] + pb[2]) / 2;
+              break;
+            }
+          }
+        }
+      }
       const sizeAt = new Map<number, number>();
       for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) { const a = tris[t + e], b = tris[t + ((e + 1) % 3)], l = Math.hypot(points[a][0] - points[b][0], points[a][1] - points[b][1], points[a][2] - points[b][2]); sizeAt.set(a, Math.max(sizeAt.get(a) ?? 0, l)); sizeAt.set(b, Math.max(sizeAt.get(b) ?? 0, l)); }
       const into = new Map<number, number>();
@@ -2399,6 +2437,10 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const sec = limb.section(Math.min(limb.length, Math.max(0, alongLimb(part, p))));
     return Math.PI * (3 * (sec.w + sec.h) - Math.sqrt((3 * sec.w + sec.h) * (sec.w + 3 * sec.h)));
   });
+  // Clear any residual self-crossings on the shell (e.g. from let-down or
+  // insert-slit lips at a concave underarm crease) before mirroring so both
+  // sides stay identical and downstream inserts/lining start on a clean host.
+  uncrossTo(shell.points, shell.tris, shell.points);
   // The same either side, cut the same either side: its left half and that half's mirror image.
   return sameSides ? mirrorShell(shell).shell : shell;
 }
@@ -2665,6 +2707,54 @@ function uncrossTo(points: number[][], tris: number[], safe: number[][]): void {
       const o = safe[q], p = points[q];
       if (o && (p[0] !== o[0] || p[1] !== o[1] || p[2] !== o[2])) { p[0] = o[0]; p[1] = o[1]; p[2] = o[2]; back++; }
     }
-    if (!back) return;
+    if (!back) {
+      // Crossings already present in `safe` (e.g. a sharp insert slit lip on a
+      // concave underarm crease): untangle locally so the shell never hands
+      // downstream lining/inserts a self-crossing host mesh.
+      const n = points.length, X = Float64Array.from(points.flat()), w = new Float64Array(n).fill(1);
+      const dx = new Float64Array(3 * n), count = new Float64Array(n);
+      const modes = [contourStep, regionStep, edgeStep];
+      let cx = crossed, bestC = cx.length;
+      const bestX = X.slice();
+      for (let it = 0, mode = 0; it < 60 && cx.length && mode < modes.length; it++) {
+        if (!modes[mode](X, w, mesh, cx, 0.001, dx, count)) { mode++; continue; }
+        for (let k = 0; k < 3 * n; k++) X[k] += dx[k];
+        cx = findCrossings(X, mesh);
+        if (cx.length < bestC) { bestC = cx.length; bestX.set(X); }
+      }
+      // An open boundary lip (e.g. an insert slit on a concave crease) can form
+      // an open crossing contour that contour/region steps skip: locally smooth
+      // only the crossing vertices toward their mesh neighbours until clear.
+      if (bestC > 0) {
+        X.set(bestX);
+        cx = findCrossings(X, mesh);
+        const nbrs = new Map<number, number[]>();
+        for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
+          const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
+          let la = nbrs.get(a); if (!la) nbrs.set(a, (la = [])); if (!la.includes(b)) la.push(b);
+          let lb = nbrs.get(b); if (!lb) nbrs.set(b, (lb = [])); if (!lb.includes(a)) lb.push(a);
+        }
+        for (let step = 0; step < 20 && bestC > 0; step++) {
+          const verts = new Set<number>();
+          for (const c of cx) for (const q of [c.a, c.b, tris[3 * c.t], tris[3 * c.t + 1], tris[3 * c.t + 2]]) verts.add(q);
+          const next = new Map<number, [number, number, number]>();
+          for (const q of verts) {
+            const ns = nbrs.get(q);
+            if (!ns?.length) continue;
+            let ax = 0, ay = 0, az = 0;
+            for (const nb of ns) { ax += X[3 * nb]; ay += X[3 * nb + 1]; az += X[3 * nb + 2]; }
+            const inv = 1 / ns.length;
+            next.set(q, [X[3 * q] + 0.35 * (ax * inv - X[3 * q]), X[3 * q + 1] + 0.35 * (ay * inv - X[3 * q + 1]), X[3 * q + 2] + 0.35 * (az * inv - X[3 * q + 2])]);
+          }
+          for (const [q, p] of next) { X[3 * q] = p[0]; X[3 * q + 1] = p[1]; X[3 * q + 2] = p[2]; }
+          cx = findCrossings(X, mesh);
+          if (cx.length < bestC) { bestC = cx.length; bestX.set(X); }
+        }
+      }
+      if (bestC < crossed.length) {
+        for (let i = 0; i < n; i++) { points[i][0] = bestX[3 * i]; points[i][1] = bestX[3 * i + 1]; points[i][2] = bestX[3 * i + 2]; }
+      }
+      return;
+    }
   }
 }
