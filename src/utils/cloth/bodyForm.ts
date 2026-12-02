@@ -664,7 +664,8 @@ function bodyFormGeomsRaw(m: BodyFormMeasurements, prefix: string, tune: Tapes =
     const palmRef = limb.section(palmLen);
     const tw = path.tangent(A);
     const rad = palmRef.side;
-    const inw = palmRef.up.map((v) => -side * v);
+    // Toward the palm (inward toward the body): armL's section up is +inward, armR's is -inward.
+    const inw = palmRef.up.map((v) => side * v);
     for (const f of fingerSpecs) {
       const fSecs = fingerTs.map((t) => {
         const along = (f.baseBack + t * (f.len - f.baseBack)) * s;

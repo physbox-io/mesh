@@ -447,6 +447,10 @@ describe('head-to-neck continuity, sculpted ears, and articulated hand fingers',
         const limb = formLimbs(m)[side === 'L' ? 'armL' : 'armR'];
         const tw = limb.path.tangent(m.armLength);
         const wrist = limb.path.at(m.armLength);
+        const sideSign = side === 'L' ? 1 : -1;
+        const toBodyRaw = [-sideSign, 0, 0].map((v, k) => v - tw[k] * -sideSign * tw[0]);
+        const toBodyLen = Math.hypot(...toBodyRaw) || 1;
+        const inward = toBodyRaw.map((v) => v / toBodyLen);
         const reaches: Record<string, number> = {};
 
         for (const fName of fingerNames) {
@@ -459,6 +463,11 @@ describe('head-to-neck continuity, sculpted ears, and articulated hand fingers',
           // Finger base is anchored directly inside the palm mesh (within 14 mm of palm skin).
           const basePt = fm.pts[0];
           expect(minPointDist(basePt, arm.pts), `${fName}${side} anchored to palm`).toBeLessThan(0.014 * s);
+
+          // Fingertip curls palmarly (inward toward the body), never backward/dorsally.
+          const tipPt = fm.pts[fm.pts.length - 1];
+          const curlDot = (tipPt[0] - basePt[0]) * inward[0] + (tipPt[1] - basePt[1]) * inward[1] + (tipPt[2] - basePt[2]) * inward[2];
+          expect(curlDot, `${fName}${side} curls palmarly toward body`).toBeGreaterThan(0.005 * s);
 
           // Max projection along the hand axis from the wrist.
           reaches[fName] = Math.max(

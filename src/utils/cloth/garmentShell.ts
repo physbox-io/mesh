@@ -159,11 +159,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const rawLimbs = formLimbs(form);
   const covers = new Map<Part, PartCover>(plan.covers.map((c) => [c.part, c]));
   const limbs = { ...rawLimbs };
+  const maxSculptOut = Math.max(0, ...(draft.sculpt ?? []).map((s) => s.amount));
   for (const c of plan.covers) {
     if (c.part === 'skin' || c.part === 'webL' || c.part === 'webR') continue;
     const l = rawLimbs[c.part];
     if (l.path.joints.some((j) => j.bend > 0)) {
-      limbs[c.part] = { ...l, path: l.path.refillet(l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + TURN_PAD; })) };
+      limbs[c.part] = { ...l, path: l.path.refillet(l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + maxSculptOut + TURN_PAD; })) };
     }
   }
   // The plan measures along the form's own limbs; carry its distances onto
@@ -2036,7 +2037,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const linesOf = (part: Part, l: FormLimb) => {
     if (!carryLines.has(part)) {
       const c = covers.get(part), line = l.straight ?? l.path;
-      const radii = c ? l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + TURN_PAD; }) : null;
+      const radii = c ? l.path.joints.map((j) => { const sec = l.section(j.at); return Math.max(sec.w, sec.h) + c.off + maxSculptOut + TURN_PAD; }) : null;
       const round = (path: LimbPath) => (radii && path.joints.some((j) => j.bend > 0) ? path.refillet(radii) : path);
       const room = l.room, rad = room && radii ? radii[radii.length - 1] : 0;
       const posed = limbs[part as LimbName]?.path ?? l.path;
