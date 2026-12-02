@@ -307,7 +307,9 @@ function arap(n: number, tris: number[], frames: { p: V2[]; area: number }[], in
       const cr = Math.abs(ux * vy - uy * vx) || 1e-12;
       const va = tris[3 * t + ((j + 1) % 3)], vb = tris[3 * t + ((j + 2) % 3)];
       const boost = slitEdge?.(va, vb) ? 3.5 : 1;
-      const w = Math.max(1e-6, (ux * vx + uy * vy) / cr) * 0.5 * boost;
+      // Floor obtuse cotangents at 0.05 (not 1e-6) so seam-cut obtuse triangles
+      // still constrain their longest (seam) edge instead of letting it run hot.
+      const w = Math.max(0.05, (ux * vx + uy * vy) / cr) * 0.5 * boost;
       ea[3 * t + j] = va;
       eb[3 * t + j] = vb;
       ew[3 * t + j] = w;
@@ -317,38 +319,44 @@ function arap(n: number, tris: number[], frames: { p: V2[]; area: number }[], in
       rawCount[vb]++;
     }
   }
-  diag[0] += 1;
-  // Assemble deduplicated CSR for the fixed cotangent Laplacian L (cuts half-edge work in half + sequential writes).
+  const ewBase = ew.slice();
+  // Assemble deduplicated CSR structure for the cotangent Laplacian L once;
+  // values can be refreshed in-place for IRLS reweighting passes.
   const rawPtr = new Int32Array(n + 1);
   for (let i = 0; i < n; i++) rawPtr[i + 1] = rawPtr[i] + rawCount[i];
   const rawTotal = rawPtr[n];
-  const rawCol = new Int32Array(rawTotal), rawVal = new Float64Array(rawTotal);
+  const rawCol = new Int32Array(rawTotal), rawEdge = new Int32Array(rawTotal);
   const rawFill = rawPtr.slice(0, n);
   for (let e = 0; e < E; e++) {
-    const a = ea[e], b = eb[e], w = ew[e];
-    const pa = rawFill[a]++; rawCol[pa] = b; rawVal[pa] = w;
-    const pb = rawFill[b]++; rawCol[pb] = a; rawVal[pb] = w;
+    const a = ea[e], b = eb[e];
+    const pa = rawFill[a]++; rawCol[pa] = b; rawEdge[pa] = e;
+    const pb = rawFill[b]++; rawCol[pb] = a; rawEdge[pb] = e;
   }
   const stamp = new Int32Array(n).fill(-1), slotOf = new Int32Array(n);
   const rowPtr = new Int32Array(n + 1);
   const colIdx = new Int32Array(rawTotal), val = new Float64Array(rawTotal);
+  const edgeSlotA = new Int32Array(E), edgeSlotB = new Int32Array(E);
   let nnz = 0;
   for (let i = 0; i < n; i++) {
     rowPtr[i] = nnz;
     for (let p = rawPtr[i], end = rawPtr[i + 1]; p < end; p++) {
-      const j = rawCol[p];
+      const j = rawCol[p], e = rawEdge[p];
+      let slot: number;
       if (stamp[j] === i) {
-        val[slotOf[j]] += rawVal[p];
+        slot = slotOf[j];
+        val[slot] += ew[e];
       } else {
         stamp[j] = i;
-        slotOf[j] = nnz;
-        colIdx[nnz] = j;
-        val[nnz] = rawVal[p];
-        nnz++;
+        slot = nnz++;
+        slotOf[j] = slot;
+        colIdx[slot] = j;
+        val[slot] = ew[e];
       }
+      if (ea[e] === i) edgeSlotA[e] = slot; else edgeSlotB[e] = slot;
     }
   }
   rowPtr[n] = nnz;
+  diag[0] += 1;
   const applyL = (x: Float64Array, out: Float64Array) => {
     for (let i = 0; i < n; i++) {
       let sum = diag[i] * x[i];
@@ -356,9 +364,9 @@ function arap(n: number, tris: number[], frames: { p: V2[]; area: number }[], in
       out[i] = sum;
     }
   };
-  const scratch = makeCgScratch(diag);
+  let scratch = makeCgScratch(diag);
   // The Laplacian is the same every iteration: factored once, each global step is two triangular solves (by CG, it was most of a flatten).
-  const chol = envelopeCholesky(n, diag, rowPtr, colIdx, val, -1);
+  let chol = envelopeCholesky(n, diag, rowPtr, colIdx, val, -1);
   const bu = new Float64Array(n), bv = new Float64Array(n);
   const xu = new Float64Array(n), xv = new Float64Array(n);
   for (let i = 0; i < n; i++) { xu[i] = uv[i][0]; xv[i] = uv[i][1]; }
@@ -370,56 +378,142 @@ function arap(n: number, tris: number[], frames: { p: V2[]; area: number }[], in
     triEdge[o + 2] = p[2][0] - p[0][0]; triEdge[o + 3] = p[2][1] - p[0][1];
     triEdge[o + 4] = p[0][0] - p[1][0]; triEdge[o + 5] = p[0][1] - p[1][1];
   }
-  for (let it = 0; it < iters; it++) {
-    // Eased cloth rests as long along the seam as the layout makes it, between
-    // its true length and that plus its ease: its triangle stretched that way.
-    for (const { t, ease, dir } of eased) {
-      const p0 = frames0[t], i0 = tris[3 * t], i1 = tris[3 * t + 1], i2 = tris[3 * t + 2];
-      const ax = p0[1][0] - p0[0][0], ay = p0[1][1] - p0[0][1], bx = p0[2][0] - p0[0][0], by = p0[2][1] - p0[0][1];
-      const det = ax * by - ay * bx;
-      if (Math.abs(det) < 1e-16) continue;
-      // The layout's stretch along the seam: F dir, F = (current edges) (true edges)^-1.
-      const x = (dir[0] * by - dir[1] * bx) / det, y = (ax * dir[1] - ay * dir[0]) / det;
-      const fx = x * (xu[i1] - xu[i0]) + y * (xu[i2] - xu[i0]), fy = x * (xv[i1] - xv[i0]) + y * (xv[i2] - xv[i0]);
-      const f = Math.min(1 + ease, Math.max(1, Math.sqrt(fx * fx + fy * fy)));
-      const fp = p0.map((q) => { const along = (q[0] - p0[0][0]) * dir[0] + (q[1] - p0[0][1]) * dir[1]; return [q[0] + (f - 1) * along * dir[0], q[1] + (f - 1) * along * dir[1]] as V2; });
-      frames[t].p = fp;
-      const o = 6 * t;
-      triEdge[o] = fp[1][0] - fp[2][0]; triEdge[o + 1] = fp[1][1] - fp[2][1];
-      triEdge[o + 2] = fp[2][0] - fp[0][0]; triEdge[o + 3] = fp[2][1] - fp[0][1];
-      triEdge[o + 4] = fp[0][0] - fp[1][0]; triEdge[o + 5] = fp[0][1] - fp[1][1];
+  const runSteps = (steps: number) => {
+    for (let it = 0; it < steps; it++) {
+      // Eased cloth rests as long along the seam as the layout makes it, between
+      // its true length and that plus its ease: its triangle stretched that way.
+      for (const { t, ease, dir } of eased) {
+        const p0 = frames0[t], i0 = tris[3 * t], i1 = tris[3 * t + 1], i2 = tris[3 * t + 2];
+        const ax = p0[1][0] - p0[0][0], ay = p0[1][1] - p0[0][1], bx = p0[2][0] - p0[0][0], by = p0[2][1] - p0[0][1];
+        const det = ax * by - ay * bx;
+        if (Math.abs(det) < 1e-16) continue;
+        // The layout's stretch along the seam: F dir, F = (current edges) (true edges)^-1.
+        const x = (dir[0] * by - dir[1] * bx) / det, y = (ax * dir[1] - ay * dir[0]) / det;
+        const fx = x * (xu[i1] - xu[i0]) + y * (xu[i2] - xu[i0]), fy = x * (xv[i1] - xv[i0]) + y * (xv[i2] - xv[i0]);
+        const f = Math.min(1 + ease, Math.max(1, Math.sqrt(fx * fx + fy * fy)));
+        const fp = p0.map((q) => { const along = (q[0] - p0[0][0]) * dir[0] + (q[1] - p0[0][1]) * dir[1]; return [q[0] + (f - 1) * along * dir[0], q[1] + (f - 1) * along * dir[1]] as V2; });
+        frames[t].p = fp;
+        const o = 6 * t;
+        triEdge[o] = fp[1][0] - fp[2][0]; triEdge[o + 1] = fp[1][1] - fp[2][1];
+        triEdge[o + 2] = fp[2][0] - fp[0][0]; triEdge[o + 3] = fp[2][1] - fp[0][1];
+        triEdge[o + 4] = fp[0][0] - fp[1][0]; triEdge[o + 5] = fp[0][1] - fp[1][1];
+      }
+      bu.fill(0); bv.fill(0);
+      for (let t = 0; t < nF; t++) {
+        const e0 = 3 * t, o = 6 * t;
+        const va0 = ea[e0], vb0 = eb[e0], w0 = ew[e0];
+        const va1 = ea[e0 + 1], vb1 = eb[e0 + 1], w1 = ew[e0 + 1];
+        const va2 = ea[e0 + 2], vb2 = eb[e0 + 2], w2 = ew[e0 + 2];
+        const ex0 = triEdge[o], ey0 = triEdge[o + 1];
+        const ex1 = triEdge[o + 2], ey1 = triEdge[o + 3];
+        const ex2 = triEdge[o + 4], ey2 = triEdge[o + 5];
+        const ux0 = xu[va0] - xu[vb0], uy0 = xv[va0] - xv[vb0];
+        const ux1 = xu[va1] - xu[vb1], uy1 = xv[va1] - xv[vb1];
+        const ux2 = xu[va2] - xu[vb2], uy2 = xv[va2] - xv[vb2];
+        // Best rotation: from the covariance of true and current edges.
+        const s00 = w0 * ux0 * ex0 + w1 * ux1 * ex1 + w2 * ux2 * ex2;
+        const s01 = w0 * ux0 * ey0 + w1 * ux1 * ey1 + w2 * ux2 * ey2;
+        const s10 = w0 * uy0 * ex0 + w1 * uy1 * ex1 + w2 * uy2 * ex2;
+        const s11 = w0 * uy0 * ey0 + w1 * uy1 * ey1 + w2 * uy2 * ey2;
+        const ang = Math.atan2(s10 - s01, s00 + s11), c = Math.cos(ang), s = Math.sin(ang);
+        const rx0 = w0 * (c * ex0 - s * ey0), ry0 = w0 * (s * ex0 + c * ey0);
+        const rx1 = w1 * (c * ex1 - s * ey1), ry1 = w1 * (s * ex1 + c * ey1);
+        const rx2 = w2 * (c * ex2 - s * ey2), ry2 = w2 * (s * ex2 + c * ey2);
+        bu[va0] += rx0; bu[vb0] -= rx0; bv[va0] += ry0; bv[vb0] -= ry0;
+        bu[va1] += rx1; bu[vb1] -= rx1; bv[va1] += ry1; bv[vb1] -= ry1;
+        bu[va2] += rx2; bu[vb2] -= rx2; bv[va2] += ry2; bv[vb2] -= ry2;
+      }
+      bu[0] += xu[0]; bv[0] += xv[0];
+      if (chol) { chol.solve(bu, xu); chol.solve(bv, xv); continue; }
+      // Warm-started from the last layout; intermediate steps only need modest CG accuracy.
+      const tol = it >= steps - 2 ? 1e-13 : 1e-10;
+      cg(applyL, bu, xu, diag, 300, tol, scratch);
+      cg(applyL, bv, xv, diag, 300, tol, scratch);
     }
-    bu.fill(0); bv.fill(0);
+  };
+  runSteps(iters);
+  // Iteratively reweighted ARAP (approximating Lp minimax distortion): when L2
+  // ARAP concentrates >6% strain on seam-adjacent rows or boundary rims (e.g.
+  // sleeve armhole/underarm seams), boost weights on hot edges and re-solve so
+  // distortion spreads evenly. Accept a reweighted pass only when it lowers the
+  // area-weighted 95th-percentile strain (or keeps it <5% while reducing peak
+  // edge strain), so panels already at an intrinsic Gaussian-curvature floor
+  // (like an undarted female knit bust) never regress in strain95.
+  const metric = () => {
+    const arr: [number, number][] = [];
+    let peak = 0, area3 = 0, area2 = 0;
     for (let t = 0; t < nF; t++) {
-      const e0 = 3 * t, o = 6 * t;
-      const va0 = ea[e0], vb0 = eb[e0], w0 = ew[e0];
-      const va1 = ea[e0 + 1], vb1 = eb[e0 + 1], w1 = ew[e0 + 1];
-      const va2 = ea[e0 + 2], vb2 = eb[e0 + 2], w2 = ew[e0 + 2];
-      const ex0 = triEdge[o], ey0 = triEdge[o + 1];
-      const ex1 = triEdge[o + 2], ey1 = triEdge[o + 3];
-      const ex2 = triEdge[o + 4], ey2 = triEdge[o + 5];
-      const ux0 = xu[va0] - xu[vb0], uy0 = xv[va0] - xv[vb0];
-      const ux1 = xu[va1] - xu[vb1], uy1 = xv[va1] - xv[vb1];
-      const ux2 = xu[va2] - xu[vb2], uy2 = xv[va2] - xv[vb2];
-      // Best rotation: from the covariance of true and current edges.
-      const s00 = w0 * ux0 * ex0 + w1 * ux1 * ex1 + w2 * ux2 * ex2;
-      const s01 = w0 * ux0 * ey0 + w1 * ux1 * ey1 + w2 * ux2 * ey2;
-      const s10 = w0 * uy0 * ex0 + w1 * uy1 * ex1 + w2 * uy2 * ex2;
-      const s11 = w0 * uy0 * ey0 + w1 * uy1 * ey1 + w2 * uy2 * ey2;
-      const ang = Math.atan2(s10 - s01, s00 + s11), c = Math.cos(ang), s = Math.sin(ang);
-      const rx0 = w0 * (c * ex0 - s * ey0), ry0 = w0 * (s * ex0 + c * ey0);
-      const rx1 = w1 * (c * ex1 - s * ey1), ry1 = w1 * (s * ex1 + c * ey1);
-      const rx2 = w2 * (c * ex2 - s * ey2), ry2 = w2 * (s * ex2 + c * ey2);
-      bu[va0] += rx0; bu[vb0] -= rx0; bv[va0] += ry0; bv[vb0] -= ry0;
-      bu[va1] += rx1; bu[vb1] -= rx1; bv[va1] += ry1; bv[vb1] -= ry1;
-      bu[va2] += rx2; bu[vb2] -= rx2; bv[va2] += ry2; bv[vb2] -= ry2;
+      const fp = frames[t].p;
+      const ta = Math.abs((fp[1][0] - fp[0][0]) * (fp[2][1] - fp[0][1]) - (fp[2][0] - fp[0][0]) * (fp[1][1] - fp[0][1])) / 2;
+      const a3 = ta / 3, e0 = 3 * t;
+      area3 += ta;
+      const i0 = tris[3 * t], i1 = tris[3 * t + 1], i2 = tris[3 * t + 2];
+      area2 += Math.abs((xu[i1] - xu[i0]) * (xv[i2] - xv[i0]) - (xu[i2] - xu[i0]) * (xv[i1] - xv[i0])) / 2;
+      for (let j = 0; j < 3; j++) {
+        const e = e0 + j, o = 2 * e;
+        const l3 = Math.hypot(triEdge[o], triEdge[o + 1]);
+        if (l3 < 1e-9) continue;
+        const l2 = Math.hypot(xu[ea[e]] - xu[eb[e]], xv[ea[e]] - xv[eb[e]]);
+        const st = Math.abs(l2 / l3 - 1);
+        if (st > peak) peak = st;
+        arr.push([st, a3]);
+      }
     }
-    bu[0] += xu[0]; bv[0] += xv[0];
-    if (chol) { chol.solve(bu, xu); chol.solve(bv, xv); continue; }
-    // Warm-started from the last layout; intermediate steps only need modest CG accuracy.
-    const tol = it >= iters - 2 ? 1e-13 : 1e-10;
-    cg(applyL, bu, xu, diag, 300, tol, scratch);
-    cg(applyL, bv, xv, diag, 300, tol, scratch);
+    arr.sort((p, q) => p[0] - q[0]);
+    const total = arr.reduce((acc, p) => acc + p[1], 0);
+    let seen = 0, p95 = 0;
+    for (const [st, w] of arr) { seen += w; if (seen >= 0.95 * total) { p95 = st; break; } }
+    const areaErr = area3 > 1e-12 ? Math.abs(area2 / area3 - 1) : 0;
+    return { p95, peak, areaErr };
+  };
+  let best = metric();
+  for (let pass = 0; pass < 2; pass++) {
+    if (best.peak <= 0.045) break;
+    const prevU = xu.slice(), prevV = xv.slice();
+    const ref = Math.max(0.03, best.p95);
+    diag.fill(0);
+    val.fill(0, 0, nnz);
+    for (let e = 0; e < E; e++) {
+      const o = 2 * e;
+      const l3 = Math.hypot(triEdge[o], triEdge[o + 1]);
+      const l2 = Math.hypot(xu[ea[e]] - xu[eb[e]], xv[ea[e]] - xv[eb[e]]);
+      const st = l3 > 1e-9 ? Math.abs(l2 / l3 - 1) : 0;
+      const mult = Math.min(8, 1 + 3 * (st / ref) * (st / ref));
+      const w = ewBase[e] * mult;
+      ew[e] = w;
+      diag[ea[e]] += w;
+      diag[eb[e]] += w;
+      val[edgeSlotA[e]] += w;
+      val[edgeSlotB[e]] += w;
+    }
+    diag[0] += 1;
+    chol = envelopeCholesky(n, diag, rowPtr, colIdx, val, -1);
+    if (!chol) scratch = makeCgScratch(diag);
+    runSteps(Math.min(iters, 8));
+    // Re-normalize total 2D area to match 3D area on non-eased panels so
+    // reweighting hot rim edges never introduces a global scale drift.
+    if (!eased.length) {
+      let a3 = 0, a2 = 0;
+      for (let t = 0; t < nF; t++) {
+        a3 += frames[t].area;
+        const i0 = tris[3 * t], i1 = tris[3 * t + 1], i2 = tris[3 * t + 2];
+        a2 += Math.abs((xu[i1] - xu[i0]) * (xv[i2] - xv[i0]) - (xu[i2] - xu[i0]) * (xv[i1] - xv[i0])) / 2;
+      }
+      if (a2 > 1e-12 && a3 > 1e-12) {
+        const sc = Math.sqrt(a3 / a2);
+        for (let i = 0; i < n; i++) { xu[i] *= sc; xv[i] *= sc; }
+      }
+    }
+    const next = metric();
+    const areaOk = eased.length > 0 || next.areaErr <= Math.max(0.009, best.areaErr + 1e-4);
+    const ok = areaOk && (next.p95 <= best.p95 + 1e-4 || (next.p95 < 0.05 && next.peak < best.peak - 0.005));
+    if (ok) {
+      best = next;
+    } else {
+      xu.set(prevU);
+      xv.set(prevV);
+      break;
+    }
   }
   for (let i = 0; i < n; i++) { uv[i][0] = xu[i]; uv[i][1] = xv[i]; }
   return uv;

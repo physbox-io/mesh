@@ -829,12 +829,42 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     const loc = (i: number, j: number) => (i - i0) * cols + (j - j0);
     const pts: V3[] = [];
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) pts.push(grid[id(i, j)]);
+    // For a one-piece folded collar (stand + fall in one piece, spanning the
+    // roll line j = nS), both stand and fall hang below the curved roll line in
+    // 3D, doubling the roll line's geodesic curvature (210+210 = 420 deg at the
+    // shoulders -> 12-15% flattening strain). Unfold the fall rows across the
+    // stand direction at each column before flattening so the 2D pattern is the
+    // true developable unfolded strip while `start` keeps the 3D folded pose.
+    let flatPts = pts;
+    if (!shawl && j0 < nS && j1 > nS) {
+      flatPts = pts.map((q) => q.slice());
+      for (let i = i0; i <= i1; i++) {
+        const base = grid[id(i, j0)], roll = grid[id(i, nS)];
+        const prevI = Math.max(i0, i - 1), nextI = Math.min(i1, i + 1);
+        const tRoll = unit(sub(grid[id(nextI, nS)], grid[id(prevI, nS)]));
+        // Continue along the stand's own smooth axis `unit(roll - base)` (not
+        // orthogonalised against tRoll, which fans out sharply at the shoulder
+        // corners), tilted slightly outward toward the fall so the outer edge
+        // flares gently longer than the neckline without doubling the roll
+        // line's geodesic curvature.
+        const up = unit(sub(roll, base));
+        const fallEnd = sub(grid[id(i, j1)], roll);
+        let outDir = unit(cross(tRoll, up));
+        if (dot(outDir, fallEnd) < 0) outDir = outDir.map((v) => -v);
+        const uExt = unit(add(up, outDir, 0.45));
+        let cum = 0;
+        for (let j = nS + 1; j <= j1; j++) {
+          cum += len(sub(grid[id(i, j)], grid[id(i, j - 1)]));
+          flatPts[loc(i, j)] = add(roll, uExt, cum);
+        }
+      }
+    }
     const tris: number[] = [];
     for (let i = i0; i < i1; i++) for (let j = j0; j < j1; j++) {
       const a = loc(i, j), b = loc(i + 1, j);
       tris.push(a, b, b + 1, a, b + 1, a + 1);
     }
-    const flat = flattenPanel(name, pts, tris, Array.from({ length: tris.length / 3 }, (_, t) => t), [], 15, [0, 0, 1]);
+    const flat = flattenPanel(name, flatPts, tris, Array.from({ length: tris.length / 3 }, (_, t) => t), [], 15, [0, 0, 1]);
     const uv: number[][] = new Array(pts.length);
     flat.points.forEach((g, l) => { uv[g] = flat.uv[l]; });
     const up = [uv[loc(grain, j1)][0] - uv[loc(grain, j0)][0], uv[loc(grain, j1)][1] - uv[loc(grain, j0)][1]];

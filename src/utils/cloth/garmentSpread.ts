@@ -257,7 +257,15 @@ function knives(spec: GarmentFullness, kind: FullSide['kind'], ratio: number, x0
     const x = x0 + f * S;
     if (kind === 'knife') fold(x, extra / 2, facing);
     // A box pleat's two creases face away from each other, a face between; an inverted one's meet.
-    else if (kind === 'box') { fold(x - pitch / 4, extra / 4, -1); fold(x + pitch / 4, extra / 4, 1); }
+    // Its face must be at least 2*d wide so the two under-folds meet at its centre
+    // rather than colliding through each other (for ratio <= 2, pitch/2 suffices;
+    // for 2 < ratio <= 3, the face widens toward pitch just like a full 3x box pleat).
+    else if (kind === 'box') {
+      const d = extra / 4;
+      const halfFace = Math.min(0.49 * pitch, Math.max(pitch / 4, d + 1e-4));
+      fold(x - halfFace, d, -1);
+      fold(x + halfFace, d, 1);
+    }
     else { fold(x - 1e-4, extra / 4, 1); fold(x + 1e-4, extra / 4, -1); }
   }
   // Each fold's under layers short of the seam's end they reach toward by
@@ -411,7 +419,28 @@ export function spreadPanel(shell: GarmentShell, k: number, piece: FlatPiece, si
   const ratio = side.ratio;
   const gather = side.kind === 'gather';
   const ga = gather ? gL + Math.max(0, Math.min(1, side.spec.from ?? 0)) * (gR - gL) : 0, gb = gather ? gL + Math.max(0, Math.min(1, side.spec.to ?? 1)) * (gR - gL) : 0;
-  const folds: Knife[] = gather ? [] : knives(side.spec, side.kind, ratio, gL, gR, thickness, spacing).map((f) => ({ ...f, sigma0: 0 }));
+  // Minimum layer gap between folded pleat sheets: at least the fabric's
+  // thickness, and enough to clear the chord sagitta of a mesh triangle across
+  // curved or concave regions of the panel (e.g. centre-back or hip).
+  const panelNormal = vertexNormals(shell);
+  let maxSag = 0;
+  for (let t = 0; t < tris.length; t += 3) {
+    const ids = [piece.points[tris[t]], piece.points[tris[t + 1]], piece.points[tris[t + 2]]];
+    for (let e = 0; e < 3; e++) {
+      const ia = ids[e], ib = ids[(e + 1) % 3];
+      const pa = shell.points[ia], pb = shell.points[ib], na = panelNormal[ia], nb = panelNormal[ib];
+      const dx = pb[0] - pa[0], dy = pb[1] - pa[1], dz = pb[2] - pa[2];
+      // For a circular arc of chord h and normal turn dTheta, sagitta ≈ (h / 8) * dTheta
+      // and |dot(pb - pa, na)| ≈ (h / 2) * dTheta = 4 * sagitta.
+      const sag = 0.25 * Math.max(
+        Math.abs(dx * na[0] + dy * na[1] + dz * na[2]),
+        Math.abs(dx * nb[0] + dy * nb[1] + dz * nb[2]),
+      );
+      if (sag > maxSag) maxSag = sag;
+    }
+  }
+  const layerGap = Math.max(thickness, thickness + Math.min(0.0015, maxSag));
+  const folds: Knife[] = gather ? [] : knives(side.spec, side.kind, ratio, gL, gR, layerGap, spacing).map((f) => ({ ...f, sigma0: 0 }));
   // Breakpoints: the seam's own points, the gathered stretch's ends, the folds.
   const breaks = [...new Set([...s, ...(gather ? [ga, gb] : []), ...folds.map((f) => f.x)])].sort((a, b) => a - b);
   const tangent = (x: number): V2 => {
@@ -547,8 +576,24 @@ export function spreadPanel(shell: GarmentShell, k: number, piece: FlatPiece, si
     for (const f of folds) {
       if (sigma < f.sigma0 || sigma > f.sigma0 + 2 * f.d) continue;
       // Facing -s: the mirror image, its cloth run the other way.
-      const [dx, dy] = knifeCurve(f, f.dir > 0 ? sigma - f.sigma0 : f.sigma0 + 2 * f.d - sigma), x = f.x + f.dir * dx;
-      return { x, y: dy + stacked(sigma, x, f), knife: f };
+      const tau = f.dir > 0 ? sigma - f.sigma0 : f.sigma0 + 2 * f.d - sigma;
+      const [dx, dy] = knifeCurve(f, tau), x = f.x + f.dir * dx;
+      // Where another fold g (e.g. the first half of a box pleat) lies over f
+      // so f skips g in `stacked`, the flat cloth arriving at f's top crease
+      // (tau = 0) is still lifted by g. Match that height at tau = 0 and ease
+      // it off over the top turn (tau in [0, pi*r]) so there is no vertical
+      // cliff plunging through g's under-layers.
+      let topExtra = 0;
+      const pr = Math.PI * f.r;
+      if (tau < pr) {
+        const outer = stacked(f.dir > 0 ? f.sigma0 - 1e-9 : f.sigma0 + 2 * f.d + 1e-9, f.x, null);
+        const ownAtCrease = stacked(sigma, f.x, f) + 4 * f.r;
+        if (outer > ownAtCrease) {
+          const u = tau / pr;
+          topExtra = (outer - ownAtCrease) * (1 - u * u * (3 - 2 * u));
+        }
+      }
+      return { x, y: dy + topExtra + stacked(sigma, x, f), knife: f };
     }
     const x = sOf(sigma);
     return { x, y: stacked(sigma, x, null) };
@@ -616,7 +661,7 @@ export function spreadPanel(shell: GarmentShell, k: number, piece: FlatPiece, si
     // the first row of folds started stretched by half); a pleat's layers at
     // the seam as close as the cloth's thickness lets them lie.
     const u = Math.min(1, depth / rampDepth), ramp = u * u * (3 - 2 * u);
-    const atSeam = gather || !folds.length ? 0 : Math.min(1, thickness / (2 * folds[0].r));
+    const atSeam = gather || !folds.length ? 0 : 1;
     // Faded, folded only that much: along the seam between where it was cut and where the fold puts it.
     // Raised off the seam (seamLift), easing in below it.
     // (Not sFlat plus the fold's shift from sOf(sigma): across a pleat's strip
