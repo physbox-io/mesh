@@ -8,7 +8,6 @@ import { icosphere, recomputeNormals, toSceneGeom as sculptToSceneGeom } from '.
 import { SCULPT_BASES } from '../src/utils/sculptBases';
 import { HARDWARE_KINDS } from '../src/utils/hardwareCuts';
 import { useStore } from '../src/store/useStore';
-import { useViewQuality } from '../src/store/viewQualityStore';
 import { useCapture } from '../src/store/captureStore';
 import { parseAxis, runLatticeOps, latticeHistory } from '../src/hooks/mcp/latticeState';
 import { latticeCommands } from '../src/hooks/mcp/latticeCommands';
