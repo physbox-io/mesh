@@ -18,6 +18,7 @@ export function InspectorPanel({ threeSceneRef }: { threeSceneRef: RefObject<THR
   const isPropertiesOpen = usePanels((s) => s.isPropertiesOpen);
   const setIsPropertiesOpen = usePanels((s) => s.setPropertiesOpen);
   const [propertiesWidth, setPropertiesWidth] = useState(380);
+  const asideRef = useRef<HTMLElement>(null);
 
   // The pattern editor lives in the Texture tab, so a face picked for a
   // pattern (T, the mode menu, a pattern's Edit…) brings the tab up, and the
@@ -52,16 +53,32 @@ export function InspectorPanel({ threeSceneRef }: { threeSceneRef: RefObject<THR
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     resizeCleanupRef.current?.();
+    let latestWidth: number | null = null;
+    let rafId = 0;
+    const applyWidth = () => {
+      rafId = 0;
+      if (latestWidth !== null && asideRef.current) {
+        asideRef.current.style.width = `${latestWidth}px`;
+      }
+    };
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const newWidth = window.innerWidth - moveEvent.clientX;
       if (newWidth >= 280 && newWidth <= 800) {
-        setPropertiesWidth(newWidth);
+        latestWidth = newWidth;
+        if (!rafId) rafId = requestAnimationFrame(applyWidth);
       }
     };
     const cleanup = () => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', cleanup);
       window.removeEventListener('blur', cleanup);
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (latestWidth !== null) {
+        setPropertiesWidth(latestWidth);
+      }
       if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
     };
     resizeCleanupRef.current = cleanup;
@@ -98,6 +115,7 @@ export function InspectorPanel({ threeSceneRef }: { threeSceneRef: RefObject<THR
           inline style, so the mobile width has to out-rank it explicitly.
         */
         <aside
+          ref={asideRef}
           style={{ width: `${propertiesWidth}px` }}
           className={`shrink-0 glass-panel border-l border-slate-200 dark:border-slate-800 flex flex-col p-4 z-20 bg-white/55 dark:bg-slate-900/55 overflow-y-auto relative max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-[115] max-lg:w-80! max-lg:max-w-[80vw] max-lg:shadow-xl max-lg:bg-white/95 max-lg:dark:bg-slate-900/95 max-lg:transition-transform max-lg:duration-200 ${
             // Below `lg` the drawer waits off the right-hand edge until it is

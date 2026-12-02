@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { BackgroundId, SceneNode } from '../../types/scene';
@@ -6,12 +6,17 @@ import { BACKGROUND_LIGHTING } from '../../utils/backgroundScenery';
 import { sceneContentBounds } from '../../utils/frameScene';
 import { KEY_LIGHT_OFFSET, shadowFrame } from '../../utils/shadowFrame';
 
+const SHADOW_MAP_HI: [number, number] = [4096, 4096];
+const SHADOW_MAP_STD: [number, number] = [2048, 2048];
+const FLOOR_ROTATION: [number, number, number] = [-Math.PI / 2, 0, 0];
+const NO_RAYCAST = () => null;
+
 /**
  * The shadow-casting key light, and the ground plane that catches its shadows.
  * Both follow the scene's extent (utils/shadowFrame.ts): at bench scale that
  * is the ±0.8 m box on the origin they always were.
  */
-export function KeyLight({
+export const KeyLight = React.memo(function KeyLight({
   darkMode,
   hiRes,
   nodes,
@@ -32,6 +37,12 @@ export function KeyLight({
   const far = presetLight ? Math.hypot(...offset) + 2 * half + 1.5 : frame.far;
   const lightColor = presetLight ? presetLight.keyColor : '#ffffff';
   const lightIntensity = presetLight ? presetLight.keyIntensity : (darkMode ? 1.4 : 1.2);
+  const lightPosition = useMemo<[number, number, number]>(
+    () => [cx + offset[0], offset[1], cz + offset[2]],
+    [cx, cz, offset],
+  );
+  const floorPosition = useMemo<[number, number, number]>(() => [cx, 0, cz], [cx, cz]);
+  const planeArgs = useMemo<[number, number]>(() => [2 * half, 2 * half], [half]);
 
   // three allocates a shadow map once and never resizes it, so a new mapSize
   // only takes once the old map is gone. Layout effect: the frame the switch
@@ -85,11 +96,11 @@ export function KeyLight({
           grainy rather than softer. */}
       <directionalLight
         ref={lightRef}
-        position={[cx + offset[0], offset[1], cz + offset[2]]}
+        position={lightPosition}
         color={lightColor}
         intensity={lightIntensity}
         castShadow
-        shadow-mapSize={hiRes ? [4096, 4096] : [2048, 2048]}
+        shadow-mapSize={hiRes ? SHADOW_MAP_HI : SHADOW_MAP_STD}
         shadow-radius={hiRes ? 4 : 1}
         shadow-camera-near={0.1}
         shadow-normalBias={0.03}
@@ -102,15 +113,15 @@ export function KeyLight({
           needs the transparent ShadowMaterial catcher. */}
       {background === 'studio' && (
         <mesh
-          rotation={[-Math.PI / 2, 0, 0]}
-          position={[cx, 0, cz]}
+          rotation={FLOOR_ROTATION}
+          position={floorPosition}
           receiveShadow
-          raycast={() => null}
+          raycast={NO_RAYCAST}
         >
-          <planeGeometry args={[2 * half, 2 * half]} />
+          <planeGeometry args={planeArgs} />
           <shadowMaterial transparent opacity={darkMode ? 0.5 : 0.32} depthWrite={false} />
         </mesh>
       )}
     </>
   );
-}
+});

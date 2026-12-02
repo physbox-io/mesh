@@ -69,7 +69,43 @@ export const RenderOnChange = () => {
       if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       invalidate();
     };
-    const unsubscribe = useStore.subscribe(ask);
+    // Only invalidate the WebGL canvas when visual/3D-relevant store state
+    // changes; purely UI slices (isSettingsOpen, undoStack, gestureStatus,
+    // scadCompileCount, machineTarget, etc.) do not alter the rendered frame.
+    const visualChanged = (
+      a: ReturnType<typeof useStore.getState>,
+      b: ReturnType<typeof useStore.getState>,
+    ) => (
+      a.sceneGraph !== b.sceneGraph ||
+      a.outgoingSceneGraph !== b.outgoingSceneGraph ||
+      a.visibleShatteredBodies !== b.visibleShatteredBodies ||
+      a.model !== b.model ||
+      a.data !== b.data ||
+      a.recompileId !== b.recompileId ||
+      a.selectedNodeId !== b.selectedNodeId ||
+      a.extraSelectedIds !== b.extraSelectedIds ||
+      a.geomFocused !== b.geomFocused ||
+      a.activeGeomIndex !== b.activeGeomIndex ||
+      a.hiddenNodeIds !== b.hiddenNodeIds ||
+      a.wireframe !== b.wireframe ||
+      a.showEdges !== b.showEdges ||
+      a.background !== b.background ||
+      a.cameraView !== b.cameraView ||
+      a.gridCellSizeMm !== b.gridCellSizeMm ||
+      a.paintMode !== b.paintMode ||
+      a.measureMode !== b.measureMode ||
+      a.sculptNodeId !== b.sculptNodeId ||
+      a.latticeNodeId !== b.latticeNodeId ||
+      a.edgeRoundSession !== b.edgeRoundSession ||
+      a.draggedNodeId !== b.draggedNodeId ||
+      a.dragTarget !== b.dragTarget ||
+      a.dfmEnabled !== b.dfmEnabled ||
+      a.isPlaying !== b.isPlaying ||
+      a.isLoaded !== b.isLoaded
+    );
+    const unsubscribe = useStore.subscribe((next, prev) => {
+      if (visualChanged(next, prev)) ask();
+    });
     const unsubscribeDents = useDentStore.subscribe(ask);
     const unsubscribeQuality = useViewQuality.subscribe(ask);
     setPhysicsFrameListener(ask);

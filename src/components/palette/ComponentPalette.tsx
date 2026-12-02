@@ -122,7 +122,7 @@ const BOUGHT_TILES: { kind: HardwarePartKind; spin: TileSpin; Icon: () => React.
   { kind: 'stepper', spin: 'group-hover:rotate-6', Icon: StepperIcon },
 ];
 
-export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
+export const ComponentPalette = React.memo<ComponentPaletteProps>(function ComponentPalette({
   coarsePointer,
   selectedNodeName,
   onDragStart,
@@ -135,7 +135,7 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
   onAddHardwarePart,
   onAddNoteCard,
   onPlaced,
-}) => {
+}) {
   const cutTile = (kind: HardwareCutKind) => ({
     onClick: () => onAddHardwareCut(kind),
     disabled: !hardwareTarget,
@@ -358,4 +358,4 @@ export const ComponentPalette: React.FC<ComponentPaletteProps> = ({
       </div>
     </>
   );
-};
+});

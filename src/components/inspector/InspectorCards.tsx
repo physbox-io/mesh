@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import React, { type RefObject } from 'react';
 import type * as THREE from 'three';
 import type { SceneNode } from '../../types/scene';
 import { useStore } from '../../store/useStore';
@@ -63,7 +63,7 @@ const CLOTH_TABS = TABS.filter((t) => t.id !== 'script');
  * surface, simulation and scripting cards each in a tab of their own. Each
  * card still decides for itself whether it applies.
  */
-export function InspectorCards({ node, threeSceneRef }: { node: SceneNode; threeSceneRef: RefObject<THREE.Scene | null> }) {
+export const InspectorCards = React.memo(function InspectorCards({ node, threeSceneRef }: { node: SceneNode; threeSceneRef: RefObject<THREE.Scene | null> }) {
   const tab = usePanels((s) => s.inspectorTab);
   const setTab = usePanels((s) => s.setInspectorTab);
   const patterning = useStore((s) => s.facePatternTarget?.nodeId === node.id);
@@ -173,7 +173,7 @@ export function InspectorCards({ node, threeSceneRef }: { node: SceneNode; three
       {tab === 'script' && <ScriptEditorCard node={node} />}
     </>
   );
-}
+});
 
 /** The inspector's tabs; leaving Texture puts the pattern editor away. */
 function TabBar({ tabs, tab, setTab }: { tabs: { id: InspectorTab; label: string }[]; tab: InspectorTab; setTab: (t: InspectorTab) => void }) {

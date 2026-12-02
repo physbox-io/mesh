@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { ChevronRight, ChevronDown, Eye, EyeOff, ListPlus, Trash2 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { usePanels } from '../store/panelsStore';
@@ -89,7 +89,7 @@ interface HierarchyRowProps {
  * only its own selection and visibility, so picking a body re-renders the two
  * rows that changed rather than the whole tree.
  */
-function HierarchyRow({ node, depth, ancestorHidden, collapsedIds, onToggleCollapsed }: HierarchyRowProps) {
+const HierarchyRow = React.memo(function HierarchyRow({ node, depth, ancestorHidden, collapsedIds, onToggleCollapsed }: HierarchyRowProps) {
   const isSelected = useStore((s) => s.selectedNodeId === node.id || s.extraSelectedIds.includes(node.id));
   // -1 unless one of this body's geoms was picked on its own.
   const activeGeomIndex = useStore((s) => (s.selectedNodeId === node.id && s.geomFocused ? s.activeGeomIndex : -1));
@@ -103,7 +103,10 @@ function HierarchyRow({ node, depth, ancestorHidden, collapsedIds, onToggleColla
   const select = useSelectRow();
 
   const dimmed = isHidden || ancestorHidden;
-  const userGeoms = node.geoms?.filter((g) => listsGeom(g, showInternal)) ?? [];
+  const userGeoms = useMemo(
+    () => node.geoms?.filter((g) => listsGeom(g, showInternal)) ?? [],
+    [node.geoms, showInternal],
+  );
   const showGeoms = userGeoms.length > 1 && !node.isCurve;
   const hasChildren = !!node.children && node.children.length > 0;
   const collapsible = showGeoms || hasChildren;
@@ -245,14 +248,30 @@ function HierarchyRow({ node, depth, ancestorHidden, collapsedIds, onToggleColla
       )}
     </div>
   );
-}
+});
 
-/** The left sidebar's tree: Worldbody, then every body in the scene. */
-export function HierarchyTree() {
-  const nodes = useStore((s) => s.sceneGraph.nodes);
+/** Isolated Worldbody row so toggling `selectedNodeId` between null and a body never re-renders the whole tree. */
+const WorldbodyRow = React.memo(function WorldbodyRow() {
   const worldSelected = useStore((s) => !s.selectedNodeId);
   const select = useSelectRow();
-  const internalCount = countInternal(nodes);
+  return (
+    <div
+      className={`px-3 py-1.5 rounded-md border cursor-pointer transition-colors shadow-sm flex items-center gap-1.5 ${
+        worldSelected
+          ? 'bg-blue-50 border-blue-200 text-blue-600 dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-400 font-bold'
+          : 'bg-white dark:bg-slate-900 border-transparent dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+      }`}
+      onClick={() => select(null)}
+    >
+      <span>🌍</span> <span className="text-xs font-semibold">Worldbody</span>
+    </div>
+  );
+});
+
+/** The left sidebar's tree: Worldbody, then every body in the scene. */
+export const HierarchyTree = React.memo(function HierarchyTree() {
+  const nodes = useStore((s) => s.sceneGraph.nodes);
+  const internalCount = useMemo(() => countInternal(nodes), [nodes]);
   const showInternal = useTreeView((s) => s.showInternalParts);
   const setShowInternal = useTreeView((s) => s.setShowInternalParts);
 
@@ -290,16 +309,7 @@ export function HierarchyTree() {
 
   return (
     <div className="flex flex-col gap-1.5 mb-6">
-      <div
-        className={`px-3 py-1.5 rounded-md border cursor-pointer transition-colors shadow-sm flex items-center gap-1.5 ${
-          worldSelected
-            ? 'bg-blue-50 border-blue-200 text-blue-600 dark:bg-blue-950/40 dark:border-blue-800 dark:text-blue-400 font-bold'
-            : 'bg-white dark:bg-slate-900 border-transparent dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
-        }`}
-        onClick={() => select(null)}
-      >
-        <span>🌍</span> <span className="text-xs font-semibold">Worldbody</span>
-      </div>
+      <WorldbodyRow />
       <div className="flex flex-col mt-1">
         {nodes.map((node) => (
           <HierarchyRow
@@ -331,4 +341,4 @@ export function HierarchyTree() {
       </div>
     </div>
   );
-}
+});

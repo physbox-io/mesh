@@ -22,10 +22,9 @@ import { useStore } from '../store/useStore';
  * whenever the selection changes.
  */
 export function useCardCollapse() {
-  const selectedNodeId = useStore((s) => s.selectedNodeId);
   useEffect(() => {
-    const panels = Array.from(document.querySelectorAll('aside.glass-panel'));
-    if (panels.length === 0) return;
+    let panels: Element[] = [];
+    let queued = 0;
 
     const decorate = () => {
       for (const panel of panels) {
@@ -55,18 +54,6 @@ export function useCardCollapse() {
       }
     };
 
-    // Coalesced to one pass per frame: the inspector rewrites a lot of DOM
-    // while a slider is being dragged, and every write lands here.
-    let queued = 0;
-    const schedule = () => {
-      if (queued) return;
-      queued = requestAnimationFrame(() => { queued = 0; decorate(); });
-    };
-
-    decorate();
-    const observer = new MutationObserver(schedule);
-    for (const panel of panels) observer.observe(panel, { childList: true, subtree: true });
-
     const handleHeaderClick = (e: Event) => {
       const target = e.target as HTMLElement;
       const header = target.closest('h3');
@@ -84,12 +71,54 @@ export function useCardCollapse() {
       }
     };
 
-    for (const panel of panels) panel.addEventListener('click', handleHeaderClick);
+    // Coalesced to one pass per frame: the inspector rewrites a lot of DOM
+    // while a slider is being dragged, and every write lands here.
+    const schedule = () => {
+      if (queued) return;
+      queued = requestAnimationFrame(() => { queued = 0; decorate(); });
+    };
+
+    const observer = new MutationObserver(schedule);
+
+    const bindPanels = () => {
+      const nextPanels = Array.from(document.querySelectorAll('aside.glass-panel'));
+      if (nextPanels.length === panels.length && nextPanels.every((p, i) => p === panels[i])) {
+        decorate();
+        return;
+      }
+      observer.disconnect();
+      for (const panel of panels) panel.removeEventListener('click', handleHeaderClick);
+      panels = nextPanels;
+      for (const panel of panels) {
+        observer.observe(panel, { childList: true, subtree: true });
+        panel.addEventListener('click', handleHeaderClick);
+      }
+      decorate();
+    };
+
+    bindPanels();
+
+    // Subscribe imperatively so selecting a body never re-renders <App>.
+    let lastSelected = useStore.getState().selectedNodeId;
+    let lastPlaying = useStore.getState().isPlaying;
+    let rebindRaf = 0;
+    const unsubscribe = useStore.subscribe((s) => {
+      if (s.selectedNodeId === lastSelected && s.isPlaying === lastPlaying) return;
+      lastSelected = s.selectedNodeId;
+      lastPlaying = s.isPlaying;
+      if (rebindRaf) return;
+      rebindRaf = requestAnimationFrame(() => {
+        rebindRaf = 0;
+        bindPanels();
+      });
+    });
 
     return () => {
+      unsubscribe();
       observer.disconnect();
       if (queued) cancelAnimationFrame(queued);
+      if (rebindRaf) cancelAnimationFrame(rebindRaf);
       for (const panel of panels) panel.removeEventListener('click', handleHeaderClick);
     };
-  }, [selectedNodeId]);
+  }, []);
 }

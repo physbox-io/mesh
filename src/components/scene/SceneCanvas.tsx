@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
+import React, { useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { Environment, Lightformer } from '@react-three/drei';
 import { Bloom, EffectComposer, N8AO } from '@react-three/postprocessing';
@@ -46,7 +46,19 @@ import {
 import { installMeshBvh } from '../../utils/meshBvh';
 import { EagerResizeObserver } from '../../utils/eagerResizeObserver';
 
-const RESIZE = { scroll: true, debounce: { scroll: 50, resize: 0 }, polyfill: EagerResizeObserver as never };
+const RESIZE = { scroll: true, debounce: { scroll: 50, resize: 50 }, polyfill: EagerResizeObserver as never };
+const CANVAS_DPR: [number, number] = [1, 1.5];
+const CANVAS_GL = { antialias: false, logarithmicDepthBuffer: true };
+const STUDIO_BG_COLOR: [string] = ['#3a3d42'];
+const LF_TOP_POS: [number, number, number] = [0, 5, 0];
+const LF_TOP_SCALE: [number, number, number] = [8, 8, 1];
+const LF_LEFT_POS: [number, number, number] = [-5, 1.5, 1];
+const LF_LEFT_SCALE: [number, number, number] = [8, 2.5, 1];
+const LF_RIGHT_POS: [number, number, number] = [5, 1, -1];
+const LF_RIGHT_SCALE: [number, number, number] = [8, 2.5, 1];
+const LF_BACK_POS: [number, number, number] = [0, 1, -5];
+const LF_BACK_SCALE: [number, number, number] = [8, 2, 1];
+const PAINT_CURSOR_STYLE = { cursor: 'crosshair' as const };
 
 installMeshBvh();
 
@@ -57,6 +69,171 @@ installMeshBvh();
  * roughly two fifths the size. See utils/frameScene.
  */
 const CAMERA_CONFIG = { position: DEFAULT_EYE, fov: 45, near: 0.01, far: 1000 };
+
+/**
+ * Isolated studio environment & backdrop so selection or scene-graph updates
+ * never re-reconcile the `<Environment>` cube map or its four `<Lightformer>`s.
+ */
+const StudioLighting = React.memo(function StudioLighting({ darkMode }: { darkMode: boolean }) {
+  return (
+    <>
+      <StudioBackdrop darkMode={darkMode} />
+      {/* A photo studio, built here rather than loaded: a broad softbox
+          overhead, two strip lights either side and a dim grey room. It
+          is where the shading comes from now — the diffuse light that
+          wraps a body and the highlights that show a curved face is
+          curved — so it runs well above the 0.12 the apartment HDR was
+          held at. That HDR was also fetched from a CDN on every load.
+          The ambient light under it was most of what the scene used to
+          be lit by, and ambient lights every face the same, which is why
+          a box read as three flat tints. It is kept only as a floor so
+          nothing in a crevice goes fully black.
+          background={false}: the room lights the bodies but is never
+          drawn; the flat <color> above stays the backdrop. frames={1}
+          (the default) renders the cube map once, not every frame. */}
+      <Environment background={false} resolution={256} environmentIntensity={darkMode ? 0.7 : 0.8}>
+        <color attach="background" args={STUDIO_BG_COLOR} />
+        <Lightformer form="rect" intensity={2.5} position={LF_TOP_POS} rotation-x={Math.PI / 2} scale={LF_TOP_SCALE} />
+        <Lightformer form="rect" intensity={1.6} position={LF_LEFT_POS} rotation-y={Math.PI / 2} scale={LF_LEFT_SCALE} />
+        <Lightformer form="rect" intensity={1.0} position={LF_RIGHT_POS} rotation-y={-Math.PI / 2} scale={LF_RIGHT_SCALE} />
+        <Lightformer form="rect" intensity={0.6} position={LF_BACK_POS} scale={LF_BACK_SCALE} />
+      </Environment>
+    </>
+  );
+});
+
+/**
+ * Isolated post-processing stack so clicking a body or dragging a slider never
+ * re-renders `<EffectComposer>` unless `hiRes` or `glows` actually changes.
+ */
+const ScenePostProcessing = React.memo(function ScenePostProcessing() {
+  const hiRes = useViewQuality((s) => s.hiRes);
+  const composerRef = useRef<ComponentRef<typeof EffectComposer> | null>(null);
+  const glows = useStore((s) => {
+    const graph = applyShatterPieces(s.outgoingSceneGraph ?? s.sceneGraph, s.visibleShatteredBodies);
+    return sceneGlows(graph?.nodes);
+  });
+
+  const setComposerRef = useCallback((instance: ComponentRef<typeof EffectComposer> | null) => {
+    composerRef.current = instance;
+    physicsGlobals._physics_composer = instance;
+  }, []);
+
+  return (
+    <EffectComposer
+      ref={setComposerRef}
+      // MSAA on the composer's own target, which is where the scene is
+      // drawn — the canvas's antialias flag only ever smoothed the
+      // copy-out quad, so with this at 0 nothing in the viewport was
+      // antialiased at all. The main cost of the Hi-Res switch.
+      multisampling={hiRes ? 4 : 0}
+      // The outline draws its selection mask between the composer's
+      // passes and needs the renderer to leave the buffers alone;
+      // the render pass still clears its own target.
+      autoClear={false}
+    >
+      {/* No enableNormalPass. It drew the whole scene a second time
+          every frame, and at full resolution N8AO never reads it: the
+          shader samples `sceneNormal` only under HALFRES, and binds it
+          to null otherwise (n8ao/dist/N8AO.js, the sceneNormal uniform),
+          reconstructing normals from depth instead. A translucent halo
+          on a curved body is a mesh drawn inside out, not missing
+          normals — see "face winding" in CLAUDE.md. */}
+      <N8AO
+        aoRadius={0.35}
+        intensity={0.8}
+        distanceFalloff={1}
+        color="black"
+      />
+      {/* The halo round a geom with `glow`, in linear light, before the
+          tone mapping squeezes it. Only in a scene that has one. */}
+      {glows && <Bloom mipmapBlur intensity={1.5} radius={0.78} luminanceThreshold={GLOW_THRESHOLD} luminanceSmoothing={0.12} />}
+      {/* Tone maps the bodies only, not the backdrop, grid or floor
+          shadow — see BodyToneMapping. Last in the chain so it sees
+          AO's output in linear light. Hi-Res only. */}
+      {hiRes && <BodyToneMapping />}
+      {/* After the tone mapping, so the outline is the blue asked for.
+          Kept mounted during clean captures so EffectComposer never tears
+          down passes or recompiles WebGL shaders (which stalls SwiftShader);
+          SCREENSHOT temporarily clears the outline selection instead. */}
+      {hiRes && <SelectionOutline />}
+    </EffectComposer>
+  );
+});
+
+/**
+ * Isolated scene-graph & simulation body layer so `selectedNodeId` and
+ * `sceneGraph` edits never re-render `<SceneCanvas>`, `<StudioLighting>`,
+ * `<EffectComposer>`, or the viewport controllers.
+ */
+const SceneContent = React.memo(function SceneContent({ darkMode }: { darkMode: boolean }) {
+  const hiRes = useViewQuality((s) => s.hiRes);
+  const {
+    model, data, mujoco, recompileId, isPlaying,
+    sceneGraph, selectedNodeId, setSelectedNodeId, background,
+    shatteredBodies, outgoingGraph, dfmEnabled,
+  } = useStore(useShallow((s) => ({
+    model: s.model, data: s.data, mujoco: s.mujoco, recompileId: s.recompileId,
+    isPlaying: s.isPlaying,
+    sceneGraph: s.sceneGraph, selectedNodeId: s.selectedNodeId, setSelectedNodeId: s.setSelectedNodeId,
+    background: s.background,
+    shatteredBodies: s.visibleShatteredBodies,
+    outgoingGraph: s.outgoingSceneGraph,
+    dfmEnabled: s.dfmEnabled,
+  })));
+  const effectiveGraph = useMemo(
+    () => applyShatterPieces(outgoingGraph ?? sceneGraph, shatteredBodies),
+    [outgoingGraph, sceneGraph, shatteredBodies],
+  );
+  const [weakSpotEntry, setWeakSpotEntry] = useState<{ spot: WeakSpot; graph: typeof sceneGraph } | null>(null);
+  const activeWeakSpot = dfmEnabled && weakSpotEntry?.graph === sceneGraph ? weakSpotEntry.spot : null;
+  const setActiveWeakSpot = useCallback(
+    (spot: WeakSpot | null) => setWeakSpotEntry(spot ? { spot, graph: sceneGraph } : null),
+    [sceneGraph],
+  );
+
+  return (
+    <>
+      <KeyLight darkMode={darkMode} hiRes={hiRes} nodes={sceneGraph.nodes} background={background} />
+      {model && data && mujoco && (
+        <PhysicsLoop
+          key={`loop-${recompileId}`}
+          model={model}
+          data={data}
+          mujoco={mujoco}
+          isPlaying={isPlaying}
+        />
+      )}
+      {/* Outside the compile-keyed visuals on purpose: a lattice edit
+          recompiles, and the editor must outlive its own commits. */}
+      <LatticeEditorLayer model={model} data={data} mujoco={mujoco} />
+      {model && data && mujoco && (
+        /* Not keyed on recompileId any more. Remounting on every
+           rebuild threw away and rebuilt every geometry in the scene —
+           each mesh's buffers and normals — for a colour change, and
+           tore the sculpt tools down after each of their own strokes.
+           The geoms re-read their ids and poses from the new model. */
+        <SceneVisuals
+          model={model}
+          data={data}
+          mujoco={mujoco}
+          sceneGraph={effectiveGraph}
+          selectedNodeId={selectedNodeId}
+          setSelectedNodeId={setSelectedNodeId}
+          activeWeakSpot={activeWeakSpot}
+          setActiveWeakSpot={setActiveWeakSpot}
+        />
+      )}
+
+      {/* Rope markers rendered in raw world space (no coordinate system rotation) */}
+      <PulleyRopeMarkers
+        sceneGraph={sceneGraph}
+        selectedNodeId={selectedNodeId}
+        setSelectedNodeId={setSelectedNodeId}
+      />
+    </>
+  );
+});
 
 /**
  * Editor handles hidden during a clean screenshot (see captureStore).
@@ -83,54 +260,26 @@ function EditorOverlays() {
  * for the mesh exports; `axisCanvasRef` is the HTML overlay the axis legend
  * draws into.
  */
-export function SceneCanvas({ threeSceneRef, axisCanvasRef, darkMode, onImportSceneJson }: {
+export const SceneCanvas = React.memo(function SceneCanvas({ threeSceneRef, axisCanvasRef, darkMode, onImportSceneJson }: {
   threeSceneRef: RefObject<THREE.Scene | null>;
   axisCanvasRef: RefObject<HTMLCanvasElement | null>;
   darkMode: boolean;
   onImportSceneJson: (text: string, fileName: string, dropped: boolean) => void;
 }) {
-  const hiRes = useViewQuality(s => s.hiRes);
-  const pathTrace = useViewQuality(s => s.pathTrace);
-  // The EffectComposer instance, so a screenshot can render through the same
-  // post-processing pipeline the viewport uses (AO included) instead of a raw
-  // gl.render() that would silently skip every effect — see SCREENSHOT in
-  // useMCPBridge.
-  const composerRef = useRef<ComponentRef<typeof EffectComposer> | null>(null);
+  const pathTrace = useViewQuality((s) => s.pathTrace);
   const openStlImport = usePanels((s) => s.openStlImport);
   const openImageImport = usePanels((s) => s.openImageImport);
   const openProfileImport = usePanels((s) => s.openProfileImport);
   const showNotice = useDialogs((s) => s.showNotice);
   const {
-    model, data, mujoco, recompileId, isPlaying, paintMode, gridCellSizeMm,
-    sceneGraph, selectedNodeId, setSelectedNodeId, addComponent,
+    isPlaying, paintMode, gridCellSizeMm,
+    setSelectedNodeId, addComponent,
     background, cameraView,
   } = useStore(useShallow((s) => ({
-    model: s.model, data: s.data, mujoco: s.mujoco, recompileId: s.recompileId,
     isPlaying: s.isPlaying, paintMode: s.paintMode, gridCellSizeMm: s.gridCellSizeMm,
-    sceneGraph: s.sceneGraph, selectedNodeId: s.selectedNodeId, setSelectedNodeId: s.setSelectedNodeId,
-    addComponent: s.addComponent,
+    setSelectedNodeId: s.setSelectedNodeId, addComponent: s.addComponent,
     background: s.background, cameraView: s.cameraView,
   })));
-  // While anything is in pieces the scene on screen is the document with the
-  // broken bodies swapped for their shards. See `shatterPieces` in the store.
-  const shatteredBodies = useStore((s) => s.visibleShatteredBodies);
-  // While a loaded scene is being built, the one the current model was built
-  // from. See `outgoingSceneGraph` in the store.
-  const outgoingGraph = useStore((s) => s.outgoingSceneGraph);
-  // Exactly what the solver was handed, so the picture and the physics cannot
-  // disagree about which bodies exist.
-  const effectiveGraph = useMemo(
-    () => applyShatterPieces(outgoingGraph ?? sceneGraph, shatteredBodies),
-    [outgoingGraph, sceneGraph, shatteredBodies],
-  );
-  const glows = useMemo(() => sceneGlows(effectiveGraph?.nodes), [effectiveGraph]);
-  const dfmEnabled = useStore((s) => s.dfmEnabled);
-  const [weakSpotEntry, setWeakSpotEntry] = useState<{ spot: WeakSpot; graph: typeof sceneGraph } | null>(null);
-  const activeWeakSpot = dfmEnabled && weakSpotEntry?.graph === sceneGraph ? weakSpotEntry.spot : null;
-  const setActiveWeakSpot = useCallback(
-    (spot: WeakSpot | null) => setWeakSpotEntry(spot ? { spot, graph: sceneGraph } : null),
-    [sceneGraph],
-  );
 
   /*
    * A click on a gizmo handle is a click on a mesh with no R3F handlers, so R3F
@@ -157,9 +306,26 @@ export function SceneCanvas({ threeSceneRef, axisCanvasRef, darkMode, onImportSc
     [showNotice],
   );
 
-  const setComposerRef = useCallback((instance: ComponentRef<typeof EffectComposer> | null) => {
-    composerRef.current = instance;
-    physicsGlobals._physics_composer = instance;
+  const handleCreated = useCallback((state: { gl: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.Camera }) => {
+    physicsGlobals._physics_gl = state.gl;
+    // The scene and camera as well as the renderer, so a screenshot
+    // can draw a frame rather than read whatever the canvas last
+    // happened to hold — see SCREENSHOT in useMCPBridge.
+    physicsGlobals._physics_scene = state.scene;
+    physicsGlobals._physics_camera = state.camera;
+    const canvas = state.gl.domElement;
+    // Without this, a lost WebGL context (GPU driver hiccup, memory
+    // pressure, etc.) leaves the canvas permanently blank with no way
+    // to recover in-app — preventDefault() tells the browser to try
+    // restoring the context instead of abandoning it.
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      console.error('[Physics] WebGL context lost — attempting recovery');
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      console.warn('[Physics] WebGL context restored — forcing scene recompile to redraw');
+      useStore.getState().recompile(useStore.getState().sceneGraph, undefined, false, true);
+    });
   }, []);
 
   return (
@@ -173,73 +339,30 @@ export function SceneCanvas({ threeSceneRef, axisCanvasRef, darkMode, onImportSc
       shadows="percentage"
       // Capped at 1.5: on a 2x display every pass below (shadow, scene,
       // ambient occlusion) ran at four times the pixels of a 1x one.
-      dpr={[1, 1.5]}
+      dpr={CANVAS_DPR}
       onPointerMissed={handlePointerMissed}
-      style={paintMode ? { cursor: 'crosshair' } : undefined}
+      style={paintMode ? PAINT_CURSOR_STYLE : undefined}
       // antialias off: the scene is drawn into the composer's own target,
       // which is not multisampled, so the canvas's MSAA only ever smoothed
       // the one full-screen quad the composer copies out. No
       // preserveDrawingBuffer either: its one reader, the MCP screenshot,
       // draws a frame immediately before reading the canvas.
-      gl={{ antialias: false, logarithmicDepthBuffer: true }}
+      gl={CANVAS_GL}
       // Measured as soon as it mounts, not when the browser next reports a
       // size: a background tab gets no reports, and its canvas (and renderer)
       // was never made, so an MCP screenshot of it could not be taken.
       resize={RESIZE}
-      onCreated={(state) => {
-        physicsGlobals._physics_gl = state.gl;
-        // The scene and camera as well as the renderer, so a screenshot
-        // can draw a frame rather than read whatever the canvas last
-        // happened to hold — see SCREENSHOT in useMCPBridge.
-        physicsGlobals._physics_scene = state.scene;
-        physicsGlobals._physics_camera = state.camera;
-        const canvas = state.gl.domElement;
-        // Without this, a lost WebGL context (GPU driver hiccup, memory
-        // pressure, etc.) leaves the canvas permanently blank with no way
-        // to recover in-app — preventDefault() tells the browser to try
-        // restoring the context instead of abandoning it.
-        canvas.addEventListener('webglcontextlost', (e) => {
-          e.preventDefault();
-          console.error('[Physics] WebGL context lost — attempting recovery');
-        });
-        canvas.addEventListener('webglcontextrestored', () => {
-          console.warn('[Physics] WebGL context restored — forcing scene recompile to redraw');
-          useStore.getState().recompile(useStore.getState().sceneGraph, undefined, false, true);
-        });
-      }}
+      onCreated={handleCreated}
     >
       <SceneCapture sceneRef={threeSceneRef} />
       <RenderOnChange />
       <DropHandler addComponent={addComponentUnderSelection} onImportFile={openStlImport} onImportImageFile={openImageImport} onImportProfileFile={openProfileImport} onImportSceneJson={onImportSceneJson} onUnsupportedDrop={handleUnsupportedDrop} />
       {background === 'studio' ? (
-        <>
-          <StudioBackdrop darkMode={darkMode} />
-          {/* A photo studio, built here rather than loaded: a broad softbox
-              overhead, two strip lights either side and a dim grey room. It
-              is where the shading comes from now — the diffuse light that
-              wraps a body and the highlights that show a curved face is
-              curved — so it runs well above the 0.12 the apartment HDR was
-              held at. That HDR was also fetched from a CDN on every load.
-              The ambient light under it was most of what the scene used to
-              be lit by, and ambient lights every face the same, which is why
-              a box read as three flat tints. It is kept only as a floor so
-              nothing in a crevice goes fully black.
-              background={false}: the room lights the bodies but is never
-              drawn; the flat <color> above stays the backdrop. frames={1}
-              (the default) renders the cube map once, not every frame. */}
-          <Environment background={false} resolution={256} environmentIntensity={darkMode ? 0.7 : 0.8}>
-            <color attach="background" args={['#3a3d42']} />
-            <Lightformer form="rect" intensity={2.5} position={[0, 5, 0]} rotation-x={Math.PI / 2} scale={[8, 8, 1]} />
-            <Lightformer form="rect" intensity={1.6} position={[-5, 1.5, 1]} rotation-y={Math.PI / 2} scale={[8, 2.5, 1]} />
-            <Lightformer form="rect" intensity={1.0} position={[5, 1, -1]} rotation-y={-Math.PI / 2} scale={[8, 2.5, 1]} />
-            <Lightformer form="rect" intensity={0.6} position={[0, 1, -5]} scale={[8, 2, 1]} />
-          </Environment>
-        </>
+        <StudioLighting darkMode={darkMode} />
       ) : (
         <EnvironmentBackground preset={background} />
       )}
       <ambientLight intensity={0.08} />
-      <KeyLight darkMode={darkMode} hiRes={hiRes} nodes={sceneGraph.nodes} background={background} />
       {/* Double-sided: drei's Grid defaults to BackSide, so the graph
           paper vanished the moment the camera dropped below the floor —
           which it does whenever you orbit under a part to look at its
@@ -256,44 +379,8 @@ export function SceneCanvas({ threeSceneRef, axisCanvasRef, darkMode, onImportSc
       )}
       {background === 'studio' && <OriginGlow darkMode={darkMode} cellSizeMm={gridCellSizeMm} />}
 
-  
-      {model && data && mujoco && (
-        <PhysicsLoop 
-          key={`loop-${recompileId}`} 
-          model={model} 
-          data={data} 
-          mujoco={mujoco} 
-          isPlaying={isPlaying} 
-        />
-      )}
-      {/* Outside the compile-keyed visuals on purpose: a lattice edit
-          recompiles, and the editor must outlive its own commits. */}
-      <LatticeEditorLayer model={model} data={data} mujoco={mujoco} />
-      {model && data && mujoco && (
-        /* Not keyed on recompileId any more. Remounting on every
-           rebuild threw away and rebuilt every geometry in the scene —
-           each mesh's buffers and normals — for a colour change, and
-           tore the sculpt tools down after each of their own strokes.
-           The geoms re-read their ids and poses from the new model. */
-        <SceneVisuals 
-          model={model} 
-          data={data} 
-          mujoco={mujoco} 
-          sceneGraph={effectiveGraph} 
-          selectedNodeId={selectedNodeId}
-          setSelectedNodeId={setSelectedNodeId}
-          activeWeakSpot={activeWeakSpot}
-          setActiveWeakSpot={setActiveWeakSpot}
-        />
-      )}
-  
-      {/* Rope markers rendered in raw world space (no coordinate system rotation) */}
-      <PulleyRopeMarkers
-        sceneGraph={sceneGraph}
-        selectedNodeId={selectedNodeId}
-        setSelectedNodeId={setSelectedNodeId}
-      />
-  
+      <SceneContent darkMode={darkMode} />
+
       <ReferenceImages />
       <WaterSurface darkMode={darkMode} />
 
@@ -311,47 +398,10 @@ export function SceneCanvas({ threeSceneRef, axisCanvasRef, darkMode, onImportSc
           screenshot has to render through it too (see composerRef,
           _physics_composer, and SCREENSHOT in useMCPBridge) or it would
           silently capture a frame with no AO applied. */}
-      <EffectComposer
-        ref={setComposerRef}
-        // MSAA on the composer's own target, which is where the scene is
-        // drawn — the canvas's antialias flag only ever smoothed the
-        // copy-out quad, so with this at 0 nothing in the viewport was
-        // antialiased at all. The main cost of the Hi-Res switch.
-        multisampling={hiRes ? 4 : 0}
-        // The outline draws its selection mask between the composer's
-        // passes and needs the renderer to leave the buffers alone;
-        // the render pass still clears its own target.
-        autoClear={false}
-      >
-        {/* No enableNormalPass. It drew the whole scene a second time
-            every frame, and at full resolution N8AO never reads it: the
-            shader samples `sceneNormal` only under HALFRES, and binds it
-            to null otherwise (n8ao/dist/N8AO.js, the sceneNormal uniform),
-            reconstructing normals from depth instead. A translucent halo
-            on a curved body is a mesh drawn inside out, not missing
-            normals — see "face winding" in CLAUDE.md. */}
-        <N8AO
-          aoRadius={0.35}
-          intensity={0.8}
-          distanceFalloff={1}
-          color="black"
-        />
-        {/* The halo round a geom with `glow`, in linear light, before the
-            tone mapping squeezes it. Only in a scene that has one. */}
-        {glows && <Bloom mipmapBlur intensity={1.5} radius={0.78} luminanceThreshold={GLOW_THRESHOLD} luminanceSmoothing={0.12} />}
-        {/* Tone maps the bodies only, not the backdrop, grid or floor
-            shadow — see BodyToneMapping. Last in the chain so it sees
-            AO's output in linear light. Hi-Res only. */}
-        {hiRes && <BodyToneMapping />}
-        {/* After the tone mapping, so the outline is the blue asked for.
-            Kept mounted during clean captures so EffectComposer never tears
-            down passes or recompiles WebGL shaders (which stalls SwiftShader);
-            SCREENSHOT temporarily clears the outline selection instead. */}
-        {hiRes && <SelectionOutline />}
-      </EffectComposer>
+      <ScenePostProcessing />
       {/* Draws over the composer's frame, so it comes after it. */}
       {pathTrace && <PathTracedView background={darkMode ? '#0b0f19' : '#f8fafc'} />}
       <MarqueeSelect />
     </Canvas>
   );
-}
+});
