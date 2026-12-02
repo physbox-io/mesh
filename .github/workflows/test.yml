@@ -29,13 +29,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
+  # Fast static & bundle gate (~3 min): fails quickly on type, lint, or worker
+  # bundling errors without waiting for the full physics/cloth test matrix.
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       # 22, matching the builder stage in the Dockerfile.
       - uses: actions/setup-node@v4
@@ -43,16 +43,6 @@ jobs:
           node-version: 22
           cache: npm
 
-      # `ci`, not `install`: the lockfile is what the tests are meant to run
-      # against, and @physbox-io packages sit on a caret range.
-      #
-      # @physbox-io/ui and @physbox-io/machining are private packages owned by
-      # the ui and machining repos. The built-in GITHUB_TOKEN is scoped to this
-      # repo, so it cannot read them, and npm ci fails on 401. Either works:
-      #   - grant the mesh repo read access to each package (Package settings ->
-      #     Manage Actions access), and the built-in token below is enough; or
-      #   - set a PACKAGES_TOKEN secret to a PAT with read:packages.
-      # Preferring the first: no secret to rotate.
       # npm ci's postinstall re-inlines the MuJoCo wasm, about two minutes of
       # wasm-opt (scripts/optimize-mujoco-wasm.mjs); this keeps its output.
       - uses: actions/cache@v4
@@ -74,24 +64,52 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Test
-        run: node scripts/ci-test.mjs
-        env:
-          CI_FULL_TESTS: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
-          CI_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'origin/deploy' }}
-
       # The same `vite build` the Cloud Build image runs. Nothing above bundles
       # anything - the dev server and vitest both skip the production bundler -
       # so an error only it raises (circular worker imports; workers that
       # cannot be IIFE) passed every step here, and the deploy then failed in
-      # Cloud Build for weeks with main green. Last, because it is the cheapest
-      # to be told about after the others.
+      # Cloud Build for weeks with main green.
       - name: Build
         run: npm run build:image
 
+  # Cost-balanced parallel Vitest shards (LPT bin-packing in scripts/ci-test.mjs)
+  # so heavy cloth/garment/MuJoCo suites finish in ~8-10 min instead of 45 min.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/mesh-mujoco-wasm
+          key: mujoco-wasm-${{ hashFiles('package-lock.json', 'scripts/optimize-mujoco-wasm.mjs') }}
+
+      - name: Install
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Test (shard ${{ matrix.shard }}/6)
+        run: node scripts/ci-test.mjs --shard=${{ matrix.shard }}/6
+        env:
+          CI_FULL_TESTS: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+          CI_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'origin/deploy' }}
+
   # Hands the tested commit to Cloud Build. The trigger watches `deploy`.
   deploy:
-    needs: test
+    needs: [check, test]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
