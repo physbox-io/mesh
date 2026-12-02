@@ -149,6 +149,7 @@ const reposePiece = (pc: ClothPiece, dz: number): ClothPiece => {
       case 'path':
         return { ...pl, stations: pl.stations.map((s) => ({ ...s, p: [s.p[0], s.p[1], r6(s.p[2] + dz)] })) };
       case 'girth':
+        return pl.origin ? { ...pl, origin: [pl.origin[0], pl.origin[1], r6(pl.origin[2] + dz)] } : pl;
       case 'wrap':
         return { ...pl, origin: [pl.origin[0], pl.origin[1], r6(pl.origin[2] + dz)] };
       case 'plane':

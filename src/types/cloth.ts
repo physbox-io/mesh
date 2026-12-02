@@ -35,9 +35,30 @@ export interface ClothHole {
  *    flared skirt, a sleeve that narrows). `clockwise` turns it the other way,
  *    which is how the right sleeve is the mirror of the left.
  */
+export interface WrapPlacement {
+  kind: 'wrap';
+  origin: number[];
+  axis: number[];
+  ref: number[];
+  radius: number;
+  taper?: number;
+  startU?: number;
+  clockwise?: boolean;
+  /** Outward radial step per full 2π turn (metres). When unset and the piece wraps > 1 full turn, defaults to thickness-derived clearance so overlapping turns start clear. */
+  layerOffset?: number;
+  /** Helical advance along `axis` per full 2π turn (metres), for diagonal/helical wraps (scarf, toga). */
+  pitch?: number;
+  /** Body form node name in the scene to wrap round using actual body section radii and SDF clearance. */
+  fitTo?: string;
+  /** Explicit body form measurements to wrap round (when `fitTo` is not set). */
+  form?: BodyFormMeasurements;
+  /** Stand-off clearance from the body surface when `fitTo` / `form` is set (metres, default 0.008). */
+  gap?: number;
+}
+
 export type ClothPlacement =
   | { kind: 'plane'; origin?: number[]; uAxis?: number[]; vAxis?: number[] }
-  | { kind: 'wrap'; origin: number[]; axis: number[]; ref: number[]; radius: number; taper?: number; startU?: number; clockwise?: boolean }
+  | WrapPlacement
   | GirthPlacement
   | AlongPlacement
   | PathPlacement;
@@ -67,10 +88,26 @@ export interface PathPlacement {
  */
 export interface GirthPlacement {
   kind: 'girth';
-  origin: number[];
-  profile: { v: number; centreY: number; radii: number[] }[];
-  facing: 'front' | 'back';
-  gap: number;
+  /** Reference origin `[x, y, z]` (v = 0 sits at `origin[2]`). Optional when `fitTo` or `form` is given (defaults to `[0, 0, 0]`). */
+  origin?: number[];
+  /** Explicit cross-section profile by height; optional when `fitTo` or `form` is given (computed automatically from the body form). */
+  profile?: { v: number; centreY: number; radii: number[] }[];
+  /** Body form node name in the scene whose cross-sections to wrap round. */
+  fitTo?: string;
+  /** Explicit body form measurements whose cross-sections to wrap round (when `fitTo` is not set). */
+  form?: BodyFormMeasurements;
+  /** Which side of the body the wrap starts on: `'front'` (-y, default), `'back'` (+y), `'left'` (+x), or `'right'` (-x). */
+  facing?: 'front' | 'back' | 'left' | 'right';
+  /** Stand-off clearance from the body surface, metres (default 0.008). */
+  gap?: number;
+  /** Outward radial step per full 2π turn (metres) when wrapping > 1 turn around the body. Defaults to thickness-derived clearance so overlapping turns never cross. */
+  layerOffset?: number;
+  /** Helical advance along +z per full 2π turn (metres), for diagonal/helical wraps (scarf, toga). */
+  pitch?: number;
+  /** Pattern u coordinate placed at `facing`. */
+  startU?: number;
+  /** Reverse wrap direction around +z (clockwise as seen from above). */
+  clockwise?: boolean;
 }
 
 /**

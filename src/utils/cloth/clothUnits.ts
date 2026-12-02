@@ -49,6 +49,7 @@ const PATH_STATION: UnitTable<{ p: number[]; across: number[] }> = { p: 'len', a
 const PLACEMENT: UnitTable<ClothPlacement> = {
   kind: 'text', origin: 'len', uAxis: 'dir', vAxis: 'dir',
   axis: 'dir', ref: 'dir', radius: 'len', taper: 'ratio', startU: 'len', clockwise: 'flag',
+  layerOffset: 'len', pitch: 'len', fitTo: 'text', form: sub(() => BODY_FORM_UNITS),
   profile: sub(() => GIRTH_ROW), facing: 'text', gap: 'len',
   path: 'refs', up: 'dir',
   along: 'text', stations: sub(() => PATH_STATION),

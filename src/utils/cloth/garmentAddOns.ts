@@ -695,7 +695,7 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
  * across anywhere, it runs off that front's far edge, and `pastEdge` is told
  * how far across it the front is at its narrowest.
  */
-export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = [], stopAtEnd: [boolean, boolean] = [false, false]): AddOnPiece | null {
+export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = [], stopAtEnd: [boolean, boolean] = [false, false], lapOff = LAP_OFF): AddOnPiece | null {
   const uLocal = run.map((g) => underShell.indexOf(g)), oLocal = run.map((g) => overShell.indexOf(g));
   if (uLocal.some((l) => l < 0) || oLocal.some((l) => l < 0) || run.length < 3) return null;
   const box = bbox(under.uv), mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
@@ -713,7 +713,7 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
   // pattern instead, a wide stand's far rows fell in the wedge a dart takes
   // out of it and all came to rest on one leg of the dart, the strip folded
   // over itself there (0.18 m, female: 3 crossings, 27-42 at 0.25 m).
-  const OFF = LAP_OFF, step = width / ROWS;
+  const OFF = lapOff, step = width / ROWS;
   const localOf = new Map(under.particles.map((pt, l) => [pt, l]));
   const underTris = under.tris.map((l) => under.particles[l]);
   const normalOf = (pt: number) => under.normal(localOf.get(pt) ?? 0);

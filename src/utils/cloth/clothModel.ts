@@ -17,9 +17,11 @@
 import { assertClothSpec } from './clothValidate';
 import { garmentNameWarnings, linePicks, pieceNamePicks } from './clothNames';
 import * as THREE from 'three';
-import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, FabricName, InterfacingKind, GarmentAttachment, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, ClothPatternPrint, ClothPlacement, FabricName, InterfacingKind, GarmentAttachment, GarmentBelt, GarmentDraft, GarmentPieceFabric, GarmentTrim } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
-import { chain, clothBendRigidity, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, fabricMaterial, meshCloth, resolveClothMaterial } from './clothMesh';
+import { chain, clothBendRigidity, DEFAULT_CLOTH_SPACING, DEFAULT_SEW_TIME, fabricMaterial, meshCloth, resolveClothMaterial, wrapSpiralStep } from './clothMesh';
+import { buildSdf, closestOnTri } from './clothColliders';
+import type { ContactOut, SdfGrid } from './clothShapes';
 import { anisotropicEdgeScale, specFabric } from './clothFabrics';
 export { anisotropicEdgeScale };
 import { clothLayerGap } from './clothSelf';
@@ -33,9 +35,9 @@ import { addRod, rodLines, type RodConstraints } from './clothRods';
 import { BOARD_STIFFNESS, type Board } from './clothBoards';
 import { garmentFabricName, garmentForm, garmentInterfacing, garmentSettings, interfacingOf, liningSettings, type GarmentPieceRole } from './garments';
 import { fused } from './clothFabricData';
-import { bodyFormGeoms, bodyFormSection, bodyLandmarks } from './bodyForm';
+import { bodyFormGeoms, bodyFormProfile, bodyFormSection, bodyLandmarks, clampBodyForm } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
-import { attachedPieces } from './garmentAttached';
+import { attachedPieces, stackLayerOffset } from './garmentAttached';
 import { strapPieces } from './garmentStraps';
 import { cordPieces } from './garmentCords';
 import { insertPieces } from './garmentInserts';
@@ -1445,13 +1447,14 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // two are sewn shut edge to edge, and stay together.
     if (!asPieces) {
       const lap = (settings.trims ?? []).find((t) => t.lap)?.lap ?? 'right';
+      const lapOff = Math.max(LAP_OFF, stackLayerOffset(material.thickness));
       for (const [g, at] of wedgeParticle) {
         if (fastenAt.has(g) || at.size < 2) continue;
         const by = wedgePanel.get(g)!, n = shellNormals[g];
         const w = [...at.keys()].find((q) => panelSide[by.get(q)!] === lap);
         if (w === undefined || !n) continue;
         const over = at.get(w)!;
-        for (let c = 0; c < 3; c++) x0[over][c] += LAP_OFF * n[c];
+        for (let c = 0; c < 3; c++) x0[over][c] += lapOff * n[c];
       }
     }
     // Where an opening is not done up, its two sides start a hair apart, each
@@ -1761,7 +1764,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           const stand = standPiece(`stand_${hostPanels[overK].name}`, run, hostPanels[overK], hostPanels[underK], wornPanels[overK].particles, wornPanels[underK].particles, standWidth(trim), buttons, { ...trim, size: trim.size ?? TRIM_DEFAULTS.button.size, rgba: trim.rgba ?? TRIM_DEFAULTS.button.rgba }, doneUp(trim) > 0, x0,
             (across) => warnings.push(`trims[${(settings.trims ?? []).indexOf(trim)}].stand ${standWidth(trim)} m laps past the edge of the front under it, which is about ${across.toFixed(2)} m across from the opening at its narrowest; a stand laps over that front only.`),
             addOns.filter((pc) => pc.joinPanel === hostPanels[underK].name),
-            stopAtEnd);
+            stopAtEnd,
+            Math.max(LAP_OFF, stackLayerOffset(material.thickness)));
           if (stand) { stand.rgba = colour; stand.tint = 1; stand.source = `trims.${(settings.trims ?? []).indexOf(trim)}.stand=0`; addOns.push(stand); }
         }
       }
@@ -2075,9 +2079,156 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
   }
 
   if (spec.pieces?.length) {
-    const mesh = meshCloth(spec);
+    const findBodyForm = (list: SceneNode[], target: string): BodyFormMeasurements | undefined => {
+      for (const sn of list) {
+        if ((sn.name || sn.id) === target && sn.bodyForm) return sn.bodyForm;
+        const sub = sn.children?.length ? findBodyForm(sn.children, target) : undefined;
+        if (sub) return sub;
+      }
+      return undefined;
+    };
+    const sdfCache = new Map<BodyFormMeasurements, SdfGrid[]>();
+    const formGrids = (m: BodyFormMeasurements): SdfGrid[] => {
+      let grids = sdfCache.get(m);
+      if (grids) return grids;
+      grids = [];
+      for (const g of bodyFormGeoms(m, 'form')) {
+        if (g.type !== 'mesh' || !g.vertices || !g.faces) continue;
+        const pts: number[][] = [];
+        for (let i = 0; i < g.vertices.length; i += 3) pts.push([g.vertices[i], -g.vertices[i + 2], g.vertices[i + 1]]);
+        grids.push(buildSdf(pts, g.faces));
+      }
+      sdfCache.set(m, grids);
+      return grids;
+    };
+    /** Body form cross-section profile expanded radially to clear ALL body form parts (torso, neck, shoulders, arms, head). */
+    const sdfClearedProfile = (mRaw: BodyFormMeasurements, z0: number, z1: number, zRef: number): { v: number; centreY: number; radii: number[] }[] => {
+      const m = clampBodyForm(mRaw);
+      const grids = formGrids(m);
+      const prof = bodyFormProfile(m, Math.min(z0, z1), Math.max(z0, z1), zRef, 0.015);
+      const hit: ContactOut = { d: 0, nx: 0, ny: 0, nz: 0 };
+      const minSurfaceClear = 0.002;
+      for (const row of prof) {
+        const z = zRef + row.v;
+        const n = row.radii.length;
+        for (let i = 0; i < n; i++) {
+          const th = (2 * Math.PI * i) / n;
+          const c = Math.cos(th), s = Math.sin(th);
+          let r = row.radii[i];
+          // March radially outward until the ray clears every body part SDF (e.g. arms beside torso, shoulder caps).
+          for (let it = 0; it < 16; it++) {
+            const px = r * c, py = row.centreY + r * s;
+            let bestD = Infinity;
+            for (const gr of grids) {
+              if (!gr.queryInto(px, py, z, hit)) continue;
+              if (hit.d < bestD) bestD = hit.d;
+            }
+            if (!(bestD < minSurfaceClear)) break;
+            r += Math.max(0.004, minSurfaceClear - bestD);
+          }
+          row.radii[i] = r;
+        }
+      }
+      // Outward-only smoothing bridges sharp concave notches (e.g. armpit/torso-arm crevices)
+      // without ever shrinking inside the body SDF, keeping spiral wraps smooth and crossing-free.
+      for (let pass = 0; pass < 3; pass++) {
+        for (const row of prof) {
+          const n = row.radii.length;
+          const prev = row.radii.slice();
+          for (let i = 0; i < n; i++) {
+            const avg = 0.5 * (prev[(i - 1 + n) % n] + prev[(i + 1) % n]);
+            if (avg > row.radii[i]) row.radii[i] = avg;
+          }
+        }
+        if (prof.length > 2) {
+          const prevRows = prof.map((r) => r.radii.slice());
+          for (let k = 1; k < prof.length - 1; k++) {
+            const n = prof[k].radii.length;
+            for (let i = 0; i < n; i++) {
+              const avg = 0.5 * (prevRows[k - 1][i] + prevRows[k + 1][i]);
+              if (avg > prof[k].radii[i]) prof[k].radii[i] = avg;
+            }
+          }
+        }
+      }
+      return prof;
+    };
+    const resolvePlacement = (pl: ClothPlacement | undefined, pieceName: string, edges: { pts: [number, number][] }[]): ClothPlacement | undefined => {
+      if (!pl || (pl.kind !== 'girth' && pl.kind !== 'wrap')) return pl;
+      let formM = pl.form;
+      if (pl.fitTo && !formM) {
+        formM = findBodyForm(scene, pl.fitTo);
+        if (!formM) throw new Error(`the cloth '${name}' piece '${pieceName}' is fitted to '${pl.fitTo}', which is not a body form here`);
+        fitTo ??= pl.fitTo;
+      }
+      if (!formM) return pl;
+      if (pl.kind === 'girth' && !pl.profile?.length) {
+        const zRef = pl.origin?.[2] ?? 0;
+        let vMin = Infinity, vMax = -Infinity;
+        for (const e of edges) for (const [, v] of e.pts) { vMin = Math.min(vMin, v); vMax = Math.max(vMax, v); }
+        if (!Number.isFinite(vMin)) { vMin = -0.1; vMax = 0.1; }
+        const pitchPad = Math.abs(pl.pitch ?? 0) * 4;
+        const m = clampBodyForm(formM);
+        const z0 = Math.max(0.4, zRef + vMin - pitchPad - 0.04);
+        const z1 = Math.min(m.height, zRef + vMax + pitchPad + 0.04);
+        return { ...pl, form: formM, profile: sdfClearedProfile(formM, z0, z1, zRef) };
+      }
+      if (pl.kind === 'wrap' && Math.abs(pl.axis[2]) > 0.95 && Math.hypot(pl.axis[0], pl.axis[1], pl.axis[2]) > 0) {
+        // Convert vertical form-fitted wrap to an SDF-cleared girth wrap so it conforms to torso/neck/arms cleanly.
+        const zRef = pl.origin[2];
+        let vMin = Infinity, vMax = -Infinity;
+        for (const e of edges) for (const [, v] of e.pts) { vMin = Math.min(vMin, v); vMax = Math.max(vMax, v); }
+        if (!Number.isFinite(vMin)) { vMin = -0.1; vMax = 0.1; }
+        const pitchPad = Math.abs(pl.pitch ?? 0) * 4;
+        const m = clampBodyForm(formM);
+        const z0 = Math.max(0.4, zRef + vMin - pitchPad - 0.04);
+        const z1 = Math.min(m.height, zRef + vMax + pitchPad + 0.04);
+        const gap = pl.gap ?? 0.008;
+        const prof = sdfClearedProfile(formM, z0, z1, zRef);
+        // Honour explicit `radius` + `taper * v` as a lower bound if wider than the body section.
+        for (const row of prof) {
+          const minR = Math.max(1e-3, pl.radius + (pl.taper ?? 0) * row.v) - gap;
+          for (let i = 0; i < row.radii.length; i++) if (row.radii[i] < minR) row.radii[i] = minR;
+        }
+        const thRef = Math.atan2(pl.ref[1], pl.ref[0]);
+        const facing: 'front' | 'back' | 'left' | 'right' =
+          Math.abs(thRef + Math.PI / 2) < Math.PI / 4 ? 'front'
+          : Math.abs(thRef - Math.PI / 2) < Math.PI / 4 ? 'back'
+          : Math.abs(thRef) < Math.PI / 4 ? 'left' : 'right';
+        return {
+          kind: 'girth',
+          origin: pl.origin,
+          profile: prof,
+          form: formM,
+          fitTo: pl.fitTo,
+          facing,
+          gap,
+          ...(pl.layerOffset !== undefined ? { layerOffset: pl.layerOffset } : {}),
+          ...(pl.pitch !== undefined ? { pitch: pl.pitch } : {}),
+          ...(pl.startU !== undefined ? { startU: pl.startU } : {}),
+          ...(pl.clockwise !== undefined ? { clockwise: pl.clockwise } : {}),
+        };
+      }
+      return formM === pl.form ? pl : { ...pl, form: formM };
+    };
+    const resolvedPieces = spec.pieces.map((p) => {
+      const placement = resolvePlacement(p.placement, p.name, p.edges);
+      const start = resolvePlacement(p.start, p.name, p.edges);
+      return placement === p.placement && start === p.start ? p : { ...p, placement, start };
+    });
+    const resolvedSpec = resolvedPieces.every((p, i) => p === spec.pieces![i]) ? spec : { ...spec, pieces: resolvedPieces };
+    const mesh = meshCloth(resolvedSpec);
     const base: Record<string, number> = {};
-    for (const p of spec.pieces) {
+    const priorFlat: { name: string; pts: number[][]; tris: number[]; thickness: number; min: number[]; max: number[] }[] = [];
+    // Track vertices stitched between pairs of flat pieces so edge-to-edge seams are never pushed apart.
+    const seamVerts = new Map<string, Set<number>>();
+    for (const st of mesh.stitches) {
+      if (st.a[0] === st.b[0]) continue;
+      const k1 = `${st.a[0]}|${st.b[0]}`, k2 = `${st.b[0]}|${st.a[0]}`;
+      (seamVerts.get(k1) ?? seamVerts.set(k1, new Set()).get(k1)!).add(st.a[1]);
+      (seamVerts.get(k2) ?? seamVerts.set(k2, new Set()).get(k2)!).add(st.b[1]);
+    }
+    for (const p of resolvedPieces) {
       const m = mesh.pieces[p.name];
       base[p.name] = x0.length;
       const off = base[p.name], particleOf = (local: number) => off + local;
@@ -2085,7 +2236,139 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const pm = p.material ? fabricMaterial(p.material, fabrics) : material, k = p.stiffnessScale ?? 1;
       const grainDeg = p.grain ?? spec.grain ?? 0;
       const stretch = (k * pm.young * pm.thickness) / (material.young * material.thickness), bend = (k * clothBendRigidity(pm)) / Math.max(1e-12, clothBendRigidity(material));
-      for (const q of m.start) { x0.push(toWorld(q)); mass.push(0); }
+      const startPts = m.start.map((q) => q.slice());
+      // Keep non-vertical form-wrapped pieces (e.g. tilted-axis wraps) clear of the body form SDF.
+      const effPl = p.start ?? p.placement;
+      if (effPl && effPl.kind === 'wrap' && effPl.form) {
+        const grids = formGrids(effPl.form);
+        const gap = effPl.gap ?? 0.008;
+        let uMin = Infinity, uMax = -Infinity;
+        for (const [u] of m.uv) { uMin = Math.min(uMin, u); uMax = Math.max(uMax, u); }
+        const uSpan = Number.isFinite(uMin) ? uMax - uMin : 0;
+        const pieceStep = (spec.spacing ?? DEFAULT_CLOTH_SPACING) * (p.spacingScale ?? 1);
+        const approxR = Math.max(0.04, effPl.radius);
+        const approxCircum = 2 * Math.PI * approxR;
+        const spiralStep = effPl.layerOffset !== undefined
+          ? Math.max(0, effPl.layerOffset)
+          : (uSpan > approxCircum * 1.01 ? wrapSpiralStep(pm.thickness, pieceStep, approxR) : 0);
+        const hit: ContactOut = { d: 0, nx: 0, ny: 0, nz: 0 };
+        for (let i = 0; i < startPts.length; i++) {
+          const q = startPts[i];
+          const turns = spiralStep > 0 && approxCircum > 1e-4 ? Math.max(0, (m.uv[i][0] - uMin) / approxCircum) : 0;
+          const targetGap = gap + turns * spiralStep;
+          for (let it = 0; it < 4; it++) {
+            let bestD = Infinity, bnx = 0, bny = 0, bnz = 0;
+            for (const gr of grids) {
+              if (!gr.queryInto(q[0], q[1], q[2], hit)) continue;
+              if (hit.d < bestD) { bestD = hit.d; bnx = hit.nx; bny = hit.ny; bnz = hit.nz; }
+            }
+            if (!(bestD < targetGap)) break;
+            const deficit = targetGap - bestD;
+            q[0] += bnx * deficit; q[1] += bny * deficit; q[2] += bnz * deficit;
+          }
+        }
+      }
+      // Separate overlapping flat pieces (e.g. wrap-front panels or stacked skirt tiers in `spec.pieces`)
+      // along the outward normal by thickness- and curvature-derived clearance so overlapping layers start with 0 crossings.
+      if (priorFlat.length > 0 && startPts.length > 0) {
+        const pMin = [Infinity, Infinity, Infinity], pMax = [-Infinity, -Infinity, -Infinity];
+        for (const q of startPts) for (let c = 0; c < 3; c++) { if (q[c] < pMin[c]) pMin[c] = q[c]; if (q[c] > pMax[c]) pMax[c] = q[c]; }
+        const wrapOrigin = effPl && (effPl.kind === 'girth' || effPl.kind === 'wrap') ? (effPl.origin ?? [0, 0, 0]) : null;
+        const pieceStep = (spec.spacing ?? DEFAULT_CLOTH_SPACING) * (p.spacingScale ?? 1);
+        let meanR = 0.12;
+        if (wrapOrigin) {
+          let rSum = 0;
+          for (const q of startPts) rSum += Math.hypot(q[0] - wrapOrigin[0], q[1] - wrapOrigin[1]);
+          meanR = Math.max(0.04, rSum / startPts.length);
+        }
+        const nearOut = [0, 0, 0];
+        for (const pr of priorFlat) {
+          const baseClear = stackLayerOffset(pr.thickness, pm.thickness);
+          const sagClear = wrapOrigin ? wrapSpiralStep(0.5 * (pr.thickness + pm.thickness), pieceStep, meanR) : 0.004;
+          const stackClear = Math.max(baseClear, sagClear);
+          if (pMax[0] + stackClear < pr.min[0] || pr.max[0] + stackClear < pMin[0] ||
+              pMax[1] + stackClear < pr.min[1] || pr.max[1] + stackClear < pMin[1] ||
+              pMax[2] + stackClear < pr.min[2] || pr.max[2] + stackClear < pMin[2]) continue;
+          const skip = new Set<number>(seamVerts.get(`${p.name}|${pr.name}`) ?? []);
+          if (skip.size > 0) {
+            // Also skip 1-ring neighbors of seam vertices so stitched edges stay smoothly joined.
+            const ring = new Set<number>(skip);
+            for (let t = 0; t < m.tris.length; t += 3) {
+              const a = m.tris[t], b = m.tris[t + 1], c = m.tris[t + 2];
+              if (skip.has(a) || skip.has(b) || skip.has(c)) { ring.add(a); ring.add(b); ring.add(c); }
+            }
+            for (const v of ring) skip.add(v);
+          }
+          let maxPush = 0;
+          const pushes: { i: number; nx: number; ny: number; nz: number; push: number }[] = [];
+          for (let i = 0; i < startPts.length; i++) {
+            if (skip.has(i)) continue;
+            const q = startPts[i];
+            if (q[0] + stackClear < pr.min[0] || q[0] - stackClear > pr.max[0] ||
+                q[1] + stackClear < pr.min[1] || q[1] - stackClear > pr.max[1] ||
+                q[2] + stackClear < pr.min[2] || q[2] - stackClear > pr.max[2]) continue;
+            let bestD2 = stackClear * stackClear;
+            let bqx = 0, bqy = 0, bqz = 0, bnx = 0, bny = 0, bnz = 0, found = false;
+            for (let t = 0; t < pr.tris.length; t += 3) {
+              const a = pr.pts[pr.tris[t]], b = pr.pts[pr.tris[t + 1]], c = pr.pts[pr.tris[t + 2]];
+              const tMinX = Math.min(a[0], b[0], c[0]) - stackClear, tMaxX = Math.max(a[0], b[0], c[0]) + stackClear;
+              if (q[0] < tMinX || q[0] > tMaxX) continue;
+              const tMinY = Math.min(a[1], b[1], c[1]) - stackClear, tMaxY = Math.max(a[1], b[1], c[1]) + stackClear;
+              if (q[1] < tMinY || q[1] > tMaxY) continue;
+              const tMinZ = Math.min(a[2], b[2], c[2]) - stackClear, tMaxZ = Math.max(a[2], b[2], c[2]) + stackClear;
+              if (q[2] < tMinZ || q[2] > tMaxZ) continue;
+              closestOnTri(q[0], q[1], q[2], a, b, c, nearOut);
+              const dx = q[0] - nearOut[0], dy = q[1] - nearOut[1], dz = q[2] - nearOut[2];
+              const d2 = dx * dx + dy * dy + dz * dz;
+              if (d2 < bestD2) {
+                bestD2 = d2;
+                bqx = nearOut[0]; bqy = nearOut[1]; bqz = nearOut[2];
+                const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+                const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+                bnx = uy * vz - uz * vy; bny = uz * vx - ux * vz; bnz = ux * vy - uy * vx;
+                found = true;
+              }
+            }
+            if (!found) continue;
+            const nl = Math.hypot(bnx, bny, bnz);
+            if (nl < 1e-12) continue;
+            bnx /= nl; bny /= nl; bnz /= nl;
+            // Orient normal outward: radially away from wrap/girth axis when wrapped, else +Z / existing side.
+            if (wrapOrigin) {
+              const rx = q[0] - wrapOrigin[0], ry = q[1] - wrapOrigin[1];
+              if (bnx * rx + bny * ry < 0) { bnx = -bnx; bny = -bny; bnz = -bnz; }
+            } else if (bnz < 0) {
+              bnx = -bnx; bny = -bny; bnz = -bnz;
+            }
+            const sd = (q[0] - bqx) * bnx + (q[1] - bqy) * bny + (q[2] - bqz) * bnz;
+            if (sd < stackClear) {
+              const push = stackClear - sd;
+              if (push > maxPush) maxPush = push;
+              pushes.push({ i, nx: bnx, ny: bny, nz: bnz, push });
+            }
+          }
+          if (maxPush > 0) {
+            if (skip.size === 0 && wrapOrigin) {
+              // Unsewn overlapping wrapped piece (e.g. wrap-skirt outer panel or flat tutu tier): lift uniformly radially outward
+              // so there is no jagged step crossing the inner panel's boundary edge.
+              for (const q of startPts) {
+                const rx = q[0] - wrapOrigin[0], ry = q[1] - wrapOrigin[1];
+                const rl = Math.hypot(rx, ry);
+                if (rl > 1e-6) { q[0] += (rx / rl) * maxPush; q[1] += (ry / rl) * maxPush; }
+              }
+            } else {
+              for (const { i, nx, ny, nz, push } of pushes) {
+                const q = startPts[i];
+                q[0] += nx * push; q[1] += ny * push; q[2] += nz * push;
+              }
+            }
+          }
+        }
+      }
+      const fMin = [Infinity, Infinity, Infinity], fMax = [-Infinity, -Infinity, -Infinity];
+      for (const q of startPts) for (let c = 0; c < 3; c++) { if (q[c] < fMin[c]) fMin[c] = q[c]; if (q[c] > fMax[c]) fMax[c] = q[c]; }
+      priorFlat.push({ name: p.name, pts: startPts, tris: m.tris, thickness: pm.thickness, min: fMin, max: fMax });
+      for (const q of startPts) { x0.push(toWorld(q)); mass.push(0); }
       for (let t = 0; t < m.tris.length; t += 3) {
         const [i, j, l] = [m.tris[t], m.tris[t + 1], m.tris[t + 2]];
         tris.push(off + i, off + j, off + l);

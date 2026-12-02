@@ -7,8 +7,9 @@
  */
 
 import { delaunay } from './delaunay';
+import { bodyFormProfile, clampBodyForm } from './bodyForm';
 import type {
-  AlongPlacement, ClothEdge, ClothMaterial, ClothMaterialName, ClothPiece, ClothPlacement, ClothSpec, GirthPlacement, PathPlacement, SeamSide, UV,
+  AlongPlacement, ClothEdge, ClothMaterial, ClothMaterialName, ClothPiece, ClothPlacement, ClothSpec, GirthPlacement, PathPlacement, SeamSide, UV, WrapPlacement,
 } from '../../types/cloth';
 
 export { CLOTH_MATERIALS } from './clothFabricData';
@@ -249,11 +250,53 @@ function rowHalfWidth(outline: UV[], v: number): number {
   return h;
 }
 
-function girthPlacer(p: GirthPlacement, outline: UV[]): (q: UV) => number[] {
-  const prof = p.profile.slice().sort((x, y) => x.v - y.v);
-  if (!prof.length) throw new Error('a girth placement needs a profile');
+export interface PlacerOpts {
+  /** Cloth thickness in metres, used for default spiral layer separation when wrapping > 1 turn. */
+  thickness?: number;
+  /** Mesh spacing in metres, used for mesh sagitta allowance in spiral layer separation. */
+  spacing?: number;
+}
+
+/** Thickness- and curvature-derived radial clearance per full 2π wrap turn (metres). */
+export function wrapSpiralStep(thickness = 0.0007, spacing = DEFAULT_CLOTH_SPACING, minRadius = 0.06): number {
+  // Diagonal mesh edges have length sqrt(2)*spacing; two opposing curved sheets need 2 * (2*L^2)/(8*R) = 0.5*L^2/R.
+  const sagitta = minRadius > 1e-3 ? (0.5 * spacing * spacing) / minRadius : 0;
+  return Math.max(0.006, 2 * thickness + 0.004 + sagitta);
+}
+
+/** Linearly interpolate section radius at arbitrary angle `th` (radians, 0 at +x, pi/2 at +y). */
+function sectionRadiusAt(radii: number[], th: number): number {
+  const n = radii.length;
+  const tau = 2 * Math.PI;
+  const u = ((((th % tau) + tau) % tau) / tau) * n;
+  const i0 = Math.floor(u) % n, i1 = (i0 + 1) % n, f = u - Math.floor(u);
+  return radii[i0] + (radii[i1] - radii[i0]) * f;
+}
+
+/** Resolve a girth placement's profile from explicit `profile` or `form` measurements. */
+function resolveGirthProfile(p: GirthPlacement, outline: UV[]): { v: number; centreY: number; radii: number[] }[] {
+  if (p.profile?.length) return p.profile.slice().sort((x, y) => x.v - y.v);
+  if (!p.form) throw new Error('a girth placement needs a profile, fitTo, or form');
+  const m = clampBodyForm(p.form);
+  const zRef = p.origin?.[2] ?? 0;
+  let vMin = 0, vMax = 0;
+  if (outline.length) {
+    vMin = Infinity; vMax = -Infinity;
+    for (const [, v] of outline) { vMin = Math.min(vMin, v); vMax = Math.max(vMax, v); }
+  }
+  const pitchPad = Math.abs(p.pitch ?? 0) * 4;
+  const z0 = Math.max(0.4, zRef + vMin - pitchPad - 0.04);
+  const z1 = Math.min(m.height, zRef + vMax + pitchPad + 0.04);
+  return bodyFormProfile(m, Math.min(z0, z1), Math.max(z0, z1), zRef, 0.015);
+}
+
+function girthPlacer(p: GirthPlacement, outline: UV[], opts: PlacerOpts = {}): (q: UV) => number[] {
+  const prof = resolveGirthProfile(p, outline);
   const n = prof[0].radii.length;
   if (n < 8 || n % 4) throw new Error('a girth profile needs radii at a multiple of four even angles');
+  const origin = p.origin ?? [0, 0, 0];
+  const gap = p.gap ?? 0.008;
+  const facing = p.facing ?? 'front';
   const at = (v: number) => {
     if (v <= prof[0].v) return prof[0];
     for (let i = 1; i < prof.length; i++) {
@@ -264,10 +307,95 @@ function girthPlacer(p: GirthPlacement, outline: UV[]): (q: UV) => number[] {
     }
     return prof[prof.length - 1];
   };
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (const [u, v] of outline) { uMin = Math.min(uMin, u); uMax = Math.max(uMax, u); vMin = Math.min(vMin, v); vMax = Math.max(vMax, v); }
+  const hasOutline = Number.isFinite(uMin);
+  const uSpan = hasOutline ? uMax - uMin : 0;
+  const vMid = hasOutline ? 0.5 * (vMin + vMax) : 0;
+  const midSec = at(vMid);
+  let midCircum = 0;
+  for (let i = 0; i < n; i++) {
+    const a = (2 * Math.PI * i) / n, b = (2 * Math.PI * ((i + 1) % n)) / n;
+    const ra = midSec.radii[i] + gap, rb = midSec.radii[(i + 1) % n] + gap;
+    midCircum += Math.hypot(rb * Math.cos(b) - ra * Math.cos(a), rb * Math.sin(b) - ra * Math.sin(a));
+  }
+  const useFullWrap =
+    (hasOutline && uSpan > 0.65 * midCircum) ||
+    p.layerOffset !== undefined ||
+    p.pitch !== undefined ||
+    p.startU !== undefined ||
+    p.clockwise !== undefined ||
+    facing === 'left' ||
+    facing === 'right';
+
+  if (useFullWrap) {
+    const thStart = facing === 'front' ? -Math.PI / 2 : facing === 'back' ? Math.PI / 2 : facing === 'left' ? 0 : Math.PI;
+    const dir = p.clockwise ? -1 : 1;
+    const pitch = p.pitch ?? 0;
+    const minSecR = Math.max(0.02, Math.min(...midSec.radii) + gap);
+    const maxSecR = Math.max(minSecR, Math.max(...midSec.radii) + gap);
+    // Minimum radius of curvature of an elliptical section (b^2 / a) sets the true mesh sagitta at the sides.
+    const curvR = Math.max(0.035, (minSecR * minSecR) / maxSecR);
+    const wrapsOver = hasOutline && uSpan > midCircum * 0.99;
+    const spiralStep = p.layerOffset !== undefined ? Math.max(0, p.layerOffset) : (wrapsOver ? wrapSpiralStep(opts.thickness, opts.spacing, curvR) : 0);
+    const u0 = hasOutline ? uMin : (p.startU ?? 0);
+    // If startU is provided and differs from uMin, shift starting angle so u = startU lands at thStart.
+    const thBase = p.startU !== undefined && hasOutline ? thStart + dir * ((uMin - p.startU) / Math.max(0.02, midCircum / (2 * Math.PI))) : thStart;
+    const maxDu = Math.max(1e-4, uSpan);
+    const dPhi = (2 * Math.PI) / Math.max(64, n * 2);
+    // Build ONE unified angle schedule phi(u) at vMid so all rows v share the same angle th(u)
+    // and never twist into a corkscrew when body radius varies with height (e.g. neck-to-shoulder).
+    const phiSamples: number[] = [0];
+    const cumArc: number[] = [0];
+    let prevX = (sectionRadiusAt(midSec.radii, thBase) + gap) * Math.cos(thBase);
+    let prevY = midSec.centreY + (sectionRadiusAt(midSec.radii, thBase) + gap) * Math.sin(thBase);
+    let prevZ = vMid;
+    const maxSteps = Math.max(128, Math.ceil(((maxDu / Math.max(0.02, minSecR)) + 2 * Math.PI) / dPhi));
+    for (let k = 1; k <= maxSteps; k++) {
+      const phi = k * dPhi;
+      const th = thBase + dir * phi;
+      const zCur = vMid + (pitch / (2 * Math.PI)) * phi;
+      const sec = at(zCur);
+      const r = sectionRadiusAt(sec.radii, th) + gap + (spiralStep / (2 * Math.PI)) * phi;
+      const x = r * Math.cos(th), y = sec.centreY + r * Math.sin(th);
+      cumArc.push(cumArc[k - 1] + Math.hypot(x - prevX, y - prevY, zCur - prevZ));
+      phiSamples.push(phi);
+      prevX = x; prevY = y; prevZ = zCur;
+      if (cumArc[k] >= maxDu + 0.05) break;
+    }
+    const phiOfU = (u: number) => {
+      const sArc = Math.max(0, u - u0);
+      let lo = 0, hi = cumArc.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cumArc[mid] < sArc) lo = mid; else hi = mid;
+      }
+      const t = Math.max(0, Math.min(1, (sArc - cumArc[lo]) / (cumArc[hi] - cumArc[lo] || 1)));
+      return phiSamples[lo] + (phiSamples[hi] - phiSamples[lo]) * t;
+    };
+    return ([u, v]) => {
+      const phi = phiOfU(u);
+      const th = thBase + dir * phi;
+      const zCur = v + (pitch / (2 * Math.PI)) * phi;
+      const sec = at(zCur);
+      const rBase = sectionRadiusAt(sec.radii, th) + gap;
+      let slope = 1;
+      if (spiralStep > 0 && phi > 1e-6) {
+        const dz = 0.015, dth = (2 * Math.PI) / n;
+        const dRdz = (sectionRadiusAt(at(zCur + dz).radii, th) - sectionRadiusAt(at(zCur - dz).radii, th)) / (2 * dz);
+        const dRdth = (sectionRadiusAt(sec.radii, th + dth) - sectionRadiusAt(sec.radii, th - dth)) / (2 * dth);
+        slope = Math.min(4, Math.hypot(1, dRdz, dRdth / Math.max(0.03, rBase)));
+      }
+      const r = rBase + (spiralStep / (2 * Math.PI)) * phi * slope;
+      return [origin[0] + r * Math.cos(th), origin[1] + sec.centreY + r * Math.sin(th), origin[2] + zCur];
+    };
+  }
+
+  // Legacy symmetric half-panel placement (centre front or back out to ±x side seams).
   // Indices round the section: the side at 0 (+x), the back at n/4, the
   // other side at n/2, the front at 3n/4. Each half of a piece runs from its
   // centre to one side.
-  const centre = p.facing === 'front' ? (3 * n) / 4 : n / 4;
+  const centre = facing === 'front' ? (3 * n) / 4 : n / 4;
   const pathTo = (sideIdx: number) => {
     const out: number[] = [];
     const step = ((sideIdx - centre + n) % n) <= n / 2 ? 1 : -1;
@@ -293,7 +421,7 @@ function girthPlacer(p: GirthPlacement, outline: UV[]): (q: UV) => number[] {
     // Stood off by the gap, and further where the row is longer than the body
     // is round to the side: a quarter turn adds about pi/2 per metre off.
     const side = (path: number[]) => {
-      let off = p.gap, a = arc(path, off);
+      let off = gap, a = arc(path, off);
       for (let it = 0; it < 4 && a.len < h; it++) { off += (h - a.len) / (Math.PI / 2); a = arc(path, off); }
       return a;
     };
@@ -315,7 +443,7 @@ function girthPlacer(p: GirthPlacement, outline: UV[]): (q: UV) => number[] {
   };
   return ([u, v]) => {
     const [x, y] = row(v)(u);
-    return [p.origin[0] + x, p.origin[1] + y, p.origin[2] + v];
+    return [origin[0] + x, origin[1] + y, origin[2] + v];
   };
 }
 
@@ -376,8 +504,142 @@ function pathPlacer(p: PathPlacement, outline: UV[]): (q: UV) => number[] {
   };
 }
 
-export function placer(p: ClothPlacement | undefined, outline: UV[] = []): (q: UV) => number[] {
-  if (p?.kind === 'girth') return girthPlacer(p, outline);
+function wrapPlacer(p: WrapPlacement, outline: UV[], opts: PlacerOpts = {}): (q: UV) => number[] {
+  const axis = norm(p.axis);
+  // Make `ref` square to the axis, so a careless one still rolls a true tube.
+  const d = p.ref[0] * axis[0] + p.ref[1] * axis[1] + p.ref[2] * axis[2];
+  const ref = norm([p.ref[0] - d * axis[0], p.ref[1] - d * axis[1], p.ref[2] - d * axis[2]]);
+  const turn = cross3(axis, ref);
+  const side = p.clockwise ? turn.map((x) => -x) : turn;
+  const r0 = Math.max(1e-3, p.radius), taper = p.taper ?? 0, u0 = p.startU ?? 0, pitch = p.pitch ?? 0;
+
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (const [u, v] of outline) { uMin = Math.min(uMin, u); uMax = Math.max(uMax, u); vMin = Math.min(vMin, v); vMax = Math.max(vMax, v); }
+  const hasOutline = Number.isFinite(uMin);
+  const uSpan = hasOutline ? uMax - uMin : 0;
+  const minR = hasOutline ? Math.max(1e-3, r0 + Math.min(taper * vMin, taper * vMax)) : r0;
+
+  // When wrapping around a body form along a vertical axis, conform to actual body section radii (at least `gap` clear, or `r0 + taper * v` if larger).
+  if (p.form && Math.abs(axis[2]) > 0.95) {
+    const m = clampBodyForm(p.form);
+    const gap = p.gap ?? 0.008;
+    const axisSign = axis[2] >= 0 ? 1 : -1;
+    const zRef = p.origin[2];
+    const pitchPad = Math.abs(pitch) * 4;
+    const vLo = hasOutline ? Math.min(vMin * axisSign, vMax * axisSign) : -0.1;
+    const vHi = hasOutline ? Math.max(vMin * axisSign, vMax * axisSign) : 0.1;
+    const z0 = Math.max(0.4, zRef + vLo - pitchPad - 0.04);
+    const z1 = Math.min(m.height, zRef + vHi + pitchPad + 0.04);
+    const prof = bodyFormProfile(m, Math.min(z0, z1), Math.max(z0, z1), zRef, 0.015);
+    const n = prof[0].radii.length;
+    const atZ = (dz: number) => {
+      if (dz <= prof[0].v) return prof[0];
+      for (let i = 1; i < prof.length; i++) {
+        if (dz <= prof[i].v) {
+          const a = prof[i - 1], b = prof[i], t = (dz - a.v) / (b.v - a.v || 1);
+          return { v: dz, centreY: a.centreY + (b.centreY - a.centreY) * t, radii: a.radii.map((r, k) => r + (b.radii[k] - r) * t) };
+        }
+      }
+      return prof[prof.length - 1];
+    };
+    const vMid = hasOutline ? 0.5 * (vMin + vMax) : 0;
+    const midSec = atZ(vMid * axisSign);
+    let midCircum = 0;
+    for (let i = 0; i < n; i++) {
+      const a = (2 * Math.PI * i) / n, b = (2 * Math.PI * ((i + 1) % n)) / n;
+      const ra = Math.max(r0 + taper * vMid, midSec.radii[i] + gap);
+      const rb = Math.max(r0 + taper * vMid, midSec.radii[(i + 1) % n] + gap);
+      midCircum += Math.hypot(rb * Math.cos(b) - ra * Math.cos(a), rb * Math.sin(b) - ra * Math.sin(a));
+    }
+    const minSecR = Math.max(0.02, Math.min(...midSec.radii) + gap);
+    const maxSecR = Math.max(minSecR, Math.max(...midSec.radii) + gap);
+    const curvR = Math.max(0.035, (minSecR * minSecR) / maxSecR);
+    const wrapsOver = hasOutline && uSpan > midCircum * 1.01;
+    const spiralStep = p.layerOffset !== undefined ? Math.max(0, p.layerOffset) : (wrapsOver ? wrapSpiralStep(opts.thickness, opts.spacing, curvR) : 0);
+    const thRef = Math.atan2(ref[1], ref[0]);
+    const dir = (p.clockwise ? -1 : 1) * axisSign;
+    const uStart = hasOutline ? uMin : u0;
+    const thBase = thRef + dir * ((uStart - u0) / Math.max(0.02, midCircum / (2 * Math.PI)));
+    const maxDu = Math.max(1e-4, uSpan);
+    const dPhi = (2 * Math.PI) / Math.max(64, n * 2);
+    // Unified angle schedule phi(u) at vMid so all rows v stay aligned in angle (no corkscrew twist).
+    const phiSamples: number[] = [0];
+    const cumArc: number[] = [0];
+    const rStart0 = Math.max(r0 + taper * vMid, sectionRadiusAt(midSec.radii, thBase) + gap);
+    let prevX = rStart0 * Math.cos(thBase), prevY = midSec.centreY + rStart0 * Math.sin(thBase), prevZ = vMid * axisSign;
+    const maxSteps = Math.max(128, Math.ceil(((maxDu / Math.max(0.02, minSecR)) + 2 * Math.PI) / dPhi));
+    for (let k = 1; k <= maxSteps; k++) {
+      const phi = k * dPhi;
+      const th = thBase + dir * phi;
+      const dz = (vMid + (pitch / (2 * Math.PI)) * phi) * axisSign;
+      const sec = atZ(dz);
+      const r = Math.max(r0 + taper * vMid, sectionRadiusAt(sec.radii, th) + gap) + (spiralStep / (2 * Math.PI)) * phi;
+      const x = r * Math.cos(th), y = sec.centreY + r * Math.sin(th);
+      cumArc.push(cumArc[k - 1] + Math.hypot(x - prevX, y - prevY, dz - prevZ));
+      phiSamples.push(phi);
+      prevX = x; prevY = y; prevZ = dz;
+      if (cumArc[k] >= maxDu + 0.05) break;
+    }
+    const phiOfU = (u: number) => {
+      const sArc = Math.max(0, u - uStart);
+      let lo = 0, hi = cumArc.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cumArc[mid] < sArc) lo = mid; else hi = mid;
+      }
+      const t = Math.max(0, Math.min(1, (sArc - cumArc[lo]) / (cumArc[hi] - cumArc[lo] || 1)));
+      return phiSamples[lo] + (phiSamples[hi] - phiSamples[lo]) * t;
+    };
+    return ([u, v]) => {
+      const phi = phiOfU(u);
+      const th = thBase + dir * phi;
+      const dz = (v + (pitch / (2 * Math.PI)) * phi) * axisSign;
+      const sec = atZ(dz);
+      const rBase = Math.max(r0 + taper * v, sectionRadiusAt(sec.radii, th) + gap);
+      let slope = 1;
+      if (spiralStep > 0 && phi > 1e-6) {
+        const stepZ = 0.015, dth = (2 * Math.PI) / n;
+        const dRdz = (sectionRadiusAt(atZ(dz + stepZ).radii, th) - sectionRadiusAt(atZ(dz - stepZ).radii, th)) / (2 * stepZ);
+        const dRdth = (sectionRadiusAt(sec.radii, th + dth) - sectionRadiusAt(sec.radii, th - dth)) / (2 * dth);
+        slope = Math.min(4, Math.hypot(1, dRdz, dRdth / Math.max(0.03, rBase)));
+      }
+      const r = rBase + (spiralStep / (2 * Math.PI)) * phi * slope;
+      return [p.origin[0] + r * Math.cos(th), p.origin[1] + sec.centreY + r * Math.sin(th), zRef + dz];
+    };
+  }
+
+  const wrapsOver = hasOutline && uSpan > 2 * Math.PI * minR * 1.01;
+  const spiralStep = p.layerOffset !== undefined ? Math.max(0, p.layerOffset) : (wrapsOver ? wrapSpiralStep(opts.thickness, opts.spacing, minR) : 0);
+  if (spiralStep <= 1e-9 && Math.abs(pitch) <= 1e-9) {
+    return ([u, v]) => {
+      const th = (u - u0) / r0, r = Math.max(1e-3, r0 + taper * v), c = Math.cos(th), s = Math.sin(th);
+      return [0, 1, 2].map((k) => p.origin[k] + v * axis[k] + r * (c * ref[k] + s * side[k]));
+    };
+  }
+  const uStart = hasOutline ? uMin : u0;
+  const th0 = (uStart - u0) / r0;
+  const a = spiralStep / (2 * Math.PI);
+  return ([u, v]) => {
+    const rBase = Math.max(1e-3, r0 + taper * v);
+    const du = u - uStart;
+    let r: number, dTh: number;
+    if (a > 1e-9 && du > 0) {
+      // Exact isometric Archimedean spiral: ds = r(theta) dtheta => du = rBase*dTh + 0.5*a*dTh^2.
+      r = Math.sqrt(rBase * rBase + 2 * a * du);
+      dTh = (r - rBase) / a;
+    } else {
+      r = rBase;
+      dTh = du / rBase;
+    }
+    const th = th0 + dTh;
+    const zAlong = v + (pitch / (2 * Math.PI)) * dTh;
+    const c = Math.cos(th), s = Math.sin(th);
+    return [0, 1, 2].map((k) => p.origin[k] + zAlong * axis[k] + r * (c * ref[k] + s * side[k]));
+  };
+}
+
+export function placer(p: ClothPlacement | undefined, outline: UV[] = [], opts: PlacerOpts = {}): (q: UV) => number[] {
+  if (p?.kind === 'girth') return girthPlacer(p, outline, opts);
   if (p?.kind === 'path') return pathPlacer(p, outline);
   if (p?.kind === 'along') throw new Error('an along placement is placed after the pieces it follows');
   if (!p || p.kind === 'plane') {
@@ -387,17 +649,7 @@ export function placer(p: ClothPlacement | undefined, outline: UV[] = []): (q: U
     const U = norm([u0[0] - d * V[0], u0[1] - d * V[1], u0[2] - d * V[2]]);
     return ([u, v]) => [0, 1, 2].map((k) => o[k] + u * U[k] + v * V[k]);
   }
-  const axis = norm(p.axis);
-  // Make `ref` square to the axis, so a careless one still rolls a true tube.
-  const d = p.ref[0] * axis[0] + p.ref[1] * axis[1] + p.ref[2] * axis[2];
-  const ref = norm([p.ref[0] - d * axis[0], p.ref[1] - d * axis[1], p.ref[2] - d * axis[2]]);
-  const turn = cross3(axis, ref);
-  const side = p.clockwise ? turn.map((x) => -x) : turn;
-  const r0 = p.radius, taper = p.taper ?? 0, u0 = p.startU ?? 0;
-  return ([u, v]) => {
-    const th = (u - u0) / r0, r = Math.max(1e-3, r0 + taper * v), c = Math.cos(th), s = Math.sin(th);
-    return [0, 1, 2].map((k) => p.origin[k] + v * axis[k] + r * (c * ref[k] + s * side[k]));
-  };
+  return wrapPlacer(p, outline, opts);
 }
 
 export interface ClothMesh {
@@ -497,7 +749,8 @@ const CACHE_MAX = 32;
 
 export function meshCloth(spec: ClothSpec): ClothMesh {
   const spacing = spec.spacing ?? DEFAULT_CLOTH_SPACING;
-  const key = JSON.stringify([spec.pieces, spec.seams, spec.ties, spacing]);
+  const baseMat = resolveClothMaterial(fabricMaterial(spec.material, spec.sceneFabrics), spec.materialOverrides);
+  const key = JSON.stringify([spec.pieces, spec.seams, spec.ties, spacing, baseMat.thickness]);
   const hit = cache.get(key);
   if (hit) return hit;
   if (!(spacing > 0.002)) throw new Error('cloth spacing must be over 2 mm');
@@ -515,8 +768,10 @@ export function meshCloth(spec: ClothSpec): ClothMesh {
       if (hv.length >= 3) m.edgeVerts[h.id] = [...hv, hv[0]];
     });
     const outline = p.edges.flatMap((e) => e.pts.slice(0, -1));
-    const pts = m.uv.map(placer(p.placement, outline));
-    const start = p.start && p.start.kind !== 'along' ? m.uv.map(placer(p.start, outline)) : pts;
+    const pieceThickness = p.material ? fabricMaterial(p.material, spec.sceneFabrics).thickness : baseMat.thickness;
+    const opts: PlacerOpts = { thickness: pieceThickness, spacing: pieceStep };
+    const pts = m.uv.map(placer(p.placement, outline, opts));
+    const start = p.start && p.start.kind !== 'along' ? m.uv.map(placer(p.start, outline, opts)) : pts;
     pieces[p.name] = { ...m, pts, start };
   }
   // Then whatever starts along the others, now they are placed.

@@ -446,9 +446,29 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     // ruffle on the same hem, a tier over a tier): the heights over the
     // garment only see what lies over it, not what hangs past its edge.
     const priorPieces = [...below, ...out].filter((pc) => pc.tris.length);
-    const prior = priorPieces.map((pc) => { const nrm = pieceNormals(pc.start, pc.tris); return hostSurface(pc.start, pc.tris, (i) => nrm[i]); });
+    const priorFacing = priorPieces.map((pc) => (pc.facing?.length === pc.start.length ? pc.facing : pieceNormals(pc.start, pc.tris)));
+    const prior = priorPieces.map((pc, j) => hostSurface(pc.start, pc.tris, (i) => priorFacing[j][i]));
     const priorThickness = priorPieces.map((pc) => resolveClothMaterial(fabricMaterial(pc.material ?? hostMaterial, fabrics), pc.materialOverrides).thickness);
-    const clearOfPrior = (q: number[]) => prior.every((o) => { const h = o(q, 0.03); return !h || Math.hypot(h.h, h.side) > LIE_OFF; });
+    const clearOfPrior = (q: number[]) => prior.every((o, j) => {
+      const h = o(q, 0.04);
+      if (!h) return true;
+      const req = Math.min(LIE_OFF, 0.8 * stackLayerOffset(priorThickness[j], pm.thickness));
+      // When projecting onto a prior sheet, require positive outward clearance (+facing) so a stacked layer never starts inside an inner tier.
+      if (h.side < 0.015) return h.h >= req;
+      return Math.hypot(h.h, h.side) > req;
+    });
+    // Combined obstacle mesh (host garment + prior attached layers) for untangling so stacked tiers start with 0 crossings against each other.
+    const obstacleMesh = priorPieces.length === 0 ? hostMesh : (() => {
+      const ox = x.slice();
+      const oTris = hostTris.slice();
+      const oNorms: number[][] = x.map((_, i) => normalOf(i));
+      for (let j = 0; j < priorPieces.length; j++) {
+        const pc = priorPieces[j], baseOff = ox.length;
+        for (let i = 0; i < pc.start.length; i++) { ox.push(pc.start[i]); oNorms.push(priorFacing[j][i]); }
+        for (let t = 0; t < pc.tris.length; t++) oTris.push(baseOff + pc.tris[t]);
+      }
+      return { x: ox, tris: oTris, normalOf: (i: number) => oNorms[i] ?? [0, 0, 1] };
+    })();
     let onOpening = false;
     runs.forEach(({ run, closed }, r) => {
       // Sewn to a garment's edge, its sewn side on the edge itself, as a seam
@@ -671,8 +691,8 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         raiseOverLine(new Set(tackAt.keys()), (i) => f0 + (f1 - f0) * flat[i].f, start, tackAt, line.verts, closed, off);
         tacks.push(...tackAt.values());
         const tackTris = new Map([...tackAt].map(([i, t]) => [i, t.tri]));
-        // Hung through itself or the host (a long ruffle gathered onto a short line, a swung flared cape, or a cuff ruffle), put right where it crosses.
-        if (!pushedStart) untangle([{ start, uv: mesh.uv, tris: mesh.tris, fixed: tackAt.size ? onSewn : new Set(), farFromSeam: new Set(), tackTris }], () => {}, hostMesh);
+        // Hung through itself, the host, or a prior attached tier (a long ruffle gathered onto a short line, a swung flared cape, or stacked tutu tiers), put right where it crosses.
+        if (!pushedStart) untangle([{ start, uv: mesh.uv, tris: mesh.tris, fixed: tackAt.size ? onSewn : new Set(), farFromSeam: new Set(), tackTris }], () => {}, obstacleMesh);
         if (toCut) {
           fitted.push({
             name, hung: true,
@@ -680,7 +700,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
             ...(pushedStart ? { fallback: { start: pushedStart, stitches: [...onSewn].map((i) => ({ local: i, particle: lineAt[i].particle, sew: true })) } } : {}),
           });
         } else if (pushedStart) {
-          untangle([{ start, uv: mesh.uv, tris: mesh.tris, fixed: new Set(), farFromSeam: new Set() }], () => {}, hostMesh);
+          untangle([{ start, uv: mesh.uv, tris: mesh.tris, fixed: new Set(), farFromSeam: new Set() }], () => {}, obstacleMesh);
         }
         // Outward normal of the attached sheet: at swing = 0 (hanging) it faces +out away from the garment;
         // swung out by `swing` (e.g. ~90 deg for a level cap visor or hat brim) it rotates with the sheet to
