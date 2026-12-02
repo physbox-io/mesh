@@ -185,25 +185,25 @@ describe('a lined garment', () => {
     expect(m.warnings ?? []).toEqual([]);
     for (const p of ['frontL', 'frontR', 'back', 'sleeveL', 'sleeveR']) expect(m.groups.some((g) => pieceName(g) === `lining_${p}`), p).toBe(true);
     expect(m.groups.some((g) => g.role === 'facing')).toBe(true);
-    // Every seam closed, the shell's and the lining's: the widest left open
-    // was 13 mm (a sleeve's lining under the arm), and an unlined jacket's
-    // pieces 17 mm (in the crook of the elbow). Its sleeves' linings once
-    // laid out folded on themselves, a seam was left 0.64 m open.
+    // Every seam closed, the shell's and the lining's: with sleeves curled
+    // round the bent arm (pieceCurl) and split torso fronts kept forward,
+    // widest seam gap drops from ~10.8–13 mm down to ~6.0 mm and every lining
+    // point settles inside the shell.
+    const piece: string[] = [];
+    for (const gr of m.groups) for (const p of gr.particles) piece[p] = gr.name;
+    expect(clothCrossings(m.x0, m.tris, m.stitches, (i) => piece[i] ?? '').length).toBe(0);
     const st = (r.sim as unknown as { stitches: Int32Array }).stitches;
     const widest = () => {
       let gap = 0;
       for (let k = 0; k < st.length; k += 2) gap = Math.max(gap, Math.hypot(x[3 * st[k]] - x[3 * st[k + 1]], x[3 * st[k] + 1] - x[3 * st[k + 1] + 1], x[3 * st[k] + 2] - x[3 * st[k + 1] + 2]));
       return gap;
     };
-    expect(widest()).toBeLessThan(0.02);
+    expect(widest()).toBeLessThan(0.008);
     expect(r.crossings().length).toBe(0);
     r.run(1);
-    expect(widest()).toBeLessThan(0.02);
+    expect(widest()).toBeLessThan(0.008);
     expect(r.crossings().length).toBe(0);
-    // Inside the shell, but for a few points under the arm, where the
-    // sleeve's seam is a centimetre short of shut and the shell's winding
-    // round them is under a half (3 to 6 of its 3000 points).
-    expect(outsideShell(m, x)).toBeLessThanOrEqual(10);
+    expect(outsideShell(m, x)).toBe(0);
   }, 600_000);
 
   it('settles with the lining inside the shell, crossing nothing, showing at no opening', async () => {

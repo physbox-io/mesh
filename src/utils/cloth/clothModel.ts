@@ -45,7 +45,8 @@ import { strapPieces } from './garmentStraps';
 import { cordPieces } from './garmentCords';
 import { insertPieces } from './garmentInserts';
 import { type FitLimbs } from './attachedFit';
-import { formLimbs, LIMB_NAMES } from './formLimbs';
+import { formLimbs, LIMB_NAMES, type LimbName } from './formLimbs';
+import { curlRound } from './pieceCurl';
 import { collarPieces, lapelPieces } from './garmentCollars';
 import { fullSides, panelEdgeEase } from './garmentFullness';
 import { openWedges, pieceWedges } from './openWedges';
@@ -1075,10 +1076,22 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     };
 
     const panelSide: ('left' | 'right')[] = [];
+    // The limb a panel is worn over, by what most of its points are nearest; null for the body
+    // or legs whose trouser panels extend onto the hip/pelvis where curling round legL/legR would
+    // overlap across the crotch/hips.
+    const limbs = asPieces ? formLimbs(form.bodyForm) : null;
+    const limbUnder = (points: number[]) => {
+      if (!limbs) return null;
+      const votes = new Map<string, number>();
+      for (const g of points) if (g >= 0 && shell.part?.[g]) votes.set(shell.part[g], (votes.get(shell.part[g]) ?? 0) + 1);
+      const top = [...votes].sort((a, b) => b[1] - a[1])[0];
+      return top && 2 * top[1] > points.length && (top[0] === 'armL' || top[0] === 'armR') ? limbs[top[0] as LimbName].path : null;
+    };
     const puffByParticle = new Map<number, number>();
     const standWidth = (trim: GarmentTrim) => trim.stand ?? 2.2 * (trim.size ?? TRIM_DEFAULTS.button.size);
     const shellNormals = vertexNormals(shell.points, shell.tris, world);
     const hostPanels: HostPanel[] = [], wornPanels: HostPanel[] = [];
+    const curledPanels = new Set<number>();
     // Laid out as pieces, a spread piece's seam points sewn to the seam's nearest shell point, closing as the rest do.
     const spreadStitches: [number, number][] = [];
     const seamTackAt: { particle: number; group: number; a: number; b: number; t: number; offset: number; across: number }[] = [];
@@ -1154,6 +1167,30 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       };
       spreads[k] = spreadPanel(shell, k, flats[k], sides, clothLayerGap(material.thickness), under);
     });
+    /** Flat placement frame of panel `k` in `pieces` layout. */
+    const flatPanelFrame = (k: number, extraStandOff = 0) => {
+      const panel = shell.panels[k], centre = [0, 0, 0];
+      for (const t of panel.tris) for (let q = 0; q < 3; q++) { const a = shell.points[shell.tris[3 * t + q]]; for (let c = 0; c < 3; c++) centre[c] += a[c] / (3 * panel.tris.length); }
+      const nl = Math.hypot(centre[0], centre[1]);
+      let n = nl > 0.02 ? [centre[0] / nl, centre[1] / nl, 0] : [0, -1, 0];
+      // Keep split front/back panels (jacket fronts, trouser legs) facing mostly
+      // forward/back instead of swinging 45–65° outward into the bent forearm or
+      // crowding both front and back trouser panels onto the outside of the leg.
+      const keepForward = !curledPanels.has(k) && Math.abs(centre[1]) > 0.02 && Math.abs(centre[0]) > 0.02;
+      if (keepForward) {
+        const sx = Math.sign(centre[0]) * 0.25, sy = Math.sign(centre[1]);
+        const l = Math.hypot(sx, sy);
+        n = [sx / l, sy / l, 0];
+      }
+      const right = [-n[1], n[0], 0];
+      const stand = PIECE_STAND_OFF + extraStandOff;
+      const along = centre[0] * n[0] + centre[1] * n[1] + stand;
+      const ox = keepForward ? centre[0] + n[0] * stand : n[0] * along;
+      const oy = keepForward ? centre[1] + n[1] * stand : n[1] * along;
+      const uv = (spreads[k] ?? flats[k]).uv;
+      const zMean = uv.reduce((acc, q) => acc + q[1], 0) / uv.length;
+      return { n, right, ox, oy, zc: centre[2], zMean };
+    };
     shell.panels.forEach((panel, k) => {
       const flat = flats[k], spread = spreads[k];
       let piece: FlatPiece = flat;
@@ -1171,6 +1208,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       }
       let particleOf = (local: number) => piece.points[local];
       let facing = [0, -1, 0];
+      /** Laid out curled round a limb: each point's outward direction. */
+      let outOf: number[][] | null = null;
       if (!asPieces && openPoints.size) {
         const own = new Map<number, number>();
         const localWedge = pieceWedges(wedges, shell.tris, piece, k);
@@ -1190,13 +1229,12 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       }
       if (asPieces) {
         const base = x0.length;
-        const centre = [0, 0, 0];
-        for (const t of panel.tris) for (let q = 0; q < 3; q++) { const a = shell.points[shell.tris[3 * t + q]]; for (let c = 0; c < 3; c++) centre[c] += a[c] / (3 * panel.tris.length); }
-        const nl = Math.hypot(centre[0], centre[1]);
-        const n = nl > 0.02 ? [centre[0] / nl, centre[1] / nl, 0] : [0, -1, 0], right = [-n[1], n[0], 0];
-        const along = centre[0] * n[0] + centre[1] * n[1] + PIECE_STAND_OFF;
-        const zMean = piece.uv.reduce((acc, q) => acc + q[1], 0) / piece.uv.length;
-        for (const [u, v] of piece.uv) x0.push(toWorld([n[0] * along + right[0] * u, n[1] * along + right[1] * u, Math.max(0.02, centre[2] + v - zMean)]));
+        // Worn over an arm (most of its points nearest one), curled round it instead (pieceCurl).
+        const limb = limbUnder(piece.points), curled = limb ? curlRound(piece.uv, piece.tris, piece.points.map((g) => (g >= 0 ? shell.points[g] : null)), limb) : null;
+        if (curled) { curledPanels.add(k); for (const p of curled.at) x0.push(toWorld(p)); }
+        const f = curled ? null : flatPanelFrame(k);
+        if (f) for (const [u, v] of piece.uv) x0.push(toWorld([f.ox + f.right[0] * u, f.oy + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]));
+        if (curled) { const d = new THREE.Vector3(); outOf = curled.out.map((o) => d.set(o[0], o[1], o[2]).transformDirection(world).toArray()); }
         const pieceWedge = pieceWedges(wedges, shell.tris, piece, k);
         for (let i = 0; i < piece.uv.length; i++) {
           const g = piece.points[i];
@@ -1204,9 +1242,10 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           if (g >= 0) { (copies.get(g) ?? copies.set(g, []).get(g)!).push(base + i); (copyWedge.get(g) ?? copyWedge.set(g, []).get(g)!).push(pieceWedge[i]); }
         }
         particleOf = (local: number) => base + local;
+        const n = f ? f.n : [0, -1, 0];
         facing = new THREE.Vector3(n[0], n[1], n[2]).transformDirection(world).toArray();
       }
-      hostPanels.push({ name: panel.name, uv: piece.uv, tris: piece.tris, particles: piece.points.map((_, i) => particleOf(i)), normal: asPieces ? () => facing : (l) => shellNormals[piece.points[l]] });
+      hostPanels.push({ name: panel.name, uv: piece.uv, tris: piece.tris, particles: piece.points.map((_, i) => particleOf(i)), normal: asPieces ? (l) => outOf?.[l] ?? facing : (l) => shellNormals[piece.points[l]] });
       wornPanels.push({ name: panel.name, uv: piece.uv, tris: piece.tris, particles: piece.points, normal: (l) => shellNormals[piece.points[l]] });
       // A panel in a fabric of its own (pieceFabrics): its stretch, bending and weight that fabric's, against the garment's.
       const fab = fabricOf(panel.name), fusedTo = interfacingOf(interfacing, panel.name);
@@ -1346,25 +1385,25 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const partOwner = new Int32Array(x0.length).fill(-1);
       hostPanels.forEach((hp, k) => { for (const p of hp.particles) partOwner[p] = k; });
       const um = untangleMesh(x0.length, Int32Array.from(tris), []);
-      for (let pass = 0; pass < 8; pass++) {
+      for (let pass = 0; pass < 16; pass++) {
         const X = Float64Array.from(x0.flat());
         const cx = findCrossings(X, um);
         if (!cx.length) break;
         const push = new Set<number>();
         for (const c of cx) {
           const ka = partOwner[c.a], kt = partOwner[tris[3 * c.t]];
-          if (ka >= 0) push.add(ka);
-          if (kt >= 0) push.add(kt);
+          if (ka >= 0 && !curledPanels.has(ka)) push.add(ka);
+          if (kt >= 0 && !curledPanels.has(kt)) push.add(kt);
         }
         if (!push.size) break;
         for (const k of push) {
-          const n = hostPanels[k].normal(0);
           panelExtraStandOff[k] += 0.025;
-          for (const p of hostPanels[k].particles) {
+          hostPanels[k].particles.forEach((p, l) => {
+            const n = hostPanels[k].normal(l);
             x0[p][0] += n[0] * 0.025;
             x0[p][1] += n[1] * 0.025;
             x0[p][2] += n[2] * 0.025;
-          }
+          });
         }
       }
     }
@@ -1593,36 +1632,33 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       const particleOfKey = new Map<string, number>(), heldAt = new Map<number, ClothTack>();
       const liningGroupStart = groups.length;
       const copiesOfKey = new Map<string, number[]>();
-      const frames = new Map<number, { n: number[]; right: number[]; along: number; zc: number; zMean: number }>();
-      const frameOf = (k: number) => {
-        let f = frames.get(k);
-        if (f) return f;
-        const panel = shell.panels[k], centre = [0, 0, 0];
-        for (const tt of panel.tris) for (let q = 0; q < 3; q++) { const a = shell.points[shell.tris[3 * tt + q]]; for (let c = 0; c < 3; c++) centre[c] += a[c] / (3 * panel.tris.length); }
-        const nl = Math.hypot(centre[0], centre[1]);
-        const n = nl > 0.02 ? [centre[0] / nl, centre[1] / nl, 0] : [0, -1, 0];
-        f = { n, right: [-n[1], n[0], 0], along: centre[0] * n[0] + centre[1] * n[1] + PIECE_STAND_OFF + panelExtraStandOff[k], zc: centre[2], zMean: flats[k].uv.reduce((acc, q) => acc + q[1], 0) / flats[k].uv.length };
-        frames.set(k, f);
-        return f;
-      };
+      const frames = new Map<number, ReturnType<typeof flatPanelFrame>>();
+      const frameOf = (k: number) => frames.get(k) ?? frames.set(k, flatPanelFrame(k, panelExtraStandOff[k])).get(k)!;
       // Laid out as pieces: each panel's copies of a shell point (two on a seam it is sewn to itself along), and where on it as laid a point cut from between two lies.
-      const shellCopies = asPieces ? hostPanels.map((hp, k) => {
+      const shellCopies = asPieces ? hostPanels.map((_, k) => {
         const out = new Map<number, number[]>();
-        wornPanels[k].particles.forEach((g, l) => { if (g >= 0) (out.get(g) ?? out.set(g, []).get(g)!).push(hp.particles[l]); });
+        wornPanels[k].particles.forEach((g, l) => { if (g >= 0) (out.get(g) ?? out.set(g, []).get(g)!).push(l); });
         return out;
       }) : [];
       /** Flat with panel `k` as laid out, at `uv` of its piece, `depth` inside it. */
       const flatAt = (k: number, [u, v]: [number, number], depth: number) => {
-        const f = frameOf(k), a = f.along - depth;
-        return toWorld([f.n[0] * a + f.right[0] * u, f.n[1] * a + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]);
+        const f = frameOf(k);
+        return toWorld([f.ox - f.n[0] * depth + f.right[0] * u, f.oy - f.n[1] * depth + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]);
       };
-      /** On panel `k` as laid out, between its copies of shell points a and b (those nearest `near`: a seam it is sewn to itself along has two). */
-      const laidAt = (k: number, [ga, gb, tt]: [number, number, number], near: number[]): number[] | undefined => {
-        let best: number[] | undefined, bd = Infinity;
-        for (const a of shellCopies[k].get(ga) ?? []) for (const b of shellCopies[k].get(gb) ?? []) {
-          const q = [0, 1, 2].map((c) => x0[a][c] + (x0[b][c] - x0[a][c]) * tt);
-          const d = (x0[a][0] - x0[b][0]) ** 2 + (x0[a][1] - x0[b][1]) ** 2 + (x0[a][2] - x0[b][2]) ** 2 + (q[0] - near[0]) ** 2 + (q[1] - near[1]) ** 2 + (q[2] - near[2]) ** 2;
-          if (d < bd) { bd = d; best = q; }
+      /**
+       * On panel `k` as laid out, between its copies of shell points a and b,
+       * and the particle nearer: those nearest `uv` on its flat piece (a seam
+       * it is sewn to itself along has two, its width apart).
+       */
+      const laidAt = (k: number, [ga, gb, tt]: [number, number, number], [u, v]: [number, number]): { at: number[]; by: number } | undefined => {
+        const hp = hostPanels[k];
+        let best: { at: number[]; by: number } | undefined, bd = Infinity;
+        for (const la of shellCopies[k].get(ga) ?? []) for (const lb of shellCopies[k].get(gb) ?? []) {
+          const A = hp.uv[la], B = hp.uv[lb], mu = A[0] + (B[0] - A[0]) * tt, mv = A[1] + (B[1] - A[1]) * tt;
+          const d = (A[0] - B[0]) ** 2 + (A[1] - B[1]) ** 2 + (mu - u) ** 2 + (mv - v) ** 2;
+          if (d >= bd) continue;
+          const a = hp.particles[la], b = hp.particles[lb];
+          bd = d; best = { at: [0, 1, 2].map((c) => x0[a][c] + (x0[b][c] - x0[a][c]) * tt), by: tt < 0.5 ? a : b };
         }
         return best;
       };
@@ -1649,16 +1685,16 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
           nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
           // Laid out as pieces, where it is cut from on its panel as laid out.
           const flat = asPieces ? flatAt(piece.panel, piece.uv[l], liningDepth) : undefined;
-          const laid = flat && laidAt(piece.panel, piece.src[l], flat);
+          const laid = flat && laidAt(piece.panel, piece.src[l], piece.uv[l]);
           if (laid && piece.tacked[l]) {
             // Held there, a sheet's gap inside it.
-            const { tack, at: held } = nearestTack([laid[0], laid[1], laid[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
+            const { tack, at: held } = nearestTack([laid.at[0], laid.at[1], laid.at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
             heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
             x0.push(held);
           } else if (laid) {
             // Else as far inside it as it starts inside the shell worn.
-            const n = hostPanels[piece.panel].normal(0);
-            x0.push([laid[0] - n[0] * liningDepth, laid[1] - n[1] * liningDepth, laid[2] - n[2] * liningDepth]);
+            const n = normalOf(laid.by), q = laid.at;
+            x0.push([q[0] - n[0] * liningDepth, q[1] - n[1] * liningDepth, q[2] - n[2] * liningDepth]);
           } else if (flat) {
             // Not on its panel as laid out (a point a gathered panel's spread left out): flat with it.
             x0.push(flat);
