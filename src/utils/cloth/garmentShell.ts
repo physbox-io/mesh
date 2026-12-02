@@ -23,10 +23,10 @@ import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
 import { findCrossings, untangleMesh } from './clothUntangle';
 import { clothMemoised } from './clothMemo';
-import { closingSpan, exactMeshDistance, gridOver, meshSdfWithin, sampleGrid, sampleGridXYZ, spanAt, triangleNeighbours, type Grid } from './formSdf';
+import { closingSpan, exactMeshDistance, gridOver, meshSdfWithin, packTriangles, sampleGrid, sampleGridXYZ, spanAt, triangleNeighbours, type Grid } from './formSdf';
 import { fabricMaterial } from './clothMesh';
 import { garmentSettings } from './garments';
-import { fieldGradient, ontoField, surfaceNet } from './surfaceNets';
+import { ontoField, surfaceNet } from './surfaceNets';
 import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
 import { boundaryLoops, clipSurface, refineNear, collapseShortBoundaryEdges, compact, healFlatTriangles, insertPoint, splitAlong, splitPanels } from './garmentSurface';
 import { dartSlit } from './garmentDarts';
@@ -320,11 +320,25 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const cl = closingSpan(meshes[part].points, meshes[part].tris, bridge, boxes.get(part)!);
     if (cl) {
       closings.set(part, cl);
-      const [gx, gy, gz] = grid.dims;
-      for (let k = 0, q = 0; k < gz; k++) for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++, q++) {
-        if (d[q] <= 0) continue;
-        const v = spanned(spanAt(cl, grid.min[0] + i * H, grid.min[1] + j * H, grid.min[2] + k * H));
-        if (v > 0) d[q] -= v;
+      const [gx, gy, gz] = grid.dims, cg = cl.grid, invH = 1 / H;
+      const i0 = Math.max(0, Math.floor((cg.min[0] - grid.min[0]) * invH));
+      const i1 = Math.min(gx - 1, Math.ceil((cg.min[0] + (cg.dims[0] - 1) * cg.h - grid.min[0]) * invH));
+      const j0 = Math.max(0, Math.floor((cg.min[1] - grid.min[1]) * invH));
+      const j1 = Math.min(gy - 1, Math.ceil((cg.min[1] + (cg.dims[1] - 1) * cg.h - grid.min[1]) * invH));
+      const k0 = Math.max(0, Math.floor((cg.min[2] - grid.min[2]) * invH));
+      const k1 = Math.min(gz - 1, Math.ceil((cg.min[2] + (cg.dims[2] - 1) * cg.h - grid.min[2]) * invH));
+      const gyGx = gx * gy;
+      for (let k = k0; k <= k1; k++) {
+        const pz = grid.min[2] + k * H, kOff = k * gyGx;
+        for (let j = j0; j <= j1; j++) {
+          const py = grid.min[1] + j * H, jkOff = kOff + j * gx;
+          for (let i = i0; i <= i1; i++) {
+            const q = jkOff + i;
+            if (d[q] <= 0) continue;
+            const v = spanned(spanAt(cl, grid.min[0] + i * H, py, pz));
+            if (v > 0) d[q] -= v;
+          }
+        }
       }
     }
     sdf.set(part, d);
@@ -415,25 +429,35 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
    * between arm and side, its underarm 2 cm higher than the cloth spans it and
    * its sleeve cap too shallow for the armhole it is eased into.
    */
-  const partGrad = (ci: number, x: number, y: number, z: number) => {
-    const e = 0.5 * H, g = partSdfs[ci];
-    const v = [sampleGridXYZ(grid, g, x + e, y, z) - sampleGridXYZ(grid, g, x - e, y, z), sampleGridXYZ(grid, g, x, y + e, z) - sampleGridXYZ(grid, g, x, y - e, z), sampleGridXYZ(grid, g, x, y, z + e) - sampleGridXYZ(grid, g, x, y, z - e)];
-    const l = Math.hypot(v[0], v[1], v[2]);
-    return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : null;
-  };
+  const gradH = 0.5 * H;
   // `own`: read on that part's surface (as fieldPoint's `only`), bridged to the others it meets.
   const bridged = (d: ArrayLike<number>, hung: number, x: number, y: number, z: number, own = -1) => {
     if (own >= 0) hung = d[own];
     if (bridge <= 0 || hung >= bridge) return hung;
     let near = own;
     if (near < 0) for (let ci = 0; ci < nCovers; ci++) if (d[ci] === hung) { near = ci; break; }
-    let out = hung, n1: number[] | null | undefined;
+    let out = hung;
+    let hasN1 = false, n1Ok = false, n1x = 0, n1y = 0, n1z = 0;
     for (let ci = 0; ci < nCovers; ci++) {
       if (ci === near || d[ci] - hung >= bridge) continue;
-      if (n1 === undefined) n1 = partGrad(near, x, y, z);
-      const n2 = partGrad(ci, x, y, z);
-      if (!n1 || !n2) continue;
-      const c = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2], det = 1 - c * c;
+      if (!hasN1) {
+        hasN1 = true;
+        const g1 = partSdfs[near];
+        const vx = sampleGridXYZ(grid, g1, x + gradH, y, z) - sampleGridXYZ(grid, g1, x - gradH, y, z);
+        const vy = sampleGridXYZ(grid, g1, x, y + gradH, z) - sampleGridXYZ(grid, g1, x, y - gradH, z);
+        const vz = sampleGridXYZ(grid, g1, x, y, z + gradH) - sampleGridXYZ(grid, g1, x, y, z - gradH);
+        const l = Math.hypot(vx, vy, vz);
+        if (l > 1e-9) { const inv = 1 / l; n1x = vx * inv; n1y = vy * inv; n1z = vz * inv; n1Ok = true; }
+      }
+      if (!n1Ok) continue;
+      const g2 = partSdfs[ci];
+      const vx2 = sampleGridXYZ(grid, g2, x + gradH, y, z) - sampleGridXYZ(grid, g2, x - gradH, y, z);
+      const vy2 = sampleGridXYZ(grid, g2, x, y + gradH, z) - sampleGridXYZ(grid, g2, x, y - gradH, z);
+      const vz2 = sampleGridXYZ(grid, g2, x, y, z + gradH) - sampleGridXYZ(grid, g2, x, y, z - gradH);
+      const l2 = Math.hypot(vx2, vy2, vz2);
+      if (l2 <= 1e-9) continue;
+      const inv2 = 1 / l2;
+      const c = n1x * vx2 * inv2 + n1y * vy2 * inv2 + n1z * vz2 * inv2, det = 1 - c * c;
       if (det < 1e-4) continue;
       // From the ball's centre (a and b both the bridge): in the wedge between
       // the planes' inward normals, the ball's edge is the closed surface.
@@ -501,6 +525,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         let dmin = Infinity;
         for (let ci = 0; ci < nCovers; ci++) {
           const v = partSdfs[ci][idx];
+          dArr[ci] = v;
           if (v < dmin) dmin = v;
         }
         if (dmin > rk) { field[idx] = dmin; continue; }
@@ -508,7 +533,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         p[0] = px; p[1] = yj; p[2] = zk;
         let w0 = 0, anyZDep = 0, constSinkSum = 0;
         for (let ci = 0; ci < nCovers; ci++) {
-          const dd = partSdfs[ci][idx] - dmin;
+          const dd = dArr[ci] - dmin;
           if (dd > BLEND_REACH) { weights[ci] = 0; continue; }
           const w = Math.exp(-dd * invBlend);
           if (w < 1e-3) { weights[ci] = 0; continue; }
@@ -536,20 +561,29 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         // part's distance and stand-off (a flare by height, a snug band) read there.
         const zUp = zk + sink;
         up[0] = px; up[1] = yj; up[2] = zUp;
-        let hung = Infinity;
-        for (let ci = 0; ci < nCovers; ci++) {
-          const v = sink > 0 ? sampleGridXYZ(grid, partSdfs[ci], px, yj, zUp) : partSdfs[ci][idx];
-          dArr[ci] = v;
-          if (v < hung) hung = v;
-        }
-        let wsum = 0, esum = 0;
-        for (let ci = 0; ci < nCovers; ci++) {
-          const dd = dArr[ci] - hung;
-          if (dd > BLEND_REACH) continue;
-          const w = Math.exp(-dd * invBlend);
-          if (w < 1e-3) continue;
-          wsum += w;
-          esum += w * partOff(plan.covers[ci], up);
+        let hung: number, wsum = 0, esum = 0;
+        if (sink > 0) {
+          hung = Infinity;
+          for (let ci = 0; ci < nCovers; ci++) {
+            const v = sampleGridXYZ(grid, partSdfs[ci], px, yj, zUp);
+            dArr[ci] = v;
+            if (v < hung) hung = v;
+          }
+          for (let ci = 0; ci < nCovers; ci++) {
+            const dd = dArr[ci] - hung;
+            if (dd > BLEND_REACH) continue;
+            const w = Math.exp(-dd * invBlend);
+            if (w < 1e-3) continue;
+            wsum += w;
+            esum += w * partOff(plan.covers[ci], up);
+          }
+        } else {
+          hung = dmin;
+          wsum = w0;
+          for (let ci = 0; ci < nCovers; ci++) {
+            const w = weights[ci];
+            if (w > 0) esum += w * partOff(plan.covers[ci], up);
+          }
         }
         // Sculpted out, or in no closer than resting on what it covers.
         const off = esum / wsum, more = sculpt.at(p);
@@ -582,7 +616,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // through a crease where the field takes the nearer part's.
   let lastNearest = 0, lastSink = 0;
   const coverNear = plan.covers.map((c) => nearTri.get(c.part)!), coverNbrs = plan.covers.map((c) => triNbrs.get(c.part)!), coverMesh = plan.covers.map((c) => meshes[c.part]), coverSpan = plan.covers.map((c) => closings.get(c.part));
+  const coverPacked = plan.covers.map((c) => packTriangles(meshes[c.part].points, meshes[c.part].tris));
   const coverHint = plan.covers.map(() => ({ tri: -1, at: [0, 0, 0] }));
+  const pdQ = [0, 0, 0];
   /**
    * A part's distance at a point, from the grid's reading `dg` there: the
    * exact distance to its mesh, where the grid knows which triangles are
@@ -593,10 +629,10 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const partDist = (ci: number, px: number, py: number, pz: number, dg: number): number => {
     if (dg <= 0) return dg;
     const m = coverMesh[ci];
-    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci]);
+    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci], coverPacked[ci]);
     if (de === null) return dg;
     // A flared leg's distance as its grid's is: at least its tube's.
-    if (plan.covers[ci].flareAlong) de = Math.max(de, flareTube(plan.covers[ci], [px, py, pz]));
+    if (plan.covers[ci].flareAlong) { pdQ[0] = px; pdQ[1] = py; pdQ[2] = pz; de = Math.max(de, flareTube(plan.covers[ci], pdQ)); }
     const sp = coverSpan[ci];
     if (!sp) return de;
     return de - spanned(spanAt(sp, px, py, pz));
@@ -639,20 +675,26 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     if (sinkOnly) return NaN;
     const zUp = pz + sink;
     fpQ[0] = px; fpQ[1] = py; fpQ[2] = zUp;
-    let hung = Infinity;
+    let hung = Infinity, wsum = 0, esum = 0;
     if (sink > 0) {
       let gmin = Infinity;
       for (let ci = 0; ci < nCovers; ci++) { const v = sampleGridXYZ(grid, partSdfs[ci], px, py, zUp); ds[ci] = v; if (v < gmin) gmin = v; }
       for (let ci = 0; ci < nCovers; ci++) if (ci === only || ds[ci] < gmin + EXACT_WEIGH) ds[ci] = partDist(ci, px, py, zUp, ds[ci]);
-    }
-    for (let ci = 0; ci < nCovers; ci++) if (ds[ci] < hung) { hung = ds[ci]; lastNearest = ci; }
-    let wsum = 0, esum = 0;
-    for (let ci = 0; ci < nCovers; ci++) {
-      const dd = ds[ci] - hung;
-      if (dd > BLEND_REACH) continue;
-      const w = Math.exp(-dd * invBlend);
-      if (w < 1e-3) continue;
-      wsum += w; esum += w * partOff(plan.covers[ci], fpQ);
+      for (let ci = 0; ci < nCovers; ci++) if (ds[ci] < hung) { hung = ds[ci]; lastNearest = ci; }
+      for (let ci = 0; ci < nCovers; ci++) {
+        const dd = ds[ci] - hung;
+        if (dd > BLEND_REACH) continue;
+        const w = Math.exp(-dd * invBlend);
+        if (w < 1e-3) continue;
+        wsum += w; esum += w * partOff(plan.covers[ci], fpQ);
+      }
+    } else {
+      for (let ci = 0; ci < nCovers; ci++) if (ds[ci] < hung) { hung = ds[ci]; lastNearest = ci; }
+      wsum = w0;
+      for (let ci = 0; ci < nCovers; ci++) {
+        const w = ws[ci];
+        if (w > 0) esum += w * partOff(plan.covers[ci], fpQ);
+      }
     }
     const off = esum / wsum;
     fpQ[2] = pz;
@@ -663,31 +705,42 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   /** The field off its grid: enough to size triangles by and to tell the two sides alike. */
   const fieldGrid = (p: number[]) => sampleGrid(grid, field, p);
   // Along the grid's gradient (near enough in direction; the value read exactly is what it converges to).
-  const gridGrad = fieldGradient(grid, field);
+  const inv2eGrid = 1 / (2 * gradH);
   const ontoExact = (p: number[]) => {
     for (let it = 0; it < 4; it++) {
-      const v = fieldPoint(p[0], p[1], p[2]);
+      const px = p[0], py = p[1], pz = p[2];
+      const v = fieldPoint(px, py, pz);
       if (Math.abs(v) < 1e-6) return;
-      const g = gridGrad(p), l2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+      const gx = (sampleGridXYZ(grid, field, px + gradH, py, pz) - sampleGridXYZ(grid, field, px - gradH, py, pz)) * inv2eGrid;
+      const gy = (sampleGridXYZ(grid, field, px, py + gradH, pz) - sampleGridXYZ(grid, field, px, py - gradH, pz)) * inv2eGrid;
+      const gz = (sampleGridXYZ(grid, field, px, py, pz + gradH) - sampleGridXYZ(grid, field, px, py, pz - gradH)) * inv2eGrid;
+      const l2 = gx * gx + gy * gy + gz * gz;
       if (l2 < 1e-12) break;
-      p[0] -= (v * g[0]) / l2; p[1] -= (v * g[1]) / l2; p[2] -= (v * g[2]) / l2;
+      const step = v / l2;
+      p[0] = px - step * gx; p[1] = py - step * gy; p[2] = pz - step * gz;
     }
     // Where the grid's gradient is not the surface's (the gap between two
     // legs, narrower than a cell, its middle a crease the grid reads flat), a
     // point left millimetres off it: there by the field's own gradient.
     // Read a tenth of a millimetre either way, so the crease is never read
     // across; never onto the other side of the middle (the other leg's wall).
+    const e = 1e-4, inv2e = 1 / (2 * e);
     for (let it = 0; it < 8; it++) {
-      const v = fieldPoint(p[0], p[1], p[2]);
+      const px = p[0], py = p[1], pz = p[2];
+      const v = fieldPoint(px, py, pz);
       if (Math.abs(v) < 1e-5) return;
-      const e = 1e-4, g = [0, 1, 2].map((k) => { const a = p.slice(), b = p.slice(); a[k] += e; b[k] -= e; return (fieldPoint(a[0], a[1], a[2]) - fieldPoint(b[0], b[1], b[2])) / (2 * e); });
-      const l2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+      const gx = (fieldPoint(px + e, py, pz) - fieldPoint(px - e, py, pz)) * inv2e;
+      const gy = (fieldPoint(px, py + e, pz) - fieldPoint(px, py - e, pz)) * inv2e;
+      const gz = (fieldPoint(px, py, pz + e) - fieldPoint(px, py, pz - e)) * inv2e;
+      const l2 = gx * gx + gy * gy + gz * gz;
       if (l2 < 1e-12) return;
       let s = 1, moved = false;
-      for (let half = 0; half < 6 && !moved; half++, s /= 2) {
-        const q = [p[0] - (s * v * g[0]) / l2, p[1] - (s * v * g[1]) / l2, p[2] - (s * v * g[2]) / l2];
-        if (Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) > H || (legsApart && q[0] * p[0] < 0)) continue;
-        if (Math.abs(fieldPoint(q[0], q[1], q[2])) < Math.abs(v)) { p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; moved = true; }
+      const av = Math.abs(v), vOverL2 = v / l2;
+      for (let half = 0; half < 6 && !moved; half++, s *= 0.5) {
+        const dx = s * vOverL2 * gx, dy = s * vOverL2 * gy, dz = s * vOverL2 * gz;
+        const qx = px - dx, qy = py - dy, qz = pz - dz;
+        if (Math.hypot(dx, dy, dz) > H || (legsApart && qx * px < 0)) continue;
+        if (Math.abs(fieldPoint(qx, qy, qz)) < av) { p[0] = qx; p[1] = qy; p[2] = qz; moved = true; }
       }
       if (!moved) return;
     }
@@ -1482,7 +1535,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // read where it is lifted to (where they were cut): one reading of the
     // field gives both. On the surface of one part, the one nearest, smooth
     // through a crease where the field takes the nearer of two.
-    const unlift = (p: number[]) => { let z = p[2] - sinkAt(p); z = p[2] - sinkAt([p[0], p[1], z]); return [p[0], p[1], z]; };
+    const unlift = (p: number[]) => {
+      const px = p[0], py = p[1], pz = p[2];
+      fieldPoint(px, py, pz, -1, true);
+      let z = pz - (lastSink > 0 ? lastSink : 0);
+      fieldPoint(px, py, z, -1, true);
+      z = pz - (lastSink > 0 ? lastSink : 0);
+      return [px, py, z];
+    };
     const lineFnsAt = (p: number[], names: Iterable<string>) => {
       const fns: ((q: number[]) => number)[] = [];
       for (const n of names) {
@@ -1578,12 +1638,15 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       }
       const STEPS = near.size ? 4 : 1;
       for (let st = 1; st <= STEPS; st++) {
-        for (const [q, g] of goal) { const w = was.get(q)!, f = st / STEPS; for (let k = 0; k < 3; k++) points[q][k] = w[k] + (g[k] - w[k]) * f; }
+        const f = st / STEPS;
+        for (const [q, g] of goal) { const w = was.get(q)!, pq = points[q]; pq[0] = w[0] + (g[0] - w[0]) * f; pq[1] = w[1] + (g[1] - w[1]) * f; pq[2] = w[2] + (g[2] - w[2]) * f; }
         for (let it = 0; it < 2; it++) for (const q of near) {
-          const r = [...(ring.get(q) ?? [])];
-          if (r.length < 3) continue;
-          const p = points[q];
-          for (let k = 0; k < 3; k++) p[k] = r.reduce((acc, x) => acc + points[x][k], 0) / r.length;
+          const rSet = ring.get(q);
+          if (!rSet || rSet.size < 3) continue;
+          let sx = 0, sy = 0, sz = 0;
+          for (const x of rSet) { const px = points[x]; sx += px[0]; sy += px[1]; sz += px[2]; }
+          const inv = 1 / rSet.size, p = points[q];
+          p[0] = sx * inv; p[1] = sy * inv; p[2] = sz * inv;
           settleOn(p, null, MOST);
         }
       }
@@ -2034,6 +2097,44 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // centre than the cloth stands off) found its distance along the limb
   // bunched, and a sleeve's crook was cut short there.
   const carryLines = new Map<Part, { posed: LimbPath; line: LimbPath; reach?: LimbPath[]; width: number; sharpPosed: LimbPath; radii: number[] } | null>();
+  const elbowTables = new Map<Part, { n: number; tables: Float64Array[] }>();
+  const buildElbowTable = (l: FormLimb, off: number, paths: LimbPath[], s0: number, s1: number): { n: number; tables: Float64Array[] } => {
+    const n = Math.max(0, Math.ceil((s1 - s0) / 0.005)), hs = n ? (s1 - s0) / n : 0;
+    const rads = new Float64Array(n + 1);
+    for (let k = 0; k <= n; k++) {
+      const sq = l.section(s0 + k * hs);
+      rads[k] = Math.max(sq.w, sq.h) + off;
+    }
+    const e0 = [1, 0, 0], e1 = [0, 1, 0], e2 = [0, 0, 1];
+    const tables = paths.map((path) => {
+      const tbl = new Float64Array((n + 1) * 12);
+      for (let k = 0, o = 0; k <= n; k++, o += 12) {
+        const q = s0 + k * hs, r = rads[k];
+        const c0 = path.at(q), b0 = path.carry(e0, 0, q), b1 = path.carry(e1, 0, q), b2 = path.carry(e2, 0, q);
+        tbl[o] = c0[0]; tbl[o + 1] = c0[1]; tbl[o + 2] = c0[2];
+        tbl[o + 3] = b0[0] * r; tbl[o + 4] = b0[1] * r; tbl[o + 5] = b0[2] * r;
+        tbl[o + 6] = b1[0] * r; tbl[o + 7] = b1[1] * r; tbl[o + 8] = b1[2] * r;
+        tbl[o + 9] = b2[0] * r; tbl[o + 10] = b2[1] * r; tbl[o + 11] = b2[2] * r;
+      }
+      return tbl;
+    });
+    return { n, tables };
+  };
+  const arcFromTable = (tbl: Float64Array, n: number, ux: number, uy: number, uz: number): number => {
+    let acc = 0;
+    let px = tbl[0] + ux * tbl[3] + uy * tbl[6] + uz * tbl[9];
+    let py = tbl[1] + ux * tbl[4] + uy * tbl[7] + uz * tbl[10];
+    let pz = tbl[2] + ux * tbl[5] + uy * tbl[8] + uz * tbl[11];
+    for (let k = 1, o = 12; k <= n; k++, o += 12) {
+      const qx = tbl[o] + ux * tbl[o + 3] + uy * tbl[o + 6] + uz * tbl[o + 9];
+      const qy = tbl[o + 1] + ux * tbl[o + 4] + uy * tbl[o + 7] + uz * tbl[o + 10];
+      const qz = tbl[o + 2] + ux * tbl[o + 5] + uy * tbl[o + 8] + uz * tbl[o + 11];
+      acc += Math.hypot(qx - px, qy - py, qz - pz);
+      px = qx; py = qy; pz = qz;
+    }
+    return acc;
+  };
+  const elbowRadBuf = new Float64Array(256);
   const linesOf = (part: Part, l: FormLimb) => {
     if (!carryLines.has(part)) {
       const c = covers.get(part), line = l.straight ?? l.path;
@@ -2104,12 +2205,50 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       // cover's stand-off) at the point's own angle round the line: how much
       // longer that line is over the joint bent to each room than drafted,
       // laid along the line (rigid wherever the limb is: the forearm needs none).
-      const t = line.tangent(cd.s), s0 = l.room.at - ls.width, s1 = Math.min(cd.s, l.room.at + ls.width), u0 = line.carry(vl > 1e-9 ? vd.map((x) => x / vl) : vd, cd.s, 0);
-      const off = covers.get(part)?.off ?? 0, tube = (path: LimbPath, q: number) => { const sq = l.section(q), r = Math.max(sq.w, sq.h) + off, c0 = path.at(q), cv = path.carry(u0, 0, q); return [c0[0] + cv[0] * r, c0[1] + cv[1] * r, c0[2] + cv[2] * r]; };
-      const n = Math.max(0, Math.ceil((s1 - s0) / 0.005)), hs = n ? (s1 - s0) / n : 0;
-      const arc = (path: LimbPath) => { let acc = 0, prev = tube(path, s0); for (let k = 1; k <= n; k++) { const q = tube(path, s0 + k * hs); acc += Math.hypot(q[0] - prev[0], q[1] - prev[1], q[2] - prev[2]); prev = q; } return acc; };
-      const base = arc(line);
-      easeOf.set(p, { reach: ls.reach.map((r) => { const by = (arc(r) - base) * w; return [0, 1, 2].map((k) => at[k] + t[k] * by); }), dir: t });
+      const t = line.tangent(cd.s), s0 = l.room.at - ls.width, sMax = l.room.at + ls.width, s1 = Math.min(cd.s, sMax);
+      const u0 = line.carry(vl > 1e-9 ? [vd[0] / vl, vd[1] / vl, vd[2] / vl] : vd, cd.s, 0);
+      const ux = u0[0], uy = u0[1], uz = u0[2];
+      const off = covers.get(part)?.off ?? 0;
+      if (cd.s >= sMax) {
+        let et = elbowTables.get(part);
+        if (!et) {
+          et = buildElbowTable(l, off, [line, ...ls.reach], s0, sMax);
+          elbowTables.set(part, et);
+        }
+        const base = arcFromTable(et.tables[0], et.n, ux, uy, uz);
+        const reachOut: number[][] = new Array(ls.reach.length);
+        for (let ri = 0; ri < ls.reach.length; ri++) {
+          const by = (arcFromTable(et.tables[ri + 1], et.n, ux, uy, uz) - base) * w;
+          reachOut[ri] = [at[0] + t[0] * by, at[1] + t[1] * by, at[2] + t[2] * by];
+        }
+        easeOf.set(p, { reach: reachOut, dir: t });
+      } else {
+        const n = Math.max(0, Math.ceil((s1 - s0) / 0.005)), hs = n ? (s1 - s0) / n : 0;
+        const rads = n + 1 <= elbowRadBuf.length ? elbowRadBuf : new Float64Array(n + 1);
+        for (let k = 0; k <= n; k++) {
+          const sq = l.section(s0 + k * hs);
+          rads[k] = Math.max(sq.w, sq.h) + off;
+        }
+        const arc = (path: LimbPath) => {
+          let acc = 0;
+          const c0 = path.at(s0), cv0 = path.carry(u0, 0, s0), r0 = rads[0];
+          let px = c0[0] + cv0[0] * r0, py = c0[1] + cv0[1] * r0, pz = c0[2] + cv0[2] * r0;
+          for (let k = 1; k <= n; k++) {
+            const q = s0 + k * hs, ck = path.at(q), cvk = path.carry(u0, 0, q), rk = rads[k];
+            const qx = ck[0] + cvk[0] * rk, qy = ck[1] + cvk[1] * rk, qz = ck[2] + cvk[2] * rk;
+            acc += Math.hypot(qx - px, qy - py, qz - pz);
+            px = qx; py = qy; pz = qz;
+          }
+          return acc;
+        };
+        const base = arc(line);
+        const reachOut: number[][] = new Array(ls.reach.length);
+        for (let ri = 0; ri < ls.reach.length; ri++) {
+          const by = (arc(ls.reach[ri]) - base) * w;
+          reachOut[ri] = [at[0] + t[0] * by, at[1] + t[1] * by, at[2] + t[2] * by];
+        }
+        easeOf.set(p, { reach: reachOut, dir: t });
+      }
     }
     return at;
   });
@@ -2334,24 +2473,57 @@ function largestPieces(nPoints: number, tris: number[]): number[] {
  * brings it no nearer, and never read further than twice that from where it began.
  */
 export function projectOnto(p: number[], F: (q: number[]) => number[], e: number, most: number): void {
-  const p0 = p.slice();
+  const p0x = p[0], p0y = p[1], p0z = p[2], invE = 1 / e, maxDist = 2 * most;
+  const probe = [0, 0, 0];
   let r = F(p);
   for (let it = 0; it < 8; it++) {
     const m = r.length;
     // Ten micrometres is on it: a line read off a rounded table (a neckline's centre) never reads nearer.
-    if (r.every((v) => Math.abs(v) < 1e-5)) break;
+    let done = true;
+    for (let j = 0; j < m; j++) if (Math.abs(r[j]) >= 1e-5) { done = false; break; }
+    if (done) break;
     // Forward differences: half the readings of central ones, as near at a quarter of a cell.
-    const J: number[][] = Array.from({ length: m }, () => [0, 0, 0]);
-    for (let k = 0; k < 3; k++) {
-      const a = p.slice();
-      a[k] += e;
-      const fa = F(a);
-      for (let j = 0; j < m; j++) J[j][k] = (fa[j] - r[j]) / e;
+    const J: number[][] = new Array(m);
+    for (let j = 0; j < m; j++) J[j] = [0, 0, 0];
+    const bx = p[0], by = p[1], bz = p[2];
+    probe[0] = bx + e; probe[1] = by; probe[2] = bz;
+    let fa = F(probe);
+    for (let j = 0; j < m; j++) J[j][0] = (fa[j] - r[j]) * invE;
+    probe[0] = bx; probe[1] = by + e; probe[2] = bz;
+    fa = F(probe);
+    for (let j = 0; j < m; j++) J[j][1] = (fa[j] - r[j]) * invE;
+    probe[0] = bx; probe[1] = by; probe[2] = bz + e;
+    fa = F(probe);
+    for (let j = 0; j < m; j++) J[j][2] = (fa[j] - r[j]) * invE;
+    let dx = 0, dy = 0, dz = 0;
+    if (m === 1) {
+      const j0 = J[0], a00 = j0[0] * j0[0] + j0[1] * j0[1] + j0[2] * j0[2];
+      if (Math.abs(a00) < 1e-14) break;
+      const y0 = r[0] / a00;
+      dx = j0[0] * y0; dy = j0[1] * y0; dz = j0[2] * y0;
+    } else if (m === 2) {
+      const j0 = J[0], j1 = J[1];
+      const a00 = j0[0] * j0[0] + j0[1] * j0[1] + j0[2] * j0[2];
+      const a01 = j0[0] * j1[0] + j0[1] * j1[1] + j0[2] * j1[2];
+      const a11 = j1[0] * j1[0] + j1[1] * j1[1] + j1[2] * j1[2];
+      const piv = Math.abs(a00) >= Math.abs(a01) ? a00 : a01;
+      const det = a00 * a11 - a01 * a01;
+      if (Math.abs(piv) < 1e-14 || Math.abs(det / piv) < 1e-14) break;
+      const invDet = 1 / det;
+      const y0 = (a11 * r[0] - a01 * r[1]) * invDet;
+      const y1 = (a00 * r[1] - a01 * r[0]) * invDet;
+      dx = j0[0] * y0 + j1[0] * y1; dy = j0[1] * y0 + j1[1] * y1; dz = j0[2] * y0 + j1[2] * y1;
+    } else {
+      const A: number[][] = new Array(m);
+      for (let i = 0; i < m; i++) {
+        const row = new Array(m), u = J[i];
+        for (let j = 0; j < m; j++) { const v = J[j]; row[j] = u[0] * v[0] + u[1] * v[1] + u[2] * v[2]; }
+        A[i] = row;
+      }
+      const y = solveSmall(A, r);
+      if (!y) break;
+      for (let j = 0; j < m; j++) { const yj = y[j]; dx += J[j][0] * yj; dy += J[j][1] * yj; dz += J[j][2] * yj; }
     }
-    const A = J.map((u) => J.map((v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2]));
-    const y = solveSmall(A, r);
-    if (!y) break;
-    const d = [0, 1, 2].map((k) => { let v = 0; for (let j = 0; j < m; j++) v += J[j][k] * y[j]; return v; });
     // No step longer than the point may move in all (a trust region): where
     // two lines are all but parallel (a quilting ring beside a cuff) the step
     // off their near-singular crossing went metres, and a curve's nearest
@@ -2359,21 +2531,24 @@ export function projectOnto(p: number[], F: (q: number[]) => number[], e: number
     // the shell never finished building. And only a step that brings it
     // nearer, halved till one does: over a crease (the top of the gap between
     // two legs) a full step overshot, and the next came all the way back.
-    const len = Math.hypot(d[0], d[1], d[2]);
+    const len = Math.hypot(dx, dy, dz);
     let scale = len > most ? most / len : 1, taken = false;
-    const norm = (v: number[]) => v.reduce((acc, x) => acc + x * x, 0);
-    const r0 = norm(r), base = p.slice();
-    for (let half = 0; half < 8; half++, scale /= 2) {
-      const q = [base[0] - d[0] * scale, base[1] - d[1] * scale, base[2] - d[2] * scale];
-      if (!(Math.hypot(q[0] - p0[0], q[1] - p0[1], q[2] - p0[2]) <= 2 * most)) continue;
-      const rq = F(q);
-      if (norm(rq) < r0) { p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; r = rq; taken = true; break; }
+    let r0 = 0;
+    for (let j = 0; j < m; j++) r0 += r[j] * r[j];
+    for (let half = 0; half < 8; half++, scale *= 0.5) {
+      const qx = bx - dx * scale, qy = by - dy * scale, qz = bz - dz * scale;
+      if (!(Math.hypot(qx - p0x, qy - p0y, qz - p0z) <= maxDist)) continue;
+      probe[0] = qx; probe[1] = qy; probe[2] = qz;
+      const rq = F(probe);
+      let rn = 0;
+      for (let j = 0; j < m; j++) rn += rq[j] * rq[j];
+      if (rn < r0) { p[0] = qx; p[1] = qy; p[2] = qz; r = rq; taken = true; break; }
     }
     if (!taken) break;
     if (len * scale < 1e-6) break;
   }
-  const moved = Math.hypot(p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]);
-  if (!(moved <= most)) { p[0] = p0[0]; p[1] = p0[1]; p[2] = p0[2]; }
+  const moved = Math.hypot(p[0] - p0x, p[1] - p0y, p[2] - p0z);
+  if (!(moved <= most)) { p[0] = p0x; p[1] = p0y; p[2] = p0z; }
 }
 
 /** A small symmetric system solved by Gaussian elimination with pivoting; null if singular. */

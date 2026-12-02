@@ -63,6 +63,11 @@ export function coarsenSurface(
     return list;
   };
   const ring = (v: number) => { const s = new Set<number>(); for (const t of around(v)) for (let q = 0; q < 3; q++) if (T[3 * t + q] !== v) s.add(T[3 * t + q]); return s; };
+  const hasEdge = (v: number, w: number) => {
+    const ar = around(v);
+    for (let i = 0; i < ar.length; i++) if (has(ar[i], w)) return true;
+    return false;
+  };
   const turnsOk = (t: number, v: number, at: number[]) => {
     const i0 = T[3 * t], i1 = T[3 * t + 1], i2 = T[3 * t + 2];
     const p0 = P[i0], p1 = P[i1], p2 = P[i2];
@@ -182,7 +187,7 @@ export function coarsenSurface(
         if (otherCount !== 1) continue;
         const u0 = T[3 * u], u1 = T[3 * u + 1], u2 = T[3 * u + 2];
         const d = u0 !== a && u0 !== b ? u0 : u1 !== a && u1 !== b ? u1 : u2;
-        if (ring(c).has(d)) continue;
+        if (hasEdge(c, d)) continue;
         const dev = (v: number, k: number) => Math.abs(valence[v] + k - 6);
         const before = dev(a, 0) + dev(b, 0) + dev(c, 0) + dev(d, 0), after = dev(a, -1) + dev(b, -1) + dev(c, 1) + dev(d, 1);
         if (after >= before) continue;

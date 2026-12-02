@@ -296,21 +296,55 @@ function untangleGrid(grid: V3[], n: number, rows: number, place: (v: number, q:
     if (i + 1 < n) { edges.push(id(i, j), id(i + 1, j)); if (j + 1 < rows) edges.push(id(i, j), id(i + 1, j + 1)); }
   }
   const nt = tris.length / 3, tb = new Float64Array(6 * nt);
+  const order = new Int32Array(nt);
+  const sortedMinX = new Float64Array(nt);
+  const sortedMaxX = new Float64Array(nt);
+  const sortedPrefixMaxX = new Float64Array(nt);
   for (let it = 0; it < UNTANGLE_PASSES; it++) {
-    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
-      const v0 = grid[tris[3 * t]][k], v1 = grid[tris[3 * t + 1]][k], v2 = grid[tris[3 * t + 2]][k];
-      tb[6 * t + k] = Math.min(v0, v1, v2); tb[6 * t + 3 + k] = Math.max(v0, v1, v2);
+    for (let t = 0; t < nt; t++) {
+      const p0 = grid[tris[3 * t]], p1 = grid[tris[3 * t + 1]], p2 = grid[tris[3 * t + 2]];
+      const x0 = p0[0], x1 = p1[0], x2 = p2[0];
+      const y0 = p0[1], y1 = p1[1], y2 = p2[1];
+      const z0 = p0[2], z1 = p1[2], z2 = p2[2];
+      const o = 6 * t;
+      tb[o] = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+      tb[o + 1] = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+      tb[o + 2] = z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2);
+      tb[o + 3] = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+      tb[o + 4] = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+      tb[o + 5] = z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2);
+      order[t] = t;
+    }
+    order.sort((a, b) => tb[6 * a] - tb[6 * b]);
+    let prefMax = -Infinity;
+    for (let i = 0; i < nt; i++) {
+      const t = order[i], o = 6 * t;
+      sortedMinX[i] = tb[o];
+      const mx = tb[o + 3];
+      sortedMaxX[i] = mx;
+      if (mx > prefMax) prefMax = mx;
+      sortedPrefixMaxX[i] = prefMax;
     }
     const hit = new Set<number>();
     for (let e = 0; e < edges.length; e += 2) {
       const a = edges[e], b = edges[e + 1], pa = grid[a], pb = grid[b];
-      for (let t = 0; t < nt; t++) {
-        let apart = false;
-        for (let k = 0; k < 3 && !apart; k++) apart = tb[6 * t + 3 + k] < Math.min(pa[k], pb[k]) || tb[6 * t + k] > Math.max(pa[k], pb[k]);
-        if (apart) continue;
+      const lo0 = pa[0] < pb[0] ? pa[0] : pb[0], hi0 = pa[0] < pb[0] ? pb[0] : pa[0];
+      const lo1 = pa[1] < pb[1] ? pa[1] : pb[1], hi1 = pa[1] < pb[1] ? pb[1] : pa[1];
+      const lo2 = pa[2] < pb[2] ? pa[2] : pb[2], hi2 = pa[2] < pb[2] ? pb[2] : pa[2];
+      // Binary search for the first triangle with minX > hi0 (upper bound).
+      let lo = 0, hi = nt;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (sortedMinX[mid] <= hi0) lo = mid + 1; else hi = mid;
+      }
+      for (let i = lo - 1; i >= 0; i--) {
+        if (sortedPrefixMaxX[i] < lo0) break;
+        if (sortedMaxX[i] < lo0) continue;
+        const t = order[i], o = 6 * t;
+        if (tb[o + 4] < lo1 || tb[o + 1] > hi1 || tb[o + 5] < lo2 || tb[o + 2] > hi2) continue;
         const x = tris[3 * t], y = tris[3 * t + 1], z = tris[3 * t + 2];
         if (x === a || y === a || z === a || x === b || y === b || z === b) continue;
-        if (segThroughTri(pa, pb, grid[x], grid[y], grid[z])) for (const v of [a, b, x, y, z]) hit.add(v);
+        if (segThroughTri(pa, pb, grid[x], grid[y], grid[z])) { hit.add(a); hit.add(b); hit.add(x); hit.add(y); hit.add(z); }
       }
     }
     if (!hit.size) return;

@@ -45,23 +45,38 @@ class Buckets {
   private cells = new Map<number, number[]>();
   /** A cell's key: cells that hash alike share a bucket, which only adds candidates. */
   private static key = (i: number, j: number, l: number) => ((i * 73856093) ^ (j * 19349663) ^ (l * 83492791)) | 0;
-  private cell: number;
+  private invCell: number;
+  private seen: Int32Array;
+  private stamp = 0;
   constructor(cell: number, boxes: (k: number) => [number[], number[]], n: number) {
-    this.cell = cell;
+    this.invCell = 1 / cell;
+    this.seen = new Int32Array(n);
     for (let k = 0; k < n; k++) {
       const [lo, hi] = boxes(k);
-      const a = lo.map((v) => Math.floor(v / cell)), b = hi.map((v) => Math.floor(v / cell));
-      for (let i = a[0]; i <= b[0]; i++) for (let j = a[1]; j <= b[1]; j++) for (let l = a[2]; l <= b[2]; l++) {
+      const a0 = Math.floor(lo[0] * this.invCell), a1 = Math.floor(lo[1] * this.invCell), a2 = Math.floor(lo[2] * this.invCell);
+      const b0 = Math.floor(hi[0] * this.invCell), b1 = Math.floor(hi[1] * this.invCell), b2 = Math.floor(hi[2] * this.invCell);
+      for (let i = a0; i <= b0; i++) for (let j = a1; j <= b1; j++) for (let l = a2; l <= b2; l++) {
         const key = Buckets.key(i, j, l);
-        (this.cells.get(key) ?? this.cells.set(key, []).get(key)!).push(k);
+        let list = this.cells.get(key);
+        if (!list) { list = []; this.cells.set(key, list); }
+        list.push(k);
       }
     }
   }
   /** Each item in the cells round q (within one cell of it). */
   near(q: number[], visit: (k: number) => void) {
-    const c = q.map((v) => Math.floor(v / this.cell)), seen = new Set<number>();
+    const inv = this.invCell;
+    const c0 = Math.floor(q[0] * inv), c1 = Math.floor(q[1] * inv), c2 = Math.floor(q[2] * inv);
+    let st = ++this.stamp;
+    if (st === 0x7fffffff) { this.seen.fill(0); st = this.stamp = 1; }
+    const seen = this.seen, cells = this.cells;
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let l = -1; l <= 1; l++) {
-      for (const k of this.cells.get(Buckets.key(c[0] + i, c[1] + j, c[2] + l)) ?? []) if (!seen.has(k)) { seen.add(k); visit(k); }
+      const list = cells.get(Buckets.key(c0 + i, c1 + j, c2 + l));
+      if (!list) continue;
+      for (let m = 0; m < list.length; m++) {
+        const k = list[m];
+        if (seen[k] !== st) { seen[k] = st; visit(k); }
+      }
     }
   }
 }

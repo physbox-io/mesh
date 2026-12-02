@@ -83,27 +83,67 @@ export function makeJointedPath(origin: number[], dir: number[], joints: PathJoi
     d = [0, 1, 2].map((k) => din[k] * Math.cos(b) + f[k] * Math.sin(b));
   }
   const last = J.length - 1;
+  const ox = origin[0], oy = origin[1], oz = origin[2];
+  const dx0 = dir[0], dy0 = dir[1], dz0 = dir[2];
+  const invStep = 1 / STEP;
   // Which joint's turn the line is in or past at s (the first, before any).
   const jointOf = (s: number) => { let j = 0; for (let i = 1; i <= last; i++) if (s >= J[i].s0) j = i; return j; };
   // How far the line has turned at s through joint j, 0..b.
-  const turnAt = (j: number, s: number) => { const q = J[j]; return q.b <= 1e-9 ? 0 : q.b * Math.min(1, Math.max(0, (s - q.s0) / Math.max(1e-9, 2 * q.tl))); };
-  const speed = (s: number) => { for (const q of J) if (q.b > 1e-9 && s > q.s0 && s < q.s0 + 2 * q.tl) return q.arc / (2 * q.tl); return 1; };
-  const dirAt = (j: number, a: number) => { const q = J[j]; return [0, 1, 2].map((k) => q.d[k] * Math.cos(a) + q.f[k] * Math.sin(a)); };
+  const turnAt = (j: number, s: number) => {
+    const q = J[j];
+    if (q.b <= 1e-9) return 0;
+    const u = (s - q.s0) / (2 * q.tl > 1e-9 ? 2 * q.tl : 1e-9);
+    return u <= 0 ? 0 : u >= 1 ? q.b : q.b * u;
+  };
+  const speed = (s: number) => { for (let i = 0; i <= last; i++) { const q = J[i]; if (q.b > 1e-9 && s > q.s0 && s < q.s0 + 2 * q.tl) return q.arc / (2 * q.tl); } return 1; };
+  const dirAt = (j: number, a: number) => {
+    const q = J[j], ca = Math.cos(a), sa = Math.sin(a);
+    return [q.d[0] * ca + q.f[0] * sa, q.d[1] * ca + q.f[1] * sa, q.d[2] * ca + q.f[2] * sa];
+  };
   const tangent = (s: number) => { const j = jointOf(s); return dirAt(j, turnAt(j, s)); };
   // The line sampled, integrating its direction.
   const n = Math.ceil((length + 0.4) / STEP) + 1;
-  const pts: number[][] = [origin.slice()];
+  const ptsFlat = new Float64Array(n * 3);
+  ptsFlat[0] = ox; ptsFlat[1] = oy; ptsFlat[2] = oz;
   for (let i = 1; i < n; i++) {
-    const sm = (i - 0.5) * STEP, t = tangent(sm), q = pts[i - 1], v = speed(sm) * STEP;
-    pts.push([q[0] + t[0] * v, q[1] + t[1] * v, q[2] + t[2] * v]);
+    const sm = (i - 0.5) * STEP, t = tangent(sm), v = speed(sm) * STEP;
+    const pOff = (i - 1) * 3, cOff = i * 3;
+    ptsFlat[cOff] = ptsFlat[pOff] + t[0] * v;
+    ptsFlat[cOff + 1] = ptsFlat[pOff + 1] + t[1] * v;
+    ptsFlat[cOff + 2] = ptsFlat[pOff + 2] + t[2] * v;
   }
+  const endDir = dirAt(last, J[last].b);
+  const endS = (n - 1) * STEP;
+  const endOff = (n - 1) * 3;
+  // Block AABBs (16 samples per block) for exact branch-and-bound in closest().
+  const BLOCK = 16;
+  const nBlocks = Math.ceil(n / BLOCK);
+  const blockBox = new Float64Array(nBlocks * 6);
+  for (let b = 0; b < nBlocks; b++) {
+    const i0 = b * BLOCK, i1 = Math.min(n - 1, i0 + BLOCK - 1);
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let i = i0, o = i0 * 3; i <= i1; i++, o += 3) {
+      const x = ptsFlat[o], y = ptsFlat[o + 1], z = ptsFlat[o + 2];
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
+    }
+    const bo = b * 6;
+    blockBox[bo] = x0; blockBox[bo + 1] = y0; blockBox[bo + 2] = z0;
+    blockBox[bo + 3] = x1; blockBox[bo + 4] = y1; blockBox[bo + 5] = z1;
+  }
+  let lastBest = 0;
   // Each joint's axis (unit: its line in and its forward are unit and square).
   const axes = J.map((q) => [q.d[1] * q.f[2] - q.d[2] * q.f[1], q.d[2] * q.f[0] - q.d[0] * q.f[2], q.d[0] * q.f[1] - q.d[1] * q.f[0]]);
   const rotate = (v: number[], a: number, axis: number[]) => {
+    if (a === 0) return [v[0], v[1], v[2]];
     // Rodrigues, about `axis`.
-    const c = Math.cos(a), sn = Math.sin(a), dv = axis[0] * v[0] + axis[1] * v[1] + axis[2] * v[2];
-    const x = [axis[1] * v[2] - axis[2] * v[1], axis[2] * v[0] - axis[0] * v[2], axis[0] * v[1] - axis[1] * v[0]];
-    return [0, 1, 2].map((k) => v[k] * c + x[k] * sn + axis[k] * dv * (1 - c));
+    const c = Math.cos(a), sn = Math.sin(a), omc = 1 - c;
+    const vx = v[0], vy = v[1], vz = v[2];
+    const ax = axis[0], ay = axis[1], az = axis[2];
+    const dv = (ax * vx + ay * vy + az * vz) * omc;
+    const xx = ay * vz - az * vy, xy = az * vx - ax * vz, xz = ax * vy - ay * vx;
+    return [vx * c + xx * sn + ax * dv, vy * c + xy * sn + ay * dv, vz * c + xz * sn + az * dv];
   };
   // Back through each joint's turn at s0, then on through each one's at s1.
   const carry = (v: number[], s0: number, s1: number) => {
@@ -114,11 +154,15 @@ export function makeJointedPath(origin: number[], dir: number[], joints: PathJoi
     return r;
   };
   const at = (s: number) => {
-    if (s <= 0) return origin.map((v, k) => v + dir[k] * s);
-    const f = s / STEP, i = Math.floor(f);
-    if (i >= n - 1) { const t = dirAt(last, J[last].b), q = pts[n - 1]; return q.map((v, k) => v + t[k] * (s - (n - 1) * STEP)); }
-    const u = f - i;
-    return pts[i].map((v, k) => v + (pts[i + 1][k] - v) * u);
+    if (s <= 0) return [ox + dx0 * s, oy + dy0 * s, oz + dz0 * s];
+    const f = s * invStep, i = Math.floor(f);
+    if (i >= n - 1) {
+      const ds = s - endS;
+      return [ptsFlat[endOff] + endDir[0] * ds, ptsFlat[endOff + 1] + endDir[1] * ds, ptsFlat[endOff + 2] + endDir[2] * ds];
+    }
+    const u = f - i, o = i * 3;
+    const a0 = ptsFlat[o], a1 = ptsFlat[o + 1], a2 = ptsFlat[o + 2];
+    return [a0 + (ptsFlat[o + 3] - a0) * u, a1 + (ptsFlat[o + 4] - a1) * u, a2 + (ptsFlat[o + 5] - a2) * u];
   };
   return {
     refillet: (radius) => makeJointedPath(origin, dir, joints.map((jt, i) => ({ ...jt, fillet: Math.max(jt.fillet, typeof radius === 'number' ? radius : radius[i] ?? 0) })), length),
@@ -136,33 +180,61 @@ export function makeJointedPath(origin: number[], dir: number[], joints: PathJoi
     },
     straightAt(s, v) {
       const r = carry(v, s, 0);
-      return [0, 1, 2].map((k) => origin[k] + dir[k] * s + r[k]);
+      return [ox + dx0 * s + r[0], oy + dy0 * s + r[1], oz + dz0 * s + r[2]];
     },
     closest(p, upTo = length) {
-      let best = 0, bd = Infinity;
-      for (let i = 0; i * STEP <= upTo; i++) {
-        const q = pts[i], d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
-        if (d < bd) { bd = d; best = i; }
+      const px = p[0], py = p[1], pz = p[2];
+      let maxLoop = Math.min(n - 1, Math.floor(upTo * invStep));
+      while (maxLoop + 1 < n && (maxLoop + 1) * STEP <= upTo) maxLoop++;
+      // Seed best from lastBest (clamped) for tight initial bound via spatial coherence.
+      let best = lastBest <= maxLoop ? lastBest : maxLoop;
+      const sOff = best * 3;
+      const sdx = ptsFlat[sOff] - px, sdy = ptsFlat[sOff + 1] - py, sdz = ptsFlat[sOff + 2] - pz;
+      let bd = sdx * sdx + sdy * sdy + sdz * sdz;
+      const maxBlock = (maxLoop / BLOCK) | 0;
+      for (let b = 0, bo = 0; b <= maxBlock; b++, bo += 6) {
+        const bx = px < blockBox[bo] ? blockBox[bo] - px : px > blockBox[bo + 3] ? px - blockBox[bo + 3] : 0;
+        const by = py < blockBox[bo + 1] ? blockBox[bo + 1] - py : py > blockBox[bo + 4] ? py - blockBox[bo + 4] : 0;
+        const bz = pz < blockBox[bo + 2] ? blockBox[bo + 2] - pz : pz > blockBox[bo + 5] ? pz - blockBox[bo + 5] : 0;
+        if (bx * bx + by * by + bz * bz > bd) continue;
+        const i0 = b * BLOCK, i1 = i0 + BLOCK - 1 < maxLoop ? i0 + BLOCK - 1 : maxLoop;
+        for (let i = i0, o = i0 * 3; i <= i1; i++, o += 3) {
+          const dx = ptsFlat[o] - px, dy = ptsFlat[o + 1] - py, dz = ptsFlat[o + 2] - pz;
+          const d = dx * dx + dy * dy + dz * dz;
+          if (d < bd || (d === bd && i < best)) { bd = d; best = i; }
+        }
       }
+      lastBest = best;
       // Before the root, on along its straight line.
       if (best === 0) {
-        const s = Math.min(0, (p[0] - origin[0]) * dir[0] + (p[1] - origin[1]) * dir[1] + (p[2] - origin[2]) * dir[2]);
-        if (s < 0) return { s, p: at(s) };
+        const s = Math.min(0, (px - ox) * dx0 + (py - oy) * dy0 + (pz - oz) * dz0);
+        if (s < 0) return { s, p: [ox + dx0 * s, oy + dy0 * s, oz + dz0 * s] };
       }
-      const maxI = Math.min(n - 1, Math.floor(upTo / STEP));
-      let bestS = best * STEP, bestP = pts[best];
-      for (const i of [best - 1, best]) {
+      const maxI = Math.min(n - 1, Math.floor(upTo * invStep));
+      const bOff = best * 3;
+      let bestS = best * STEP;
+      let bestPx = ptsFlat[bOff], bestPy = ptsFlat[bOff + 1], bestPz = ptsFlat[bOff + 2];
+      for (let step = 0; step < 2; step++) {
+        const i = step === 0 ? best - 1 : best;
         if (i < 0 || i >= maxI) continue;
-        const a = pts[i], b = pts[i + 1];
-        const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        const o = i * 3;
+        const ax = ptsFlat[o], ay = ptsFlat[o + 1], az = ptsFlat[o + 2];
+        const ux = ptsFlat[o + 3] - ax, uy = ptsFlat[o + 4] - ay, uz = ptsFlat[o + 5] - az;
         const l2 = ux * ux + uy * uy + uz * uz;
         if (l2 < 1e-16) continue;
-        const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * ux + (p[1] - a[1]) * uy + (p[2] - a[2]) * uz) / l2));
-        const q = [a[0] + t * ux, a[1] + t * uy, a[2] + t * uz];
-        const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
-        if (d < bd) { bd = d; bestS = Math.min(upTo, (i + t) * STEP); bestP = q; }
+        let t = ((px - ax) * ux + (py - ay) * uy + (pz - az) * uz) / l2;
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+        const qx = ax + t * ux, qy = ay + t * uy, qz = az + t * uz;
+        const dx = qx - px, dy = qy - py, dz = qz - pz;
+        const d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) {
+          bd = d;
+          const s = (i + t) * STEP;
+          bestS = s < upTo ? s : upTo;
+          bestPx = qx; bestPy = qy; bestPz = qz;
+        }
       }
-      return { s: bestS, p: bestP };
+      return { s: bestS, p: [bestPx, bestPy, bestPz] };
     },
   };
 }
