@@ -10,11 +10,14 @@ import type { SceneNode } from '../../types/scene';
  * body first. Shift-click a second body and this appears.
  */
 export function CombineCard({ node }: { node: SceneNode }) {
-  const combineBodies = useStore((s) => s.combineBodies);
   const extraSelectedIds = useStore((s) => s.extraSelectedIds);
-  const sceneGraph = useStore((s) => s.sceneGraph);
-
   if (extraSelectedIds.length === 0) return null;
+  return <CombineCardActive node={node} extraSelectedIds={extraSelectedIds} />;
+}
+
+function CombineCardActive({ node, extraSelectedIds }: { node: SceneNode; extraSelectedIds: string[] }) {
+  const combineBodies = useStore((s) => s.combineBodies);
+  const sceneGraph = useStore((s) => s.sceneGraph);
   return (
     <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-indigo-200 dark:border-indigo-900 shadow-sm flex flex-col gap-2">
       <h3 className="text-sm font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5">

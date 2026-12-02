@@ -15,13 +15,16 @@ const labelClass = 'block text-[9px] font-semibold uppercase tracking-wider text
  * its own, since the same counterbore takes a 10 mm screw or a 30.
  */
 export function HardwarePartCard({ node }: { node: SceneNode }) {
+  if (!node.hardwarePart) return null;
+  return <HardwarePartCardActive node={node} spec={node.hardwarePart} />;
+}
+
+function HardwarePartCardActive({ node, spec }: { node: SceneNode; spec: HardwarePart }) {
   const setHardwarePart = useStore((s) => s.setHardwarePart);
   const addHardwarePart = useStore((s) => s.addHardwarePart);
   const setSelectedNodeId = useStore((s) => s.setSelectedNodeId);
   const addCarriage = useStore((s) => s.addCarriage);
   const graph = useStore((s) => s.sceneGraph);
-  const spec = node.hardwarePart;
-  if (!spec) return null;
 
   if (spec.piece) {
     // The part's owner is the body at the top of its pieces.

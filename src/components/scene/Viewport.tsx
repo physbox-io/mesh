@@ -129,7 +129,7 @@ export function Viewport({ threeSceneRef, darkMode, doc, onImportSceneJson }: {
           boxShadow: '0 2px 10px rgba(0,0,0,0.10)',
           padding: '3px',
         }}
-        className="bg-slate-50/85 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200/70 dark:border-slate-800/70"
+        className="bg-slate-50/92 dark:bg-slate-900/92 border border-slate-200/70 dark:border-slate-800/70"
       >
         <canvas ref={axisCanvasRef} width={76} height={76} style={{ display: 'block', borderRadius: '7px' }} />
       </div>

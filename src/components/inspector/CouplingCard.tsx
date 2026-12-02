@@ -7,10 +7,13 @@ import { findNodeById } from '../../utils/sceneTree';
 
 /** Joint Mechanical Coupling Configuration */
 export function CouplingCard({ node: selectedNode }: { node: SceneNode }) {
+  if (!(selectedNode.joints && selectedNode.joints.length > 0)) return null;
+  return <CouplingCardActive node={selectedNode} />;
+}
+
+function CouplingCardActive({ node: selectedNode }: { node: SceneNode }) {
   const sceneGraph = useStore((s) => s.sceneGraph);
   const updateScene = useStore((s) => s.updateScene);
-
-  if (!(selectedNode.joints && selectedNode.joints.length > 0)) return null;
   return (
     <div className="p-3 bg-white rounded-lg border border-slate-200 shadow-sm flex flex-col gap-2.5">
       <h3 className="text-sm font-medium text-slate-700 border-b border-slate-100 pb-2 mb-1 flex items-center gap-1.5">

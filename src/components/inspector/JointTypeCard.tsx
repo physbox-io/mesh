@@ -4,12 +4,10 @@ import { isTopLevel, findNodeById } from '../../utils/sceneTree';
 import type { SceneJoint, SceneNode } from '../../types/scene';
 import { ConfirmModal } from '../ConfirmModal';
 import { SettledTextInput } from '../SettledInputs';
-import { RangeInput } from '../RangeInput';
 import { DocsInfoButton } from '../docs/DocsInfoButton';
 
 /** Joint Type Configuration */
 export function JointTypeCard({ node }: { node: SceneNode }) {
-  const sceneGraph = useStore((s) => s.sceneGraph);
   const updateNodeJoint = useStore((s) => s.updateNodeJoint);
   const updateNodeJointsList = useStore((s) => s.updateNodeJointsList);
   // Set when Free is picked for a body that hangs under another: MuJoCo only
@@ -46,7 +44,7 @@ export function JointTypeCard({ node }: { node: SceneNode }) {
             // the app carries on with the last one that worked, so the
             // body stops responding with nothing said. Offer the
             // detach that would make it legal instead.
-            if (jointType === 'free' && !isTopLevel(sceneGraph.nodes, node.id)) {
+            if (jointType === 'free' && !isTopLevel(useStore.getState().sceneGraph.nodes, node.id)) {
               setDetachForFree({ id: node.id, joints: newJoints });
               return;
             }
@@ -83,66 +81,10 @@ export function JointTypeCard({ node }: { node: SceneNode }) {
             />
           </div>
         )}
-
-        {/* Free Joint Launch Velocity */}
-        {node.joints?.length > 0 && node.joints[0].type === 'free' && (
-          <div className="flex flex-col gap-2 mt-2 pt-2 border-t border-slate-100">
-            <h3 className="text-xs font-semibold text-slate-600 mb-1 flex items-center gap-1.5">
-              <span>Launch Velocity (m/s)</span>
-              <DocsInfoButton tab="launch" size="w-3 h-3" />
-            </h3>
-            {['X (Forward)', 'Y (Side)', 'Z (Up)'].map((label, i) => (
-              <div key={label} className="flex flex-col gap-1">
-                <label className="text-xs font-medium text-slate-500 flex justify-between">
-                  {label} <span>{node.joints[0].initialVelocity?.[i] || 0}</span>
-                </label>
-                <RangeInput
-                  min="-20"
-                  max="20"
-                  step="0.5"
-                  value={node.joints[0].initialVelocity?.[i] || 0}
-                  onChange={(v) => {
-                    const vel = [...(node.joints[0].initialVelocity || [0,0,0,0,0,0])];
-                    vel[i] = v;
-                    updateNodeJoint(node.id, { ...node.joints[0], initialVelocity: vel });
-                  }}
-                  className="w-full accent-blue-500 cursor-pointer"
-                />
-              </div>
-            ))}
-
-            <h3 className="text-xs font-semibold text-slate-600 mt-2 mb-1 pt-2 border-t border-slate-100 flex items-center gap-1.5">
-              <span>Launch Spin / Angular Velocity (rad/s)</span>
-              <DocsInfoButton tab="launch" size="w-3 h-3" />
-            </h3>
-            {['X (Roll)', 'Y (Pitch)', 'Z (Yaw)'].map((label, i) => {
-              const idx = i + 3;
-              return (
-                <div key={label} className="flex flex-col gap-1">
-                  <label className="text-xs font-medium text-slate-500 flex justify-between">
-                    {label} <span>{node.joints[0].initialVelocity?.[idx] || 0}</span>
-                  </label>
-                  <RangeInput
-                    min="-50"
-                    max="50"
-                    step="0.5"
-                    value={node.joints[0].initialVelocity?.[idx] || 0}
-                    onChange={(v) => {
-                      const vel = [...(node.joints[0].initialVelocity || [0,0,0,0,0,0])];
-                      vel[idx] = v;
-                      updateNodeJoint(node.id, { ...node.joints[0], initialVelocity: vel });
-                    }}
-                    className="w-full accent-blue-500 cursor-pointer"
-                  />
-                </div>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       {detachForFree && (() => {
-        const body = findNodeById(sceneGraph.nodes, detachForFree.id);
+        const body = findNodeById(useStore.getState().sceneGraph.nodes, detachForFree.id);
         return (
           <ConfirmModal
             title="Detach this body to make it free?"

@@ -833,6 +833,29 @@ export function createDimensionLabelTexture(
   return { texture, widthPx, heightPx };
 }
 
+const toothSigCache = new WeakMap<object, string>();
+function toothSignatureOf(tooth: BodyMesh['toothForm']): string {
+  if (!tooth) return '';
+  let sig = toothSigCache.get(tooth);
+  if (sig === undefined) {
+    sig = JSON.stringify(tooth);
+    toothSigCache.set(tooth, sig);
+  }
+  return sig;
+}
+
+function buildNodeLookup(nodes: SceneNode[]): Map<string, SceneNode> {
+  const map = new Map<string, SceneNode>();
+  const walk = (list: SceneNode[] | undefined) => {
+    for (const n of list || []) {
+      map.set(n.id, n);
+      if (n.children?.length) walk(n.children);
+    }
+  };
+  walk(nodes);
+  return map;
+}
+
 export function DimensionOverlay() {
   const view = useStore((s) => (s.dimsEnabled && isDrawingView(s.cameraView) ? s.cameraView : null));
   if (!view) return null;
@@ -876,6 +899,13 @@ function DimensionOverlayActive({ view }: { view: DrawingView }) {
   // null (not '') so an empty scene or hidden selected node still runs once and clears stale state.
   const lastSignature = useRef<string | null>(null);
   const lastPoll = useRef(0);
+  const lastMppAt = useRef(0);
+  const lastSnapshot = useRef<{
+    nodes: SceneNode[] | undefined;
+    recompileId: number;
+    hiddenNodeIds: string[];
+    isPlaying: boolean;
+  } | null>(null);
   const forward = useMemo(() => new THREE.Vector3(), []);
 
   // A new view or a new selection measures from scratch.
@@ -883,6 +913,7 @@ function DimensionOverlayActive({ view }: { view: DrawingView }) {
     cache.current.clear();
     lastSignature.current = null;
     lastPoll.current = 0;
+    lastSnapshot.current = null;
   }, [view, selectedNodeId, latticeNodeId, sectionOn, sectionAt, mergeReady]);
 
   useFrame(({ camera, size }) => {
@@ -896,28 +927,61 @@ function DimensionOverlayActive({ view }: { view: DrawingView }) {
     const isSquare = (forward.x * vf[0] + forward.y * vf[2] - forward.z * vf[1]) >= SQUARE_TO_VIEW;
     if (isSquare !== square) setSquare(isSquare);
 
+    const now = performance.now();
     const perPixel = (ortho.top - ortho.bottom) / (ortho.zoom * Math.max(1, size.height));
-    if (Number.isFinite(perPixel) && perPixel > 0 && (!(mpp > 0) || Math.abs(perPixel / mpp - 1) > 0.01)) {
+    if (
+      Number.isFinite(perPixel) && perPixel > 0 &&
+      (!(mpp > 0) || (Math.abs(perPixel / mpp - 1) > 0.02 && now - lastMppAt.current >= 50))
+    ) {
+      lastMppAt.current = now;
       setMpp(perPixel);
     }
 
-    const now = performance.now();
+    if (!isSquare) return;
     if (now - lastPoll.current < POLL_MS) return;
     lastPoll.current = now;
+
+    // While paused, skip traversing the Three.js scene during pan/zoom if
+    // nothing in the scene graph or compiled model changed since the last poll.
+    const st = useStore.getState();
+    const nodes = st.sceneGraph.nodes;
+    const prevSnap = lastSnapshot.current;
+    if (
+      !st.isPlaying &&
+      !st.sculptNodeId &&
+      !st.latticeNodeId &&
+      !st.draggedNodeId &&
+      !st.gestureStatus &&
+      lastSignature.current !== null &&
+      prevSnap &&
+      prevSnap.nodes === nodes &&
+      prevSnap.recompileId === st.recompileId &&
+      prevSnap.hiddenNodeIds === st.hiddenNodeIds &&
+      prevSnap.isPlaying === st.isPlaying
+    ) {
+      return;
+    }
+    lastSnapshot.current = {
+      nodes,
+      recompileId: st.recompileId,
+      hiddenNodeIds: st.hiddenNodeIds,
+      isPlaying: st.isPlaying,
+    };
+
     const only = selectedNodeId ? new Set([selectedNodeId, ...(latticeNodeId ? [latticeNodeId] : [])]) : null;
     const pieces = drawnPieces(scene, only);
-    const nodes = useStore.getState().sceneGraph.nodes;
+    const nodeLookup = buildNodeLookup(nodes);
     const nodeMap = new Map<string, SceneNode | null>();
     const toothMap = new Map<string, BodyMesh['toothForm']>();
     const bodySigs = new Map<string, string>();
     let signature = '';
     for (const [id, entry] of pieces) {
-      const node = findNodeById(nodes, id);
+      const node = nodeLookup.get(id) ?? null;
       nodeMap.set(id, node);
       const tooth = sectionOn ? undefined : toothFormOf(id, node);
       toothMap.set(id, tooth);
       const bakedEuler = node && isNodeRotationBaked(node) && node.euler ? node.euler.join(',') : '';
-      const toothSig = tooth ? JSON.stringify(tooth) : '';
+      const toothSig = toothSignatureOf(tooth);
       const fullSig = `${entry.signature}|e:${bakedEuler}|t:${toothSig}`;
       bodySigs.set(id, fullSig);
       signature += `${id}=${fullSig.length}:${hashOf(fullSig)}|`;

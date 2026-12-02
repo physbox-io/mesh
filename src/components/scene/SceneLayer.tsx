@@ -1637,13 +1637,19 @@ interface StaticBoxInstancesProps {
   data: DataMirror;
   mujoco: MujocoShim;
   setSelectedNodeId: (id: string | null) => void;
+  /** Body currently rendered as individual DynamicGeoms (e.g. selected); zero-scaled in place without remounting the InstancedMesh. */
+  hiddenNodeId: string | null;
 }
 
-export const StaticBoxInstances = React.memo(function StaticBoxInstances({ geoms, model, data, mujoco, setSelectedNodeId }: StaticBoxInstancesProps) {
+const ZERO_INSTANCE_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+
+export const StaticBoxInstances = React.memo(function StaticBoxInstances({ geoms, model, data, mujoco, setSelectedNodeId, hiddenNodeId }: StaticBoxInstancesProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const nodeIdByInstance = useMemo(() => geoms.map((g) => g.nodeId), [geoms]);
   const instanceUserData = useMemo(() => ({ nodeIds: nodeIdByInstance }), [nodeIdByInstance]);
   const wireframe = useStore(state => state.wireframe);
+  const savedMatricesRef = useRef<THREE.Matrix4[]>([]);
+  const prevHiddenRef = useRef<string | null>(null);
 
   /*
    * A layout effect, not a passive one, and the difference is visible.
@@ -1665,10 +1671,12 @@ export const StaticBoxInstances = React.memo(function StaticBoxInstances({ geoms
     const mat = new THREE.Matrix4();
     const scale = new THREE.Matrix4();
     const color = new THREE.Color();
+    const saved: THREE.Matrix4[] = new Array(geoms.length);
     geoms.forEach((g, idx) => {
       const gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM.value, g.name);
       if (gid === -1 || gid >= model.ngeom) {
-        mesh.setMatrixAt(idx, mat.makeScale(0, 0, 0));
+        saved[idx] = ZERO_INSTANCE_MATRIX;
+        mesh.setMatrixAt(idx, ZERO_INSTANCE_MATRIX);
         return;
       }
       const m = data.geom_xmat;
@@ -1681,14 +1689,39 @@ export const StaticBoxInstances = React.memo(function StaticBoxInstances({ geoms
       );
       const so = gid * 3;
       mat.multiply(scale.makeScale(model.geom_size[so] * 2, model.geom_size[so + 1] * 2, model.geom_size[so + 2] * 2));
+      saved[idx] = mat.clone();
       mesh.setMatrixAt(idx, mat);
       const c = g.rgba || [0.8, 0.8, 0.8, 1];
       mesh.setColorAt(idx, bodyColor(c, undefined, color));
     });
+    savedMatricesRef.current = saved;
+    prevHiddenRef.current = null;
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
   }, [geoms, model, data, mujoco]);
+
+  // Swap only the previously/newly selected body's instance matrices in place
+  // so clicking a static box never remounts the InstancedMesh or re-reads MuJoCo.
+  useLayoutEffect(() => {
+    const mesh = meshRef.current;
+    const saved = savedMatricesRef.current;
+    const prev = prevHiddenRef.current;
+    if (!mesh || prev === hiddenNodeId) return;
+    prevHiddenRef.current = hiddenNodeId;
+    let touched = false;
+    for (let i = 0; i < nodeIdByInstance.length; i++) {
+      const nid = nodeIdByInstance[i];
+      if (prev && nid === prev && saved[i]) {
+        mesh.setMatrixAt(i, saved[i]);
+        touched = true;
+      } else if (hiddenNodeId && nid === hiddenNodeId) {
+        mesh.setMatrixAt(i, ZERO_INSTANCE_MATRIX);
+        touched = true;
+      }
+    }
+    if (touched) mesh.instanceMatrix.needsUpdate = true;
+  }, [hiddenNodeId, nodeIdByInstance, model, data, mujoco]);
 
   if (geoms.length === 0) return null;
   return (
@@ -1997,20 +2030,20 @@ export const SceneVisuals = React.memo(function SceneVisuals({ model, data, mujo
   }, [model, mujoco, knownGeomNames, compositePrefixes, hiddenNodeIds]);
 
   // Derived once per input rather than on every render: StaticBoxInstances
-  // rewrites every instance matrix whenever its list is a new array, and a list
-  // rebuilt per render made that every render.
+  // keeps its instance list independent of `selectedNodeId` so clicking a
+  // static box zero-scales that instance in place instead of remounting the
+  // entire InstancedMesh.
   const {
-    primitiveGeoms, instancedBoxGeoms, sculptGeom, staticMeshGeoms, dynamicMeshGeoms,
+    allPrimitiveGeoms, instancedBoxGeoms, instancedNames, sculptGeom, staticMeshGeoms, dynamicMeshGeoms,
   } = useMemo(() => {
     const allPrimitiveGeoms = geoms.filter(g => g.type !== 'mesh');
-    // Static boxes not on the selected body render as one InstancedMesh, which
-    // has one material and so no per-box alpha or glow: a pane of glass among
-    // them drew as a solid slab, hiding what was behind it.
+    // Static boxes render as one InstancedMesh, which has one material and so
+    // no per-box alpha or glow: a pane of glass among them drew as a solid
+    // slab, hiding what was behind it.
     const instancedBoxGeoms = paintMode
       ? []
-      : allPrimitiveGeoms.filter(g => g.type === 'box' && g.staticBody && !g.customRender && g.nodeId !== selectedNodeId && !g.paint && !g.textures?.length && (g.rgba?.[3] ?? 1) >= 1 && !g.glow);
+      : allPrimitiveGeoms.filter(g => g.type === 'box' && g.staticBody && !g.customRender && !g.paint && !g.textures?.length && (g.rgba?.[3] ?? 1) >= 1 && !g.glow);
     const instancedNames = new Set(instancedBoxGeoms.map(g => g.name));
-    const primitiveGeoms = allPrimitiveGeoms.filter(g => !instancedNames.has(g.name));
     // The body under the sculpt tools is drawn by SculptSurface, which owns the
     // live mesh mid-stroke; the ordinary renderer would draw the last committed
     // stroke right through it.
@@ -2027,8 +2060,12 @@ export const SceneVisuals = React.memo(function SceneVisuals({ model, data, mujo
     const hasBodyLocalMesh = (g: typeof geoms[number]) => Boolean(g.dynamic || g.renderVertices?.length);
     const staticMeshGeoms = geoms.filter(g => g.type === 'mesh' && !hasBodyLocalMesh(g) && g !== sculptGeom && g !== latticeGeom);
     const dynamicMeshGeoms = geoms.filter(g => g.type === 'mesh' && hasBodyLocalMesh(g) && g !== sculptGeom && g !== latticeGeom);
-    return { primitiveGeoms, instancedBoxGeoms, sculptGeom, latticeGeom, staticMeshGeoms, dynamicMeshGeoms };
-  }, [geoms, paintMode, selectedNodeId, sculptNodeId, latticeNodeId]);
+    return { allPrimitiveGeoms, instancedBoxGeoms, instancedNames, sculptGeom, latticeGeom, staticMeshGeoms, dynamicMeshGeoms };
+  }, [geoms, paintMode, sculptNodeId, latticeNodeId]);
+  const primitiveGeoms = useMemo(
+    () => allPrimitiveGeoms.filter(g => !instancedNames.has(g.name) || (selectedNodeId !== null && g.nodeId === selectedNodeId)),
+    [allPrimitiveGeoms, instancedNames, selectedNodeId],
+  );
   // Picking a different base replaces the mesh wholesale, so the sculpting
   // surface has to be remounted rather than left holding the old one.
   const sculptVersion = sculptNodeId ? (nodeById.get(sculptNodeId)?.sculptVersion ?? 1) : 1;
@@ -2056,7 +2093,7 @@ export const SceneVisuals = React.memo(function SceneVisuals({ model, data, mujo
             staticBody={g.staticBody}
           />
         ))}
-        <StaticBoxInstances geoms={instancedBoxGeoms} model={model} data={data} mujoco={mujoco} setSelectedNodeId={setSelectedNodeId} />
+        <StaticBoxInstances geoms={instancedBoxGeoms} model={model} data={data} mujoco={mujoco} setSelectedNodeId={setSelectedNodeId} hiddenNodeId={selectedNodeId} />
         {implicitGeoms.map(g => (
           <DynamicGeom
             key={g.name}

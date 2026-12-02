@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Link2, Unlink } from 'lucide-react';
 import { useStore } from '../../store/useStore';
 import { DEFAULT_HOLD_STEPS, isBreakable, weldKey } from '../../utils/breakThresholds';
@@ -14,27 +15,35 @@ export function ConstraintsCard({ node }: { node: SceneNode }) {
   const brokenConstraints = useStore((s) => s.brokenConstraints);
   const lastBreak = useStore((s) => s.lastBreak);
   const restoreConstraint = useStore((s) => s.restoreConstraint);
-  const sceneGraph = useStore((s) => s.sceneGraph);
   const updateNode = useStore((s) => s.updateNode);
 
-  // A body cannot be welded to itself or to anything hanging off
-  // it: MuJoCo's equality would be fighting the body hierarchy
-  // that already holds them together.
-  const excluded = new Set<string>();
-  const markSubtree = (n: SceneNode) => {
-    excluded.add(n.id);
-    (n.children || []).forEach(markSubtree);
-  };
-  markSubtree(node);
+  // Select a compact id/name key rather than the full sceneGraph so editing
+  // unrelated body positions/colours never re-renders this card.
+  const candidatesKey = useStore((s) => {
+    const excluded = new Set<string>();
+    const markSubtree = (n: SceneNode) => {
+      excluded.add(n.id);
+      (n.children || []).forEach(markSubtree);
+    };
+    markSubtree(node);
+    const parts: string[] = [];
+    const collect = (nodes: SceneNode[]) => {
+      for (const n of nodes || []) {
+        if (!excluded.has(n.id)) parts.push(`${n.id}\0${n.name || n.id}`);
+        collect(n.children || []);
+      }
+    };
+    collect(s.sceneGraph.nodes);
+    return parts.join('\n');
+  });
 
-  const candidates: SceneNode[] = [];
-  const collect = (nodes: SceneNode[]) => {
-    for (const n of nodes || []) {
-      if (!excluded.has(n.id)) candidates.push(n);
-      collect(n.children || []);
-    }
-  };
-  collect(sceneGraph.nodes);
+  const candidates = useMemo(() => {
+    if (!candidatesKey) return [];
+    return candidatesKey.split('\n').map((entry) => {
+      const sep = entry.indexOf('\0');
+      return { id: entry.slice(0, sep), name: entry.slice(sep + 1) };
+    });
+  }, [candidatesKey]);
   if (candidates.length === 0) return null;
 
   const welded = !!node.weldTargetId;
