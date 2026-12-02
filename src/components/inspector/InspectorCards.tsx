@@ -154,8 +154,9 @@ export const InspectorCards = React.memo(function InspectorCards({ node, threeSc
       {tab === 'physics' && (
         <>
           <AerodynamicsCard node={node} />
-          <GeomPropertiesCard node={node} part="physics" />
+          <GeomPropertiesCard node={node} part="physics-mass" />
           <JointTypeCard node={node} />
+          <GeomPropertiesCard node={node} part="physics-material" />
           <FlexureCard node={node} />
           <MotorCard node={node} />
           <GearCard node={node} />

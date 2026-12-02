@@ -112,6 +112,7 @@ export const stripMeshArrays = (node: SceneNode): SceneNode => {
       // The undeformed copy a dented or reshaped mesh keeps: as big as the mesh.
       delete rest.baseVertices;
       delete rest.baseRenderVertices;
+      delete rest.basePos;
       // Brushed colour is an entry per painted vertex: a striped cat's ran to
       // 61 KB and overflowed physics_get_state on its own. Its colours are
       // listed instead; the arrays come with include_meshes / get_scene,

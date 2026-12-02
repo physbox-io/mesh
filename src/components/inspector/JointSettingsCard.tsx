@@ -36,6 +36,61 @@ export function JointSettingsCard({ node }: { node: SceneNode }) {
             </div>
           )}
 
+          {joint.type === 'free' && (
+            <div className="is-collapsed p-3 bg-white rounded-lg border border-slate-200 shadow-sm flex flex-col gap-2">
+              <h3 className="text-sm font-medium text-slate-700 border-b border-slate-100 pb-2 mb-1 flex items-center gap-1.5">
+                <span className="flex items-center gap-1">🚀 Launch Velocity &amp; Spin</span>
+                <DocsInfoButton tab="launch" />
+              </h3>
+              <h4 className="text-xs font-semibold text-slate-600 mb-0.5">Launch Velocity (m/s)</h4>
+              {['X (Forward)', 'Y (Side)', 'Z (Up)'].map((label, axisIdx) => (
+                <div key={label} className="flex flex-col gap-1">
+                  <label className="text-xs font-medium text-slate-500 flex justify-between">
+                    {label} <span>{joint.initialVelocity?.[axisIdx] || 0}</span>
+                  </label>
+                  <RangeInput
+                    min="-20"
+                    max="20"
+                    step="0.5"
+                    value={joint.initialVelocity?.[axisIdx] || 0}
+                    onChange={(v) => {
+                      const vel = [...(joint.initialVelocity || [0, 0, 0, 0, 0, 0])];
+                      vel[axisIdx] = v;
+                      updateNodeJoint(node.id, { initialVelocity: vel }, i);
+                    }}
+                    className="w-full accent-blue-500 cursor-pointer"
+                  />
+                </div>
+              ))}
+
+              <h4 className="text-xs font-semibold text-slate-600 mt-2 mb-0.5 pt-2 border-t border-slate-100">
+                Launch Spin / Angular Velocity (rad/s)
+              </h4>
+              {['X (Roll)', 'Y (Pitch)', 'Z (Yaw)'].map((label, axisIdx) => {
+                const idx = axisIdx + 3;
+                return (
+                  <div key={label} className="flex flex-col gap-1">
+                    <label className="text-xs font-medium text-slate-500 flex justify-between">
+                      {label} <span>{joint.initialVelocity?.[idx] || 0}</span>
+                    </label>
+                    <RangeInput
+                      min="-50"
+                      max="50"
+                      step="0.5"
+                      value={joint.initialVelocity?.[idx] || 0}
+                      onChange={(v) => {
+                        const vel = [...(joint.initialVelocity || [0, 0, 0, 0, 0, 0])];
+                        vel[idx] = v;
+                        updateNodeJoint(node.id, { initialVelocity: vel }, i);
+                      }}
+                      className="w-full accent-blue-500 cursor-pointer"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {(joint.type === 'hinge' || joint.type === 'slide' || joint.type === 'ball') && (
             <div className="p-3 bg-white rounded-lg border border-slate-200 shadow-sm flex flex-col gap-2">
               <h3 className="text-sm font-medium text-slate-700 border-b border-slate-100 pb-2 mb-1 flex items-center gap-1.5">

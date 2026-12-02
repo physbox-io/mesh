@@ -8,8 +8,9 @@
 
 import * as THREE from 'three';
 import type { SceneNode, SceneGeom } from '../types/scene';
-import type { WorkingNode } from './sceneClone';
+import type { WorkingGeom, WorkingNode } from './sceneClone';
 import { denseFingerprintOf } from '../utils/denseMesh';
+import { collidersAreStale, collisionHashOf } from '../utils/convexDecomposition';
 
 // Returns true if every geom on a node is a mesh (so pos/euler are meaningless for rendering)
 export const isAllMeshNode = (node: SceneNode) =>
@@ -189,30 +190,101 @@ export const translateMeshGeoms = (node: SceneNode, dx: number, dy: number, dz: 
   }
 };
 
+// Z-up rotation matrix (Euler order: Z * Y * X) for renderVertices, geom pos and node.pos
+const makeZupRotMat = ([rx, ry, rz]: [number, number, number]): THREE.Matrix4 => {
+  const matX = new THREE.Matrix4().makeRotationX((rx * Math.PI) / 180);
+  const matY = new THREE.Matrix4().makeRotationY((ry * Math.PI) / 180);
+  const matZ = new THREE.Matrix4().makeRotationZ((rz * Math.PI) / 180);
+  return new THREE.Matrix4().multiplyMatrices(matZ, new THREE.Matrix4().multiplyMatrices(matY, matX));
+};
+
+// Equivalent rotation in Three.js Y-up space where (x, y, z) maps to Z-up (x, -z, y):
+// T^-1 * Rz(radZ) * Ry(radY) * Rx(radX) * T = Ry(radZ) * Rz(-radY) * Rx(radX)
+const makeYupRotMat = ([rx, ry, rz]: [number, number, number]): THREE.Matrix4 => {
+  const matX = new THREE.Matrix4().makeRotationX((rx * Math.PI) / 180);
+  const matY = new THREE.Matrix4().makeRotationZ((-ry * Math.PI) / 180);
+  const matZ = new THREE.Matrix4().makeRotationY((rz * Math.PI) / 180);
+  return new THREE.Matrix4().multiplyMatrices(matZ, new THREE.Matrix4().multiplyMatrices(matY, matX));
+};
+
 // Rotate static mesh geom vertices around axis (degrees) about their centroid (or origin)
 // Dynamic mesh renderVertices are centroid-local
-export const rotateMeshGeomsAbsolute = (node: WorkingNode, euler: [number, number, number], rotateAroundCOM = true) => {
-  const [rx, ry, rz] = euler;
-  const radX = (rx * Math.PI) / 180;
-  const radY = (ry * Math.PI) / 180;
-  const radZ = (rz * Math.PI) / 180;
+export const rotateMeshGeomsAbsolute = (
+  node: WorkingNode,
+  euler: [number, number, number],
+  rotateAroundCOM = true,
+  prevEuler?: [number, number, number],
+) => {
+  const rotMatZup = makeZupRotMat(euler);
+  const rotMatYup = makeYupRotMat(euler);
+  const hasPrev = !!prevEuler && (prevEuler[0] !== 0 || prevEuler[1] !== 0 || prevEuler[2] !== 0);
+  const invPrevZup = hasPrev ? makeZupRotMat(prevEuler!).transpose() : null;
+  const invPrevYup = hasPrev ? makeYupRotMat(prevEuler!).transpose() : null;
 
-  // Z-up rotation matrix (Euler order: Z * Y * X) for renderVertices and node.pos
-  const matXz = new THREE.Matrix4().makeRotationX(radX);
-  const matYz = new THREE.Matrix4().makeRotationY(radY);
-  const matZz = new THREE.Matrix4().makeRotationZ(radZ);
-  const rotMatZup = new THREE.Matrix4().multiplyMatrices(matZz, new THREE.Matrix4().multiplyMatrices(matYz, matXz));
-
-  // Equivalent rotation in Three.js Y-up space where (x, y, z) maps to Z-up (x, -z, y):
-  // T^-1 * Rz(radZ) * Ry(radY) * Rx(radX) * T = Ry(radZ) * Rz(-radY) * Rx(radX)
-  const matXy = new THREE.Matrix4().makeRotationX(radX);
-  const matYy = new THREE.Matrix4().makeRotationZ(-radY);
-  const matZy = new THREE.Matrix4().makeRotationY(radZ);
-  const rotMatYup = new THREE.Matrix4().multiplyMatrices(matZy, new THREE.Matrix4().multiplyMatrices(matYy, matXy));
+  // Convex mesh colliders stay valid under a rigid rotation when both their
+  // local vertices AND their body-frame centroids (`g.pos`) turn with the
+  // source mesh; heightfields are Z-up axis-aligned and must re-decompose.
+  const hadFreshColliders = !!node.collisionHash && !collidersAreStale(node);
+  const hasHfield = node.geoms.some((g) => g.csgDerived === 'collider' && g.type === 'hfield');
+  const wasBaked = node.geoms.some((g) => !g.csgDerived && (!!g.baseVertices?.length || !!g.baseRenderVertices?.length));
 
   const v = new THREE.Vector3();
+  const rotateFlat = (src: number[], mat: THREE.Matrix4): number[] => {
+    const out = new Array<number>(src.length);
+    for (let i = 0; i < src.length; i += 3) {
+      v.set(src[i], src[i + 1], src[i + 2]).applyMatrix4(mat);
+      out[i] = v.x;
+      out[i + 1] = v.y;
+      out[i + 2] = v.z;
+    }
+    return out;
+  };
+  const rotatePointAbout = (
+    p: readonly number[],
+    pivot: readonly [number, number, number],
+    mat: THREE.Matrix4,
+  ): [number, number, number] => {
+    v.set(p[0] - pivot[0], p[1] - pivot[1], p[2] - pivot[2]).applyMatrix4(mat);
+    return [v.x + pivot[0], v.y + pivot[1], v.z + pivot[2]];
+  };
 
+  // Source mesh rotation pivots in Z-up body space: dynamic meshes turn about
+  // [0, 0, 0]; static meshes with rotateAroundCOM turn about their base centroid.
+  const sourcePivot = new Map<string, [number, number, number]>();
   for (const g of node.geoms) {
+    if (g.csgDerived === 'collider' || g.type !== 'mesh') continue;
+    if (!g.dynamic && rotateAroundCOM && Array.isArray(g.vertices) && g.vertices.length > 0) {
+      const base = (g as WorkingGeom).baseVertices ?? g.vertices;
+      sourcePivot.set(g.name, zUpCentroid(base));
+    } else {
+      sourcePivot.set(g.name, [0, 0, 0]);
+    }
+  }
+
+  for (const g of node.geoms as WorkingGeom[]) {
+    if (g.csgDerived === 'collider' && g.type === 'mesh') {
+      const pivot: [number, number, number] = (g.colliderOf ? sourcePivot.get(g.colliderOf) : undefined) ?? [0, 0, 0];
+      if (Array.isArray(g.vertices) && g.vertices.length > 0) {
+        if (!g.baseVertices) {
+          g.baseVertices = wasBaked && invPrevYup ? rotateFlat(g.vertices, invPrevYup) : [...g.vertices];
+        }
+        g.vertices = rotateFlat(g.baseVertices, rotMatYup);
+      }
+      if (isDynamicMesh(g)) {
+        if (!g.baseRenderVertices) {
+          g.baseRenderVertices = wasBaked && invPrevZup ? rotateFlat(g.renderVertices, invPrevZup) : [...g.renderVertices];
+        }
+        g.renderVertices = rotateFlat(g.baseRenderVertices, rotMatZup);
+      }
+      if (Array.isArray(g.pos) && g.pos.length === 3) {
+        if (!g.basePos) {
+          g.basePos = wasBaked && invPrevZup ? rotatePointAbout(g.pos, pivot, invPrevZup) : [...g.pos];
+        }
+        g.pos = rotatePointAbout(g.basePos, pivot, rotMatZup);
+      }
+      continue;
+    }
+
     const fresh = denseFresh(g);
     // The collider turns from its own base, as the mesh does from its. One met
     // first after the mesh already has a base (a collider made since the mesh
@@ -286,7 +358,15 @@ export const rotateMeshGeomsAbsolute = (node: WorkingNode, euler: [number, numbe
         });
       }
     }
+    if (Array.isArray(g.pos) && g.pos.length === 3 && (g.basePos || g.pos.some((c) => c !== 0))) {
+      if (!g.basePos) g.basePos = [...g.pos];
+      g.pos = rotatePointAbout(g.basePos, [0, 0, 0], rotMatZup);
+    }
     if (turnsCollider) remarkDense(g, fresh);
+  }
+
+  if (hadFreshColliders && !hasHfield) {
+    node.collisionHash = collisionHashOf(node);
   }
 
   if (node.geoms.some(isDynamicMesh) && node.pos) {

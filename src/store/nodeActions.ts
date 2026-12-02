@@ -205,6 +205,7 @@ export function nodeActions({ set, get }: SliceDeps): NodeActions {
         if (!nodes) return false;
         for (const node of nodes) {
           if (node.id === id) {
+            const prevStickyEuler = (node.euler ? [...node.euler] : [0, 0, 0]).map(a => getStickyRotation(a)) as [number, number, number];
             const currentEuler = node.euler ? [...node.euler] : [0, 0, 0];
             currentEuler[axis] = deg;
             node.euler = currentEuler as [number, number, number];
@@ -213,7 +214,7 @@ export function nodeActions({ set, get }: SliceDeps): NodeActions {
             const stickyEuler = currentEuler.map(a => getStickyRotation(a)) as [number, number, number];
 
             if (isAllMeshNode(node)) {
-              rotateMeshGeomsAbsolute(node, stickyEuler, rotateAroundCOM);
+              rotateMeshGeomsAbsolute(node, stickyEuler, rotateAroundCOM, prevStickyEuler);
             } else {
               if (!node.basePos && node.pos) {
                 node.basePos = [...node.pos];

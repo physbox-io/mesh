@@ -73,7 +73,7 @@ export const GEOM_UNITS: UnitTable<SceneGeom & GeomShorthand & GeomReplyFields> 
   cutOutline: 'len', cutHoles: 'len', cutProfile: 'len', cutWidth: 'len', cutWall: 'flag',
   cutAxis: { columns: [0, 1, 2] }, cutBorder: 'len',
   thread: sub(() => THREAD), facets: 'count', ringInner: 'len', hardware: sub(() => HARDWARE_CUT),
-  latticeGeom: 'flag', renderVertices: 'len', baseVertices: 'len', baseRenderVertices: 'len', baseColliderVertices: 'len',
+  latticeGeom: 'flag', renderVertices: 'len', baseVertices: 'len', baseRenderVertices: 'len', baseColliderVertices: 'len', basePos: 'len',
   contactClass: 'text', contactGroup: 'index', colliderVertices: 'len', colliderFaces: 'index', denseColliderOf: 'text',
   hfield: sub(() => HFIELD),
   radius: 'len', height: 'len', width: 'len', depth: 'len', majorRadius: 'len', minorRadius: 'len',

@@ -192,7 +192,10 @@ export function scaleNodeTree(nodeId: string, sx: number, sy: number, sz: number
         continue;
       }
       if (g.type !== 'mesh' && g.size) g.size = scaledSize(g.type, g.size, sx, sy, sz);
-      if (g.pos) g.pos = [g.pos[0] * sx, g.pos[1] * sy, g.pos[2] * sz];
+      if (g.pos) {
+        g.pos = [g.pos[0] * sx, g.pos[1] * sy, g.pos[2] * sz];
+        delete g.basePos;
+      }
       if (g.fromto) g.fromto = [
         g.fromto[0] * sx, g.fromto[1] * sy, g.fromto[2] * sz,
         g.fromto[3] * sx, g.fromto[4] * sy, g.fromto[5] * sz,

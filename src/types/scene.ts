@@ -418,6 +418,8 @@ export interface SceneGeom {
   baseRenderVertices?: number[];
   /** The same, for colliderVertices, so the collider turns with the mesh it stands in for. */
   baseColliderVertices?: number[];
+  /** The same, for a mesh geom's Z-up offset (e.g. a convex collider piece's centroid). */
+  basePos?: number[];
   /**
    * A collider whose shape is known exactly, as opposed to one approximated
    * from a mesh. Split for Print puts these on the sections it makes, in two

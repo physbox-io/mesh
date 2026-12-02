@@ -31,7 +31,7 @@ function geomEuler(geom: SceneGeom): [number, number, number] {
  * Main, its offset on Shape, its mass, contact and material on Physics. Main
  * puts SubGeomSelector above Resize itself; the other tabs get it here.
  */
-export function GeomPropertiesCard({ node: selectedNode, part }: { node: SceneNode; part: 'main' | 'shape' | 'physics' }) {
+export function GeomPropertiesCard({ node: selectedNode, part }: { node: SceneNode; part: 'main' | 'shape' | 'physics' | 'physics-mass' | 'physics-material' }) {
   const activeGeomIndex = useStore((s) => s.activeGeomIndex);
   const density = useStore((s) => s.density);
   const gravityZ = useStore((s) => s.gravityZ);
@@ -43,14 +43,14 @@ export function GeomPropertiesCard({ node: selectedNode, part }: { node: SceneNo
   const geom = selectedNode.geoms[activeIndex];
   if (!geom) return null;
   // Rebuilt from the body's measurements: anything set here would be lost on the next rebuild.
-  if (geomIsRebuilt(selectedNode, geom)) return part === 'main' ? null : <SubGeomSelector node={selectedNode} />;
+  if (geomIsRebuilt(selectedNode, geom)) return part === 'main' || part === 'physics-material' ? null : <SubGeomSelector node={selectedNode} />;
   const bodyId = model?._idMaps?.body?.[selectedNode.id];
   const bodyMass = bodyId !== undefined && bodyId >= 0 ? model?.body_mass?.[bodyId] : undefined;
   const mass = displayedGeomMass(selectedNode, activeIndex, bodyMass);
   const shownMass = mass?.kg ?? 0;
   return (
     <div className="flex flex-col gap-4">
-      {part !== 'main' && <SubGeomSelector node={selectedNode} />}
+      {(part === 'shape' || part === 'physics' || part === 'physics-mass') && <SubGeomSelector node={selectedNode} />}
 
       {/* Position Offset Control for Sub-Geom */}
       {part === 'shape' && (() => {
@@ -134,8 +134,7 @@ export function GeomPropertiesCard({ node: selectedNode, part }: { node: SceneNo
         );
       })()}
 
-      {part === 'physics' && (
-      <>
+      {(part === 'physics' || part === 'physics-mass') && (
       <div className="p-3 bg-white rounded-lg border border-slate-200 shadow-sm flex flex-col gap-2">
         <h3 className="text-sm font-medium text-slate-700 border-b border-slate-100 pb-2 mb-1 flex items-center gap-1.5">
           <span>Mass</span>
@@ -214,7 +213,10 @@ export function GeomPropertiesCard({ node: selectedNode, part }: { node: SceneNo
           );
         })()}
       </div>
+      )}
 
+      {(part === 'physics' || part === 'physics-material') && (
+      <>
       <MaterialCard node={selectedNode} geom={geom} activeIndex={activeIndex} />
 
       <div className="p-3 bg-white rounded-lg border border-slate-200 shadow-sm flex flex-col gap-2">
