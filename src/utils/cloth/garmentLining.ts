@@ -22,6 +22,7 @@
 import type { FlatPiece } from './garmentFlatten';
 import type { FlatEdge } from './patternEdges';
 import { linePicks } from './clothNames';
+import { untangle, type HostMesh } from './attachedFit';
 
 /**
  * How far inside the shell a lining starts, metres, for a cloth `t` thick:
@@ -456,4 +457,388 @@ function outlineOf(tris: number[], uv: [number, number][]): number[] {
     }
   }
   return best;
+}
+
+/** A placed sewn-on piece (`attached.*`) to draft a lining inside when `draft.lining` is enabled. */
+export interface AttachedLiningHost {
+  name: string;
+  /** World positions of this attached piece's local vertices. */
+  points: number[][];
+  /** Flat UV coordinates of this attached piece's local vertices. */
+  uv: [number, number][];
+  /** Coherently outward-wound local triangle indices (3 * nTris). */
+  tris: number[];
+  /** Boundary vertex indices in order round the piece's outline. */
+  outline: number[];
+  /** Solver particle indices corresponding to each local vertex. */
+  particles: number[];
+  /** Local vertex indices sewn (tacked or stitched) to the host garment. */
+  sewn: Set<number>;
+  /** Local vertex pairs stitched together on this piece (e.g. a sleeve's underarm seam). */
+  selfStitches: [number, number][];
+  /** Joins from a local vertex on this piece to a local vertex on another attached piece. */
+  joins: { local: number; piece: string; at: number }[];
+  /** Host piece's fabric thickness, metres. */
+  thickness: number;
+  /** Mirror mate piece name, if any. */
+  mirror?: string;
+  /** Grain angle in degrees, if any. */
+  grain?: number;
+  /** Sewn line name on the host garment, if any. */
+  sewnLine?: string;
+}
+
+export interface AttachedLiningPiece {
+  name: string;
+  hostName: string;
+  uv: [number, number][];
+  tris: number[];
+  outline: number[];
+  /** World start positions (already offset inward inside the host attached piece). */
+  start: number[][];
+  /** Outward normals at each vertex. */
+  normal: number[][];
+  /** Exact tacks onto the host attached piece's triangles (at sewn and cut-back free edges). */
+  tacks: { local: number; tri: [number, number, number]; bary: [number, number, number]; offset: number }[];
+  /** Local vertex pairs stitched together on this lining piece (from host selfStitches). */
+  selfStitches: [number, number][];
+  /** Stitches to sibling attached lining pieces (from host joins). */
+  joinTo: { local: number; piece: string; at: number }[];
+  edges: FlatEdge[];
+  mirror?: string;
+  grain?: number;
+}
+
+/**
+ * Draft lining pieces (`lining_<attachedName>`) inside each sewn-on (`attached`)
+ * piece when `draft.lining` is enabled: cut back from free/open edges by
+ * `turnUp` (capped so narrow pieces retain lining), offset inward along
+ * shared angle-weighted normals by `liningStart(thickness)` (tacked at
+ * `-thickness` along sewn and cut-back edges), and stitched across sibling
+ * joins (e.g. hood crown seam, sleeve underarm seam).
+ */
+export function attachedLiningPieces(
+  hosts: AttachedLiningHost[],
+  opts: {
+    turnUp: number;
+    jump: number;
+    /** Optional max safe inward offset from `at` along `-nrm` so the lining stays clear of the garment shell and body form. */
+    maxDepthAt?: (at: number[], nrm: number[], want: number, minDep: number) => number;
+    /** Optional push-out callback keeping untangled lining vertices clear of the garment shell below. */
+    keepClearOfShell?: (q: number[]) => void;
+    /** Optional outer garment shell mesh to keep untangled attached linings from crossing. */
+    shellHost?: HostMesh;
+  },
+): AttachedLiningPiece[] {
+  if (!hosts.length) return [];
+  const byName = new Map(hosts.map((h, i) => [h.name, i]));
+
+  // Union-find across all host vertices so joined seam vertices (hoodL<->hoodR, sleeve self-seam)
+  // share one smooth bisector normal and mitred inset.
+  const base: number[] = [];
+  let totalVerts = 0;
+  for (const h of hosts) { base.push(totalVerts); totalVerts += h.points.length; }
+  const uf = Int32Array.from({ length: totalVerts }, (_, i) => i);
+  const find = (i: number): number => { while (uf[i] !== i) { uf[i] = uf[uf[i]]; i = uf[i]; } return i; };
+  const unite = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) uf[ra] = rb; };
+
+  const joinedVerts: Set<number>[] = hosts.map(() => new Set());
+  hosts.forEach((h, hi) => {
+    for (const [a, b] of h.selfStitches) {
+      if (a >= 0 && a < h.points.length && b >= 0 && b < h.points.length) {
+        unite(base[hi] + a, base[hi] + b);
+        joinedVerts[hi].add(a);
+        joinedVerts[hi].add(b);
+      }
+    }
+    for (const j of h.joins) {
+      const hj = byName.get(j.piece);
+      if (hj === undefined) continue;
+      const other = hosts[hj];
+      if (j.local >= 0 && j.local < h.points.length && j.at >= 0 && j.at < other.points.length) {
+        unite(base[hi] + j.local, base[hj] + j.at);
+        joinedVerts[hi].add(j.local);
+        joinedVerts[hj].add(j.at);
+      }
+    }
+  });
+
+  // Angle-weighted outward vertex normals and mitred insets across all hosts + merged seams.
+  const nAcc = Array.from({ length: totalVerts }, () => [0, 0, 0]);
+  const faces: number[][] = [];
+  const star: number[][] = Array.from({ length: totalVerts }, () => []);
+  hosts.forEach((h, hi) => {
+    const pts = h.points;
+    for (let t = 0; t < h.tris.length; t += 3) {
+      const [a, b, c] = [h.tris[t], h.tris[t + 1], h.tris[t + 2]];
+      const u = [pts[b][0] - pts[a][0], pts[b][1] - pts[a][1], pts[b][2] - pts[a][2]];
+      const v = [pts[c][0] - pts[a][0], pts[c][1] - pts[a][1], pts[c][2] - pts[a][2]];
+      const f = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const fl = Math.hypot(f[0], f[1], f[2]);
+      if (fl < 1e-14) continue;
+      const fn = [f[0] / fl, f[1] / fl, f[2] / fl];
+      const fi = faces.length;
+      faces.push(fn);
+      for (const [i, j, k] of [[a, b, c], [b, c, a], [c, a, b]]) {
+        const e1 = [pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], pts[j][2] - pts[i][2]];
+        const e2 = [pts[k][0] - pts[i][0], pts[k][1] - pts[i][1], pts[k][2] - pts[i][2]];
+        const l1 = Math.hypot(e1[0], e1[1], e1[2]), l2 = Math.hypot(e2[0], e2[1], e2[2]);
+        if (l1 < 1e-14 || l2 < 1e-14) continue;
+        const ang = Math.acos(Math.max(-1, Math.min(1, (e1[0] * e2[0] + e1[1] * e2[1] + e1[2] * e2[2]) / (l1 * l2))));
+        const root = find(base[hi] + i);
+        for (let q = 0; q < 3; q++) nAcc[root][q] += ang * fn[q];
+        star[root].push(fi);
+      }
+    }
+  });
+  const rootNormals = nAcc.map((q) => { const l = Math.hypot(q[0], q[1], q[2]) || 1; return [q[0] / l, q[1] / l, q[2] / l]; });
+  const rootInsets = rootNormals.map((q, i) => {
+    if (!star[i].length) return 1;
+    let least = 1;
+    for (const fi of star[i]) least = Math.min(least, q[0] * faces[fi][0] + q[1] * faces[fi][1] + q[2] * faces[fi][2]);
+    return least > 1 / MITRE_LIMIT ? 1 / least : MITRE_LIMIT;
+  });
+
+  const pieces: AttachedLiningPiece[] = [];
+  const vertMaps = new Map<string, Map<number, number>>();
+  const pieceByHost = new Map<string, AttachedLiningPiece>();
+
+  hosts.forEach((h, hi) => {
+    const nv = h.points.length;
+    if (nv < 3 || h.tris.length < 3) return;
+    const normals = Array.from({ length: nv }, (_, l) => rootNormals[find(base[hi] + l)]);
+    const insets = Array.from({ length: nv }, (_, l) => rootInsets[find(base[hi] + l)]);
+
+    // Classify outline vertices on free/open edges (not sewn to host garment, not joined to sibling/self).
+    const freeSrc = new Map<number, string>();
+    const m = h.outline.length;
+    for (let k = 0; k < m; k++) {
+      const a = h.outline[k], b = h.outline[(k + 1) % m];
+      const isSewn = h.sewn.has(a) && h.sewn.has(b);
+      const isJoined = joinedVerts[hi].has(a) && joinedVerts[hi].has(b);
+      if (!isSewn && !isJoined) {
+        freeSrc.set(a, 'free');
+        freeSrc.set(b, 'free');
+      }
+    }
+
+    // Shortest-path distance on the piece's flat UV mesh from free edges.
+    const uv3 = h.uv.map(([u, v]) => [u, v, 0]);
+    const DF = distances(uv3, h.tris, freeSrc);
+    let maxD = 0;
+    for (let i = 0; i < nv; i++) if (Number.isFinite(DF.d[i]) && DF.d[i] > maxD) maxD = DF.d[i];
+    const cutBack = freeSrc.size > 0 && opts.turnUp > 0 && maxD > 2.5 * Math.min(opts.turnUp, 0.015)
+      ? Math.min(opts.turnUp, 0.25 * maxD)
+      : 0;
+
+    // Mean UV edge length per vertex to snap near-vertex level-set cuts (no slivers).
+    const near = new Float64Array(nv), cnt = new Float64Array(nv);
+    for (let t = 0; t < h.tris.length; t += 3) for (let e = 0; e < 3; e++) {
+      const a = h.tris[t + e], b = h.tris[t + ((e + 1) % 3)];
+      const l = Math.hypot(h.uv[a][0] - h.uv[b][0], h.uv[a][1] - h.uv[b][1]);
+      near[a] += l; cnt[a]++; near[b] += l; cnt[b]++;
+    }
+    const fVal = (l: number) => {
+      if (cutBack <= 0) return 1;
+      const v = DF.d[l] - cutBack;
+      return Math.abs(v) < 0.2 * (near[l] / Math.max(1, cnt[l])) ? 0 : v;
+    };
+
+    const liningDepth = Math.max(liningStart(h.thickness), 0.004);
+    const localMap = new Map<string, number>();
+    const uvOut: [number, number][] = [];
+    const startOut: number[][] = [];
+    const nrmOut: number[][] = [];
+    const trisOut: number[] = [];
+    const tackedFlag: boolean[] = [];
+    const onSewnFlag: boolean[] = [];
+    const onJoinedFlag: boolean[] = [];
+    const onCutFlag: boolean[] = [];
+    const tackInfo: ({ tri: [number, number, number]; hostIds: number[]; bary: [number, number, number]; offset: number } | null)[] = [];
+    const hostVertOf: number[] = [];
+
+    let clampedCount = 0;
+    const vertex = (cp: CutPoint, hostTri: [number, number, number]): number => {
+      let { a, b, t } = cp;
+      if (t <= 1e-9) b = a;
+      if (t >= 1 - 1e-9) { a = b; t = 0; }
+      if (a !== b && a > b) { [a, b] = [b, a]; t = 1 - t; }
+      const key = a === b ? `${a}` : `${a}~${b}@${t.toFixed(5)}`;
+      const have = localMap.get(key);
+      if (have !== undefined) return have;
+
+      const idx = uvOut.length;
+      localMap.set(key, idx);
+      const u = h.uv[a][0] + (h.uv[b][0] - h.uv[a][0]) * t;
+      const v = h.uv[a][1] + (h.uv[b][1] - h.uv[a][1]) * t;
+      uvOut.push([u, v]);
+
+      const at = [0, 1, 2].map((c) => h.points[a][c] + (h.points[b][c] - h.points[a][c]) * t);
+      const nMix = [0, 1, 2].map((c) => normals[a][c] + (normals[b][c] - normals[a][c]) * t);
+      const nl = Math.hypot(nMix[0], nMix[1], nMix[2]) || 1;
+      const nrm = [nMix[0] / nl, nMix[1] / nl, nMix[2] / nl];
+      const ins = insets[a] + (insets[b] - insets[a]) * t;
+
+      const isSewn = a === b ? h.sewn.has(a) : (h.sewn.has(a) && h.sewn.has(b));
+      const isJoined = a === b ? joinedVerts[hi].has(a) : (joinedVerts[hi].has(a) && joinedVerts[hi].has(b));
+      const isCut = cutBack > 0 ? (a !== b || fVal(a) === 0) : (a === b && freeSrc.has(a));
+      const isTacked = isSewn || isCut;
+
+      const tackDep = Math.max(h.thickness, 0.002);
+      const wantDep = isTacked ? tackDep : Math.min(liningDepth * ins, Math.max(liningDepth, 0.0048));
+      const dep = (isSewn || !opts.maxDepthAt) ? wantDep : opts.maxDepthAt(at, nrm, wantDep, h.thickness);
+      if (!isTacked && dep < wantDep - 1e-5) clampedCount++;
+      if (isTacked) {
+        const bary: [number, number, number] = [0, 0, 0];
+        if (a === b) {
+          const pos = hostTri.indexOf(a);
+          bary[pos >= 0 ? pos : 0] = 1;
+        } else {
+          const pa = hostTri.indexOf(a), pb = hostTri.indexOf(b);
+          if (pa >= 0 && pb >= 0) { bary[pa] = 1 - t; bary[pb] = t; }
+          else bary[0] = 1;
+        }
+        const [p0, p1, p2] = [h.points[hostTri[0]], h.points[hostTri[1]], h.points[hostTri[2]]];
+        const eu = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+        const ev = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+        const fn = [eu[1] * ev[2] - eu[2] * ev[1], eu[2] * ev[0] - eu[0] * ev[2], eu[0] * ev[1] - eu[1] * ev[0]];
+        const fl = Math.hypot(fn[0], fn[1], fn[2]);
+        const tn = fl > 1e-12 ? [fn[0] / fl, fn[1] / fl, fn[2] / fl] : nrm;
+        startOut.push([at[0] - tn[0] * dep, at[1] - tn[1] * dep, at[2] - tn[2] * dep]);
+        tackInfo.push({ tri: [h.particles[hostTri[0]], h.particles[hostTri[1]], h.particles[hostTri[2]]], hostIds: a === b ? [a] : [a, b], bary, offset: -dep });
+      } else {
+        startOut.push([at[0] - nrm[0] * dep, at[1] - nrm[1] * dep, at[2] - nrm[2] * dep]);
+        tackInfo.push(null);
+      }
+      nrmOut.push(nrm);
+      tackedFlag.push(isTacked);
+      onSewnFlag.push(isSewn);
+      onJoinedFlag.push(isJoined);
+      onCutFlag.push(isCut);
+      hostVertOf.push(a === b ? a : -1);
+      return idx;
+    };
+
+    for (let t = 0; t < h.tris.length; t += 3) {
+      const c: [number, number, number] = [h.tris[t], h.tris[t + 1], h.tris[t + 2]];
+      const poly = cutBack > 0 ? clipTri(c, fVal) : c.map((v) => ({ a: v, b: v, t: 0 }));
+      if (poly.length < 3) continue;
+      const vs = poly.map((cp) => vertex(cp, c));
+      for (let i = 1; i + 1 < vs.length; i++) {
+        const tri = [vs[0], vs[i], vs[i + 1]];
+        if (new Set(tri).size < 3) continue;
+        const [p, q, r] = tri.map((v) => uvOut[v]);
+        if (Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])) < 1e-10) continue;
+        // Keep outward winding matching host triangle normal.
+        const [A, B, C] = tri.map((v) => startOut[v]);
+        const eu = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
+        const ev = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+        const fn = [eu[1] * ev[2] - eu[2] * ev[1], eu[2] * ev[0] - eu[0] * ev[2], eu[0] * ev[1] - eu[1] * ev[0]];
+        const sn = tri.reduce((s, v) => [s[0] + nrmOut[v][0], s[1] + nrmOut[v][1], s[2] + nrmOut[v][2]], [0, 0, 0]);
+        if (fn[0] * sn[0] + fn[1] * sn[1] + fn[2] * sn[2] < 0) [tri[1], tri[2]] = [tri[2], tri[1]];
+        trisOut.push(...tri);
+      }
+    }
+
+    if (trisOut.length === 0) return;
+
+    const outline = outlineOf(trisOut, uvOut);
+    if (outline.length < 3) return;
+
+    // Slightly ease attached lining UV inward (1.5%, matching shell lining's ease) so curved
+    // linings (hoods, sleeves) sit taut inside their outer piece and never buckle outward through it.
+    let uMid = 0, vMid = 0;
+    for (const [u, v] of uvOut) { uMid += u; vMid += v; }
+    uMid /= uvOut.length; vMid /= uvOut.length;
+    const uvScale = 0.98;
+    for (let i = 0; i < uvOut.length; i++) {
+      uvOut[i] = [uMid + (uvOut[i][0] - uMid) * uvScale, vMid + (uvOut[i][1] - vMid) * uvScale];
+    }
+
+    // Untangle any self-crossings or host-crossings caused by offsetting inward at tight host folds
+    // (holding tacked boundary vertices fixed, and pushing any host crossings inward along -normals).
+    const fixedSet = new Set<number>();
+    const tackTrisLocal = new Map<number, number[]>();
+    for (let i = 0; i < tackedFlag.length; i++) {
+      if (onSewnFlag[i]) fixedSet.add(i);
+      if (tackedFlag[i] && tackInfo[i]) tackTrisLocal.set(i, tackInfo[i]!.hostIds);
+    }
+    const hostInward = { x: h.points, tris: h.tris, normalOf: (i: number) => [-normals[i][0], -normals[i][1], -normals[i][2]] };
+    const keepClear = (moved?: Set<number>) => {
+      if (!opts.keepClearOfShell) return;
+      for (let i = 0; i < startOut.length; i++) {
+        if (fixedSet.has(i) || (moved && !moved.has(i))) continue;
+        opts.keepClearOfShell(startOut[i]);
+      }
+    };
+    if (clampedCount >= 5) keepClear();
+    untangle([{ start: startOut, uv: uvOut, tris: trisOut, fixed: fixedSet, farFromSeam: new Set(), tackTris: tackTrisLocal }], clampedCount >= 5 ? keepClear : () => {}, hostInward);
+    if (clampedCount >= 5 && opts.shellHost) {
+      untangle([{ start: startOut, uv: uvOut, tris: trisOut, fixed: fixedSet, farFromSeam: new Set() }], () => {}, opts.shellHost);
+      untangle([{ start: startOut, uv: uvOut, tris: trisOut, fixed: fixedSet, farFromSeam: new Set(), tackTris: tackTrisLocal }], () => {}, hostInward);
+    }
+
+    const tackDepDefault = Math.max(h.thickness, 0.002);
+    const tacks: AttachedLiningPiece['tacks'] = [];
+    for (let i = 0; i < uvOut.length; i++) {
+      if (tackedFlag[i] && tackInfo[i]) {
+        const off = clampedCount >= 5 ? tackInfo[i]!.offset : -tackDepDefault;
+        tacks.push({ local: i, tri: tackInfo[i]!.tri, bary: tackInfo[i]!.bary, offset: off });
+      }
+    }
+
+    const vMap = new Map<number, number>();
+    for (let i = 0; i < hostVertOf.length; i++) if (hostVertOf[i] >= 0) vMap.set(hostVertOf[i], i);
+    vertMaps.set(h.name, vMap);
+
+    const selfStitches: [number, number][] = [];
+    for (const [a, b] of h.selfStitches) {
+      const la = vMap.get(a), lb = vMap.get(b);
+      if (la !== undefined && lb !== undefined && la !== lb) selfStitches.push([la, lb]);
+    }
+
+    const edges: FlatEdge[] = outline.map((a, k) => {
+      const b = outline[(k + 1) % outline.length];
+      if (onSewnFlag[a] && onSewnFlag[b]) return { line: h.sewnLine ?? 'seam', sewn: true, to: [h.name] };
+      if (onJoinedFlag[a] && onJoinedFlag[b]) return { line: 'seam', sewn: true, to: [`lining_${h.name}`] };
+      return { line: 'hem', sewn: true, to: [h.name], ...(cutBack > 0 && opts.jump > 0 ? { extra: opts.jump } : {}) };
+    });
+
+    const piece: AttachedLiningPiece = {
+      name: `lining_${h.name}`,
+      hostName: h.name,
+      uv: uvOut,
+      tris: trisOut,
+      outline,
+      start: startOut,
+      normal: nrmOut,
+      tacks,
+      selfStitches,
+      joinTo: [],
+      edges,
+      ...(h.grain !== undefined ? { grain: h.grain } : {}),
+    };
+    pieces.push(piece);
+    pieceByHost.set(h.name, piece);
+  });
+
+  // Wire sibling lining joins (e.g. lining_hoodL <-> lining_hoodR) and mirror pairs.
+  hosts.forEach((h) => {
+    const lp = pieceByHost.get(h.name);
+    const vMapA = vertMaps.get(h.name);
+    if (!lp || !vMapA) return;
+    for (const j of h.joins) {
+      const otherLp = pieceByHost.get(j.piece);
+      const vMapB = vertMaps.get(j.piece);
+      if (!otherLp || !vMapB) continue;
+      const la = vMapA.get(j.local), lb = vMapB.get(j.at);
+      if (la !== undefined && lb !== undefined) lp.joinTo.push({ local: la, piece: otherLp.name, at: lb });
+    }
+    if (h.mirror) {
+      const mate = pieceByHost.get(h.mirror);
+      if (mate) lp.mirror = mate.name;
+    }
+  });
+
+  return pieces;
 }

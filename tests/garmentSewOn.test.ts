@@ -99,16 +99,19 @@ describe('a hood sewn on', () => {
     }
   }, 600_000);
 
-  it('down: put on up, then pushed back over the neckline (pulled down the back before the scene starts); cut as a mirrored pair, its seams notched', async () => {
+  it('down: draped behind the neckline down the upper back at start (no violent pre-start pull); cut as a mirrored pair, its seams notched', async () => {
     for (const figure of FIGURES) {
       const { model, draft } = await sewn(figure, { garment: 'tshirt' }, [{ shape: 'hood', along: 'neckline', options: { up: false } }]);
       expect(draft.attached!.every((a) => a.fit && a.pushedBack)).toBe(true);
       expect(crossings(model), figure).toBe(0);
+      expect(stretch95(model, /hood/), `${figure} stretch`).toBeLessThan(0.25);
       const neck = (model.lines ?? []).filter((l) => l.name === 'neckline').flatMap((l) => l.path).map((p) => P(model, p));
       const neckTop = Math.max(...neck.map((q) => q[2])), backY = Math.max(...neck.map((q) => q[1]));
-      // Each side's far point drawn behind the neck and down past it.
-      expect(model.pulls?.length, figure).toBe(2);
-      for (const pl of model.pulls!) { expect(pl.to[2], `${figure} pulled down`).toBeLessThan(neckTop - 0.1); expect(pl.to[1], `${figure} pulled behind`).toBeGreaterThan(backY - 0.02); }
+      const hood = particlesOf(model, /hood/).map((p) => P(model, p));
+      // Hood starts draped behind the neck and hanging down the upper back without pre-start yank pulls.
+      expect(model.pulls?.length ?? 0, figure).toBe(0);
+      expect(Math.min(...hood.map((q) => q[2])), `${figure} hangs below neckline`).toBeLessThan(neckTop - 0.15);
+      expect(Math.max(...hood.map((q) => q[1])), `${figure} hangs behind back`).toBeGreaterThan(backY + 0.02);
       const drawn = drawPieces(piecesFromModel(model, 'g', false), { fold: true });
       const pair = drawn.find((p) => p.names.includes('hoodL'));
       expect(pair?.names).toEqual(expect.arrayContaining(['hoodL', 'hoodR']));

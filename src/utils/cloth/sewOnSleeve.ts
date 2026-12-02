@@ -28,8 +28,8 @@ export const SLEEVE_DEFAULTS = { length: 0.6 };
 
 /** The garment as it is drafted with its own sleeves, to cut a sleeve from: everything sewn on left off. */
 export function sleevedDraft(draft: GarmentDraft, o: SleeveShape, kindSleeve: number): GarmentDraft {
-  const { attached: _a, pockets: _p, collar: _c, lapels: _l, belt: _b, beltLoops: _bl, ...base } = draft;
-  void _a; void _p; void _c; void _l; void _b; void _bl;
+  const { attached: _a, pockets: _p, collar: _c, lapels: _l, belt: _b, beltLoops: _bl, lining: _ln, ...base } = draft;
+  void _a; void _p; void _c; void _l; void _b; void _bl; void _ln;
   const length = o.length ?? (kindSleeve > 0.03 ? kindSleeve : SLEEVE_DEFAULTS.length);
   return { ...base, sleeve: length, armhole: 0, ...(o.cuff !== undefined ? { cuff: o.cuff } : {}), ...(o.pieces ? { sleevePieces: o.pieces } : {}) };
 }
@@ -41,7 +41,7 @@ export function sleevedDraft(draft: GarmentDraft, o: SleeveShape, kindSleeve: nu
  */
 export function sleeveEntries(model: Pick<ClothModel, 'groups' | 'x0'>, side: 'L' | 'R', along: string, base: string, toForm: (p: number[]) => number[]): GarmentAttachment[] {
   const cap = `armhole${side}`, cuff = `cuff${side}`;
-  const pieces = model.groups.filter((g) => g.flat?.edges?.some((e) => e.line === cap) && g.flat.edges.some((e) => e.line === cuff) && !g.flat.source);
+  const pieces = model.groups.filter((g) => !g.role && g.flat?.edges?.some((e) => e.line === cap) && g.flat.edges.some((e) => e.line === cuff) && !g.flat.source);
   if (!pieces.length) return [];
   const named = pieces.map((_, k) => (pieces.length > 1 ? `${base}${k ? 'Under' : 'Top'}` : base));
   // Where each piece's outline positions are, by the shell point they are (seams: the same point on two outlines).

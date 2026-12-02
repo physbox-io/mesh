@@ -126,6 +126,57 @@ export function fitPoint(axis: FitAxis, onLine: number[], away: number, along: n
   return { p: axis.toWorld(ce.map((x, k) => x + te[k] * r * Math.sin(psi) + ui[k] * r * Math.cos(psi))), c: axis.toWorld(ce) };
 }
 
+/**
+ * A pushed-back fitted piece (e.g. a hood with `up: false`) draped smoothly
+ * down behind its line at start rather than worn up over the head and yanked
+ * back: integrates a unit-speed path of length `away` from `onLine` that
+ * sweeps front/side points around the outside of the neck/limb toward
+ * `backDir` (+Y in form frame) and hangs straight down `-t0` clear of the
+ * upper back and shoulders, preserving cut UV lengths so `relaxFitted`
+ * settles it with 0 crossings and low strain.
+ */
+export function fitPointBack(
+  axis: FitAxis, onLine: number[], away: number, _along: number, backDir: number[], off = 0, sideSign = 0, cowlLift = 0,
+): { p: number[]; c: number[] } {
+  const p0 = axis.fromWorld(onLine), { path, s0 } = axis;
+  const c0 = path.at(s0), t0 = path.tangent(s0);
+  const bProj = sub(backDir, t0.map((v) => v * dot(backDir, t0)));
+  const bl = len(bProj);
+  const back = bl > 1e-6 ? bProj.map((v) => v / bl) : [0, 1, 0];
+  const left = cross(back, t0);
+  const rel0 = sub(p0, c0);
+  const rad0 = sub(rel0, t0.map((v) => v * dot(rel0, t0)));
+  const r0 = Math.max(1e-4, len(rad0));
+  const u0 = rad0.map((v) => v / r0);
+  const q = p0.map((v, k) => v + u0[k] * off);
+  const steps = Math.max(1, Math.ceil(away / 0.02));
+  const ds = away / steps;
+  for (let st = 0; st < steps && away > 1e-9; st++) {
+    const v = sub(q, c0), h = dot(v, t0);
+    const vr = sub(v, t0.map((x) => x * h));
+    const r = Math.max(1e-4, len(vr));
+    const ur = vr.map((x) => x / r);
+    let phi = Math.atan2(dot(vr, left), dot(vr, back));
+    if (Math.abs(phi) > Math.PI - 0.08 && sideSign !== 0) phi = sideSign * Math.abs(phi);
+    const sgn = phi > 1e-6 ? 1 : phi < -1e-6 ? -1 : sideSign;
+    // Unit tangent toward phi = 0 (sweeping around the outside of the neck toward the back).
+    const tTowardBack = back.map((b, k) => (Math.sin(phi) * b - Math.cos(phi) * left[k]) * sgn);
+    const wSweep = Math.sin(Math.abs(phi) / 2);
+    const cosHalf = Math.cos(phi / 2);
+    const wDown = cosHalf * cosHalf;
+    const wUp = cowlLift * Math.max(0, -Math.cos(phi));
+    // Clear the neck/shoulders at the sides and the upper back (which curves behind the nape) at the back.
+    const rTarget = r0 + off + (cowlLift > 0 ? 0.035 : 0.03) + 0.065 * Math.max(0, Math.cos(phi));
+    const wOut = r < rTarget ? Math.min(1.2, (rTarget - r) / 0.04) : 0;
+    const dir = [0, 1, 2].map((k) => tTowardBack[k] * wSweep + t0[k] * (wUp - wDown) + ur[k] * wOut);
+    const dl = len(dir) || 1;
+    for (let k = 0; k < 3; k++) q[k] += (dir[k] / dl) * ds;
+  }
+  const vEnd = sub(q, c0), hEnd = dot(vEnd, t0);
+  const cEnd = c0.map((v, k) => v + t0[k] * hEnd);
+  return { p: axis.toWorld(q), c: axis.toWorld(cEnd) };
+}
+
 /** The host garment's surface, for keeping attached pieces from crossing it. */
 export interface HostMesh {
   x: number[][];
@@ -214,7 +265,20 @@ export function relaxFitted(
     });
     if (it % 6 === 5 || it === passes - 1) pushOut();
   }
-  return untangle(pieces, pushOut, host);
+  let ok = untangle(pieces, pushOut, host);
+  for (let retry = 0; retry < 6 && !ok; retry++) {
+    for (let s = 0; s < 4; s++) {
+      pieces.forEach((pc, k) => {
+        const was = pc.start.map((q) => q.slice());
+        nbrs[k].forEach((nb, i) => {
+          if (pc.fixed.has(i) || !nb.length) return;
+          for (let q = 0; q < 3; q++) { let m = 0; for (const j of nb) m += was[j][q]; pc.start[i][q] = 0.5 * was[i][q] + 0.5 * (m / nb.length); }
+        });
+      });
+    }
+    ok = untangle(pieces, () => {}, host);
+  }
+  return ok;
 }
 
 /** Whether segment p-q passes strictly through triangle a-b-c (not at its ends). */

@@ -13,7 +13,7 @@ import { resolveWornPoints } from './garmentPoint';
 import { wornInterpolator } from './wornShape';
 import { clothBendRigidity, fabricMaterial, meshOutline, resampleHole, resolveClothMaterial } from './clothMesh';
 import { heightsOver, nearestTack, SEWN_OFF, type AddOnPiece, type AddOnTack } from './garmentAddOns';
-import { fitPoint, limbThrough, relaxFitted, straightThrough, untangle, type FitLimbs, type FitRelaxPiece } from './attachedFit';
+import { fitPoint, fitPointBack, limbThrough, relaxFitted, straightThrough, untangle, type FitLimbs, type FitRelaxPiece } from './attachedFit';
 
 type V3 = number[];
 const sub = (a: V3, b: V3) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -297,7 +297,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
   const out: AddOnPiece[] = [];
   const lips = openingLips(x, hostTris, normalOf, lipsAt, toWorld);
   // Pieces started worn over a body part (`fit`), drawn to their cut lengths together once all are placed.
-  const fitted: { name: string; relax: FitRelaxPiece; hung?: boolean; fallback?: { start: number[][]; stitches: { local: number; particle: number; sew: boolean }[] } }[] = [];
+  const fitted: { name: string; relax: FitRelaxPiece; hung?: boolean; fallback?: { start: number[][]; stitches: { local: number; particle: number; sew: boolean }[] }; retryBack?: () => void }[] = [];
   const hostMesh = { x, tris: hostTris, normalOf };
   // Each piece's stretches by point, for joins between pieces, made once both are.
   const built = new Map<string, { stretch: (i: number, j: number) => number[]; n: number }>();
@@ -529,9 +529,21 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
           // of the piece's width where it is (a tube that tapers closes round
           // the part all along, not only at its sewn side).
           const across = whole ? acrossShares(mesh.uv, flat, a.outline.map((q) => fromEdge(q, sewnEdge, inward)), sewnLen) : null;
+          // For pushed-back pieces (e.g. a hood down), determine which side of the back (+Y) this piece's sewn span lies on
+          // so front-center vertices sweep around their own side of the neck toward the back.
+          let sideSign = 0;
+          if (a.pushedBack) {
+            const c0 = axis.path.at(axis.s0);
+            let sumX = 0;
+            for (const q of here) sumX += axis.fromWorld(q.p)[0] - c0[0];
+            if (Math.abs(sumX) > 1e-3) sideSign = Math.sign(sumX);
+          }
           mesh.uv.forEach((_, i) => {
             const { f: f0i, along: al0, away } = flat[i], f = across ? across[i].f : f0i, along = across ? 0 : al0;
-            const L = line.at(f0 + (f1 - f0) * f), w = fitPoint(axis, L.p, Math.max(0, away), along, 2 * off, across ? across[i].width : 1);
+            const L = line.at(f0 + (f1 - f0) * f);
+            const w = a.pushedBack
+              ? fitPointBack(axis, L.p, Math.max(0, away), along, [0, 1, 0], 2 * off, sideSign)
+              : fitPoint(axis, L.p, Math.max(0, away), along, 2 * off, across ? across[i].width : 1);
             start.push(w.p);
             facing.push(unit(sub(w.p, w.c)) ?? L.n);
           });
@@ -543,7 +555,16 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
           raiseOverLine(onSewn, (i) => f0 + (f1 - f0) * flat[i].f, start, tackAt, line.verts, closed, off);
           tacks.push(...tackAt.values());
           const stitches = a.lip === 'both' ? otherLipStitches(sewnTo.rest, onSewn, start, x, step + off) : [];
-          fitted.push({ name, relax: { start, uv: mesh.uv, tris: mesh.tris, fixed: onSewn, farFromSeam: new Set(mesh.uv.map((_, i) => i).filter((i) => flat[i].away > FIT_SEAM_NEAR)), tackTris: new Map([...tackAt].map(([i, t]) => [i, t.tri])) } });
+          const retryBack = a.pushedBack ? () => {
+            mesh.uv.forEach((_, i) => {
+              if (onSewn.has(i)) return;
+              const { f: f0i, along: al0, away } = flat[i], f = across ? across[i].f : f0i, along = across ? 0 : al0;
+              const L = line.at(f0 + (f1 - f0) * f);
+              const w = fitPointBack(axis, L.p, Math.max(0, away), along, [0, 1, 0], 2 * off, sideSign, 0.25);
+              start[i] = w.p;
+            });
+          } : undefined;
+          fitted.push({ name, relax: { start, uv: mesh.uv, tris: mesh.tris, fixed: onSewn, farFromSeam: new Set(mesh.uv.map((_, i) => i).filter((i) => flat[i].away > FIT_SEAM_NEAR)), tackTris: new Map([...tackAt].map(([i, t]) => [i, t.tri])) }, ...(retryBack ? { retryBack } : {}) });
           const trims = trimsOf(mesh.uv);
           out.push({ name, source: `attached.${idx}`, sewnLine: a.along, ...(trims.length ? { trims } : {}), rgba: a.rgba ?? colour, ...(a.rgba ? {} : { tint: 1 }), ...(a.material ? { material: a.material } : {}), ...(a.pattern ? { pattern: a.pattern } : {}), ...(a.materialOverrides ? { materialOverrides: a.materialOverrides } : {}), ...(a.grain !== undefined ? { grain: a.grain } : {}), ...(rest3 ? { rest3 } : {}), facing, uv: mesh.uv, tris: mesh.tris, outline: a.outline.flatMap((_, k) => mesh.edgeVerts[`s${k}`].slice(0, -1)), ...(meshHoles ? { holes: meshHoles } : {}), start, tacks, ...(stitches.length ? { stitches } : {}), ...(selfStitches.length ? { selfStitches } : {}), ...(elasticRuns.length ? { elasticRuns } : {}) });
           continue;
@@ -763,7 +784,15 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
     }
     const worn = fitted.filter((f) => !f.hung), wornAt = new Map(worn.map((f, k) => [f.name, k]));
     const wornPairs = pairs.flatMap(([ka, a, kb, b]) => { const ia = wornAt.get(fitted[ka].name), ib = wornAt.get(fitted[kb].name); return ia !== undefined && ib !== undefined ? [[ia, a, ib, b] as [number, number, number, number]] : []; });
-    if (worn.length) relaxFitted(worn.map((f) => f.relax), wornPairs, clear, garment, FIT_CLEAR, 150, hostMesh);
+    const anyPushed = list.some((a) => a.fit && a.pushedBack);
+    if (worn.length) {
+      const relaxList = worn.map((f) => f.relax);
+      const ok = relaxFitted(relaxList, wornPairs, clear, garment, FIT_CLEAR, anyPushed ? 200 : 150, hostMesh);
+      if (!ok && worn.some((f) => f.retryBack)) {
+        for (const f of worn) f.retryBack?.();
+        relaxFitted(relaxList, wornPairs, clear, garment, FIT_CLEAR, 200, hostMesh);
+      }
+    }
   }
   return out;
 }

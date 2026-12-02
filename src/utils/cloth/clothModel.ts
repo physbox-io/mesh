@@ -43,7 +43,7 @@ import { panelQuilted, quiltProfile, quiltStitchTrims, quiltVertexHeights } from
 import { strapPieces } from './garmentStraps';
 import { cordPieces } from './garmentCords';
 import { insertPieces } from './garmentInserts';
-import { pushedBackPulls, type FitLimbs } from './attachedFit';
+import { type FitLimbs } from './attachedFit';
 import { formLimbs, LIMB_NAMES } from './formLimbs';
 import { collarPieces, lapelPieces } from './garmentCollars';
 import { fullSides, panelEdgeEase } from './garmentFullness';
@@ -55,7 +55,7 @@ import { sculptWorn } from './wornShape';
 import { linesOnAttached } from './attachedCurves';
 import { draftLines } from './garmentCurves';
 import { resolveGarmentPoint, resolveWornPoints } from './garmentPoint';
-import { liningPieces, liningRoom, liningStart } from './garmentLining';
+import { attachedLiningPieces, liningPieces, liningRoom, liningStart, type AttachedLiningHost } from './garmentLining';
 import { clothMemoised } from './clothMemo';
 
 /** A piece as it is cut: its points flat, metres, v up the body; its outline in order round it; how much it had to stretch to lie flat; its trims, by point. */
@@ -2139,7 +2139,176 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // Pieces sewn to each other, now all are placed.
     for (const piece of addOns) for (const j of piece.joinTo ?? []) {
       const a = placed.get(piece.name), b = placed.get(j.piece);
-      if (a && b) addStitch(a(j.local), b(j.at), sewTime);
+      if (a && b) {
+        const pa = a(j.local), pb = b(j.at);
+        const gap = Math.hypot(x0[pa][0] - x0[pb][0], x0[pa][1] - x0[pb][1], x0[pa][2] - x0[pb][2]);
+        addStitch(pa, pb, gap > 0.025 ? sewTime : 0);
+      }
+    }
+    // When lining is enabled on a garment with sewn-on (`attached`) pieces (hoods, capes, sleeves/tubes),
+    // also draft a lining piece (`lining_<name>`) inside each non-board sewn-on piece.
+    if (lining && placedOn.length) {
+      const attachedHosts: AttachedLiningHost[] = [];
+      for (const r of placedOn) {
+        if (!r.piece.source?.startsWith('attached.') || r.group === null || r.piece.noPattern) continue;
+        const hostGroup = groups[r.group];
+        if (!hostGroup?.flat || !hostGroup.tris.length) continue;
+        const pieceOwn = resolveClothMaterial(fabricMaterial(r.piece.material ?? materialName, fabrics), r.piece.materialOverrides);
+        if (clothBendRigidity(pieceOwn) >= BOARD_STIFFNESS) continue;
+        const sewnVerts = new Set<number>();
+        for (const tk of r.piece.tacks) if (!tk.lift && !r.onPiece.has(tk.local)) sewnVerts.add(tk.local);
+        for (const st of r.piece.stitches ?? []) sewnVerts.add(st.local);
+        attachedHosts.push({
+          name: r.piece.name,
+          points: hostGroup.particles.map((p) => x0[p]),
+          uv: hostGroup.flat.uv,
+          tris: hostGroup.tris,
+          outline: hostGroup.flat.outline,
+          particles: hostGroup.particles,
+          sewn: sewnVerts,
+          selfStitches: r.piece.selfStitches ?? [],
+          joins: r.piece.joinTo ?? [],
+          thickness: pieceOwn.thickness,
+          ...(hostGroup.flat.mirror ? { mirror: hostGroup.flat.mirror } : {}),
+          ...(hostGroup.flat.grain !== undefined ? { grain: hostGroup.flat.grain } : {}),
+          ...(r.piece.sewnLine ? { sewnLine: r.piece.sewnLine } : {}),
+        });
+      }
+      // Keep attached linings strictly between their host attached piece and the outer garment shell below it.
+      // Exclude shell lining & facing groups so a point poking inside the outer shell is never misread as outside lining_back.
+      const shellTrisForLining = groups.slice(0, panelGroups).filter((g) => !g.role).flatMap((g) => g.tris.map((l) => g.particles[l]));
+      const cell = 0.03;
+      const cellKey = (i: number, j: number, k: number) => `${i},${j},${k}`;
+      const shellBuckets = new Map<string, number[]>();
+      if (attachedHosts.length) {
+        for (let t = 0; t < shellTrisForLining.length; t += 3) {
+          const a = x0[shellTrisForLining[t]], b = x0[shellTrisForLining[t + 1]], c = x0[shellTrisForLining[t + 2]];
+          const lo0 = Math.floor(Math.min(a[0], b[0], c[0]) / cell), hi0 = Math.floor(Math.max(a[0], b[0], c[0]) / cell);
+          const lo1 = Math.floor(Math.min(a[1], b[1], c[1]) / cell), hi1 = Math.floor(Math.max(a[1], b[1], c[1]) / cell);
+          const lo2 = Math.floor(Math.min(a[2], b[2], c[2]) / cell), hi2 = Math.floor(Math.max(a[2], b[2], c[2]) / cell);
+          for (let i = lo0; i <= hi0; i++) for (let j = lo1; j <= hi1; j++) for (let k = lo2; k <= hi2; k++) {
+            const kk = cellKey(i, j, k);
+            (shellBuckets.get(kk) ?? shellBuckets.set(kk, []).get(kk)!).push(t);
+          }
+        }
+      }
+      const maxDepthAt = (at: number[], nrm: number[], want: number, minDep: number): number => {
+        const ci = Math.floor(at[0] / cell), cj = Math.floor(at[1] / cell), ck = Math.floor(at[2] / cell);
+        let bestGap = Infinity;
+        for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+          for (const t of shellBuckets.get(cellKey(ci + di, cj + dj, ck + dk)) ?? []) {
+            const a = x0[shellTrisForLining[t]], b = x0[shellTrisForLining[t + 1]], c = x0[shellTrisForLining[t + 2]];
+            const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], ap = [at[0] - a[0], at[1] - a[1], at[2] - a[2]];
+            const d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2], d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+            const d3 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], d4 = ab[0] * ac[0] + ab[1] * ac[1] + ab[2] * ac[2], d5 = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
+            const den = d3 * d5 - d4 * d4;
+            let u = den > 1e-14 ? (d5 * d1 - d4 * d2) / den : 0, v = den > 1e-14 ? (d3 * d2 - d4 * d1) / den : 0;
+            u = Math.max(0, Math.min(1, u)); v = Math.max(0, Math.min(1 - u, v));
+            const px = a[0] + ab[0] * u + ac[0] * v, py = a[1] + ab[1] * u + ac[1] * v, pz = a[2] + ab[2] * u + ac[2] * v;
+            const rx = at[0] - px, ry = at[1] - py, rz = at[2] - pz;
+            const d = Math.hypot(rx, ry, rz);
+            if (d > 0.025) continue;
+            const along = rx * nrm[0] + ry * nrm[1] + rz * nrm[2];
+            const lat = Math.hypot(rx - nrm[0] * along, ry - nrm[1] * along, rz - nrm[2] * along);
+            if (along > 0 && lat < 0.005 && along < bestGap) bestGap = along;
+          }
+        }
+        if (bestGap < want * 1.6) return Math.min(want, Math.max(Math.min(minDep, bestGap * 0.5), bestGap * 0.55));
+        return want;
+      };
+      const keepClearOfShell = (q: number[]) => {
+        const ci = Math.floor(q[0] / cell), cj = Math.floor(q[1] / cell), ck = Math.floor(q[2] / cell);
+        let bestD = Infinity, bestP: number[] | null = null, bestN: number[] | null = null;
+        for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+          for (const t of shellBuckets.get(cellKey(ci + di, cj + dj, ck + dk)) ?? []) {
+            const i0 = shellTrisForLining[t], i1 = shellTrisForLining[t + 1], i2 = shellTrisForLining[t + 2];
+            const a = x0[i0], b = x0[i1], c = x0[i2];
+            const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], ap = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+            const d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2], d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+            const d3 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], d4 = ab[0] * ac[0] + ab[1] * ac[1] + ab[2] * ac[2], d5 = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
+            const den = d3 * d5 - d4 * d4;
+            let u = den > 1e-14 ? (d5 * d1 - d4 * d2) / den : 0, v = den > 1e-14 ? (d3 * d2 - d4 * d1) / den : 0;
+            u = Math.max(0, Math.min(1, u)); v = Math.max(0, Math.min(1 - u, v));
+            const px = a[0] + ab[0] * u + ac[0] * v, py = a[1] + ab[1] * u + ac[1] * v, pz = a[2] + ab[2] * u + ac[2] * v;
+            const d = Math.hypot(q[0] - px, q[1] - py, q[2] - pz);
+            if (d < bestD) {
+              bestD = d;
+              bestP = [px, py, pz];
+              const fn = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
+              const fl = Math.hypot(fn[0], fn[1], fn[2]) || 1;
+              bestN = [fn[0] / fl, fn[1] / fl, fn[2] / fl];
+            }
+          }
+        }
+        if (bestP && bestN && bestD < 0.012) {
+          const rx = q[0] - bestP[0], ry = q[1] - bestP[1], rz = q[2] - bestP[2];
+          const h = rx * bestN[0] + ry * bestN[1] + rz * bestN[2];
+          const lat = Math.hypot(rx - bestN[0] * h, ry - bestN[1] * h, rz - bestN[2] * h);
+          const minClear = 0.0008;
+          if (h < minClear && lat < 0.008) {
+            q[0] = bestP[0] + bestN[0] * minClear;
+            q[1] = bestP[1] + bestN[1] * minClear;
+            q[2] = bestP[2] + bestN[2] * minClear;
+          }
+        }
+      };
+      const shellHost = shellTrisForLining.length ? {
+        x: x0,
+        tris: shellTrisForLining,
+        normalOf: (p: number) => shellNormals[p] ?? [0, 0, 1],
+      } : undefined;
+      const attachedLinings = attachedLiningPieces(attachedHosts, { turnUp: lining.turnUp, jump: lining.jump, maxDepthAt, keepClearOfShell, shellHost });
+      const placedLining = new Map<string, (local: number) => number>();
+      for (const lp of attachedLinings) {
+        const fab = fabricOf(lp.name);
+        const matName: FabricName = fab.material ?? lining.material;
+        const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), fab.materialOverrides);
+        const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, lp.name) ? settings.pieceGrains[lp.name] : (lp.grain ?? 0);
+        const stretch = (pm.young * pm.thickness) / (material.young * material.thickness);
+        const bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
+        const base = x0.length;
+        const particleOf = (local: number) => base + local;
+        placedLining.set(lp.name, particleOf);
+        const particles: number[] = [];
+        for (let i = 0; i < lp.start.length; i++) {
+          x0.push(lp.start[i]);
+          mass.push(0);
+          particles.push(base + i);
+        }
+        for (let q = 0; q < lp.tris.length; q += 3) {
+          const [i, j, l] = [lp.tris[q], lp.tris[q + 1], lp.tris[q + 2]];
+          tris.push(particleOf(i), particleOf(j), particleOf(l));
+          for (const [a, b] of [[i, j], [j, l], [l, i]]) {
+            const du = lp.uv[a][0] - lp.uv[b][0], dv = lp.uv[a][1] - lp.uv[b][1];
+            edges.add(particleOf(a), particleOf(b), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+          }
+          addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(lp.uv[i], lp.uv[j], lp.uv[l]), pm.arealDensity);
+        }
+        if (material.bending) addBends(lp.tris, lp.uv, particleOf, bends, bendScale);
+        addLimits(lp.tris, lp.uv, particleOf, limits, pm, grainDeg);
+        for (const tk of lp.tacks) tacks.push({ particle: particleOf(tk.local), tri: tk.tri, bary: tk.bary, offset: tk.offset });
+        for (const [a, b] of lp.selfStitches) {
+          const pa = particleOf(a), pb = particleOf(b);
+          const gap = Math.hypot(x0[pa][0] - x0[pb][0], x0[pa][1] - x0[pb][1], x0[pa][2] - x0[pb][2]);
+          addStitch(pa, pb, gap > 0.01 ? sewTime : 0);
+        }
+        groups.push({
+          name: `${name}__${lp.name}`, role: 'lining',
+          rgba: fab.rgba ?? lining.rgba,
+          material: matName, particles, tris: lp.tris.slice(),
+          flat: { uv: lp.uv.map(([u, v]) => [u, v]), outline: lp.outline.slice(), strain95: 0, edges: lp.edges.map((e) => ({ ...e })), ...(lp.mirror ? { mirror: lp.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
+          ...(lining.pattern ? { pattern: lining.pattern } : {}),
+          trims: [],
+        });
+      }
+      for (const lp of attachedLinings) for (const j of lp.joinTo) {
+        const a = placedLining.get(lp.name), b = placedLining.get(j.piece);
+        if (a && b) {
+          const pa = a(j.local), pb = b(j.at);
+          const gap = Math.hypot(x0[pa][0] - x0[pb][0], x0[pa][1] - x0[pb][1], x0[pa][2] - x0[pb][2]);
+          addStitch(pa, pb, gap > 0.025 ? sewTime : 0);
+        }
+      }
     }
     if (anyShared && material.bending) addSeamBends(x0, tris, bends, bends);
     warnings.push(...garmentNameWarnings(settings, spec,
@@ -2635,9 +2804,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     const pt = pointOf(pl);
     if (pt) pulls.push({ particle: pt.group.particles[pt.local], to: toWorld(pl.to), ...(pl.via?.length ? { via: pl.via.map(toWorld) } : {}) });
   }
-  // Pieces worn over their part and pushed back over their line (GarmentAttachment.pushedBack: a hood down), as a hand pushes them.
-  const pushed = new Set((spec.garment?.attached ?? []).flatMap((a, k) => (a.pushedBack && a.fit ? [k] : [])));
-  if (pushed.size) pulls.push(...pushedBackPulls(groups, tacks, x, pushed));
+  // Pushed-back fitted pieces (GarmentAttachment.pushedBack, e.g. a hood with up: false)
+  // are draped directly down behind their line at start in garmentAttached.ts (no pre-start yank pull).
   if (!fitTo && ties.length) {
     const findFitTo = (list: SceneNode[], target: string): string | undefined => {
       for (const sn of list) {
