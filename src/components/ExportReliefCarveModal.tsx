@@ -294,7 +294,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-2 sm:p-4 animate-in fade-in duration-200">
-      <div role="dialog" aria-modal="true" aria-label="Carve 3D Relief on CNC" className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-5xl max-h-[95dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden">
+      <div role="dialog" aria-modal="true" aria-label="Carve 3D Relief on CNC" className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-7xl max-h-[95dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden">
 
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
@@ -320,8 +320,9 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto overflow-x-clip p-4 sm:p-6 space-y-5">
+        {/* Body: 2-column split on desktop (controls left, preview + diagnostics right) */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+          <div className="lg:w-[54%] lg:overflow-y-auto overflow-x-clip p-4 sm:p-5 space-y-4 lg:border-r border-slate-200 dark:border-slate-800">
 
           {/* Relief */}
           <div className={sectionClass}>
@@ -488,7 +489,9 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
                     ? `${(result.carveBounds.maxX - result.carveBounds.minX).toFixed(1)} × ` +
                       `${(result.carveBounds.maxY - result.carveBounds.minY).toFixed(1)} mm ` +
                       `at ${(result.scaleFactor * 100).toFixed(0)}%`
-                    : '—'}
+                    : busy || pending
+                      ? 'Computing…'
+                      : '—'}
                 </div>
               </Field>
             </div>
@@ -556,7 +559,10 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
             applyMeshLeveling={options.applyMeshLeveling}
             setApplyMeshLeveling={(on) => set('applyMeshLeveling', on)}
           />
+          </div>
 
+          {/* Right column: errors, warnings, 3D toolpath preview, and machine status */}
+          <div className="lg:w-[46%] lg:overflow-y-auto overflow-x-clip p-4 sm:p-5 space-y-4 bg-slate-50/50 dark:bg-slate-950/30">
 
           {((result && !result.success) || failure) && (
             <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/40 flex items-start space-x-2 text-xs text-red-700 dark:text-red-300">
@@ -739,6 +745,7 @@ export const ExportReliefCarveModal: React.FC<Props> = ({ isOpen, onClose, scene
               }
               extent={result?.bounds}
             />
+          </div>
           </div>
         </div>
 

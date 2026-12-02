@@ -298,7 +298,7 @@ export const ExportSheetUnfoldModal: React.FC<ExportSheetUnfoldModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-2 sm:p-4 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-5xl max-h-[95dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-7xl max-h-[95dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
           <div className="flex items-center space-x-2.5 min-w-0">
@@ -334,7 +334,8 @@ export const ExportSheetUnfoldModal: React.FC<ExportSheetUnfoldModalProps> = ({
             <GarmentPatternPanel nodes={clothNodes} title={garmentLabel} />
           </div>
         ) : (
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+          <div className="lg:w-[52%] lg:overflow-y-auto overflow-x-clip p-4 sm:p-5 space-y-4 lg:border-r border-slate-200 dark:border-slate-800">
           {/* Fabrication Mode & Mode-Specific Parameters */}
           <div className={sectionClass}>
             <h3 className={sectionTitleClass}>Fabrication Mode &amp; Allowance</h3>
@@ -657,6 +658,10 @@ export const ExportSheetUnfoldModal: React.FC<ExportSheetUnfoldModalProps> = ({
               )}
             </Advanced>
           </div>
+          </div>
+
+          {/* Right column: errors, warnings, and live SVG preview */}
+          <div className="lg:w-[48%] lg:overflow-y-auto overflow-x-clip p-4 sm:p-5 space-y-4 bg-slate-50/50 dark:bg-slate-950/30">
 
           {/* Errors & Warnings */}
           {exportResult && !exportResult.success && (
@@ -728,7 +733,7 @@ export const ExportSheetUnfoldModal: React.FC<ExportSheetUnfoldModalProps> = ({
                 </div>
               </div>
 
-              <div className="relative w-full h-80 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-4 overflow-auto">
+              <div className="relative w-full h-[380px] lg:h-[460px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-4 overflow-auto">
                 <div
                   className={
                     previewActualSize
@@ -740,6 +745,7 @@ export const ExportSheetUnfoldModal: React.FC<ExportSheetUnfoldModalProps> = ({
               </div>
             </div>
           )}
+          </div>
         </div>
         )}
 

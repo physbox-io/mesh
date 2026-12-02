@@ -601,7 +601,7 @@ export function RoughingPassFields({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <Field
           className="lg:col-span-2"
-          label="Flat End Mill Ø (mm)"
+          label="Bit Ø (mm)"
           hint="Diameter of the flat end mill used for bulk material removal before the finishing pass."
         >
           <div className="flex gap-1.5">

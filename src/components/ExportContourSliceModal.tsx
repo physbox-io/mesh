@@ -518,7 +518,7 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-2 sm:p-4 animate-in fade-in duration-200">
-      <div role="dialog" aria-modal="true" aria-label="Export Contour Slices" className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-5xl max-h-[95dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden">
+      <div role="dialog" aria-modal="true" aria-label="Export Contour Slices" className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-7xl max-h-[95dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden">
 
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
@@ -544,8 +544,9 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto overflow-x-clip p-4 sm:p-6 space-y-5">
+        {/* Body: 2-column split on desktop (controls left, preview + diagnostics right) */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
+          <div className="lg:w-[52%] lg:overflow-y-auto overflow-x-clip p-4 sm:p-5 space-y-4 lg:border-r border-slate-200 dark:border-slate-800">
           {/* Machine & material */}
           <div className={sectionClass}>
             <h3 className={sectionTitleClass}>
@@ -744,7 +745,7 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
 
               <Field
                 className="lg:col-span-2"
-                label="Attachments"
+                label="Holding Tabs"
                 hint="Leaves short stretches of each contour uncut, so a cut layer stays held in the sheet instead of dropping out or shifting mid-job. You snap or pare them off before gluing the stack. Affects the G-code only; the SVG download is unchanged."
               >
                 <Segmented
@@ -929,6 +930,10 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
               </Field>
             </Advanced>
           </div>
+          </div>
+
+          {/* Right column: errors, warnings, live preview, and machine status */}
+          <div className="lg:w-[48%] lg:overflow-y-auto overflow-x-clip p-4 sm:p-5 space-y-4 bg-slate-50/50 dark:bg-slate-950/30">
 
           {failure && (
             <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/40 flex items-start space-x-2 text-xs text-red-700 dark:text-red-300">
@@ -985,7 +990,7 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
                   )}
                   {attachments && gcodeResult && (
                     <span title="Uncut bridges holding cut layers in the sheet. Snap or pare them off before gluing the stack.">
-                      Attachments: {gcodeResult.attachmentCount}
+                      Holding Tabs: {gcodeResult.attachmentCount}
                     </span>
                   )}
                   {liveOverlayState?.isLiveJob && (
@@ -1004,7 +1009,7 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
               </div>
 
               <div className="relative rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden">
-                <div className="relative w-full h-80 p-4 overflow-y-auto overflow-x-hidden">
+                <div className="relative w-full h-[380px] lg:h-[440px] p-4 overflow-y-auto overflow-x-hidden">
                   <div className={`relative w-full transition-opacity ${slicePending ? 'opacity-40' : ''}`}>
                     <StaticSvgLayer
                       html={previewSvg}
@@ -1137,6 +1142,7 @@ export const ExportContourSliceModal: React.FC<ExportContourSliceModalProps> = (
               />
               </>
             )}
+          </div>
           </div>
         </div>
 
