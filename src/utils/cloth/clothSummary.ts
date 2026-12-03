@@ -12,6 +12,7 @@ import { legPose, proportions } from './formProportions';
 import { modelForReadBack } from './clothReadBack';
 import { pieceDetails, resolvedGarmentDraft, type PieceDetail } from './garmentReadBack';
 import { fabricTable } from './clothFabrics';
+import { computeClothFitSummary, type ClothFitSummary } from './clothFitAnalysis';
 
 const r1 = (v: number) => +v.toFixed(1);
 
@@ -73,6 +74,8 @@ export interface ClothSummaryReport {
   pieceDetails?: PieceDetail[];
   /** A garment's draft as the builder reads it, every setting its kind fills in (metres here; physics_get_object gives it in mm). */
   draftResolved?: GarmentDraft;
+  /** Live worn fit & strain metrics (p95/max tensile strain, compression, pattern distortion, seam gap). */
+  fitMetrics?: Omit<ClothFitSummary, 'pieces'>;
   vertCount: number;
   triCount: number;
   bboxMm?: {
@@ -129,6 +132,8 @@ export function clothNodeSummary(
     const triCount = flexes.reduce((sum, f) => sum + Math.floor(f.elems.length / 3), 0);
     let bboxMm: ClothSummaryReport['bboxMm'];
     const xpos = opts?.data?.flexvert_xpos;
+    let fitMetrics: ClothSummaryReport['fitMetrics'];
+    const details = pieceDetails(flexes, node.cloth.garment);
     if (xpos && xpos.length >= 3) {
       const coords: [number, number, number][] = [];
       for (const f of flexes) {
@@ -138,11 +143,30 @@ export function clothNodeSummary(
         }
       }
       bboxMm = bboxFromCoords(coords);
+      const fit = computeClothFitSummary(flexes, xpos, {
+        fabrics: opts?.fabrics,
+        stitches: opts?.model?.clothStitches,
+      });
+      if (fit) {
+        const { pieces: fitPieces, ...overall } = fit.summary;
+        fitMetrics = overall;
+        const byName = new Map(fitPieces.map((p) => [p.name, p]));
+        for (const d of details) {
+          const fp = byName.get(d.name);
+          if (fp) {
+            d.wornStrainP95 = fp.wornStrainP95;
+            d.wornStrainMax = fp.wornStrainMax;
+            d.compressionP95 = fp.compressionP95;
+            d.overStretchPct = fp.overStretchPct;
+          }
+        }
+      }
     }
     return {
       pieceCount: pieces.length,
       pieces,
-      pieceDetails: pieceDetails(flexes, node.cloth.garment),
+      pieceDetails: details,
+      ...(fitMetrics ? { fitMetrics } : {}),
       ...(node.cloth.garment ? { draftResolved: resolvedGarmentDraft(node.cloth.garment, fabricTable(opts?.fabrics)) } : {}),
       vertCount,
       triCount,

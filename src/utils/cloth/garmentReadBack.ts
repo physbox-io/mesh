@@ -47,6 +47,14 @@ export interface PieceDetail {
   flatMm?: [number, number];
   /** How far the 95th-percentile triangle stretched to lie flat, as a fraction. */
   strain95?: number;
+  /** 95th-percentile live worn tensile strain (fraction, e.g. 0.042 = 4.2%). */
+  wornStrainP95?: number;
+  /** Peak live worn tensile strain on this piece (fraction). */
+  wornStrainMax?: number;
+  /** 95th-percentile compressive strain / bunching (`1 - λ_min`, fraction). */
+  compressionP95?: number;
+  /** Percentage (0..100) of piece area exceeding fabric `give`. */
+  overStretchPct?: number;
   /** A piece of the lining, or a facing. */
   role?: GarmentPieceRole;
   /** Its face toward the body, where drawn otherwise than its outside (two-sided fabric). */

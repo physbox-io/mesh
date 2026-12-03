@@ -9,6 +9,8 @@ import {
   type DfmReport,
 } from '../utils/dfm';
 import type { SceneNode } from '../types/scene';
+import type { DataMirror, ModelMirror } from '../types/sceneLayer';
+import { analyseClothDfm, shouldUseClothDfm, type ClothFitSummary } from '../utils/cloth/clothFitAnalysis';
 import { livePoses } from './scene/bodyPose';
 import {
   clearDfmFocus,
@@ -44,6 +46,7 @@ const PROCESS_LABEL: Record<DfmProcess, string> = {
   print: '3D print',
   cnc: '3-axis CNC',
   cast: 'Casting',
+  cloth: 'Garment fit',
 };
 
 const SEVERITY_STYLE: Record<DfmFinding['severity'], string> = {
@@ -95,6 +98,91 @@ function toFocusTarget(f: DfmFinding): DfmFocusTarget {
 const scoreTone = (score: number) => score >= 85 ? 'text-emerald-600 dark:text-emerald-400'
   : score >= 60 ? 'text-amber-600 dark:text-amber-400'
     : 'text-rose-600 dark:text-rose-400';
+
+function ClothFitMetricsCard({ fit }: { fit: ClothFitSummary }) {
+  const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+  const sortedPieces = useMemo(
+    () => fit.pieces.slice().sort((a, b) => b.wornStrainP95 - a.wornStrainP95),
+    [fit.pieces],
+  );
+  return (
+    <div className="mb-2 space-y-2">
+      {/* Continuous strain colour ramp legend matching dfmHeatGeometry.strainColor */}
+      <div className="space-y-0.5">
+        <div
+          className="h-2 w-full rounded-full"
+          style={{
+            background: 'linear-gradient(90deg, #1b88d1 0%, #19a974 25%, #f59e0b 50%, #dc2626 100%)',
+          }}
+        />
+        <div className="flex justify-between text-[9px] text-slate-400">
+          <span>0% Relaxed</span>
+          <span>Snug</span>
+          <span>Fabric limit</span>
+          <span>2× Over-stretch</span>
+        </div>
+      </div>
+
+      {/* Headline metrics grid */}
+      <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+        <div className="rounded-lg bg-slate-50 px-2 py-1 dark:bg-slate-800/60">
+          <div className="text-[9px] text-slate-400">Worn p95 strain</div>
+          <div className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{pct(fit.wornStrainP95)}</div>
+        </div>
+        <div className="rounded-lg bg-slate-50 px-2 py-1 dark:bg-slate-800/60">
+          <div className="text-[9px] text-slate-400">Peak strain</div>
+          <div className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{pct(fit.wornStrainMax)}</div>
+        </div>
+        <div className="rounded-lg bg-slate-50 px-2 py-1 dark:bg-slate-800/60">
+          <div className="text-[9px] text-slate-400">Over-limit area</div>
+          <div className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{fit.overStretchPct.toFixed(1)}%</div>
+        </div>
+        <div className="rounded-lg bg-slate-50 px-2 py-1 dark:bg-slate-800/60">
+          <div className="text-[9px] text-slate-400">Bunching p95</div>
+          <div className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{pct(fit.compressionP95)}</div>
+        </div>
+        {fit.patternStrainP95 !== undefined && (
+          <div className="rounded-lg bg-slate-50 px-2 py-1 dark:bg-slate-800/60">
+            <div className="text-[9px] text-slate-400">Pattern p95</div>
+            <div className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{pct(fit.patternStrainP95)}</div>
+          </div>
+        )}
+        {fit.seamGapMaxMm !== undefined && (
+          <div className="rounded-lg bg-slate-50 px-2 py-1 dark:bg-slate-800/60">
+            <div className="text-[9px] text-slate-400">Max seam gap</div>
+            <div className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{fit.seamGapMaxMm.toFixed(1)} mm</div>
+          </div>
+        )}
+      </div>
+
+      {/* Compact per-piece strain breakdown */}
+      {sortedPieces.length > 0 && (
+        <div className="rounded-lg border border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-[1fr_auto_auto_auto] gap-x-2 border-b border-slate-100 px-2 py-1 text-[9px] font-semibold uppercase tracking-wide text-slate-400 dark:border-slate-800">
+            <span>Piece</span>
+            <span className="text-right">p95</span>
+            <span className="text-right">Peak</span>
+            <span className="text-right">Bunch</span>
+          </div>
+          <div className="max-h-28 divide-y divide-slate-100 overflow-y-auto text-[10px] dark:divide-slate-800/70">
+            {sortedPieces.map((p) => (
+              <div key={`${p.bodyName}:${p.name}`} className="grid grid-cols-[1fr_auto_auto_auto] gap-x-2 px-2 py-0.5 tabular-nums">
+                <span className="truncate text-slate-700 dark:text-slate-300" title={`${p.bodyName} · ${p.name}`}>
+                  {p.name}
+                </span>
+                <span className={`text-right font-medium ${p.wornStrainP95 > p.strainLimit ? 'text-rose-600 dark:text-rose-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                  {pct(p.wornStrainP95)}
+                </span>
+                <span className="text-right text-slate-500 dark:text-slate-400">{pct(p.wornStrainMax)}</span>
+                <span className="text-right text-slate-500 dark:text-slate-400">{pct(p.compressionP95)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function PassedBadges({ passed }: { passed: DfmFinding[] }) {
   if (passed.length === 0) return null;
@@ -337,8 +425,15 @@ export function DfmHUD() {
     return hit ? (hit.name || hit.id) : null;
   }, [sceneGraph, selectedNodeId]);
 
-  // The machine lens is not a setting: it follows the bench.
-  const lens = dfmEnabled ? dfmLensFor(machineTarget) : null;
+  // The machine lens is not a setting: it follows the bench, or switches to
+  // garment fit & strain automatically when inspecting cloth.
+  const model = useStore(state => state.model as ModelMirror | null);
+  const data = useStore(state => state.data as DataMirror | null);
+  const useClothLens = useMemo(
+    () => Boolean(dfmEnabled && sceneGraph && shouldUseClothDfm(sceneGraph.nodes || [], selectedNodeId)),
+    [dfmEnabled, sceneGraph, selectedNodeId],
+  );
+  const lens: DfmProcess | null = dfmEnabled ? (useClothLens ? 'cloth' : dfmLensFor(machineTarget)) : null;
   // What the Mold dialog's Rigid tab last poured: the casting lens's thinnest
   // section is the material's (epoxy fills a millimetre, plaster three).
   const castMaterial = useCastDialog((s) => s.materialByTab.rigid);
@@ -370,9 +465,17 @@ export function DfmHUD() {
     [sceneGraph, live],
   );
 
-  // Worked out off the main thread; an edit on the same part leaves the last
-  // report standing until the new one is in, while switching parts clears it.
-  const report = useDfmReport(effectiveScene, open ? lens : null, bench);
+  // Worked out off the main thread for rigid parts, and inline (<2 ms) for live cloth strain.
+  const rigidReport = useDfmReport(effectiveScene, open && lens && lens !== 'cloth' ? lens : null, bench);
+  const clothReport = useMemo(() => {
+    void recompileId;
+    if (!open || lens !== 'cloth' || !sceneGraph) return null;
+    return analyseClothDfm(sceneGraph.nodes || [], model, data, {
+      nodeId: selectedNodeId,
+      fabrics: sceneGraph.fabrics,
+    });
+  }, [open, lens, sceneGraph, model, data, selectedNodeId, recompileId]);
+  const report = lens === 'cloth' ? clothReport : rigidReport;
   // Only paid for while the section is expanded: sampling the scene again on
   // every keystroke for a section nobody opened is not free.
   const castReport = useDfmReport(effectiveScene, open && castOpen ? 'cast' : null, bench);
@@ -470,13 +573,15 @@ export function DfmHUD() {
       : null;
 
   const processDescriptor =
-    lens === 'print'
-      ? printer.process === 'resin'
-        ? 'Resin print'
-        : `${PROCESS_LABEL.print} in ${filamentSpec(filament).label}`
-      : lens
-        ? `${PROCESS_LABEL[lens]} in ${materialSpec(material).label}`
-        : null;
+    lens === 'cloth'
+      ? PROCESS_LABEL.cloth
+      : lens === 'print'
+        ? printer.process === 'resin'
+          ? 'Resin print'
+          : `${PROCESS_LABEL.print} in ${filamentSpec(filament).label}`
+        : lens
+          ? `${PROCESS_LABEL[lens]} in ${materialSpec(material).label}`
+          : null;
 
   return (
     <div
@@ -576,12 +681,15 @@ export function DfmHUD() {
           )}
 
           {lens && report && (
-            <ReportBody
-              report={report}
-              activeId={activeFinding?.id ?? null}
-              onSelectFinding={handleSelectFinding}
-              onRunAction={handleRunAction}
-            />
+            <>
+              {report.clothFit && <ClothFitMetricsCard fit={report.clothFit} />}
+              <ReportBody
+                report={report}
+                activeId={activeFinding?.id ?? null}
+                onSelectFinding={handleSelectFinding}
+                onRunAction={handleRunAction}
+              />
+            </>
           )}
 
           {live && (

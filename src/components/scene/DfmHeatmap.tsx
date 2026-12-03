@@ -3,8 +3,10 @@ import * as THREE from 'three';
 import { useStore } from '../../store/useStore';
 import { useCastDialog } from '../../store/castDialogStore';
 import { dfmLensFor } from '../../utils/dfm';
+import { analyseClothDfm, shouldUseClothDfm } from '../../utils/cloth/clothFitAnalysis';
 import { getLivePosedScene, useDfmFocus, useDfmReport } from '../../utils/dfmWorkerClient';
 import { buildHeatGeometry } from '../../utils/dfmHeatGeometry';
+import type { DataMirror, ModelMirror } from '../../types/sceneLayer';
 import { livePoses } from './bodyPose';
 
 /**
@@ -44,12 +46,19 @@ function DfmHeatmapActive() {
   const selectedNodeId = useStore(state => state.selectedNodeId);
   const recompileId = useStore(state => state.recompileId);
   const isPlaying = useStore(state => state.isPlaying);
+  const model = useStore(state => state.model as ModelMirror | null);
+  const data = useStore(state => state.data as DataMirror | null);
   const { checkAllAsPlate } = useDfmFocus();
+
+  const useClothLens = useMemo(
+    () => !castOpen && Boolean(sceneGraph && shouldUseClothDfm(sceneGraph.nodes || [], selectedNodeId)),
+    [castOpen, sceneGraph, selectedNodeId],
+  );
 
   // Follows the panel: the casting section takes the colours with it, because
   // reading about undercuts while the viewport is still shaded for overhangs
   // is worse than showing neither. Rolled up, it stops sampling entirely.
-  const lens = castOpen ? 'cast' : dfmLensFor(machineTarget);
+  const lens = useClothLens ? null : (castOpen ? 'cast' : dfmLensFor(machineTarget));
 
   // Align heatmap triangles with post-simulation / VoltLink body poses using
   // the exact same shared SceneGraph reference as DfmHUD so both hit one cache.
@@ -79,7 +88,16 @@ function DfmHeatmapActive() {
     }),
     [material, filament, stock, printBed, printer, selectedNodeId, checkAllAsPlate, castMaterial],
   );
-  const report = useDfmReport(effectiveScene, lens, bench);
+  const rigidReport = useDfmReport(effectiveScene, lens, bench);
+  const clothReport = useMemo(() => {
+    void recompileId;
+    if (!useClothLens || !sceneGraph) return null;
+    return analyseClothDfm(sceneGraph.nodes || [], model, data, {
+      nodeId: selectedNodeId,
+      fabrics: sceneGraph.fabrics,
+    });
+  }, [useClothLens, sceneGraph, model, data, selectedNodeId, recompileId]);
+  const report = useClothLens ? clothReport : rigidReport;
 
   const geometry = useMemo(() => {
     if (!report) return null;
@@ -105,9 +123,9 @@ function DfmHeatmapActive() {
     >
       <meshBasicMaterial
         vertexColors
-        side={THREE.FrontSide}
+        side={report?.heatMode === 'strain' ? THREE.DoubleSide : THREE.FrontSide}
         transparent
-        opacity={0.85}
+        opacity={report?.heatMode === 'strain' ? 0.78 : 0.85}
         depthWrite={false}
       />
     </mesh>

@@ -16,6 +16,8 @@ import {
   SUPPORTED_CAST_MATERIAL_IDS,
   type DfmProcess,
 } from '../../utils/dfm';
+import { analyseClothDfm, sceneHasCloth } from '../../utils/cloth/clothFitAnalysis';
+import type { DataMirror, ModelMirror } from '../../types/sceneLayer';
 import { getNodeWorldTransform } from '../../utils/laserCutExporter';
 import { mcpMoldSubject, type MoldSubject } from '../../utils/moldSubject';
 import { isPourTooling } from '../../utils/pourTooling';
@@ -24,7 +26,18 @@ import type { SceneGraph, SceneNode } from '../../types/scene';
 import { findNodeInScene } from './bridgeUtils';
 import type { McpCommands } from './types';
 
-const PROCESSES: Record<string, DfmProcess> = { print: 'print', fdm: 'print', cnc: 'cnc', machining: 'cnc', cast: 'cast', mold: 'cast' };
+const PROCESSES: Record<string, DfmProcess> = {
+  print: 'print',
+  fdm: 'print',
+  cnc: 'cnc',
+  machining: 'cnc',
+  cast: 'cast',
+  mold: 'cast',
+  cloth: 'cloth',
+  garment: 'cloth',
+  fit: 'cloth',
+  strain: 'cloth',
+};
 
 const mm = (v: number) => Math.round(v * 10000) / 10;
 
@@ -99,9 +112,61 @@ export const dfmCommands: McpCommands = {
     const resolveId = (v: unknown) => (toId ? toId(v) : v);
     const rawProcess = typeof msg.process === 'string' ? msg.process.toLowerCase() : undefined;
     const asked = rawProcess !== undefined && Object.hasOwn(PROCESSES, rawProcess) ? PROCESSES[rawProcess] : undefined;
-    if (msg.process !== undefined && !asked) return { ok: false, error: "process is 'print', 'cnc' or 'cast'." };
-    // Default: what the bench is set up for, as the panel's lens follows it.
-    const process: DfmProcess = asked ?? (state.machineTarget === 'fdm' ? 'print' : 'cnc');
+    if (msg.process !== undefined && !asked) return { ok: false, error: "process is 'print', 'cnc', 'cast' or 'cloth'." };
+
+    const sceneGraph = store?.sceneGraph ?? state.sceneGraph;
+    const resolveNode = (id: string) => findNodeInScene(sceneGraph.nodes, resolveId(id) as string);
+    const named = typeof msg.masterId === 'string'
+      ? msg.masterId.split(',').map((x) => x.trim()).filter(Boolean)
+      : [];
+    const namedNodes = named.map(resolveNode).filter((n): n is SceneNode => Boolean(n));
+    const hasNonFormRigid = (nodes: SceneNode[]): boolean =>
+      nodes.some((n) => (!n.cloth && !n.bodyForm && (n.geoms?.length ?? 0) > 0) || (n.children?.length ? hasNonFormRigid(n.children) : false));
+    const autoCloth = asked === undefined && (
+      (namedNodes.length > 0 && namedNodes.every((n) => Boolean(n.cloth)))
+      || (named.length === 0 && sceneHasCloth(sceneGraph.nodes) && !hasNonFormRigid(sceneGraph.nodes))
+    );
+    // Default: garment fit when checking cloth, otherwise what the bench is set up for.
+    const process: DfmProcess = asked ?? (autoCloth ? 'cloth' : (state.machineTarget === 'fdm' ? 'print' : 'cnc'));
+
+    if (process === 'cloth') {
+      if (named.length > 0 && namedNodes.length !== named.length) {
+        const missing = named.filter((id) => !resolveNode(id));
+        return { ok: false, error: `No body called ${missing.join(', ')}.` };
+      }
+      const report = analyseClothDfm(
+        sceneGraph.nodes,
+        state.model as ModelMirror | null,
+        state.data as DataMirror | null,
+        {
+          nodeId: namedNodes.length === 1 ? namedNodes[0].id : null,
+          fabrics: sceneGraph.fabrics,
+        },
+      );
+      if (!report || !report.clothFit) {
+        return { ok: false, error: 'No settled cloth geometry found to analyse — load or build a cloth garment first.' };
+      }
+      return {
+        ok: true,
+        process: 'cloth',
+        checked: {
+          label: namedNodes.length ? namedNodes.map((n) => n.name || n.id).join(' and ') : 'all cloth',
+          ids: namedNodes.length ? namedNodes.map((n) => n.id) : sceneGraph.nodes.filter((n) => Boolean(n.cloth)).map((n) => n.id),
+        },
+        score: report.score,
+        summary: report.summary,
+        clothFit: report.clothFit,
+        findings: report.findings.filter((f) => !f.passed).map((f) => ({
+          id: f.id,
+          severity: f.severity,
+          title: f.title,
+          detail: f.detail,
+          fix: f.fix,
+          atMm: f.position.map(mm),
+        })),
+        warnings: report.warnings,
+      };
+    }
 
     const rawCastMaterial = msg.castMaterial !== undefined ? msg.castMaterial : msg.cast_material;
     const resolvedCast = rawCastMaterial !== undefined && rawCastMaterial !== null
@@ -133,11 +198,6 @@ export const dfmCommands: McpCommands = {
       return { ok: false, error: 'master_id must be a body id or name string.' };
     }
 
-    const sceneGraph = store?.sceneGraph ?? state.sceneGraph;
-    const resolveNode = (id: string) => findNodeInScene(sceneGraph.nodes, resolveId(id) as string);
-    const named = typeof msg.masterId === 'string'
-      ? msg.masterId.split(',').map((x) => x.trim()).filter(Boolean)
-      : [];
     // When multiple explicit IDs are passed, default include_children to false so
     // listing a parent + its panels does not silently pull in unrequested child
     // hardware or collapse the checked list to the parent.

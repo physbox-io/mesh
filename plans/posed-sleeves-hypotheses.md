@@ -22,3 +22,10 @@ On an `80°`-bent arm of sleeve radius `R ≈ 75–95 mm`:
 
 3. **Hypothesis C — Default Mannequin Pose (`FIGURE_DEFAULTS.elbowBend`)**:
    - `FIGURE_DEFAULTS` currently sets `elbowBend: 80` (`armAngle: 45`), holding forearms nearly horizontal in front of the torso. Standard dressmakers' / LookBook studio forms use a relaxed `20°–30°` elbow bend (`dartedSheath` uses `25°`). Keep `80°+` in pose/dart/two-piece-sleeve tests (`garmentDraftPose.test.ts`, `garmentTwoPieceSleeve.test.ts`), and consider whether `25°–35°` is a better studio default once Hypothesis A is in place.
+
+## Follow-Up Notes (2026-12-02)
+
+1. **Physical Realism of Garment Construction vs. Analytic Shell Carry**:
+   - `kinematicSleeveBend.ts` currently drafts on `15°` and carries the sleeve onto a refilleted `R_turn = R_sleeve + 18 mm` tube before `ClothSim.settleNow()`. While visually clean and free of lining poke-through, analytic pre-deformations and shell-first construction can still introduce physically impossible initial states compared to sewing flat cut panels around a real articulated skeleton and bending the limb kinematically inside the XPBD solver. Revisit full physical-first construction / articulated-bone XPBD pose draping in a dedicated pass.
+2. **Collar / Lapel on `shirt_and_jacket_on_form`**:
+   - The jacket collar and lapel fold on `shirt_and_jacket_on_form` sit/crease awkwardly near the neckline/break. Needs a dedicated collar/lapel geometry & settle audit.

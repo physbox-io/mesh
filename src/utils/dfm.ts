@@ -42,6 +42,7 @@ import { overhangDeg, supportArea } from './printSupport';
 import { trappedAirInSoup } from './trappedAir';
 import { CAST_MATERIALS, castMaterial, resolveCastMaterial, type CastMaterialId } from './castMaterials';
 import type { SceneGraph, SceneNode } from '../types/scene';
+import type { ClothFitSummary } from './cloth/clothFitAnalysis';
 
 export type DfmExtraCastMaterialId = 'pewter' | 'zinc' | 'iron';
 export type DfmCastMaterialId = CastMaterialId | DfmExtraCastMaterialId;
@@ -112,7 +113,7 @@ export function resolveDfmCastMaterial(value: unknown): ResolvedDfmCastMaterial 
 /** Minimum recommended air gap between opposing walls in a print-in-place assembly, mm. */
 export const PRINT_MIN_AIR_GAP_MM = 0.35;
 
-export type DfmProcess = 'print' | 'cnc' | 'cast';
+export type DfmProcess = 'print' | 'cnc' | 'cast' | 'cloth';
 export type DfmSeverity = 'critical' | 'warning' | 'info';
 
 /** Serializable 1-click remediation actions attached to findings; executed by DfmHUD. */
@@ -434,6 +435,10 @@ export interface DfmReport {
   minWallMm?: number;
   /** Resolved casting material id when `process === 'cast'`. */
   castMaterial?: DfmCastMaterialId;
+  /** Colour-ramp mode for `DfmHeatmap` (`'defect'` hides 0-heat faces; `'strain'` shades the full garment). */
+  heatMode?: 'defect' | 'strain';
+  /** Live garment fit & strain metrics when `process === 'cloth'`. */
+  clothFit?: ClothFitSummary;
 }
 
 const RAD = 180 / Math.PI;
