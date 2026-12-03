@@ -686,8 +686,8 @@ export function attachedLiningPieces(
 
       const tackDep = Math.max(h.thickness, 0.002);
       const wantDep = isTacked ? tackDep : Math.min(liningDepth * ins, Math.max(liningDepth, 0.0048));
-      const dep = (isSewn || !opts.maxDepthAt) ? wantDep : opts.maxDepthAt(at, nrm, wantDep, h.thickness);
-      if (!isTacked && dep < wantDep - 1e-5) clampedCount++;
+      const dep = !opts.maxDepthAt ? wantDep : opts.maxDepthAt(at, nrm, wantDep, isSewn ? Math.min(h.thickness, 0.0005) : h.thickness);
+      if (dep < wantDep - 1e-5) clampedCount++;
       if (isTacked) {
         const bary: [number, number, number] = [0, 0, 0];
         if (a === b) {
@@ -771,18 +771,44 @@ export function attachedLiningPieces(
         opts.keepClearOfShell(startOut[i]);
       }
     };
-    if (clampedCount >= 5) keepClear();
-    untangle([{ start: startOut, uv: uvOut, tris: trisOut, fixed: fixedSet, farFromSeam: new Set(), tackTris: tackTrisLocal }], clampedCount >= 5 ? keepClear : () => {}, hostInward);
-    if (clampedCount >= 5 && opts.shellHost) {
-      untangle([{ start: startOut, uv: uvOut, tris: trisOut, fixed: fixedSet, farFromSeam: new Set() }], () => {}, opts.shellHost);
-      untangle([{ start: startOut, uv: uvOut, tris: trisOut, fixed: fixedSet, farFromSeam: new Set(), tackTris: tackTrisLocal }], () => {}, hostInward);
+    const pieceIn = { start: startOut, uv: uvOut, tris: trisOut, fixed: fixedSet, farFromSeam: new Set<number>(), tackTris: tackTrisLocal };
+    const pieceShell = { start: startOut, uv: uvOut, tris: trisOut, fixed: fixedSet, farFromSeam: new Set<number>() };
+    // Combine the garment shell host (if any) with sibling attached hosts (e.g. hoodR when lining hoodL)
+    // so an attached lining never pokes across a centre seam into its sibling outer piece.
+    const siblings = hosts.filter((o) => o !== h);
+    let combinedShellHost = opts.shellHost;
+    if (siblings.length) {
+      const cx: number[][] = opts.shellHost ? opts.shellHost.x.slice() : [];
+      const ctris: number[] = opts.shellHost ? opts.shellHost.tris.slice() : [];
+      const cNrm: number[][] = [];
+      if (opts.shellHost) for (let i = 0; i < opts.shellHost.x.length; i++) cNrm.push(opts.shellHost.normalOf(i));
+      for (const sib of siblings) {
+        const base = cx.length;
+        const { normals: sibN } = vertexNormals(sib.points, sib.tris);
+        for (let i = 0; i < sib.points.length; i++) {
+          cx.push(sib.points[i]);
+          cNrm.push([-sibN[i][0], -sibN[i][1], -sibN[i][2]]);
+        }
+        for (let t = 0; t < sib.tris.length; t++) ctris.push(base + sib.tris[t]);
+      }
+      combinedShellHost = { x: cx, tris: ctris, normalOf: (i: number) => cNrm[i] };
+    }
+    const sandwichClear = combinedShellHost ? 0.0012 : undefined;
+    if (clampedCount > 0) keepClear();
+    untangle([pieceIn], clampedCount > 0 ? keepClear : () => {}, hostInward, sandwichClear);
+    if (combinedShellHost) {
+      for (let round = 0; round < 4; round++) {
+        const okShell = untangle([pieceShell], () => {}, combinedShellHost, sandwichClear);
+        const okHost = untangle([pieceIn], keepClear, hostInward, sandwichClear);
+        if (okShell && okHost) break;
+      }
     }
 
     const tackDepDefault = Math.max(h.thickness, 0.002);
     const tacks: AttachedLiningPiece['tacks'] = [];
     for (let i = 0; i < uvOut.length; i++) {
       if (tackedFlag[i] && tackInfo[i]) {
-        const off = clampedCount >= 5 ? tackInfo[i]!.offset : -tackDepDefault;
+        const off = clampedCount > 0 ? tackInfo[i]!.offset : -tackDepDefault;
         tacks.push({ local: i, tri: tackInfo[i]!.tri, bary: tackInfo[i]!.bary, offset: off });
       }
     }

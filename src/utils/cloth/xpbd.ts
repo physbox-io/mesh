@@ -1844,6 +1844,32 @@ export class ClothSim {
     if (carryHeld) this.rebaseCarried();
     this.syncAeroBaselines();
     this.settled = true;
+    // If a laid-out garment still has a closed-phase seam finishing its last few mm
+    // (e.g. a lining shoulder corner), give it a brief live-cadence finish so the
+    // scene starts with every seam shut.
+    if (!carryHeld && this.pieces.some((pc) => pc.model.laidOut)) {
+      const x = this.x;
+      const stillOpen = () => {
+        for (let k = 0; k < this.stitchGap.length; k++) {
+          if (!this.stitchOn[k] || this.stitchSew[k] > 0) continue;
+          const a = this.stitches[2 * k], b = this.stitches[2 * k + 1];
+          if (Math.hypot(x[3 * a] - x[3 * b], x[3 * a + 1] - x[3 * b + 1], x[3 * a + 2] - x[3 * b + 2]) > 0.007) return true;
+        }
+        return false;
+      };
+      if (stillOpen()) {
+        const env: ClothEnv = { gravity: [0, 0, -9.81], wind: [0, 0, 0], airDensity: 1.225 };
+        const started = performance.now();
+        for (let s = 0; s < 15 && stillOpen() && performance.now() - started <= SETTLE_BUDGET_MS; s++) {
+          this.advance(0.02, env);
+        }
+        this.collidePending();
+        this.time = 0; this.accumulator = 0;
+        this.v.fill(0); this.prev.set(this.x);
+        this.ccdFrom = Float64Array.from(this.x);
+        this.ccdSince = 0;
+      }
+    }
   }
 
   /**

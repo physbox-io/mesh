@@ -195,9 +195,19 @@ function openingLips(x: number[][], hostTris: number[], normalOf: (p: number) =>
       pick.set(g, best);
       rest.set(g, all.filter((p) => p !== best));
     }
+    const picked = new Set(pick.values());
     const other = new Set([...rest.values()].flat());
-    const tris: number[] = [];
-    if (other.size) { for (let t = 0; t < hostTris.length; t += 3) if (!other.has(hostTris[t]) && !other.has(hostTris[t + 1]) && !other.has(hostTris[t + 2])) tris.push(hostTris[t], hostTris[t + 1], hostTris[t + 2]); }
+    const tris: number[] = [], extra: number[] = [];
+    if (other.size) {
+      for (let t = 0; t < hostTris.length; t += 3) {
+        const a = hostTris[t], b = hostTris[t + 1], c = hostTris[t + 2];
+        if (other.has(a) || other.has(b) || other.has(c)) continue;
+        // Prefer triangles touching the chosen lip so ties at an opening's unsplit tip stay on that lip.
+        if (picked.has(a) || picked.has(b) || picked.has(c)) tris.push(a, b, c);
+        else extra.push(a, b, c);
+      }
+      tris.push(...extra);
+    }
     return { pick, rest, tris: other.size ? tris : hostTris };
   };
 }

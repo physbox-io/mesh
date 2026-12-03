@@ -12,6 +12,7 @@
  */
 
 import type { LimbPath } from './limbPath';
+import { contourStep, edgeStep, findCrossings, regionStep, untangleMesh } from './clothUntangle';
 
 type V3 = number[];
 const sub = (a: V3, b: V3) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -265,7 +266,8 @@ export function relaxFitted(
     });
     if (it % 6 === 5 || it === passes - 1) pushOut();
   }
-  let ok = untangle(pieces, pushOut, host);
+  let ok = untangle(pieces, pushOut, host, HOST_CLEAR, pairs);
+  const savedAfterFirst = !ok ? pieces.map((pc) => pc.start.map((q) => q.slice())) : null;
   for (let retry = 0; retry < 6 && !ok; retry++) {
     for (let s = 0; s < 4; s++) {
       pieces.forEach((pc, k) => {
@@ -275,8 +277,25 @@ export function relaxFitted(
           for (let q = 0; q < 3; q++) { let m = 0; for (const j of nb) m += was[j][q]; pc.start[i][q] = 0.5 * was[i][q] + 0.5 * (m / nb.length); }
         });
       });
+      for (const [ka, a, kb, b] of pairs) {
+        const A = pieces[ka], B = pieces[kb], pa = A.start[a], pb = B.start[b];
+        const wa = A.fixed.has(a) ? 0 : 1, wb = B.fixed.has(b) ? 0 : 1;
+        if (!wa && !wb) continue;
+        const d = sub(pb, pa), c = 0.5 / (wa + wb);
+        for (let q = 0; q < 3; q++) { pa[q] += wa * c * 2 * d[q]; pb[q] -= wb * c * 2 * d[q]; }
+      }
     }
-    ok = untangle(pieces, () => {}, host);
+    pushOut();
+    ok = untangle(pieces, () => {}, host, HOST_CLEAR, pairs);
+  }
+  if (!ok && savedAfterFirst) {
+    pieces.forEach((pc, k) => {
+      for (let i = 0; i < pc.start.length; i++) {
+        pc.start[i][0] = savedAfterFirst[k][i][0];
+        pc.start[i][1] = savedAfterFirst[k][i][1];
+        pc.start[i][2] = savedAfterFirst[k][i][2];
+      }
+    });
   }
   return ok;
 }
@@ -304,10 +323,16 @@ const HOST_CLEAR = 0.005;
  * lift offending vertices outward along the crossed host normal (its sewn side held),
  * and kept clear again, until nothing crosses.
  */
-export function untangle(pieces: FitRelaxPiece[], keepClear: (moved?: Set<number>) => void = () => {}, host?: HostMesh): boolean {
+export function untangle(pieces: FitRelaxPiece[], keepClear: (moved?: Set<number>) => void = () => {}, host?: HostMesh, hostClear = HOST_CLEAR, pairs: [number, number, number, number][] = []): boolean {
   const base: number[] = [];
   let total = 0;
   for (const pc of pieces) { base.push(total); total += pc.start.length; }
+  const uf = Int32Array.from({ length: total }, (_, i) => i);
+  const rootOf = (i: number): number => { while (uf[i] !== i) { uf[i] = uf[uf[i]]; i = uf[i]; } return i; };
+  for (const [ka, a, kb, b] of pairs) {
+    const ra = rootOf(base[ka] + a), rb = rootOf(base[kb] + b);
+    if (ra !== rb) uf[ra] = rb;
+  }
   const pos = (g: number) => { let k = pieces.length - 1; while (base[k] > g) k--; return pieces[k].start[g - base[k]]; };
   const fixed = (g: number) => { let k = pieces.length - 1; while (base[k] > g) k--; return pieces[k].fixed.has(g - base[k]); };
   const tacked = new Map<number, number[]>();
@@ -383,7 +408,8 @@ export function untangle(pieces: FitRelaxPiece[], keepClear: (moved?: Set<number
         if (seen.has(t)) continue;
         seen.add(t);
         const x = tris[3 * t], y = tris[3 * t + 1], z = tris[3 * t + 2];
-        if (x === a || y === a || z === a || x === b || y === b || z === b) continue;
+        const ra = rootOf(a), rb = rootOf(b), rx = rootOf(x), ry = rootOf(y), rz = rootOf(z);
+        if (rx === ra || ry === ra || rz === ra || rx === rb || ry === rb || rz === rb) continue;
         if (segThroughTri(pa, pb, pos(x), pos(y), pos(z))) for (const v of [a, b, x, y, z]) hit.add(v);
       }
     }
@@ -410,11 +436,11 @@ export function untangle(pieces: FitRelaxPiece[], keepClear: (moved?: Set<number
           const n = hostTriNrm[t], p0 = host.x[i0];
           const ha = dot(sub(pa, p0), n), hb = dot(sub(pb, p0), n);
           let pushed = false;
-          if (ha < HOST_CLEAR && !fixed(a)) { addPush(a, n.map((c) => c * (HOST_CLEAR - ha))); pushed = true; }
-          if (hb < HOST_CLEAR && !fixed(b)) { addPush(b, n.map((c) => c * (HOST_CLEAR - hb))); pushed = true; }
+          if (ha < hostClear && !fixed(a)) { addPush(a, n.map((c) => c * (hostClear - ha))); pushed = true; }
+          if (hb < hostClear && !fixed(b)) { addPush(b, n.map((c) => c * (hostClear - hb))); pushed = true; }
           if (!pushed) {
-            if (!fixed(a)) addPush(a, n.map((c) => c * HOST_CLEAR));
-            if (!fixed(b)) addPush(b, n.map((c) => c * HOST_CLEAR));
+            if (!fixed(a)) addPush(a, n.map((c) => c * hostClear));
+            if (!fixed(b)) addPush(b, n.map((c) => c * hostClear));
           }
         }
       }
@@ -439,7 +465,7 @@ export function untangle(pieces: FitRelaxPiece[], keepClear: (moved?: Set<number
           const hRef = Math.max(dot(p0, n), dot(p1, n));
           for (const v of [a, b, c]) {
             const hv = dot(pos(v), n);
-            if (hv < hRef + HOST_CLEAR) addPush(v, n.map((q) => q * (hRef + HOST_CLEAR - hv)));
+            if (hv < hRef + hostClear) addPush(v, n.map((q) => q * (hRef + hostClear - hv)));
           }
         }
       }
@@ -464,7 +490,110 @@ export function untangle(pieces: FitRelaxPiece[], keepClear: (moved?: Set<number
       const q = pos(v);
       for (let k = 0; k < 3; k++) q[k] += sum[k] / cnt;
     }
+    for (const [ka, a, kb, b] of pairs) {
+      const ga = base[ka] + a, gb = base[kb] + b;
+      if (!moved.has(ga) && !moved.has(gb)) continue;
+      const wa = fixed(ga) ? 0 : 1, wb = fixed(gb) ? 0 : 1;
+      if (!wa && !wb) continue;
+      const pa = pos(ga), pb = pos(gb), d = sub(pb, pa), c = 0.5 / (wa + wb);
+      for (let k = 0; k < 3; k++) { pa[k] += wa * c * 2 * d[k]; pb[k] -= wb * c * 2 * d[k]; }
+      if (wa) moved.add(ga);
+      if (wb) moved.add(gb);
+    }
     keepClear(moved);
+  }
+  // Fallback: contour/region/edge untangling (Volino & Magnenat-Thalmann) on remaining
+  // crossings, holding sewn vertices and host triangles fixed.
+  if (total > 0) {
+    const hostMap = new Map<number, number>();
+    const T = tris.slice();
+    if (host && hostGrid.size) {
+      // Only include host triangles overlapping the pieces' bounding box (+2 cm pad),
+      // instead of the entire garment host mesh.
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (let g = 0; g < total; g++) {
+        const p = pos(g);
+        for (let k = 0; k < 3; k++) {
+          if (p[k] < lo[k]) lo[k] = p[k];
+          if (p[k] > hi[k]) hi[k] = p[k];
+        }
+      }
+      const pad = 0.02;
+      const usedHostTris = new Set<number>();
+      for (const list of hostGrid.values()) {
+        for (const t of list) {
+          if (usedHostTris.has(t)) continue;
+          const a = host.x[host.tris[3 * t]], b = host.x[host.tris[3 * t + 1]], c = host.x[host.tris[3 * t + 2]];
+          if (
+            Math.max(a[0], b[0], c[0]) < lo[0] - pad || Math.min(a[0], b[0], c[0]) > hi[0] + pad ||
+            Math.max(a[1], b[1], c[1]) < lo[1] - pad || Math.min(a[1], b[1], c[1]) > hi[1] + pad ||
+            Math.max(a[2], b[2], c[2]) < lo[2] - pad || Math.min(a[2], b[2], c[2]) > hi[2] + pad
+          ) continue;
+          usedHostTris.add(t);
+        }
+      }
+      for (const t of usedHostTris) {
+        for (let e = 0; e < 3; e++) {
+          const hp = host.tris[3 * t + e];
+          let hiIdx = hostMap.get(hp);
+          if (hiIdx === undefined) { hiIdx = total + hostMap.size; hostMap.set(hp, hiIdx); }
+          T.push(hiIdx);
+        }
+      }
+    }
+    const nAll = total + hostMap.size;
+    const X = new Float64Array(3 * nAll), w = new Float64Array(nAll);
+    for (let g = 0; g < total; g++) {
+      const p = pos(g);
+      X[3 * g] = p[0]; X[3 * g + 1] = p[1]; X[3 * g + 2] = p[2];
+      w[g] = fixed(g) ? 0 : 1;
+    }
+    if (host) for (const [hp, hi] of hostMap) {
+      const p = host.x[hp];
+      X[3 * hi] = p[0]; X[3 * hi + 1] = p[1]; X[3 * hi + 2] = p[2];
+    }
+    const stitchPairs: number[] = [];
+    for (const [ka, a, kb, b] of pairs) stitchPairs.push(base[ka] + a, base[kb] + b);
+    for (const [v, hTri] of tacked) {
+      for (const hp of hTri) {
+        const hi = hostMap.get(hp);
+        if (hi !== undefined) stitchPairs.push(v, hi);
+      }
+    }
+    const um = untangleMesh(nAll, Int32Array.from(T), stitchPairs);
+    let cx = findCrossings(X, um);
+    if (!cx.length) return true;
+    const initC = cx.length;
+    let bestC = initC;
+    const bestX = X.slice(0, 3 * total);
+    const dx = new Float64Array(3 * nAll), count = new Float64Array(nAll);
+    const modes = [contourStep, regionStep, edgeStep];
+    for (let it = 0, mode = 0; it < 120 && cx.length && mode < modes.length; it++) {
+      if (!modes[mode](X, w, um, cx, 0.0025, dx, count)) { mode++; continue; }
+      for (let k = 0; k < 3 * total; k++) X[k] += dx[k];
+      // Keep sewn inter-piece seam pairs welded so the two halves never tear apart during untangling.
+      for (const [ka, a, kb, b] of pairs) {
+        const ga = base[ka] + a, gb = base[kb] + b;
+        const wa = w[ga], wb = w[gb], ws = wa + wb;
+        if (!ws) continue;
+        const a3 = 3 * ga, b3 = 3 * gb;
+        const mx = (X[a3] * wb + X[b3] * wa) / ws;
+        const my = (X[a3 + 1] * wb + X[b3 + 1] * wa) / ws;
+        const mz = (X[a3 + 2] * wb + X[b3 + 2] * wa) / ws;
+        if (wa) { X[a3] = mx; X[a3 + 1] = my; X[a3 + 2] = mz; }
+        if (wb) { X[b3] = mx; X[b3 + 1] = my; X[b3 + 2] = mz; }
+      }
+      cx = findCrossings(X, um);
+      if (cx.length < bestC) { bestC = cx.length; bestX.set(X.subarray(0, 3 * total), 0); }
+    }
+    if (bestC < initC) {
+      for (let g = 0; g < total; g++) {
+        if (fixed(g)) continue;
+        const p = pos(g);
+        p[0] = bestX[3 * g]; p[1] = bestX[3 * g + 1]; p[2] = bestX[3 * g + 2];
+      }
+      if (bestC === 0) return true;
+    }
   }
   return false;
 }

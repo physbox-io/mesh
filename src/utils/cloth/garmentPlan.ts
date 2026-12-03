@@ -270,7 +270,7 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
       // arm down the side, as deep as asked (a bulge of ease there instead
       // made a saddle between arm and body, which no flat piece can be; and
       // strung on past a bent elbow, the sheet twisted, which cannot either).
-      if (cutOn) covers.push({ part: `web${arm.slice(3) as 'L' | 'R'}`, off: sleeveOff, names: 'frontBack', web: { limb: arm, along: Math.min(sleeveLen, limb.path.jointAt), depth: d.armhole * s } });
+      if (cutOn) covers.push({ part: `web${arm.slice(3) as 'L' | 'R'}`, off: sleeveOff, taper: { len: sleeveLen, end: cuffOff }, names: 'frontBack', web: { limb: arm, along: Math.min(sleeveLen, limb.path.jointAt, Math.max(0.18 * s, d.armhole * 2 * s)), depth: d.armhole * s } });
       else {
         armholes.push({ kind: 'partBoundary', name: `armhole${arm.slice(3)}`, a: 'skin', b: arm, within: 0.45, ...(cut === 'raglan' ? { beyond: raglanLine(limb, neckOf(draft, form, layer).half, L.hpsZ, d.armhole * s) } : {}) });
         // Two pieces are a set-in sleeve's; a raglan's top is its shoulder.

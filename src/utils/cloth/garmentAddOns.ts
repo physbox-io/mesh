@@ -942,38 +942,89 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
     if (cx.length) {
       let bestC = cx.length;
       const bestX = X.slice(0, 3 * nV);
-      // First lift any stand vertices crossing the under front outward along the under front's normal.
-      for (let lift = 0; lift < 10 && cx.length; lift++) {
-        const liftVerts = new Set<number>();
+      // Build stand-local adjacency for unfolding self-crossing creases.
+      const standNbr: Set<number>[] = Array.from({ length: nV }, () => new Set());
+      for (let t = 0; t < tris.length; t += 3) {
+        const a = tris[t], b = tris[t + 1], c = tris[t + 2];
+        standNbr[a].add(b); standNbr[a].add(c);
+        standNbr[b].add(a); standNbr[b].add(c);
+        standNbr[c].add(a); standNbr[c].add(b);
+      }
+      const liftOverUnder = (verts: Iterable<number>, extra = 0.0015) => {
+        for (const l of verts) {
+          if (runAtLocal.has(l)) continue;
+          const p = [X[3 * l], X[3 * l + 1], X[3 * l + 2]];
+          const proj = nearestTack(p, underTris, x, normalOf, 0, true, 0);
+          const on = onCloth(proj.tack);
+          const nVec = unit([0, 1, 2].map((q) => proj.tack.bary[0] * normalOf(proj.tack.tri[0])[q] + proj.tack.bary[1] * normalOf(proj.tack.tri[1])[q] + proj.tack.bary[2] * normalOf(proj.tack.tri[2])[q]));
+          const h = dot(sub(p, on), nVec);
+          const need = Math.max(extra, OFF + 0.001 - h);
+          X[3 * l] += nVec[0] * need;
+          X[3 * l + 1] += nVec[1] * need;
+          X[3 * l + 2] += nVec[2] * need;
+        }
+      };
+      // Alternate unfolding self-crossing creases (Laplacian smoothing of offending
+      // stand vertices) and lifting any vertices crossing the under front outward.
+      for (let it = 0; it < 80 && cx.length; it++) {
+        const selfVerts = new Set<number>();
+        const underVerts = new Set<number>();
         for (const c of cx) {
           const i0 = T[3 * c.t], i1 = T[3 * c.t + 1], i2 = T[3 * c.t + 2];
           if (c.a >= nV || c.b >= nV || i0 >= nV || i1 >= nV || i2 >= nV) {
-            for (const q of [c.a, c.b, i0, i1, i2]) if (q < nV && !runAtLocal.has(q)) liftVerts.add(q);
+            for (const q of [c.a, c.b, i0, i1, i2]) if (q < nV && !runAtLocal.has(q)) underVerts.add(q);
+          } else {
+            for (const q of [c.a, c.b, i0, i1, i2]) if (q < nV && !runAtLocal.has(q)) selfVerts.add(q);
           }
         }
-        if (!liftVerts.size) break;
-        for (const l of liftVerts) {
-          const p = [X[3 * l], X[3 * l + 1], X[3 * l + 2]];
-          const proj = nearestTack(p, underTris, x, normalOf, 0, true, 0);
-          const nVec = unit([0, 1, 2].map((q) => proj.tack.bary[0] * normalOf(proj.tack.tri[0])[q] + proj.tack.bary[1] * normalOf(proj.tack.tri[1])[q] + proj.tack.bary[2] * normalOf(proj.tack.tri[2])[q]));
-          X[3 * l] += nVec[0] * 0.0015;
-          X[3 * l + 1] += nVec[1] * 0.0015;
-          X[3 * l + 2] += nVec[2] * 0.0015;
+        if (selfVerts.size) {
+          const smooth = new Set(selfVerts);
+          if (it >= 10) {
+            const rings = it >= 35 ? 2 : 1;
+            for (let r = 0; r < rings; r++) for (const v of [...smooth]) for (const nb of standNbr[v]) if (!runAtLocal.has(nb)) smooth.add(nb);
+          }
+          const was = new Map([...smooth].map((v) => [v, [X[3 * v], X[3 * v + 1], X[3 * v + 2]]]));
+          for (const v of smooth) {
+            const nb = [...standNbr[v]];
+            if (!nb.length) continue;
+            let mx = 0, my = 0, mz = 0;
+            for (const u of nb) {
+              const p = was.get(u);
+              mx += (p ? p[0] : X[3 * u]) / nb.length;
+              my += (p ? p[1] : X[3 * u + 1]) / nb.length;
+              mz += (p ? p[2] : X[3 * u + 2]) / nb.length;
+            }
+            const cur = was.get(v)!;
+            X[3 * v] = 0.5 * cur[0] + 0.5 * mx;
+            X[3 * v + 1] = 0.5 * cur[1] + 0.5 * my;
+            X[3 * v + 2] = 0.5 * cur[2] + 0.5 * mz;
+            // Keep smoothed vertex clear above the under front.
+            const proj = nearestTack([X[3 * v], X[3 * v + 1], X[3 * v + 2]], underTris, x, normalOf, 0, true, 0);
+            const on = onCloth(proj.tack);
+            const nVec = unit([0, 1, 2].map((q) => proj.tack.bary[0] * normalOf(proj.tack.tri[0])[q] + proj.tack.bary[1] * normalOf(proj.tack.tri[1])[q] + proj.tack.bary[2] * normalOf(proj.tack.tri[2])[q]));
+            const h = dot([X[3 * v] - on[0], X[3 * v + 1] - on[1], X[3 * v + 2] - on[2]], nVec);
+            if (h < OFF) {
+              X[3 * v] += nVec[0] * (OFF - h);
+              X[3 * v + 1] += nVec[1] * (OFF - h);
+              X[3 * v + 2] += nVec[2] * (OFF - h);
+            }
+          }
         }
+        if (underVerts.size) liftOverUnder(underVerts);
         cx = findCrossings(X, um);
         if (cx.length < bestC) { bestC = cx.length; bestX.set(X.subarray(0, 3 * nV), 0); }
       }
       if (bestC > 0) {
         X.set(bestX, 0);
         cx = findCrossings(X, um);
-      }
-      const dx = new Float64Array(3 * nAll), count = new Float64Array(nAll);
-      const modes = [contourStep, regionStep, edgeStep];
-      for (let it = 0, mode = 0; it < 120 && cx.length && mode < modes.length; it++) {
-        if (!modes[mode](X, w, um, cx, 0.001, dx, count)) { mode++; continue; }
-        for (let k = 0; k < 3 * nV; k++) X[k] += dx[k];
-        cx = findCrossings(X, um);
-        if (cx.length < bestC) { bestC = cx.length; bestX.set(X.subarray(0, 3 * nV), 0); }
+        const dx = new Float64Array(3 * nAll), count = new Float64Array(nAll);
+        const modes = [contourStep, regionStep, edgeStep];
+        for (let it = 0, mode = 0; it < 120 && cx.length && mode < modes.length; it++) {
+          if (!modes[mode](X, w, um, cx, 0.001, dx, count)) { mode++; continue; }
+          for (let k = 0; k < 3 * nV; k++) X[k] += dx[k];
+          cx = findCrossings(X, um);
+          if (cx.length < bestC) { bestC = cx.length; bestX.set(X.subarray(0, 3 * nV), 0); }
+        }
       }
       const tackByLocal = new Map(tacks.map((tk) => [tk.local, tk]));
       for (let l = 0; l < nV; l++) {

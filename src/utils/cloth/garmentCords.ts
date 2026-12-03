@@ -206,6 +206,11 @@ function buildBowAndTails(
     const loopH = loopW * 0.42;
     const nLoop = 10;
     for (const sgn of [-1, 1] as const) {
+      // Stagger left/right loop tack offsets slightly along the outward normal
+      // so endpoints that snap to the same opening-edge vertex cannot coincide.
+      const sideOff = sgn > 0 ? Math.max(0.002, radius) : 0;
+      const off0 = bowOff0 + sideOff;
+      const off1 = bowOff1 + sideOff;
       const pts: V3[] = [];
       const norms: V3[] = [];
       for (let i = 0; i <= nLoop; i++) {
@@ -214,13 +219,13 @@ function buildBowAndTails(
         const alongSide = sgn * (0.006 + loopW * Math.sin(theta));
         // Outgoing half (f < 0.5) arches up (-D), returning half (f > 0.5) returns lower (+D)
         const alongDown = -loopH * Math.sin(2 * theta) * 0.5 + (f - 0.5) * 0.009;
-        const proud = bowOff0 + (bowOff1 - bowOff0) * f + 0.005 * Math.sin(theta);
+        const proud = off0 + (off1 - off0) * f + 0.005 * Math.sin(theta);
         const raw = add(add(add(anchorPos, scale(outN, proud)), scale(T, alongSide)), scale(D, alongDown));
         if (i === 0 || i === nLoop) {
           pts.push(raw);
           norms.push(outN);
         } else {
-          const pushed = pushClearOfSurfaces(raw, formSurf, hostTris, hostX, hostNormalOf, BODY_CLEAR, bowOff0, [...priorPieces, ...out]);
+          const pushed = pushClearOfSurfaces(raw, formSurf, hostTris, hostX, hostNormalOf, BODY_CLEAR, off0, [...priorPieces, ...out]);
           pts.push(pushed.p);
           norms.push(pushed.n);
         }
@@ -236,7 +241,7 @@ function buildBowAndTails(
         hostX,
         hostNormalOf,
         'both',
-        [bowOff0, bowOff1],
+        [off0, off1],
         true,
       );
       if (piece) out.push(piece);

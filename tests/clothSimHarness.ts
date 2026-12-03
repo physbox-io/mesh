@@ -22,6 +22,7 @@ import { bodyFormGeoms } from '../src/utils/cloth/bodyForm';
 import { bodyFormKey, finishBodyFormGeoms } from '../src/utils/cloth/bodyFormEdit';
 import load_mujoco from '@mujoco/mujoco';
 import type { SceneGraph } from '../src/types/scene';
+import type { SceneFabric } from '../src/types/cloth';
 
 /** Ensure lazy preset bodyForm nodes (`geoms: []`) have their geoms built in headless test runs, as `useCsgCompile` does in the app. */
 function withBuiltBodyForms(nodes: SceneNode[]): SceneNode[] {
@@ -64,9 +65,9 @@ export interface ClothRun {
   world: ClothWorld;
 }
 
-export async function clothRun(scene: SceneNode[]): Promise<ClothRun> {
+export async function clothRun(scene: SceneNode[], fabrics?: SceneFabric[]): Promise<ClothRun> {
   const mj = await mujocoReady();
-  const graph = { nodes: withBuiltBodyForms(scene) } as SceneGraph;
+  const graph = { nodes: withBuiltBodyForms(scene), ...(fabrics?.length ? { fabrics } : {}) } as SceneGraph;
   const model = mj.MjModel.from_xml_string(compileToMJCF(graph));
   const data = new mj.MjData(model);
   mj.mj_forward(model, data);

@@ -95,18 +95,8 @@ const WEAVES: Record<ClothMaterialName, Weave> = {
   shadeCloth: { tile: 0.02, depth: 0.9, height: plain(8) },
   denim: { tile: 0.012, depth: 0.8, height: twill(12) },
   leather: { tile: 0.04, depth: 0.5, height: (x, y) => 0.6 * noise(x, y, 24) + 0.4 * noise(x, y, 48) },
-  // A ripstop shell: a fine weave with a heavier thread every 6 mm, barely
-  // proud of it (stronger, a puffer read as waffle).
-  taffeta: {
-    tile: 0.024,
-    depth: 0.25,
-    height: (x, y) => {
-      const tx = thread(x * 4), ty = thread(y * 4);
-      const tx2 = tx * tx, tx4 = tx2 * tx2, ty2 = ty * ty, ty4 = ty2 * ty2;
-      const rx = tx4 * tx4, ry = ty4 * ty4;
-      return 0.6 * plain48(x, y) + 0.4 * (rx > ry ? rx : ry);
-    },
-  },
+  // Silk taffeta: fine, crisp plain weave with subtle cross-wise lustre (no ripstop grid).
+  taffeta: { tile: 0.005, depth: 0.14, height: (x, y) => 0.8 * plain32(x, y) + 0.2 * thread(y * 16) },
   velvet: { tile: 0.01, depth: 0.25, height: (x, y) => noise(x, y, 32) },
   chiffon: { tile: 0.006, depth: 0.25, height: (x, y) => 0.7 * plain(24)(x, y) + 0.3 * pebble(x, y) },
   organza: { tile: 0.005, depth: 0.2, height: plain(24) },

@@ -377,6 +377,7 @@ function hoodieLook(x: number): SceneNode[] {
     ease: 0.18, length: 0.16, sleeve: 0.55, cuff: 0.17, neckline: 0.07,
     elastics: [{ along: 'cuff', ratio: 0.8 }, { along: 'hem', ratio: 0.88 }],
     trims: [{ kind: 'stitch', along: 'hem', offset: [0.02, 0.026], rgba: [0.42, 0.37, 0.53, 1] }, { kind: 'stitch', along: 'cuff', offset: [0.018, 0.024], rgba: [0.42, 0.37, 0.53, 1] }],
+    motifs: [{ name: 'chestStar', kind: 'star', on: 'front', at: { z: 'bust', dz: 0.01, x: 0.065 }, size: 0.05, raised: 0.002, rgba: [0.95, 0.82, 0.28, 1] }],
     pockets: [{ panel: 'front', at: [0.5, 0.22], width: 0.3, height: 0.17 }],
     attached: [
       // Its left side from the front to the nape, its right from the nape to the front, sewn up the back and over the crown.
@@ -505,6 +506,10 @@ export function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: 
   // gusset's width) and come down to it, and a little past (drafted to the
   // clasp alone, it was 5 cm short, pulled the back's top over and crumpled).
   const CLASP = 0.06, F = 2 * gap + CLASP + 0.014;
+  const cutoutPts: UV[] = Array.from({ length: 12 }, (_, k) => {
+    const th = (2 * Math.PI * k) / 12;
+    return [r4(0.022 * Math.cos(th)), r4(-0.055 + 0.014 * Math.sin(th))] as UV;
+  });
   const flap: ClothPiece = {
     name: 'flap', rgba: leather,
     edges: [
@@ -513,6 +518,7 @@ export function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: 
       { id: 'bottom', pts: [[-W / 2, -F + 0.02], [-W / 2 + 0.02, -F], [W / 2 - 0.02, -F], [W / 2, -F + 0.02]] as UV[] },
       { id: 'sideR', pts: [[W / 2, -F + 0.02], [W / 2, 0]] as UV[] },
     ],
+    holes: [{ id: 'cutout', pts: cutoutPts }],
     placement: { kind: 'plane', origin: at(1.6, 0, H / 2), uAxis: U, vAxis: Z },
   };
   const pieces = [panel('front', 1), panel('back', -1), gusset(), flap, handle('handleF', 1), handle('handleB', -1)];

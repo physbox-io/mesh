@@ -130,7 +130,7 @@ const RECALIBRATED = {
   // Garment leather, about 1 mm: heavy and stiff to bend, no give to speak of.
   leather: { gsm: 700, mm: 1.2, tensile: 24000, bending: 400, poisson: 0.35, friction: 0.8, windCd: 1.2, give: 0.01, easeIn: 0, damping: 0.25 },
   // Silk taffeta: light and crisp, tight plain weave so a full skirt stands out in broad folds rather than bias crinkles.
-  taffeta: { gsm: 90, mm: 0.2, tensile: 6000, bending: 15, poisson: 0.2, friction: 0.35, windCd: 1.2, give: 0.01, easeIn: 0.02, weftScale: 0.95, biasScale: 0.8 },
+  taffeta: { gsm: 90, mm: 0.2, tensile: 6000, bending: 35, poisson: 0.2, friction: 0.35, windCd: 1.2, give: 0.01, easeIn: 0.02, weftScale: 0.95, biasScale: 0.8 },
   // Velvet: heavy and soft, its pile thick.
   velvet: { gsm: 300, mm: 1.2, tensile: 4000, bending: 30, poisson: 0.25, friction: 0.8, windCd: 1.2, give: 0.03, easeIn: 0.02, damping: 0.25, weftScale: 0.9, biasScale: 0.5 },
 } satisfies Record<string, Measured>;

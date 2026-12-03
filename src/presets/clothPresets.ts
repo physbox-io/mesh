@@ -6,37 +6,86 @@
  */
 
 import type { SceneGraph, SceneNode } from '../types/scene';
-import type { ClothEdge, ClothPiece, ClothSeam, ClothTie, GarmentTrim, UV } from '../types/cloth';
+import type { ClothEdge, ClothPiece, ClothSeam, ClothTie, GarmentTrim, SceneFabric, UV } from '../types/cloth';
 import { garmentNode, lazyBodyFormNode as bodyFormNode } from '../utils/cloth/clothNodes';
 import { bodyFormSection, bodyLandmarks } from '../utils/cloth/bodyForm';
+import { formLimbs } from '../utils/cloth/formLimbs';
 import { GARMENT_DEFAULTS } from '../utils/cloth/garments';
 import { samplePathStations } from '../utils/cloth/clothMesh';
 
-function formWearing(garment: 'tshirt' | 'dress'): SceneGraph {
-  // A man's t-shirt on a male form, a dress on a female one.
-  const form = bodyFormNode('form', 'form', { figure: garment === 'dress' ? 'female' : 'male' });
-  const worn = garmentNode(garment, garment, { garment }, form);
-  return {
-    nodes: [form, worn],
-  } as SceneGraph;
+function tshirtOnForm(): SceneGraph {
+  const form = bodyFormNode('form', 'form', { figure: 'male' });
+  const worn = garmentNode('tshirt', 'tshirt', {
+    garment: 'tshirt',
+    trims: [{ kind: 'piping', along: 'neckline', size: 0.004, rgba: [0.92, 0.92, 0.9, 1] }],
+    motifs: [
+      { name: 'chestCrest', kind: 'crest', on: 'front', at: { z: 'bust', dz: 0.02, x: 0.075 }, size: 0.055, raised: 0.002, rgba: [0.85, 0.72, 0.25, 1] },
+    ],
+  }, form);
+  return { nodes: [form, worn] } as SceneGraph;
 }
 
-/** Lazily computes `.nodes` on first access so importing presets at app startup takes ~0 ms. */
+const LUREX_JERSEY: SceneFabric = {
+  name: 'lurexJersey',
+  base: 'jersey',
+  look: { metalness: 0.3, sparkle: 0.55, sheen: 0.65 },
+};
+
+function dressOnForm(): SceneGraph {
+  const form = bodyFormNode('form', 'form', { figure: 'female' });
+  const L = bodyLandmarks(form.bodyForm!);
+  const worn = garmentNode('dress', 'dress', {
+    garment: 'dress',
+    material: 'lurexJersey',
+    top: L.bustZ + 0.04,
+    straps: [
+      {
+        name: 'shoulderStrap',
+        from: { z: 'bust', dz: 0.04, x: 0.085 },
+        to: { z: 'bust', dz: 0.04, x: 0.085, back: true },
+        width: 0.02,
+        over: 'shoulder',
+        mirror: true,
+      },
+    ],
+    cords: [
+      {
+        name: 'waistTie',
+        kind: 'tie',
+        from: { z: 'waist', x: 0 },
+        bow: true,
+        tail: 0.14,
+        radius: 0.003,
+        rgba: [0.88, 0.78, 0.52, 1],
+      },
+    ],
+    trims: [{ kind: 'rhinestone', along: 'top', spacing: 0.028, size: 0.005, rgba: [0.95, 0.96, 1, 1] }],
+  }, form);
+  return { nodes: [form, worn], fabrics: [LUREX_JERSEY] } as SceneGraph;
+}
+
+/** Lazily computes `.nodes` and `.fabrics` on first access so importing presets at app startup takes ~0 ms. */
 function lazyScene(build: () => SceneGraph): SceneGraph {
-  let cached: SceneNode[] | undefined;
+  let cached: SceneGraph | undefined;
+  const get = () => (cached ??= build());
   return {
     get nodes() {
-      cached ??= build().nodes;
-      return cached;
+      return get().nodes;
     },
     set nodes(v: SceneNode[]) {
-      cached = v;
+      get().nodes = v;
+    },
+    get fabrics() {
+      return get().fabrics;
+    },
+    set fabrics(v: SceneFabric[] | undefined) {
+      get().fabrics = v;
     },
   } as SceneGraph;
 }
 
-export const tshirtOnFormPreset = lazyScene(() => formWearing('tshirt'));
-export const dressOnFormPreset = lazyScene(() => formWearing('dress'));
+export const tshirtOnFormPreset = lazyScene(tshirtOnForm);
+export const dressOnFormPreset = lazyScene(dressOnForm);
 
 /** A garment worn as `layer` (0 next to the body). */
 function wearing(id: string, draft: Parameters<typeof garmentNode>[2], form: SceneNode, layer: number): SceneNode {
@@ -48,7 +97,7 @@ function wearing(id: string, draft: Parameters<typeof garmentNode>[2], form: Sce
 /** A biker's leather jacket: its zip open, studded round the neck and the cuffs. */
 const BIKER_TRIMS: GarmentTrim[] = [{ kind: 'zipper', along: 'opening', fastened: false }, { kind: 'stud', along: 'neckline', spacing: 0.022 }, { kind: 'stud', along: 'cuff', spacing: 0.018 }];
 
-/** A man in jeans, a t-shirt over them and a leather jacket over that: three layers. */
+/** A man in jeans, a t-shirt over them and a diamond-quilted leather jacket over that: three layers. */
 function menswear(): SceneGraph {
   const form = bodyFormNode('form', 'form', { figure: 'male' });
   return {
@@ -56,7 +105,13 @@ function menswear(): SceneGraph {
       form,
       wearing('jeans', { garment: 'trousers' }, form, 0),
       wearing('tshirt', { garment: 'tshirt', rgba: [0.92, 0.92, 0.9, 1] }, form, 1),
-      wearing('jacket', { garment: 'jacket', material: 'leather', rgba: [0.12, 0.1, 0.09, 1], trims: BIKER_TRIMS }, form, 2),
+      wearing('jacket', {
+        garment: 'jacket',
+        material: 'leather',
+        rgba: [0.12, 0.1, 0.09, 1],
+        quilting: { pattern: 'diamond', spacing: 0.08, puff: 0.007, stitch: true, panels: ['frontL', 'frontR', 'back'] },
+        trims: BIKER_TRIMS,
+      }, form, 2),
     ],
   } as SceneGraph;
 }
@@ -165,10 +220,15 @@ function bow(id: string, onto: string, backY: number, z: number, layer: number, 
   return { id, name: id, pos: [0, 0, 0], geoms: [], joints: [], children: [], cloth: { pieces, seams, ties, material: 'velvet', spacing: 0.02, sewTime: 1, layer } } as unknown as SceneNode;
 }
 
-/** A ballgown with a train and batwing sleeves, a large velvet bow on its back. */
+/** A ballgown with a train, scattered sequins, and batwing sleeves, a large velvet bow on its back. */
 function ballgown(): SceneGraph {
   const form = bodyFormNode('form', 'form', { figure: 'female' });
-  const gown = wearing('gown', { garment: 'gown' }, form, 0);
+  const gown = wearing('gown', {
+    garment: 'gown',
+    trims: [
+      { kind: 'sequin', size: 0.006, rgba: [0.95, 0.85, 0.45, 1], scatter: { on: 'front', count: 48, spacing: 0.045, seed: 12, jitter: 0.8 } },
+    ],
+  }, form, 0);
   // The back of the gown at the waist, from the form and the gown's ease.
   const m = form.bodyForm!, L = bodyLandmarks(m);
   const off = GARMENT_DEFAULTS.gown.ease / (2 * Math.PI) + 0.004;
@@ -187,27 +247,108 @@ function ballgown(): SceneGraph {
 }
 
 /**
- * Knitwear, each a tube round a span of a limb: a hat over the crown, a sock
+ * Knitwear, each a tube round a span of a limb: a pompom hat over the crown,
+ * a wrapped fleece scarf (> 360° via GirthPlacement, pile surface look), a sock
  * on each foot, and leg warmers over the socks (a layer above them).
  */
 function knitwear(): SceneGraph {
   const form = bodyFormNode('form', 'form', { figure: 'female' });
+  const m = form.bodyForm!, L = bodyLandmarks(m);
+  const head = formLimbs(m).head, apex = head.path.at(head.length);
+  const crownTop: [number, number, number] = [apex[0], apex[1], apex[2] + (head.endCap ?? 0.01) + 0.01];
+  const scarfEdges: ClothEdge[] = [
+    { id: 'bottom', pts: [[0, -0.05], [0.9, -0.05]] },
+    { id: 'right', pts: [[0.9, -0.05], [0.9, 0.05]] },
+    { id: 'top', pts: [[0.9, 0.05], [0, 0.05]] },
+    { id: 'left', pts: [[0, 0.05], [0, -0.05]] },
+  ];
+  const scarf: SceneNode = {
+    id: 'scarf',
+    name: 'scarf',
+    pos: [0, 0, 0],
+    geoms: [],
+    joints: [],
+    children: [],
+    cloth: {
+      material: 'fleece',
+      spacing: 0.025,
+      sewTime: 0,
+      layer: 0,
+      pieces: [{
+        name: 'scarf',
+        rgba: [0.76, 0.28, 0.24, 1],
+        edges: scarfEdges,
+        placement: { kind: 'plane' },
+        start: {
+          kind: 'girth',
+          fitTo: 'form',
+          origin: [0, 0, L.hpsZ + 0.03],
+          facing: 'front',
+          gap: 0.01,
+        },
+      }],
+    },
+  } as unknown as SceneNode;
   return {
     nodes: [
       form,
-      wearing('hat', { garment: 'hat' }, form, 0),
+      wearing('hat', {
+        garment: 'hat',
+        trims: [{ kind: 'pompom', at: crownTop, size: 0.045, rgba: [0.92, 0.88, 0.82, 1] }],
+      }, form, 0),
+      scarf,
       wearing('sockL', { garment: 'sock', over: 'legL' }, form, 0),
       wearing('sockR', { garment: 'sock', over: 'legR' }, form, 0),
-      wearing('legWarmerL', { garment: 'tube', over: 'legL', from: 0.5, to: 0.78, ease: 0.06, rgba: [0.55, 0.3, 0.45, 1] }, form, 1),
-      wearing('legWarmerR', { garment: 'tube', over: 'legR', from: 0.5, to: 0.78, ease: 0.06, rgba: [0.55, 0.3, 0.45, 1] }, form, 1),
+      wearing('legWarmerL', {
+        garment: 'tube', over: 'legL', from: 0.5, to: 0.78, ease: 0.06, rgba: [0.55, 0.3, 0.45, 1],
+        cords: [{ name: 'topDraw', kind: 'drawstring', along: 'top', pull: 0.3, bow: true, tail: 0.08, rgba: [0.92, 0.88, 0.82, 1] }],
+      }, form, 1),
+      wearing('legWarmerR', {
+        garment: 'tube', over: 'legR', from: 0.5, to: 0.78, ease: 0.06, rgba: [0.55, 0.3, 0.45, 1],
+        cords: [{ name: 'topDraw', kind: 'drawstring', along: 'top', pull: 0.3, bow: true, tail: 0.08, rgba: [0.92, 0.88, 0.82, 1] }],
+      }, form, 1),
     ],
   } as SceneGraph;
 }
 
-/** A flared skirt, from the waist, on a female form. */
+/**
+ * A flared silk charmeuse skirt with bias-cut contrast hem-slit godets (`inserts` + `grain: 45`)
+ * and a layered sheer organza overskirt tier (`attached` + `transmission`).
+ */
 function skirt(): SceneGraph {
   const form = bodyFormNode('form', 'form', { figure: 'female' });
-  return { nodes: [form, wearing('skirt', { garment: 'skirt' }, form, 0)] } as SceneGraph;
+  return {
+    nodes: [
+      form,
+      wearing('skirt', {
+        garment: 'skirt',
+        material: 'silkCharmeuse',
+        rgba: [0.24, 0.34, 0.52, 1],
+        pieceGrains: { front: 0, back: 0 },
+        inserts: [
+          {
+            name: 'godet',
+            along: 'side',
+            at: 1,
+            outline: [[0, 0], [0.22, -0.08], [0.22, 0], [0.22, 0.08]],
+            ends: [0, 2],
+            rgba: [0.76, 0.24, 0.34, 1],
+            grain: 45,
+          },
+        ],
+        attached: [
+          {
+            name: 'sheerTier',
+            along: 'waist',
+            outline: [[0, 0.22], [1.05, 0.22], [1.45, 0], [-0.4, 0]],
+            sewn: [0, 1],
+            material: 'organza',
+            rgba: [0.95, 0.88, 0.94, 0.72],
+          },
+        ],
+      }, form, 0),
+    ],
+  } as SceneGraph;
 }
 
 const FLORAL_DIAMOND_SVG = [
@@ -256,9 +397,13 @@ function tailoredOutfit(): SceneGraph {
         length: 0.26,
         sleeve: 0.49,
         cuff: 0.20,
-        neckline: 0.12,
+        neckline: 0.16,
+        edges: [{ along: 'neckline', profile: { points: [[0, 1], [1, 0]] } }],
         rgba: [0.58, 0.22, 0.28, 1],
-        trims: [{ kind: 'button', along: 'opening', spacing: 0.075, size: 0.015, fastened: true, rgba: [0.92, 0.86, 0.72, 1] }],
+        trims: [
+          { kind: 'button', along: 'opening', spacing: 0.075, size: 0.015, fastened: true, rgba: [0.92, 0.86, 0.72, 1] },
+          { kind: 'piping', along: 'neckline', size: 0.0035, rgba: [0.92, 0.86, 0.72, 1] },
+        ],
         elastics: [{ along: 'cuff', ratio: 0.82, stiffness: 12 }, { along: 'hem', ratio: 0.88, stiffness: 12 }],
         pockets: [{ panel: 'frontL', at: [0.5, 0.66], width: 0.095, height: 0.105 }],
       }, form, 2),
@@ -299,7 +444,10 @@ function bonedGown(): SceneGraph {
           { along: 'side', z: bones },
           { along: 'hoop', kind: 'plastic' },
         ],
-        trims: [{ kind: 'zipper', along: 'zip' }],
+        trims: [
+          { kind: 'zipper', along: 'zip' },
+          { kind: 'pearl', size: 0.005, rgba: [0.97, 0.96, 0.92, 1], scatter: { on: 'front', count: 32, spacing: 0.032, seed: 7, jitter: 0.8, z: [L.waistZ, L.bustZ + 0.05] } },
+        ],
       }, form, 0),
       wearing('spencer', {
         garment: 'jacket',
@@ -310,7 +458,12 @@ function bonedGown(): SceneGraph {
         cuff: 0.18,
         neckline: 0.12,
         rgba: [0.42, 0.08, 0.14, 1],
-        trims: [{ kind: 'button', along: 'opening', spacing: 0.06, fastened: true, lap: 'left', stand: 0.03, rgba: [0.85, 0.72, 0.4, 1] }],
+        trims: [
+          { kind: 'eyelet', along: 'opening', spacing: 0.045, size: 0.007, rgba: [0.85, 0.72, 0.4, 1] },
+        ],
+        cords: [
+          { name: 'frontLace', kind: 'lacing', along: 'opening', pairs: 4, pull: 0.6, bow: true, tail: 0.09, rgba: [0.85, 0.72, 0.4, 1] },
+        ],
       }, form, 1),
     ],
   } as SceneGraph;
@@ -344,13 +497,17 @@ function shirtAndJacket(): SceneGraph {
       wearing('jacket', {
         garment: 'jacket',
         material: 'woven',
-        ease: 0.16,
+        ease: 0.2,
         length: 0.26,
         neckline: 0.05,
         rgba: [0.16, 0.2, 0.3, 1],
+        lining: { material: 'satin', rgba: [0.11, 0.14, 0.22, 1] },
         lapels: { break: 0.24, width: 0.075, peak: 0.01 },
         collar: { stand: 0.03, standFront: 0.01, fall: 0.045, separateStand: true },
-        trims: [{ kind: 'button', along: 'opening', spacing: 0.1, size: 0.02, rgba: [0.1, 0.1, 0.12, 1] }],
+        trims: [
+          { kind: 'button', along: 'opening', spacing: 0.1, size: 0.02, rgba: [0.1, 0.1, 0.12, 1] },
+          { kind: 'piping', along: 'cuff', size: 0.0035, rgba: [0.78, 0.82, 0.88, 1] },
+        ],
         // Worn two layers out from the shirt: round the neck, the shirt's collar is two more layers of cloth.
       }, form, 3),
     ],

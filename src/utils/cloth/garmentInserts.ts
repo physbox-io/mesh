@@ -485,8 +485,15 @@ export function insertPieces(placed: ShellInsert[], runsOf: (name: string) => { 
     // (by nearest alone, a godet's point was taken a point along one lip, and
     // its point folded over there).
     const onLine = lineOf(pi.spec.along), meets = run.map((_, k) => k).filter((k) => onLine.has(run[k]));
-    const nearestOn = (q: V3) => (meets.length ? meets : run.map((_, k) => k)).reduce((best, k) => (dist(x[run[k]], q) < dist(x[run[best]], q) ? k : best), (meets.length ? meets : [0])[0]);
-    const k0 = nearestOn(e0), k1 = nearestOn(e1), m = run.length;
+    const allK = run.map((_, k) => k);
+    const nearestIn = (pool: number[], q: V3) => pool.reduce((best, k) => (dist(x[run[k]], q) < dist(x[run[best]], q) ? k : best), pool[0]);
+    const pool = meets.length >= 2 ? meets : allK;
+    let k0 = nearestIn(pool, e0), k1 = nearestIn(pool, e1);
+    if (k0 === k1 && run.length >= 2) {
+      k0 = nearestIn(allK, e0);
+      k1 = nearestIn(allK.filter((k) => k !== k0), e1);
+    }
+    const m = run.length;
     // The lips, each from the slit's first end: round a closed opening to its other end both ways; an open one (run out past an edge) each way from its interior apex.
     let lips: number[][];
     let openAtStart = false;

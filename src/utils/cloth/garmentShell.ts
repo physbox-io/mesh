@@ -179,8 +179,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   for (const c of plan.cuts) if (c.kind === 'limbEnd' || c.kind === 'limbStart') c.s = onShellLimb(c.limb, c.s);
   for (const sm of plan.seams) if (sm.kind === 'limbRing' || sm.kind === 'limbDart') sm.s = onShellLimb(sm.limb, sm.s);
   for (const c of plan.covers) {
-    if (c.part === 'skin' || c.part === 'webL' || c.part === 'webR') continue;
-    if (c.taper) c.taper.len = onShellLimb(c.part, c.taper.len);
+    const limb = c.web ? c.web.limb : (c.part === 'skin' || c.part === 'webL' || c.part === 'webR' ? null : c.part);
+    if (!limb) continue;
+    if (c.taper) c.taper.len = onShellLimb(limb, c.taper.len);
   }
   const parts = plan.covers.map((c) => c.part);
   const limbOf = (part: Part): FormLimb | null => (part === 'skin' || part === 'webL' || part === 'webR' ? null : limbs[part]);
@@ -245,7 +246,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       v = c.snug.off + (v - c.snug.off) * t;
     }
     // Full at the root, easing to the end.
-    if (c.taper) v += (c.taper.end - c.off) * Math.min(1, alongLimb(c.part, p) / c.taper.len);
+    if (c.taper) v += (c.taper.end - c.off) * Math.min(1, alongLimb(c.web ? c.web.limb : c.part, p) / c.taper.len);
     return v;
   };
 
@@ -276,7 +277,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     for (let i = 0; i < lofted.vertices.length; i += 3) pts.push([lofted.vertices[i], -lofted.vertices[i + 2], lofted.vertices[i + 1]]);
     meshes[overArm] = { points: pts, tris: lofted.faces };
   }
-  for (const c of plan.covers) if (c.web) meshes[c.part] = webSheet(limbs[c.web.limb], c.web.along, c.web.depth, (z) => { const sec = bodyFormSection(form, z); return [Math.sign(limbs[c.web!.limb].path.at(0)[0]) * sec.radii[limbs[c.web!.limb].path.at(0)[0] > 0 ? 0 : sec.radii.length / 2], sec.centreY, z]; });
+  for (const c of plan.covers) if (c.web) meshes[c.part] = webSheet(rawLimbs[c.web.limb], c.web.along, c.web.depth, (z) => { const sec = bodyFormSection(form, z); return [Math.sign(rawLimbs[c.web!.limb].path.at(0)[0]) * sec.radii[rawLimbs[c.web!.limb].path.at(0)[0] > 0 ? 0 : sec.radii.length / 2], sec.centreY, z]; });
   // Each part's box: the part, out as far as the cloth stands off it (more
   // at a flared hem, less above it) and its ease blends with its
   // neighbours'; down to the lowest cut that ends it (what lies on the floor
@@ -1210,7 +1211,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     return [dn, unit([f0[0] - fd * dn[0], f0[1] - fd * dn[1], f0[2] - fd * dn[2]])];
   };
   const underLimb = (limb: FormLimb, p: number[]) => { const t = limb.path.tangent(0), v = offRoot(limb, p); return v[2] - t[2] * (v[0] * t[0] + v[1] * t[1] + v[2] * t[2]) < 0; };
-  const frontOf = (c: PartCover, p: number[]) => { const limb = limbOf(c.part), leg = posedLegs.get(c.part); return limb && limb.name.startsWith('arm') ? limbPlane(limb, p) : front(leg ? straightOn(leg, p) : p); };
+  const frontOf = (c: PartCover, p: number[]) => {
+    if (c.web) {
+      const limb = limbs[c.web.limb];
+      const u = Math.min(1, Math.max(0, alongLimb(c.web.limb, p) / Math.max(1e-3, c.web.along)));
+      const w = u * u * (3 - 2 * u);
+      return front(p) * (1 - w) + limbPlane(limb, p) * w;
+    }
+    const limb = limbOf(c.part), leg = posedLegs.get(c.part);
+    return limb && limb.name.startsWith('arm') ? limbPlane(limb, p) : front(leg ? straightOn(leg, p) : p);
+  };
   const frontBlend = (p: number[]) => {
     let dmin = Infinity;
     // Each part's distance read exactly where it counts, as the surface's is: off the grid, the seam moved with it.
@@ -2535,11 +2545,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       }
     }
   }
-  // Floor pooling: lay any part of the shell below FLOOR onto z = FLOOR by its
-  // true meridional arc length past the floor-crossing ring, isotropically in
-  // all directions. Moving outward by the full drop = FLOOR - z ignored the
-  // radial flare already present below FLOOR (dr = r - rFloor), stretching a
-  // flared skirt/train to rFloor + dr + drop instead of rFloor + hypot(dr, drop).
+  // Floor pooling: lay any part of the shell below FLOOR onto z = FLOOR,
+  // starting from an isotropic meridional-arc radial projection and then
+  // relaxing pooled vertices in XY against their exact 3D `cut` edge rest
+  // lengths (with vertices above FLOOR pinned). Radial push alone stretches
+  // circumferential edges by (r + push) / r (up to +75% on a long train),
+  // which snaps back violently at t = 0 and crumples the pooled cloth;
+  // Jacobi XY relaxation is direction-agnostic, X-symmetric, and draws free
+  // train/hem edges smoothly to their true physical width at near-zero strain.
   if (points.some((p) => p[2] < FLOOR)) {
     const cy = centreY(L.hipZ), N_BIN = 72;
     const sumR = new Float64Array(N_BIN), cntR = new Int32Array(N_BIN);
@@ -2560,8 +2573,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         if (cntR[b2] > 0) { rFloor[b] = sumR[b2] / cntR[b2]; break; }
       }
     }
-    for (const p of points) {
+    const nPts = points.length;
+    const pooled = new Uint8Array(nPts);
+    const onMid = new Uint8Array(nPts);
+    for (let i = 0; i < nPts; i++) {
+      const p = points[i];
       if (p[2] >= FLOOR) continue;
+      pooled[i] = 1;
+      if (sameSides && Math.abs(p[0]) < 1e-6) onMid[i] = 1;
       const dx = p[0], dy = p[1] - cy, l = Math.hypot(dx, dy) || 1;
       const th = Math.atan2(dy, dx), fb = (((th < 0 ? th + 2 * Math.PI : th) / (2 * Math.PI)) * N_BIN);
       const b0 = Math.floor(fb) % N_BIN, b1 = (b0 + 1) % N_BIN, tf = fb - Math.floor(fb);
@@ -2569,7 +2588,61 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       const dr = Math.max(0, l - r0), drop = FLOOR - p[2];
       const push = Math.hypot(dr, drop) - dr;
       p[0] += (dx / l) * push; p[1] += (dy / l) * push; p[2] = FLOOR;
+      if (onMid[i]) p[0] = 0;
       offSurfacePts.add(p);
+    }
+    // Collect unique edges touching at least one pooled vertex, with exact cut rest lengths.
+    const seenE = new Set<number>();
+    const eA: number[] = [], eB: number[] = [], eRest: number[] = [];
+    const deg = new Float64Array(nPts);
+    for (let t = 0; t < tris.length; t += 3) {
+      for (let k = 0; k < 3; k++) {
+        let a = tris[t + k], b = tris[t + ((k + 1) % 3)];
+        if (!pooled[a] && !pooled[b]) continue;
+        if (a > b) { const tmp = a; a = b; b = tmp; }
+        const key = a * nPts + b;
+        if (seenE.has(key)) continue;
+        seenE.add(key);
+        const ca = cut[a], cb = cut[b];
+        const rest = Math.hypot(ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]);
+        if (rest < 1e-7) continue;
+        eA.push(a); eB.push(b); eRest.push(rest);
+        if (pooled[a]) deg[a]++;
+        if (pooled[b]) deg[b]++;
+      }
+    }
+    if (eA.length > 0) {
+      // Damped alternating forward/backward Gauss-Seidel XY edge-length projection:
+      // smooth, flip-free, direction-agnostic, and strictly X-symmetric (when
+      // sameSides is true, only the x <= 0 half is relaxed and mirrored afterward).
+      const ITERS = 400, OMEGA = 0.35;
+      for (let it = 0; it < ITERS; it++) {
+        let maxMove = 0;
+        const fwd = (it & 1) === 0;
+        for (let k = 0; k < eA.length; k++) {
+          const e = fwd ? k : eA.length - 1 - k;
+          const a = eA[e], b = eB[e], pa = points[a], pb = points[b];
+          const vx = pb[0] - pa[0], vy = pb[1] - pa[1], vz = pb[2] - pa[2];
+          const d = Math.hypot(vx, vy, vz);
+          if (d < 1e-9) continue;
+          const s = (OMEGA * (d - eRest[e])) / d;
+          const wa = pooled[a], wb = pooled[b], wsum = wa + wb;
+          const cx = (vx * s) / wsum, cyE = (vy * s) / wsum;
+          if (wa) {
+            const mx = onMid[a] ? 0 : cx;
+            pa[0] += mx; pa[1] += cyE;
+            const m = Math.hypot(mx, cyE);
+            if (m > maxMove) maxMove = m;
+          }
+          if (wb) {
+            const mx = onMid[b] ? 0 : -cx;
+            pb[0] += mx; pb[1] -= cyE;
+            const m = Math.hypot(mx, cyE);
+            if (m > maxMove) maxMove = m;
+          }
+        }
+        if (maxMove < 1e-5) break;
+      }
     }
   }
   const shell: GarmentShell = compact({ points, cut, tris, seams, panels, edges, ...(marks.length ? { marks } : {}) });
@@ -2690,24 +2763,49 @@ function carryThrough<T extends { path: number[] }>(list: T[], split: Map<string
  * batwing sleeve, the cloth stands off it as off any part.
  */
 function webSheet(limb: FormLimb, along: number, depth: number, sideAt: (z: number) => number[]): { points: number[][]; tris: number[] } {
-  const n = Math.max(2, Math.ceil(along / 0.03)), zTop = limb.path.at(0)[2], z0 = zTop - limb.section(0).h, z1 = Math.min(z0 - 0.02, zTop - depth);
-  const a: number[][] = [], b: number[][] = [];
+  const n = Math.max(4, Math.ceil(along / 0.025)), zTop = limb.path.at(0)[2], z0 = zTop - limb.section(0).h, z1 = Math.min(z0 - 0.02, zTop - depth);
+  const rootX = limb.path.at(0)[0], sideSign = Math.sign(rootX) || 1;
+  const clampMedial = (pt: number[]) => {
+    const out = pt.slice();
+    // Keep torso-side points strictly medial to the arm root so upper-chest
+    // deltoid overhang never folds the web back over the arm underside.
+    if (sideSign * out[0] > sideSign * rootX - 0.005) out[0] = rootX - sideSign * 0.005;
+    return out;
+  };
+  const a: number[][] = [];
   for (let i = 0; i <= n; i++) {
     const s = (along * i) / n, sec = limb.section(s);
     a.push([sec.c[0], sec.c[1], sec.c[2] - sec.h]);
-    b.push(sideAt(z0 + ((z1 - z0) * i) / n));
   }
-  // Each pair of points' normal, from the strip's surface there.
+  // Smooth concave batwing curve from the torso side at depth (p0) sweeping
+  // tangentially into the underside of the arm at s = along with C1 continuity
+  // (dw/dt = 0 at t = 1) and b[i][2] strictly below a[i][2] so the web never
+  // self-intersects or ends in a vertical cliff at the elbow.
+  const p0 = clampMedial(sideAt(z1));
+  const b: number[][] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, w = Math.pow(1 - t, 1.5);
+    b.push([
+      a[i][0] + w * (p0[0] - a[i][0]),
+      a[i][1] + w * (p0[1] - a[i][1]),
+      Math.min(a[i][2] - 0.002, a[i][2] + w * (p0[2] - a[i][2])),
+    ]);
+  }
+  // Strictly X-symmetric outward normal perpendicular to the arm tangent and -Z
+  // (avoids sign-flip when depth is small and across is nearly anti-parallel to along3).
   const cross = (u: number[], v: number[]) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-  const unit = (v: number[]) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return v.map((x) => x / l); };
+  const unit = (v: number[]) => { const l = Math.hypot(v[0], v[1], v[2]); return l > 1e-9 ? v.map((x) => x / l) : null; };
   const normals: number[][] = [];
   for (let i = 0; i <= n; i++) {
-    const j = Math.min(n - 1, i), along3 = a[j + 1].map((v, k) => v - a[j][k]), across = b[i].map((v, k) => v - a[i][k]);
-    normals.push(unit(cross(across, along3)));
+    const j = Math.min(n - 1, i), along3 = a[j + 1].map((v, k) => v - a[j][k]);
+    const nm = unit(cross([0, 0, -1], along3)) ?? normals[normals.length - 1] ?? [0, sideSign, 0];
+    normals.push(nm);
   }
-  const THK = 0.01;
   const points: number[][] = [];
-  for (let i = 0; i <= n; i++) for (const q of [a[i], b[i]]) for (const sgn of [1, -1]) points.push(q.map((v, k) => v + sgn * THK * normals[i][k]));
+  for (let i = 0; i <= n; i++) {
+    const thk = 0.01 * (1 - 0.8 * (i / n));
+    for (const q of [a[i], b[i]]) for (const sgn of [1, -1]) points.push(q.map((v, k) => v + sgn * thk * normals[i][k]));
+  }
   // Point (i, side 0 = limb / 1 = body, face 0 = +normal / 1 = -normal).
   const id = (i: number, side: number, face: number) => i * 4 + side * 2 + face;
   const tris: number[] = [];

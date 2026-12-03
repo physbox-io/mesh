@@ -44,7 +44,10 @@ describe('cloth never passes through cloth', () => {
   it('there are cloth presets to check', () => expect(CLOTH_PRESETS.length).toBeGreaterThan(5));
   for (const name of CLOTH_PRESETS) {
     it(name, async () => {
-      const r = await clothRun(structuredClone(PRESETS[name].scene.nodes) as SceneNode[]);
+      const r = await clothRun(
+        structuredClone(PRESETS[name].scene.nodes) as SceneNode[],
+        PRESETS[name].scene.fabrics,
+      );
       const sim = r.sim as unknown as { n: number; x: Float64Array; tris: Int32Array; stitches: Int32Array };
       const group = new Array<string>(sim.n);
       let base = 0;

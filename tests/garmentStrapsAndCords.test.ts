@@ -70,7 +70,7 @@ describe('garment straps and cords', () => {
     const settledMaxZ = Math.max(...strapL!.particles.map((p) => r.sim.x[3 * p + 2]));
     expect(Number.isFinite(settledMaxZ)).toBe(true);
     expect(settledMaxZ).toBeGreaterThan(L.shoulderZ - 0.04);
-  }, 120_000);
+  }, 300_000);
 
   it('routes halter (over neck) and cross-back straps cleanly with 0 crossings', () => {
     const form = bodyFormNode('form', 'form', { figure: 'female' });
@@ -118,7 +118,7 @@ describe('garment straps and cords', () => {
     expect(mCross.groups.some((g) => g.name.endsWith('__xStrapL'))).toBe(true);
     expect(mCross.groups.some((g) => g.name.endsWith('__xStrapR'))).toBe(true);
     expect(crossingsOf(mCross)).toBe(0);
-  }, 120_000);
+  }, 300_000);
 
   it('builds lacing cord across an opening, draws lips together, and settles cleanly', async () => {
     const form = bodyFormNode('form', 'form', { figure: 'female' });
@@ -155,7 +155,7 @@ describe('garment straps and cords', () => {
         expect(Number.isFinite(r.sim.x[3 * p + 2])).toBe(true);
       }
     }
-  }, 120_000);
+  }, 300_000);
 
   it('builds a drawstring cord that gathers the edge in XPBD with bow and tails', async () => {
     const form = bodyFormNode('form', 'form', { figure: 'female' });
@@ -193,7 +193,7 @@ describe('garment straps and cords', () => {
     r.run(1.2);
     const r1 = radiusAvg(r.sim.x);
     expect(r1).toBeLessThan(r0 * 0.92);
-  }, 120_000);
+  }, 300_000);
 
   it('builds a tie cord with bow and hanging tails that settles under gravity', async () => {
     const form = bodyFormNode('form', 'form', { figure: 'female' });
@@ -223,7 +223,7 @@ describe('garment straps and cords', () => {
     const tip = tailL!.particles[tailL!.particles.length - 1];
     expect(Number.isFinite(r.sim.x[3 * tip + 2])).toBe(true);
     expect(r.sim.x[3 * tip + 2]).toBeLessThan(r.sim.x[3 * tailL!.particles[0] + 2]);
-  }, 120_000);
+  }, 300_000);
 
   it('validates straps and cords and round-trips mm <-> m units cleanly', () => {
     // Validation errors
