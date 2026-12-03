@@ -83,8 +83,12 @@ struct Params { gravity: vec4f, h: f32, invHDamp: f32, gMag: f32, wMag: f32, n: 
   let j = mirrorPairs[3u * k + 1u];
   let cx = bitcast<f32>(mirrorPairs[3u * k + 2u]);
   let pi = pos[i];
+  let qi = prv[i];
+  let vi = vel[i];
   if (i == j) {
     pos[i] = vec4f(cx, pi.y, pi.z, pi.w);
+    prv[i] = vec4f(cx, qi.y, qi.z, qi.w);
+    vel[i] = vec4f(0.0, vi.y, vi.z, vi.w);
     return;
   }
   let pj = pos[j];
@@ -93,6 +97,20 @@ struct Params { gravity: vec4f, h: f32, invHDamp: f32, gMag: f32, wMag: f32, n: 
   let pz = 0.5 * (pi.z + pj.z);
   pos[i] = vec4f(cx + px, py, pz, pi.w);
   pos[j] = vec4f(cx - px, py, pz, pj.w);
+
+  let qj = prv[j];
+  let qx = 0.5 * (qi.x - qj.x);
+  let qy = 0.5 * (qi.y + qj.y);
+  let qz = 0.5 * (qi.z + qj.z);
+  prv[i] = vec4f(cx + qx, qy, qz, qi.w);
+  prv[j] = vec4f(cx - qx, qy, qz, qj.w);
+
+  let vj = vel[j];
+  let vx = 0.5 * (vi.x - vj.x);
+  let vy = 0.5 * (vi.y + vj.y);
+  let vz = 0.5 * (vi.z + vj.z);
+  vel[i] = vec4f(vx, vy, vz, vi.w);
+  vel[j] = vec4f(-vx, vy, vz, vj.w);
 }
 `;
 }

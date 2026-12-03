@@ -146,8 +146,8 @@ export class GpuSubstep {
     this.device.queue.writeBuffer(this.ties, 0, a);
   }
 
-  /** One substep, in xpbd's order. */
-  encodeSubstep(enc: GPUCommandEncoder) {
+  /** One substep, in xpbd's order (optionally holding L/R mirror symmetry). */
+  encodeSubstep(enc: GPUCommandEncoder, mirror = false) {
     this.pass.encodeResetLambdas(enc);
     this.contact.encodeClear(enc);
     this.layerTick = (this.layerTick + 1) % 2;
@@ -180,6 +180,10 @@ export class GpuSubstep {
     if (this.layers) this.layers.encodeCollide(cp, false, false);
     this.pass.encodeClampTacks(cp);
     own(); cp.setPipeline(this.velocity); cp.dispatchWorkgroups(wide);
+    if (mirror && this.mirrorCount) {
+      cp.setPipeline(this.holdMirroredPipe);
+      cp.dispatchWorkgroups(Math.ceil(this.mirrorCount / SUBSTEP_WORKGROUP));
+    }
     cp.end();
   }
 

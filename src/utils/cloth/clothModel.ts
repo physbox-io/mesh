@@ -1199,7 +1199,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       const votes = new Map<string, number>();
       for (const g of points) if (g >= 0 && shell.part?.[g]) votes.set(shell.part[g], (votes.get(shell.part[g]) ?? 0) + 1);
       const top = [...votes].sort((a, b) => b[1] - a[1])[0];
-      return top && 2 * top[1] > points.length && (top[0] === 'armL' || top[0] === 'armR') ? limbs[top[0] as LimbName].path : null;
+      return top && 2 * top[1] > points.length && (top[0] === 'armL' || top[0] === 'armR') ? (limbs[top[0] as LimbName].straight ?? limbs[top[0] as LimbName].path) : null;
     };
     const puffByParticle = new Map<number, number>();
     const standWidth = (trim: GarmentTrim) => trim.stand ?? 2.2 * (trim.size ?? TRIM_DEFAULTS.button.size);

@@ -27,6 +27,7 @@ import { BoardShapes, type Board } from './clothBoards';
 import { contourStep, edgeStep, findCrossings, regionStep, trianglesNear, untangleMesh, type UntangleMesh } from './clothUntangle';
 import { ClothCcd, edgeCount, edgeFill, triCount, triFill, type CcdFillSplit, type CcdSplit, type Hit } from './clothCcd';
 import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
+import { type KinematicBendPlan } from './kinematicArmRig';
 import {
   airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans,
   wholePlan, type AirArrays, type BoxHash, type BoxHashSplit, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
@@ -339,8 +340,11 @@ export class ClothSim {
   private gpuTried = false;
   private gpuStepsPending = 0;
   private gpuCcdPending = false;
+  private kinematicBend: KinematicBendPlan | null = null;
+  private kinematicBendDone = false;
 
-  constructor(models: ClothModel[], colliders: Collider[]) {
+  constructor(models: ClothModel[], colliders: Collider[], kinematicBend: KinematicBendPlan | null = null) {
+    this.kinematicBend = kinematicBend;
     this.pieces = [];
     let n = 0;
     for (const m of models) { this.pieces.push({ model: m, base: n }); n += m.x0.length / 3; }
@@ -903,6 +907,7 @@ export class ClothSim {
     let maxStepDisp = 0;
     for (let i = 0; i < this.colliders.length; i++) {
       const c = this.colliders[i];
+      if (c.kinematicOnly) continue;
       const bw = c.geom !== undefined ? geomWorld(c.geom) : c.body ? bodyWorld(c.body) : this.poseIdentity;
       if (!bw) continue;
       nextMat.multiplyMatrices(bw, c.local);
@@ -982,6 +987,192 @@ export class ClothSim {
       wc.by = we[1] * b0 + we[5] * b1 + we[9] * b2 + we[13];
       wc.bz = we[2] * b0 + we[6] * b1 + we[10] * b2 + we[14];
     }
+  }
+
+  /** Disable any pending kinematic bend (e.g. when sleeved garments were carried over already settled). */
+  clearKinematicBend() {
+    this.kinematicBend = null;
+    this.kinematicBendDone = true;
+  }
+
+  /**
+   * Explicitly pose (or deactivate) a single collider by index, preserving `prevWorld`
+   * for frictional carry and updating `inv`, `colGen`, `worldBox`, `worldInit`, and `clearBudget`.
+   */
+  setColliderPose(ci: number, worldMat: THREE.Matrix4 | null, active: boolean) {
+    if (ci < 0 || ci >= this.colliders.length) return;
+    if (!active || !worldMat) {
+      if (this.worldInit[ci]) {
+        this.worldInit[ci] = 0;
+        this.colGen[ci]++;
+        this.clearBudget.fill(0);
+      }
+      return;
+    }
+    const c = this.colliders[ci];
+    const ne = worldMat.elements, cur = this.world[ci].elements;
+    if (this.worldInit[ci]) {
+      let changed = false;
+      for (let k = 0; k < 16; k++) {
+        if (Math.abs(ne[k] - cur[k]) > 1e-9) { changed = true; break; }
+      }
+      this.prevWorld[ci].copy(this.world[ci]);
+      if (!changed) return;
+      const { min, max } = c.bounds;
+      const rx = Math.max(Math.abs(min[0]), Math.abs(max[0]));
+      const ry = Math.max(Math.abs(min[1]), Math.abs(max[1]));
+      const rz = Math.max(Math.abs(min[2]), Math.abs(max[2]));
+      let disp = 1;
+      if (rx < 1e6 && ry < 1e6 && rz < 1e6) {
+        const dtx = Math.hypot(ne[12] - cur[12], ne[13] - cur[13], ne[14] - cur[14]);
+        const drx = Math.hypot(ne[0] - cur[0], ne[1] - cur[1], ne[2] - cur[2]) * rx;
+        const dry = Math.hypot(ne[4] - cur[4], ne[5] - cur[5], ne[6] - cur[6]) * ry;
+        const drz = Math.hypot(ne[8] - cur[8], ne[9] - cur[9], ne[10] - cur[10]) * rz;
+        disp = dtx + drx + dry + drz;
+      }
+      if (disp > 0) {
+        const cb = this.clearBudget;
+        for (let i = 0; i < this.n; i++) cb[i] -= disp;
+      }
+    } else {
+      this.worldInit[ci] = 1;
+      this.prevWorld[ci].copy(worldMat);
+      this.clearBudget.fill(0);
+    }
+    this.world[ci].copy(worldMat);
+    this.inv[ci].copy(worldMat).invert();
+    this.colGen[ci]++;
+    const corner = this.poseCorner;
+    let lo0 = Infinity, lo1 = Infinity, lo2 = Infinity, hi0 = -Infinity, hi1 = -Infinity, hi2 = -Infinity;
+    const { min, max } = c.bounds;
+    const huge = min[0] < -1e8 || min[1] < -1e8 || min[2] < -1e8 || max[0] > 1e8 || max[1] > 1e8 || max[2] > 1e8;
+    for (let k = 0; k < 8 && !huge; k++) {
+      corner.set(k & 1 ? max[0] : min[0], k & 2 ? max[1] : min[1], k & 4 ? max[2] : min[2]).applyMatrix4(worldMat);
+      if (corner.x < lo0) lo0 = corner.x; if (corner.y < lo1) lo1 = corner.y; if (corner.z < lo2) lo2 = corner.z;
+      if (corner.x > hi0) hi0 = corner.x; if (corner.y > hi1) hi1 = corner.y; if (corner.z > hi2) hi2 = corner.z;
+    }
+    const t = CLOTH_THICKNESS, bo = 6 * ci, B = this.worldBox;
+    if (huge) {
+      B[bo] = -1e9; B[bo + 1] = -1e9; B[bo + 2] = -1e9; B[bo + 3] = 1e9; B[bo + 4] = 1e9; B[bo + 5] = 1e9;
+    } else {
+      B[bo] = lo0 - t; B[bo + 1] = lo1 - t; B[bo + 2] = lo2 - t; B[bo + 3] = hi0 + t; B[bo + 4] = hi1 + t; B[bo + 5] = hi2 + t;
+    }
+  }
+
+  /** Poses articulated arm colliders at `DRAFT_ELBOW` (and deactivates monolithic posed arms) with zero initial velocity. */
+  private prepareKinematicBend() {
+    if (!this.kinematicBend || this.kinematicBendDone || !this.posedBy) return;
+    const [bodyWorld] = this.posedBy;
+    this.kinematicBend.applyAngle(
+      this.kinematicBend.startDeg,
+      bodyWorld,
+      (ci, mat, active) => this.setColliderPose(ci, mat, active),
+    );
+    for (let ci = 0; ci < this.colliders.length; ci++) {
+      if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
+    }
+  }
+
+  /** Packs current collider poses into a GPU buffer array with `moveScale`. */
+  private packCurrentPoses(moveScale: number): Float32Array {
+    const nc = this.colliders.length;
+    for (let ci = 0; ci < nc; ci++) {
+      this.ks.poseInv.set(this.inv[ci].elements, 16 * ci);
+      this.ks.poseWorld.set(this.world[ci].elements, 16 * ci);
+      this.ks.posePrev.set(this.prevWorld[ci].elements, 16 * ci);
+    }
+    return packPoses(this.ks, nc, moveScale);
+  }
+
+  /**
+   * Smoothly bends articulated arm colliders from `DRAFT_ELBOW` to each form's target `elbowBend`
+   * inside XPBD, then swaps to the final posed monolithic `armL/R` SDFs and relaxes creases.
+   */
+  private runKinematicBendCpu(holdApart: () => void) {
+    const plan = this.kinematicBend;
+    if (!plan || this.kinematicBendDone || !this.posedBy) return;
+    const [bodyWorld] = this.posedBy;
+    const setPose = (ci: number, mat: THREE.Matrix4 | null, active: boolean) => this.setColliderPose(ci, mat, active);
+    const K = Math.max(24, Math.min(60, Math.ceil(plan.maxDeltaDeg / 2)));
+    const env: ClothEnv = { gravity: [0, 0, -9.81], wind: [0, 0, 0], airDensity: 1.2 };
+    this.externalForces(env);
+    const prevMoveScale = this.substepMoveScale;
+    this.substepMoveScale = 1;
+    const vMax = (0.8 * CLOTH_THICKNESS) / PRESEW_STEP;
+    const v = this.v;
+    let span = 0;
+    const started = performance.now();
+    for (let k = 1; k <= K; k++) {
+      if (performance.now() - started > SETTLE_BUDGET_MS) break;
+      const t = k / K;
+      const u = t * t * (3 - 2 * t);
+      plan.applyProgress(u, bodyWorld, setPose);
+      this.substep(PRESEW_STEP, env, true);
+      if (this.mirrored) {
+        holdMirrored(this.mirrored, this.x, this.prev);
+        holdMirroredVel(this.mirrored, this.v);
+      }
+      for (let i = 0; i < this.n; i++) {
+        const o = 3 * i, sp = Math.hypot(v[o], v[o + 1], v[o + 2]);
+        if (sp > vMax) { const f = vMax / sp; v[o] *= f; v[o + 1] *= f; v[o + 2] *= f; }
+      }
+      span += PRESEW_STEP;
+      if (span >= CCD_EVERY * PRESEW_STEP - 1e-9) {
+        this.collideAlong(span);
+        span = 0;
+        holdApart();
+        if (this.mirrored) {
+          holdMirrored(this.mirrored, this.x, this.prev);
+          holdMirroredVel(this.mirrored, this.v);
+        }
+      }
+    }
+    if (span > 0) {
+      this.collideAlong(span);
+      span = 0;
+      holdApart();
+      if (this.mirrored) {
+        holdMirrored(this.mirrored, this.x, this.prev);
+        holdMirroredVel(this.mirrored, this.v);
+      }
+    }
+    plan.finishToMonolithic(bodyWorld, setPose);
+    for (let ci = 0; ci < this.colliders.length; ci++) {
+      if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
+    }
+    this.kinematicBendDone = true;
+    const fineSteps = Math.round(0.12 / CLOTH_SUBSTEP);
+    for (let s = 0; s < fineSteps; s++) {
+      if (performance.now() - started > SETTLE_BUDGET_MS) break;
+      this.substep(CLOTH_SUBSTEP, env, true);
+      if (this.mirrored) {
+        holdMirrored(this.mirrored, this.x, this.prev);
+        holdMirroredVel(this.mirrored, this.v);
+      }
+      span += CLOTH_SUBSTEP;
+      if (span >= CCD_EVERY * CLOTH_SUBSTEP - 1e-9) {
+        this.collideAlong(span);
+        span = 0;
+        holdApart();
+        if (this.mirrored) {
+          holdMirrored(this.mirrored, this.x, this.prev);
+          holdMirroredVel(this.mirrored, this.v);
+        }
+      }
+    }
+    if (span > 0) {
+      this.collideAlong(span);
+      holdApart();
+      if (this.mirrored) {
+        holdMirrored(this.mirrored, this.x, this.prev);
+        holdMirroredVel(this.mirrored, this.v);
+      }
+    }
+    this.substepMoveScale = prevMoveScale;
+    this.time = 0;
+    this.accumulator = 0;
+    this.v.fill(0);
+    this.prev.set(this.x);
   }
 
   /** The env of an advance not yet finished (`finish`), and whether its continuous collision is due before its next substep. */
@@ -1555,21 +1746,17 @@ export class ClothSim {
       this.settleNow();
       return;
     }
-    const nc = this.colliders.length;
-    for (let ci = 0; ci < nc; ci++) {
-      this.ks.poseInv.set(this.inv[ci].elements, 16 * ci);
-      this.ks.poseWorld.set(this.world[ci].elements, 16 * ci);
-      this.ks.posePrev.set(this.world[ci].elements, 16 * ci);
-    }
-    const poses = packPoses(this.ks, nc, 1);
+    this.prepareKinematicBend();
+    const poses = this.packCurrentPoses(1);
+    const gpuState = {
+      x: this.x, prev: this.prev, v: this.v, w: this.w,
+      floatUntil: this.floatUntil, extra: this.self.extra, time: this.time,
+      dampRate: this.dampRate, tangled: this.ccdOf().tangledPoint,
+    };
     const ok = await runner.settleAsync(
       SETTLE_PASSES,
       poses,
-      {
-        x: this.x, prev: this.prev, v: this.v, w: this.w,
-        floatUntil: this.floatUntil, extra: this.self.extra, time: this.time,
-        dampRate: this.dampRate, tangled: this.ccdOf().tangledPoint,
-      },
+      gpuState,
       this.x, this.prev, this.v,
     );
     if (!ok) {
@@ -1577,6 +1764,55 @@ export class ClothSim {
       this.settleNow();
       return;
     }
+    // If a kinematic bend is pending and no sewing/dropping must run at 15° first,
+    // run the entire smoothstep bend + fine settle on WebGPU with a single readback.
+    if (this.kinematicBend && !this.kinematicBendDone && this.posedBy) {
+      let hasSewingOrDrop = false;
+      for (let k = 0; k < this.stitchGap.length; k++) {
+        if (this.stitchOn[k] && this.stitchSew[k] > 0 && this.stitchGap[k] > 0.002) { hasSewingOrDrop = true; break; }
+      }
+      if (!hasSewingOrDrop && this.tackSewEnd) {
+        for (let i = 0; i < this.tackSewEnd.length; i++) if (this.tackSewEnd[i] > 0) { hasSewingOrDrop = true; break; }
+      }
+      if (!hasSewingOrDrop) {
+        for (const pc of this.pieces) if (pc.model.drop?.length) { hasSewingOrDrop = true; break; }
+      }
+      if (!hasSewingOrDrop) {
+        const plan = this.kinematicBend;
+        const [bodyWorld] = this.posedBy;
+        const setPose = (ci: number, mat: THREE.Matrix4 | null, active: boolean) => this.setColliderPose(ci, mat, active);
+        const K = Math.max(24, Math.min(60, Math.ceil(plan.maxDeltaDeg / 2)));
+        const subPerFrame = Math.max(1, Math.round(PRESEW_STEP / CLOTH_SUBSTEP));
+        const frames: { poses: Float32Array; steps: number; mirror: boolean }[] = [];
+        const doMirror = mir !== null;
+        for (let k = 1; k <= K; k++) {
+          const t = k / K;
+          const u = t * t * (3 - 2 * t);
+          plan.applyProgress(u, bodyWorld, setPose);
+          frames.push({ poses: this.packCurrentPoses(1 / subPerFrame), steps: subPerFrame, mirror: doMirror });
+        }
+        plan.finishToMonolithic(bodyWorld, setPose);
+        for (let ci = 0; ci < this.colliders.length; ci++) {
+          if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
+        }
+        frames.push({ poses: this.packCurrentPoses(1), steps: Math.round(0.12 / CLOTH_SUBSTEP), mirror: doMirror });
+        const bendOk = await runner.kinematicBendAsync(frames, gpuState, this.x, this.prev, this.v);
+        if (bendOk) {
+          this.kinematicBendDone = true;
+        } else {
+          // Restore drafted start and fall back cleanly to CPU settleNow().
+          this.x.set(built);
+          this.prev.set(built);
+          this.v.fill(0);
+          this.prepareKinematicBend();
+          this.settleNow();
+          this.disposeGpu();
+          this.gpuTried = false;
+          return;
+        }
+      }
+    }
+    const nc = this.colliders.length;
     for (let ci = 0; ci < nc; ci++) {
       if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
     }
@@ -1655,7 +1891,10 @@ export class ClothSim {
       this.ccdOf().setTangled(findCrossings(this.x, tangle));
     };
     const built = preRelaxedBuilt ?? Float64Array.from(this.x);
-    if (!preRelaxedBuilt) this.settle(CLOTH_SUBSTEP);
+    if (!preRelaxedBuilt) {
+      this.prepareKinematicBend();
+      this.settle(CLOTH_SUBSTEP);
+    }
     this.ccdOf().resolve(built, this.x, this.w);
     holdApart();
     // Held the same either side after collision too (the order it resolves contacts in is not).
@@ -1679,9 +1918,11 @@ export class ClothSim {
     // Not what was carried over: dropped and pulled into place already.
     this.pieces.forEach((pc, pi) => { if (!this.carryPiece?.[pi]) for (const i of pc.model.drop ?? []) dropped.push(pc.base + i); });
     this.pieces.forEach((pc, pi) => { if (!this.carryPiece?.[pi]) for (const pl of pc.model.pulls ?? []) pulls.push({ p: pc.base + pl.particle, route: [...(pl.via ?? []), pl.to], started: false }); });
+    const deferPulls = Boolean(this.kinematicBend && !this.kinematicBendDone && pulls.length > 0);
+    const activePulls = deferPulls ? [] : pulls;
     // A point pulled or dropped into place is moved on its own, not with its mirror image.
-    if (pulls.length || dropped.length) this.mirrored = null;
-    if (sewing > 0 || dropped.length || pulls.length) {
+    if (activePulls.length || dropped.length) this.mirrored = null;
+    if (sewing > 0 || dropped.length || activePulls.length) {
       // Only what is being sewn on moves meanwhile: of the two pieces each
       // open stitch joins, the smaller (a piece onto a garment's panel, a
       // bag's side onto its other side); the rest is held still, so the
@@ -1710,7 +1951,7 @@ export class ClothSim {
         moving.add(ca !== cb ? (ca ? b : a) : (size.get(a) ?? 0) <= (size.get(b) ?? 0) ? a : b);
       }
       for (const i of dropped) moving.add(find(i));
-      for (const pl of pulls) moving.add(find(pl.p));
+      for (const pl of activePulls) moving.add(find(pl.p));
       if (this.tackSewEnd && !carryHeld) {
         for (let i = 0; i < this.tackSewEnd.length; i++) {
           if (this.tackSewEnd[i] > 0) {
@@ -1905,7 +2146,7 @@ export class ClothSim {
       // Arranged once it is sewn: each pulled point drawn to its place, held,
       // let go, and the cloth left to settle.
       const pullFrom = sewing + PULL_WAIT, pullTo = pullFrom + PULL_TIME, letGo = pullTo + PULL_HOLD;
-      const end = pulls.length ? letGo + PRESEW_REST : sewing + PRESEW_REST + (dropped.length ? DROP_TIME : 0);
+      const end = activePulls.length ? letGo + PRESEW_REST : sewing + PRESEW_REST + (dropped.length ? DROP_TIME : 0);
       // Its last rest in the running scene's own steps: in long ones a stiff
       // piece is held softer (a cap's peak sagged, and rose again once the
       // scene ran), so it settles here where the scene will hold it.
@@ -1929,10 +2170,10 @@ export class ClothSim {
         }
         this.substep(h, env, true);
         if (this.mirrored) { holdMirrored(this.mirrored, this.x, this.prev); holdMirroredVel(this.mirrored, this.v); }
-        if (pulls.length && t >= letGo && t < letGo + h) for (const pl of pulls) this.w[pl.p] = held[pl.p];
-        if (pulls.length && t >= pullFrom && t < letGo) {
+        if (activePulls.length && t >= letGo && t < letGo + h) for (const pl of activePulls) this.w[pl.p] = held[pl.p];
+        if (activePulls.length && t >= pullFrom && t < letGo) {
           const f = Math.min(1, (t - pullFrom) / PULL_TIME), e = f * f * (3 - 2 * f);
-          for (const pl of pulls) {
+          for (const pl of activePulls) {
             const k = 3 * pl.p;
             // Held as a hand holds it: the cloth gives, not the hand (moved
             // with its own mass, the cloth pulled it most of the way back).
@@ -1982,6 +2223,53 @@ export class ClothSim {
       }
       for (let i = 0; i < n; i++) this.floatUntil[i] = moving.has(find(i)) ? 0 : floats[i];
       this.recomputeMaxFloatUntil();
+      this.v.fill(0); this.prev.set(this.x);
+    }
+    // Articulated-bone kinematic pose draping (after 15° relaxation & sewing, before arrange pulls).
+    if (this.kinematicBend && !this.kinematicBendDone) {
+      this.runKinematicBendCpu(holdApart);
+    }
+    if (deferPulls && pulls.length) {
+      this.mirrored = null;
+      const n = this.n, held = this.w.slice();
+      const env: ClothEnv = { gravity: [0, 0, -9.81], wind: [0, 0, 0], airDensity: 1.2 };
+      this.externalForces(env);
+      const vMax = (0.8 * CLOTH_THICKNESS) / PRESEW_STEP, v = this.v;
+      const pullFrom = PULL_WAIT, pullTo = pullFrom + PULL_TIME, letGo = pullTo + PULL_HOLD;
+      const end = letGo + PRESEW_REST, fineFrom = end - PRESEW_REST;
+      let span = 0;
+      const started = performance.now();
+      for (let t = 0; t < end;) {
+        if (performance.now() - started > SETTLE_BUDGET_MS) break;
+        const h = t >= fineFrom ? CLOTH_SUBSTEP : PRESEW_STEP;
+        this.substep(h, env, true);
+        if (t >= letGo && t < letGo + h) for (const pl of pulls) this.w[pl.p] = held[pl.p];
+        if (t >= pullFrom && t < letGo) {
+          const f = Math.min(1, (t - pullFrom) / PULL_TIME), e = f * f * (3 - 2 * f);
+          for (const pl of pulls) {
+            const k = 3 * pl.p;
+            this.w[pl.p] = 0;
+            if (!pl.started) { pl.route.unshift([this.x[k], this.x[k + 1], this.x[k + 2]]); pl.started = true; }
+            const R = pl.route, cum = [0];
+            for (let q = 1; q < R.length; q++) cum.push(cum[q - 1] + Math.hypot(R[q][0] - R[q - 1][0], R[q][1] - R[q - 1][1], R[q][2] - R[q - 1][2]));
+            const want = e * cum[cum.length - 1];
+            let q = 1;
+            while (q < R.length - 1 && cum[q] < want) q++;
+            const u = cum[q] > cum[q - 1] ? (want - cum[q - 1]) / (cum[q] - cum[q - 1]) : 1;
+            for (let c = 0; c < 3; c++) this.x[k + c] = R[q - 1][c] + (R[q][c] - R[q - 1][c]) * u;
+          }
+        }
+        if (h === PRESEW_STEP) for (let i = 0; i < n; i++) {
+          const k = 3 * i, sp = Math.hypot(v[k], v[k + 1], v[k + 2]);
+          if (sp > vMax) { const f = vMax / sp; v[k] *= f; v[k + 1] *= f; v[k + 2] *= f; }
+        }
+        span += h;
+        if (span >= CCD_EVERY * PRESEW_STEP - 1e-9) { this.collideAlong(span); span = 0; holdApart(); }
+        t += h;
+      }
+      if (span > 0) this.collideAlong(span);
+      this.w.set(held);
+      this.time = 0; this.accumulator = 0;
       this.v.fill(0); this.prev.set(this.x);
     }
     this.ccdOf().setFreePieces(null);
@@ -3499,7 +3787,7 @@ export class ClothSim {
     const involved = this.carryInvolved;
     if (!involved || involved.every(Boolean)) return false;
     const idx = involved.flatMap((v, pi) => (v ? [pi] : []));
-    const sub = new ClothSim(idx.map((pi) => this.pieces[pi].model), this.colliders);
+    const sub = new ClothSim(idx.map((pi) => this.pieces[pi].model), this.colliders, this.kinematicBendDone ? null : this.kinematicBend);
     // Posed as this is (its colliders and its ties' anchors), from the same lookups.
     if (this.posedBy) sub.setPoses(...this.posedBy);
     const into = idx.map((pi, si) => [si, pi] as [number, number]);
@@ -3517,6 +3805,15 @@ export class ClothSim {
     });
     sub.carryClock = this.carryClock; sub.carryAccumulator = this.carryAccumulator;
     sub.settleNow();
+    if (this.kinematicBend && !this.kinematicBendDone) {
+      this.kinematicBendDone = true;
+      if (this.posedBy) {
+        this.kinematicBend.finishToMonolithic(this.posedBy[0], (ci, mat, active) => this.setColliderPose(ci, mat, active));
+        for (let ci = 0; ci < this.colliders.length; ci++) {
+          if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
+        }
+      }
+    }
     // sub attached to clothPool during settleNow(); allow this sim to re-attach on its next substep.
     this.pool = null;
     this.poolTried = false;

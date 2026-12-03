@@ -9,13 +9,15 @@
 
 import * as THREE from 'three';
 import type { SceneGraph, SceneNode } from '../../types/scene';
-import type { ClothSpec } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothSpec } from '../../types/cloth';
 import { walkBodiesWorld } from '../bodyWorld';
 import { clothModel, type ClothModel } from './clothModel';
+import { DRAFT_ELBOW } from './formLimbs';
 import { garmentSettings } from './garments';
 import { clothInputs } from './clothInputs';
 import { doneUp } from './fastening';
 import { meshShape, sceneColliders, sceneMeshGeoms, type Collider } from './clothColliders';
+import { attachKinematicArmRigs } from './kinematicArmRig';
 import { ClothSim, type ClothEnv } from './xpbd';
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the MuJoCo wasm bindings are untyped here */
@@ -136,7 +138,7 @@ function mujocoMeshColliders(mujoco: Mj, model: Model, nodes: SceneNode[]): Coll
     const mesh = model.geom_dataid[id];
     if (mesh < 0) continue;
     const va = model.mesh_vertadr[mesh], vn = model.mesh_vertnum[mesh], fa = model.mesh_faceadr[mesh], fn = model.mesh_facenum[mesh];
-    out.push({ body: null, geom: id, local: new THREE.Matrix4(), friction, ...meshShape(vert.subarray(3 * va, 3 * (va + vn)), face.subarray(3 * fa, 3 * (fa + fn)), false) });
+    out.push({ name, body: null, geom: id, local: new THREE.Matrix4(), friction, ...meshShape(vert.subarray(3 * va, 3 * (va + vn)), face.subarray(3 * fa, 3 * (fa + fn)), false) });
   }
   return out;
 }
@@ -277,7 +279,20 @@ export function buildClothWorld(
   };
   const geomPose = (id: number): THREE.Matrix4 | null =>
     id >= 0 && id < model.ngeom ? writeFromMujoco(geomScratch, data.geom_xmat, 9 * id, data.geom_xpos, id) : null;
-  const sim = new ClothSim(models, [...sceneColliders(scene.nodes, true, true), ...mujocoMeshColliders(mujoco, model, scene.nodes)]);
+  const colliders = [...sceneColliders(scene.nodes, true, true), ...mujocoMeshColliders(mujoco, model, scene.nodes)];
+  const kinematicForms: { name: string; measurements: BodyFormMeasurements }[] = [];
+  const seenKinForms = new Set<string>();
+  for (let mi = 0; mi < kept.length; mi++) {
+    const m = models[mi], formNode = cloths[kept[mi]].form;
+    if (!formNode?.bodyForm || Math.abs(formNode.bodyForm.elbowBend - DRAFT_ELBOW) <= 1) continue;
+    if (!m.parts?.some((p) => p === 'armL' || p === 'armR')) continue;
+    const fname = formNode.name || formNode.id;
+    if (seenKinForms.has(fname)) continue;
+    seenKinForms.add(fname);
+    kinematicForms.push({ name: fname, measurements: formNode.bodyForm });
+  }
+  const kinematicPlan = kinematicForms.length ? attachKinematicArmRigs(colliders, kinematicForms) : null;
+  const sim = new ClothSim(models, colliders, kinematicPlan);
   sim.setPoses(bodyPose, geomPose);
   // Each cloth carried over as it was if it is the same cloth on the same
   // build of its form; if every one is, the whole state is, else those that
@@ -292,6 +307,12 @@ export function buildClothWorld(
   else if (!carry || !previous) carriedEach = keys.map(() => false);
   else if (previous.keys.length === keys.length && same.every((j, i) => j === i) && sim.restore(previous.sim.state())) carriedEach = keys.map(() => true);
   else carriedEach = sim.carryCloths(previous.sim, same.flatMap((j, i) => (j === undefined ? [] : [[i, j] as [number, number]])));
+  if (kinematicPlan) {
+    const anyUncarriedSleeved = models.some(
+      (m, mi) => !carriedEach[mi] && m.parts?.some((p) => p === 'armL' || p === 'armR') && m.fitTo && seenKinForms.has(m.fitTo),
+    );
+    if (!anyUncarriedSleeved) sim.clearKinematicBend();
+  }
   const clothIndex = new Map(models.map((m, i) => [m.name, i]));
   // A zip the graph now asks to be done up further or less, done so as it
   // runs; otherwise each as it was carried (moved by its slider since).

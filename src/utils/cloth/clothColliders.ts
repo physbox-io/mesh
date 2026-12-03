@@ -21,6 +21,10 @@ import { clothMemoised } from './clothMemo';
 export { SdfGrid, type ColliderShape, type Contact, type ContactOut } from './clothShapes';
 
 export interface Collider {
+  /** Optional geom name (e.g. `form_armL`) for identifying articulated-rig targets. */
+  name?: string;
+  /** True for temporary kinematic-bend colliders managed solely by `setColliderPose` (skipped by `setPoses`). */
+  kinematicOnly?: boolean;
   /** The MuJoCo body it moves with; null for the world (the floor). */
   body: string | null;
   /**
@@ -364,7 +368,7 @@ export function sceneColliders(nodes: SceneNode[], floor = true, skipMeshes = fa
             if (g0.role !== 'collision' && g0.csg !== 'difference') {
               const { vertices, faces } = generateWedgeMeshData(n.width || 2.0, n.depth || 1.0, n.height || 0.5);
               const s = shapeOf({ ...g0, type: 'mesh', vertices, faces });
-              if (s) out.push({ body: n.name || n.id, friction: g0.friction?.[0] ?? 0.6, ...s });
+              if (s) out.push({ name: g0.name, body: n.name || n.id, friction: g0.friction?.[0] ?? 0.6, ...s });
             }
           }
         } else {
@@ -372,7 +376,7 @@ export function sceneColliders(nodes: SceneNode[], floor = true, skipMeshes = fa
             if (g.role === 'collision' || g.csg === 'difference') continue;
             if (skipMeshes && g.type === 'mesh') continue;
             const s = shapeOf(g);
-            if (s) out.push({ body: n.name || n.id, friction: g.friction?.[0] ?? 0.6, ...s });
+            if (s) out.push({ name: g.name, body: n.name || n.id, friction: g.friction?.[0] ?? 0.6, ...s });
           }
         }
       }

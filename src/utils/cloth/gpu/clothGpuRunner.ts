@@ -138,6 +138,56 @@ export class ClothGpuRunner {
     }
   }
 
+  /**
+   * Runs a sequence of kinematic pose-draping frames on the GPU (each updating collider poses
+   * and encoding `steps` optionally mirrored substeps), with a single readback at the end.
+   */
+  async kinematicBendAsync(
+    frames: { poses: Float32Array; steps: number; mirror: boolean }[],
+    state: SubstepState,
+    xOut: Float64Array,
+    prevOut: Float64Array,
+    vOut: Float64Array,
+  ): Promise<boolean> {
+    if (this.destroyed || this.status === 'failed' || this.mapping) return false;
+    this.mapping = true;
+    try {
+      const g = this.substep;
+      if (!this.synced) {
+        g.writeState(state);
+        this.synced = true;
+      }
+      for (const frame of frames) {
+        g.contact.setPoses(frame.poses);
+        const enc = this.device.createCommandEncoder();
+        for (let s = 0; s < frame.steps; s++) g.encodeSubstep(enc, frame.mirror);
+        this.device.queue.submit([enc.finish()]);
+      }
+      const enc = this.device.createCommandEncoder();
+      enc.copyBufferToBuffer(g.pos, 0, this.posRead, 0, 16 * this.n);
+      this.device.queue.submit([enc.finish()]);
+      await this.posRead.mapAsync(MAP_READ);
+      if (this.destroyed) { this.posRead.unmap(); return false; }
+      const p4 = new Float32Array(this.posRead.getMappedRange());
+      for (let i = 0; i < this.n; i++) {
+        const k = 3 * i, o = 4 * i;
+        xOut[k] = p4[o]; xOut[k + 1] = p4[o + 1]; xOut[k + 2] = p4[o + 2];
+        prevOut[k] = p4[o]; prevOut[k + 1] = p4[o + 1]; prevOut[k + 2] = p4[o + 2];
+      }
+      vOut.fill(0);
+      this.posRead.unmap();
+      this.needCcdSnapshot = true;
+      return true;
+    } catch (err) {
+      this.lastError = err;
+      this.status = 'failed';
+      this.synced = false;
+      return false;
+    } finally {
+      this.mapping = false;
+    }
+  }
+
   /** Submits a batch of substeps (and optional CCD check) asynchronously. */
   startBatch(input: GpuBatchInput): boolean {
     if (this.destroyed || this.status === 'failed' || this.status === 'pending' || this.mapping) return false;

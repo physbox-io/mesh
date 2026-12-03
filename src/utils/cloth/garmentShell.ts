@@ -17,7 +17,8 @@
 import type { BodyFormMeasurements, ClothMaterial, GarmentDraft, GarmentPlane } from '../../types/cloth';
 import { clothSpecProblems } from './clothValidate';
 import { bodyFormGeoms, bodyFormSection, bodyLandmarks, formSkin } from './bodyForm';
-import { ELBOW_ROOM, formLimbs, limbSections, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
+import { DRAFT_ELBOW, ELBOW_ROOM, formLimbs, limbSections, type FormLimb, type LimbName, type LimbSectionAt } from './formLimbs';
+import { reposeDraft } from './garmentRepose';
 import { limbLoft } from './limbLoft';
 import type { LimbPath } from './limbPath';
 import type { PanelLengthen } from './garmentFlatten';
@@ -160,6 +161,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   if (problems.length) throw new Error(problems.join(' '));
   const fab = fabric ?? fabricMaterial(garmentSettings(draft).material);
   const plan = garmentPlan(draft, form, layer, fab);
+  // Draft sleeves at DRAFT_ELBOW (15°) whenever the form's elbow is bent away
+  // from it: points === cut on arms (0% miter swallow, 0.0% pattern drift),
+  // and ClothSim kinematically bends the articulated arm colliders to form.elbowBend.
+  if (Math.abs(form.elbowBend - DRAFT_ELBOW) > 1 && plan.covers.some((c) => c.part === 'armL' || c.part === 'armR')) {
+    const draftForm: BodyFormMeasurements = { ...form, elbowBend: DRAFT_ELBOW };
+    const draftedDraft = reposeDraft(draft, form, draftForm);
+    return modelShell(draftedDraft, draftForm, layer, fabric, sceneFabrics, options);
+  }
   const L = bodyLandmarks(form);
   const rawLimbs = formLimbs(form);
   const covers = new Map<Part, PartCover>(plan.covers.map((c) => [c.part, c]));
