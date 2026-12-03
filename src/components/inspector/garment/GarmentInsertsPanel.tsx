@@ -2,22 +2,13 @@
 // cut flat to its outline, its slit along a garment line; and whether the
 // garment gets its own where it needs one (a woven cut-on sleeve's gussets).
 
+import { SettledColorInput } from '../../SettledInputs';
 import type { GarmentDraft, GarmentInsert } from '../../../types/cloth';
-import { diamondOutline } from '../../../utils/cloth/garmentInserts';
+import { diamondOutline, godetOutline } from '../../../utils/cloth/garmentInserts';
+import { FabricSelect } from './FabricSelect';
 import { Check, FieldSlider, Heading } from './garmentUi';
-import { labelCls, removeCls, selectCls, smallButtonCls } from './garmentStyle';
-
-/** An outline that is a diamond about its slit (ends 0 and 2), and its length and width; else null. */
-function diamondOf(ins: GarmentInsert): { length: number; width: number } | null {
-  const o = ins.outline;
-  if (o.length !== 4 || (ins.ends && (ins.ends[0] !== 0 || ins.ends[1] !== 2))) return null;
-  const length = Math.hypot(o[2][0] - o[0][0], o[2][1] - o[0][1]), width = Math.hypot(o[3][0] - o[1][0], o[3][1] - o[1][1]);
-  const same = diamondOutline(length, width);
-  return o.every((q, i) => Math.hypot(q[0] - same[i][0], q[1] - same[i][1]) < 1e-6) ? { length, width } : null;
-}
-
-/** A godet: a triangle from its point (on the slit's closed end) to its base, its base's middle the slit's other end. */
-const godetOutline = (length: number, width: number): [number, number][] => [[0, 0], [length, -width / 2], [length, 0], [length, width / 2]];
+import { hex, labelCls, removeCls, rgbaOf, selectCls, smallButtonCls } from './garmentStyle';
+import { buildDiamond, isDiamond, isGodet } from './insertShapes';
 
 export function GarmentInsertsPanel({ draft, setDraft, planInserts = [], onDetach, problem }: {
   draft: GarmentDraft; setDraft: (d: GarmentDraft, settle?: boolean) => void;
@@ -38,9 +29,12 @@ export function GarmentInsertsPanel({ draft, setDraft, planInserts = [], onDetac
   return (
     <div className="flex flex-col gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
       <Heading>Inserts</Heading>
-      <Check label="Gussets where needed" tip="The garment's own inserts where its cut and fabric need them (a woven cut-on sleeve's underarm gusset); off, none. Always on alongside inserts of your own."
-        checked={draft.inserts !== false} disabled={own.length > 0} onChange={(v) => setDraft({ ...draft, inserts: v ? undefined : false })} />
-      {own.map((ins, i) => <InsertRow key={i} ins={ins} onPatch={(p, settle) => patch(i, p, settle)} onRemove={() => setOwn(own.filter((_, j) => j !== i))} />)}
+      <Check label="Gussets where needed" tip="The garment's own inserts where its cut and fabric need them (a woven cut-on sleeve's underarm gusset); off, none. Kept alongside inserts of your own."
+        checked={draft.inserts !== false} onChange={(v) => { if (!own.length) setDraft({ ...draft, inserts: v ? undefined : false }); }} />
+      {own.map((ins, i) => (
+        <InsertRow key={i} ins={ins} fallbackRgba={draft.rgba ?? [0.5, 0.5, 0.5, 1]}
+          onPatch={(p, settle) => patch(i, p, settle)} onRemove={() => setOwn(own.filter((_, j) => j !== i))} />
+      ))}
       <div className="flex gap-1.5">
         <button type="button" className={smallButtonCls} onClick={() => add('gusset')} title="A diamond let into a slit along a line: an underarm or crotch gusset">Add gusset</button>
         <button type="button" className={smallButtonCls} onClick={() => add('godet')} title="A triangle let into a slit up from an edge: a godet in a skirt's seam">Add godet</button>
@@ -56,8 +50,12 @@ export function GarmentInsertsPanel({ draft, setDraft, planInserts = [], onDetac
   );
 }
 
-function InsertRow({ ins, onPatch, onRemove }: { ins: GarmentInsert; onPatch: (p: Partial<GarmentInsert>, settle?: boolean) => void; onRemove: () => void }) {
-  const dia = diamondOf(ins);
+function InsertRow({ ins, fallbackRgba, onPatch, onRemove }: {
+  ins: GarmentInsert; fallbackRgba: number[];
+  onPatch: (p: Partial<GarmentInsert>, settle?: boolean) => void; onRemove: () => void;
+}) {
+  const dia = isDiamond(ins);
+  const god = isGodet(ins);
   return (
     <div className="flex flex-col gap-1.5 p-2 rounded-md bg-white/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
       <div className="flex items-center gap-1.5">
@@ -75,15 +73,31 @@ function InsertRow({ ins, onPatch, onRemove }: { ins: GarmentInsert; onPatch: (p
             <button type="button" className={smallButtonCls} onClick={() => onPatch({ near: undefined, at: 0.5 })} title="Place it by how far along the line, on each side">Place along the line</button>
           </div>
         )
-        : <FieldSlider title="Along the line" tip="Where its middle is, along each run of the line (kept within it)" value={ins.at ?? 0.5} min={0} max={1} step={0.01} unit="%" scale={100} onChange={(v) => onPatch({ at: v })} />}
-      {dia
-        ? (
-          <>
-            <FieldSlider title="Length" tip="Along its slit" value={dia.length} min={0.03} max={0.4} step={0.005} onChange={(v) => onPatch({ outline: diamondOutline(v, dia.width) })} />
-            <FieldSlider title="Width" tip="Across, corner to corner" value={dia.width} min={0.02} max={0.3} step={0.005} onChange={(v) => onPatch({ outline: diamondOutline(dia.length, v) })} />
-          </>
-        )
-        : <span className="text-xs text-slate-500 dark:text-slate-400">Outline of {ins.outline.length} points, its slit from point {ins.ends?.[0] ?? 0} to {ins.ends?.[1] ?? Math.floor(ins.outline.length / 2)}</span>}
+        : <FieldSlider title="Along the line" tip="Where its middle is, along each run of the line (100% at the hem/end)" value={ins.at ?? 0.5} min={0} max={1} step={0.01} unit="%" scale={100} onChange={(v) => onPatch({ at: v })} />}
+      {dia ? (
+        <>
+          <FieldSlider title="Length" tip="Along its slit" value={dia.length} min={0.03} max={0.6} step={0.005} onChange={(v) => onPatch({ outline: buildDiamond(v, dia.width, dia.centred) })} />
+          <FieldSlider title="Width" tip="Across, corner to corner" value={dia.width} min={0.02} max={0.4} step={0.005} onChange={(v) => onPatch({ outline: buildDiamond(dia.length, v, dia.centred) })} />
+        </>
+      ) : god ? (
+        <>
+          <FieldSlider title="Length" tip="Slit depth up from the hem/edge" value={god.length} min={0.03} max={0.8} step={0.005}
+            onChange={(v) => onPatch({ outline: godetOutline(v, god.width, god.curve), ends: Math.abs(god.curve) > 1e-6 ? [0, 3] : [0, 2] })} />
+          <FieldSlider title="Width" tip="Flare width across the godet's free base" value={god.width} min={0.02} max={0.6} step={0.005}
+            onChange={(v) => onPatch({ outline: godetOutline(god.length, v, god.curve), ends: Math.abs(god.curve) > 1e-6 ? [0, 3] : [0, 2] })} />
+        </>
+      ) : (
+        <span className="text-xs text-slate-500 dark:text-slate-400">Outline of {ins.outline.length} points, its slit from point {ins.ends?.[0] ?? 0} to {ins.ends?.[1] ?? Math.floor(ins.outline.length / 2)}</span>
+      )}
+      <div className="grid grid-cols-[auto_1fr_auto] gap-1.5 items-center">
+        <span className={labelCls}>Fabric</span>
+        <FabricSelect className={selectCls} value={ins.material ?? ''} inherit="Garment's" title="Its fabric; the garment's unless set"
+          onChange={(m) => onPatch({ material: m || undefined }, false)} />
+        <SettledColorInput value={hex(ins.rgba ?? fallbackRgba)} title="Insert colour"
+          onChange={(c) => onPatch({ rgba: rgbaOf(c, ins.rgba?.[3] ?? 1) }, true)} className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900" />
+      </div>
+      <FieldSlider title="Grain" tip="Grain angle relative to +v: 0° straight, 45° bias, 90° cross-grain" value={ins.grain ?? 0} min={-90} max={90} step={5} unit="°" scale={1}
+        onChange={(v) => onPatch({ grain: v === 0 ? undefined : v })} />
     </div>
   );
 }

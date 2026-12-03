@@ -13,6 +13,8 @@ import { useMemo, useState } from 'react';
 import { useStore } from '../../../store/useStore';
 import { detachOnNode, planDarts, planInserts } from '../../../utils/cloth/garmentDetachNode';
 import { GarmentInsertsPanel } from './GarmentInsertsPanel';
+import { GarmentPlanesPanel } from './GarmentPlanesPanel';
+import { GarmentStructurePanel } from './GarmentStructurePanel';
 
 /** A garment's Shape tab: its edges, collar and lapels, darts, gathers and pleats, pockets and belt, sculpt and drawn lines. */
 export function GarmentShapeCard({ node }: { node: SceneNode }) {
@@ -37,9 +39,11 @@ export function GarmentShapeCard({ node }: { node: SceneNode }) {
     <>
       <div className={cardCls}>
         <GarmentDetails draft={draft} s={s} setDraft={setDraft} />
+        <GarmentPlanesPanel draft={draft} s={s} setDraft={setDraft} />
         {!s.over && <GarmentDartsPanel draft={draft} setDraft={setDraft} planDarts={auto} onDetach={detachDart} problem={dartProblem} />}
         {!s.over && <GarmentInsertsPanel draft={draft} setDraft={setDraft} planInserts={autoInserts} onDetach={detachInsert} problem={insertProblem} />}
         <GarmentFullnessPanel draft={draft} setDraft={setDraft} fabric={specFabric({ ...node.cloth!, sceneFabrics: fabricTable(fabrics) })} />
+        <GarmentStructurePanel draft={draft} s={s} setDraft={setDraft} />
         <GarmentSculptPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
         <GarmentCurvesPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
       </div>

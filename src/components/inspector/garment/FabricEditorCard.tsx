@@ -8,7 +8,7 @@ import { clothBendRigidity, CLOTH_MATERIALS, resolveClothMaterial } from '../../
 import { clothFabricName, fabricLabel, fabricNames, fabricUsers, isBuiltInFabric, normalizeSceneFabric, resolveBaseFabricLook, resolveFabricLook, resolveSceneFabric } from '../../../utils/cloth/clothFabrics';
 import { capEase } from '../../../utils/cloth/garmentFullness';
 import { FabricSelect } from './FabricSelect';
-import { FABRIC_FIELDS, FABRIC_LOOK_FIELDS } from './fabricFields';
+import { FABRIC_FIELDS, FABRIC_LOOK_FIELDS, shownLookValue, shownValue } from './fabricFields';
 import { Check, Heading } from './garmentUi';
 import { cardCls, labelCls, selectCls, smallButtonCls } from './garmentStyle';
 
@@ -86,7 +86,7 @@ export function FabricEditorCard({ node }: { node: SceneNode }) {
         {FABRIC_FIELDS.map((f) => (
           <label key={f.key} className="flex items-center justify-between gap-1" title={f.tip}>
             <span className={`${labelCls} truncate`}>{f.label}</span>
-            <SliderValue value={current[f.key] ?? 1} onChange={(v) => change({ [f.key]: v })} scale={f.scale} decimals={f.decimals} unit={f.unit || undefined} className="text-xs text-slate-500 dark:text-slate-400" />
+            <SliderValue value={shownValue(current, f.key)} onChange={(v) => change({ [f.key]: v })} scale={f.scale} decimals={f.decimals} min={f.min} max={f.max} unit={f.unit || undefined} className="text-xs text-slate-500 dark:text-slate-400" />
           </label>
         ))}
         <Check label="Resists bending" tip="Off: a membrane (a net, shade cloth): cheaper, and it folds like paper" checked={current.bending} onChange={(v) => change({ bending: v })} />
@@ -99,7 +99,7 @@ export function FabricEditorCard({ node }: { node: SceneNode }) {
         {FABRIC_LOOK_FIELDS.map((f) => (
           <label key={f.key} className="flex items-center justify-between gap-1" title={f.tip}>
             <span className={`${labelCls} truncate`}>{f.label}</span>
-            <SliderValue value={currentLook[f.key]} onChange={(v) => changeLook({ [f.key]: v })} scale={100} decimals={0} unit="%" className="text-xs text-slate-500 dark:text-slate-400" />
+            <SliderValue value={shownLookValue(currentLook, f.key)} onChange={(v) => changeLook({ [f.key]: v })} scale={100} decimals={0} min={0} max={1} unit="%" className="text-xs text-slate-500 dark:text-slate-400" />
           </label>
         ))}
       </div>

@@ -80,6 +80,10 @@ export function SewnOnFields({ node, index, pieces }: { node: SceneNode; index: 
           <Check label="Pressed in shape" tip="Rests in the shape it starts in, not flat: pressed or interfaced" checked={!!a.pressed} onChange={(v) => (v ? patch({ pressed: true }) : unset('pressed'))} />
         </div>
       )}
+      <FieldSlider title="Grain" tip="Grain angle relative to +v: 0° straight, 45° bias, 90° cross-grain" value={a.grain ?? 0} min={-90} max={90} step={5} unit="°" scale={1}
+        onChange={(v) => (v === 0 ? unset('grain') : patch({ grain: v }, true))} />
+      <FieldSlider title="Pre-curve radius" tip="Pre-curved rest cylinder radius (0 = flat; positive curves sides down toward the garment as a cap peak, negative up)" value={a.bend ?? 0} min={-0.5} max={0.5} step={0.005}
+        onChange={(v) => (Math.abs(v) < 0.005 ? unset('bend') : patch({ bend: v }, true))} />
     </div>
   );
 }

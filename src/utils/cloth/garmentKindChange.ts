@@ -17,15 +17,16 @@ import { garmentSettings } from './garments';
  * gown stays strapless); otherwise the new kind's own (a dress made a skirt
  * starts at the waist).
  */
-const KIND_FIELDS = ['top', 'legs', 'over', 'from', 'to', 'cap', 'gores'] as const satisfies readonly (keyof GarmentDraft)[];
+const KIND_FIELDS = ['top', 'legs', 'over', 'from', 'to', 'cap'] as const satisfies readonly (keyof GarmentDraft)[];
 
-type Shape = { fromNeck: boolean; fromBand: boolean; body: boolean; tube: boolean };
+type Shape = { fromNeck: boolean; fromBand: boolean; body: boolean; tube: boolean; legs: boolean };
 
 /** The fields that need a part of the garment only some kinds have, and which. */
 const NEEDS: Partial<Record<keyof GarmentDraft, (k: Shape) => boolean>> = {
   neckline: (k) => k.fromNeck, sleeve: (k) => k.fromNeck, sleeveL: (k) => k.fromNeck, sleeveR: (k) => k.fromNeck,
-  cuff: (k) => k.fromNeck, sleevePieces: (k) => k.fromNeck, sleeveCut: (k) => k.fromNeck, sleeveCutL: (k) => k.fromNeck, sleeveCutR: (k) => k.fromNeck, armhole: (k) => k.fromNeck, collar: (k) => k.fromNeck, lapels: (k) => k.fromNeck, opening: (k) => k.fromNeck,
+  cuff: (k) => k.fromNeck, sleevePieces: (k) => k.fromNeck, sleeveCut: (k) => k.fromNeck, sleeveCutL: (k) => k.fromNeck, sleeveCutR: (k) => k.fromNeck, armhole: (k) => k.fromNeck, collar: (k) => k.fromNeck, lapels: (k) => k.fromNeck,
   waistEase: (k) => k.fromBand,
+  gores: (k) => k.tube || !k.legs,
   length: (k) => k.body, flare: (k) => k.body, train: (k) => k.body, fitted: (k) => k.body,
   pockets: (k) => k.body, belt: (k) => k.body, beltLoops: (k) => k.body, inserts: (k) => k.body,
 };
@@ -56,7 +57,7 @@ export function changeGarmentKind(draft: GarmentDraft, kind: GarmentKind): KindC
   }
   // Its shape as it will be, what it starts from carried or not.
   const s = garmentSettings(out as unknown as GarmentDraft);
-  const shape: Shape = { tube: !!s.over, body: !s.over, fromNeck: !s.over && s.top === 'neck', fromBand: !s.over && s.top !== 'neck' };
+  const shape: Shape = { tube: !!s.over, body: !s.over, fromNeck: !s.over && s.top === 'neck', fromBand: !s.over && s.top !== 'neck', legs: !s.over && !!s.legs };
   const none = `a ${kind} like this has none`;
   for (const [key, value] of Object.entries(draft) as [keyof GarmentDraft, unknown][]) {
     if (key === 'garment' || value == null || (KIND_FIELDS as readonly string[]).includes(key)) continue;

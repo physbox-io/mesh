@@ -55,4 +55,55 @@ describe('changing a garment\'s kind', () => {
     expect(dropped).toContain('length (a tube like this has none)');
     expect(dropped).toContain('pockets (a tube like this has none)');
   });
+
+  it('preserves gores across non-legs garments (skirt, dress, gown, tube, sock, hat) and drops gores on trousers', () => {
+    const goredSkirt: GarmentDraft = { garment: 'skirt', gores: 8, material: 'cottonPoplin' };
+    const toDress = changeGarmentKind(goredSkirt, 'dress');
+    expect(toDress.draft.gores).toBe(8);
+    expect(toDress.dropped).toEqual([]);
+
+    const toGown = changeGarmentKind(toDress.draft, 'gown');
+    expect(toGown.draft.gores).toBe(8);
+    expect(toGown.dropped).toEqual([]);
+
+    const toHat = changeGarmentKind(toGown.draft, 'hat');
+    expect(toHat.draft.gores).toBe(8);
+    expect(toHat.dropped).toEqual([]);
+
+    const backToSkirt = changeGarmentKind(toHat.draft, 'skirt');
+    expect(backToSkirt.draft.gores).toBe(8);
+    expect(backToSkirt.dropped).toEqual([]);
+
+    const toTrousers = changeGarmentKind(goredSkirt, 'trousers');
+    expect(toTrousers.draft.gores).toBeUndefined();
+    expect(toTrousers.dropped).toContain('gores (a trousers like this has none)');
+  });
+
+  it('preserves opening across all garments while dropping neck-only collar/lapels/sleeves on waist/tube kinds', () => {
+    const buttonedCoat: GarmentDraft = {
+      garment: 'jacket',
+      opening: true,
+      sleeve: 0.58,
+      sleeveCut: 'raglan',
+      collar: { stand: 0.03, fall: 0.045 },
+      lapels: { width: 0.07 },
+      trims: [{ kind: 'button', along: 'opening', spacing: 0.08 }],
+    };
+
+    const toSkirt = changeGarmentKind(buttonedCoat, 'skirt');
+    expect(toSkirt.draft.opening).toBe(true);
+    expect(toSkirt.draft.trims).toEqual(buttonedCoat.trims);
+    expect(toSkirt.draft.collar).toBeUndefined();
+    expect(toSkirt.draft.lapels).toBeUndefined();
+    expect(toSkirt.draft.sleeve).toBeUndefined();
+    expect(toSkirt.draft.sleeveCut).toBeUndefined();
+
+    const toTrousers = changeGarmentKind(toSkirt.draft, 'trousers');
+    expect(toTrousers.draft.opening).toBe(true);
+    expect(toTrousers.dropped).toEqual([]);
+
+    const toTube = changeGarmentKind(toTrousers.draft, 'tube');
+    expect(toTube.draft.opening).toBe(true);
+    expect(toTube.dropped).toEqual([]);
+  });
 });

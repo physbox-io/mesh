@@ -121,6 +121,14 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
             <Check label="Both sides" tip="Its mirror image (the piece cut as its pair) redrawn the same" checked={entry?.mirror !== false} disabled={!entry} onChange={(v) => entry && setEntry({ ...entry, mirror: v ? undefined : false })} />
             <button type="button" className={`${smallButtonCls} ml-auto`} disabled={!entry} onClick={() => setEntry(null)} title="Back to the piece as the garment's settings cut it">Reset</button>
           </div>
+          <FieldSlider title="Grain" tip="Grain angle for this panel relative to +v: 0° straight, 45° bias, 90° cross-grain"
+            value={draft.pieceGrains?.[current] ?? 0} min={-90} max={90} step={5} unit="°" scale={1}
+            onChange={(v) => {
+              const next = { ...(draft.pieceGrains ?? {}) };
+              if (Math.abs(v) < 1e-6) delete next[current];
+              else next[current] = v;
+              setDraft({ ...draft, pieceGrains: Object.keys(next).length ? next : undefined }, true);
+            }} />
         </>
       )}
       {source && !source.startsWith('attached.') && (

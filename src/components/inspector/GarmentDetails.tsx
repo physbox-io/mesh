@@ -5,6 +5,9 @@ import { RangeInput } from '../RangeInput';
 import { SliderValue } from '../SliderValue';
 import { hasSleeves } from './garmentFields';
 import { GarmentCollarFields } from './garment/GarmentCollarFields';
+import { GarmentPocketsPanel } from './garment/GarmentPocketsPanel';
+import { GarmentStrapsCordsPanel } from './garment/GarmentStrapsCordsPanel';
+import { GarmentTrimsMotifsPanel } from './garment/GarmentTrimsMotifsPanel';
 import { COLLARS, FASTENINGS, HEMS, LIMB_ENDS, NECKLINES, edgeStyle, withEdge, type ChoiceStyle, type EdgeStyle } from './garmentStyles';
 
 const label = 'text-xs text-slate-500 dark:text-slate-400 font-medium';
@@ -12,19 +15,13 @@ const select = 'w-full text-xs border border-slate-200 dark:border-slate-700 rou
 
 /**
  * The Garment card's details: how its edges are shaped, its collar, how it
- * fastens, pockets and a belt. Each picker is a preset over the draft's own
- * data; what none of them says (an agent's custom profile) shows as Custom
- * and stays as it is until another style is picked.
+ * fastens, pockets, belt, straps, cords, trims and motifs. Each picker is a
+ * preset over the draft's own data; what none of them says (an agent's custom
+ * profile) shows as Custom and stays as it is until another style is picked.
  */
 export function GarmentDetails({ draft, s, setDraft }: { draft: GarmentDraft; s: GarmentSettings & GarmentDraft; setDraft: (d: GarmentDraft, settle?: boolean) => void }) {
   const fromNeck = !s.over && s.top === 'neck';
   const merged = { ...draft, trims: s.trims };
-  const pocketsOn = (panel: string) => (draft.pockets ?? []).some((p) => p.panel === panel);
-  const togglePockets = (panel: string, at: [number, number], on: boolean) => {
-    const rest = (draft.pockets ?? []).filter((p) => p.panel !== panel);
-    const pockets = on ? [...rest, { panel, at }] : rest;
-    setDraft({ ...draft, pockets: pockets.length ? pockets : undefined });
-  };
   const belt = draft.belt ? (typeof draft.belt === 'object' ? draft.belt : {}) : null;
   return (
     <div className="flex flex-col gap-2.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
@@ -36,20 +33,8 @@ export function GarmentDetails({ draft, s, setDraft }: { draft: GarmentDraft; s:
       {s.over && !s.cap && <EdgePicker title="End" along="end" styles={LIMB_ENDS} draft={draft} setDraft={setDraft} max={0.4} />}
       {fromNeck && <ChoicePicker title="Collar" styles={COLLARS} draft={merged} setDraft={setDraft} />}
       {fromNeck && <GarmentCollarFields draft={draft} setDraft={setDraft} />}
-      {fromNeck && s.opening && <ChoicePicker title="Fastening" styles={FASTENINGS} draft={merged} setDraft={setDraft} />}
-      {!s.over && (
-        <div className="flex flex-col gap-1">
-          <span className={label}>Pockets</span>
-          <div className="flex flex-wrap gap-x-3 gap-y-1">
-            {([['front', 'Front', [0.6, s.legs ? 0.82 : 0.3]], ['back', 'Back', [0.5, s.legs ? 0.8 : 0.3]]] as const).map(([panel, text, at]) => (
-              <label key={panel} className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer" title={`Patch pockets on the ${panel}, a pair where it is cut in two`}>
-                <input type="checkbox" className="accent-purple-600" checked={pocketsOn(panel)} onChange={(e) => togglePockets(panel, [at[0], at[1]], e.target.checked)} />
-                {text}
-              </label>
-            ))}
-          </div>
-        </div>
-      )}
+      {s.opening && <ChoicePicker title="Fastening" styles={FASTENINGS} draft={merged} setDraft={setDraft} />}
+      {!s.over && <GarmentPocketsPanel draft={draft} s={s} setDraft={setDraft} />}
       {!s.over && (
         <div className="flex flex-col gap-1.5">
           <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer" title="A belt of cloth round it, drawn in so it cinches, through loops sewn on">
@@ -64,18 +49,8 @@ export function GarmentDetails({ draft, s, setDraft }: { draft: GarmentDraft; s:
           )}
         </div>
       )}
-      {!!draft.straps?.length && (
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>Straps ({draft.straps.length})</span>
-          <button type="button" className="text-[11px] text-rose-500 hover:underline cursor-pointer" onClick={() => setDraft({ ...draft, straps: undefined })}>Clear</button>
-        </div>
-      )}
-      {!!draft.cords?.length && (
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>Cords ({draft.cords.length})</span>
-          <button type="button" className="text-[11px] text-rose-500 hover:underline cursor-pointer" onClick={() => setDraft({ ...draft, cords: undefined })}>Clear</button>
-        </div>
-      )}
+      <GarmentStrapsCordsPanel draft={draft} s={s} setDraft={setDraft} />
+      <GarmentTrimsMotifsPanel draft={draft} s={s} setDraft={setDraft} />
     </div>
   );
 }

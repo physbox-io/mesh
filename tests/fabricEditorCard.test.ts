@@ -13,6 +13,7 @@ vi.hoisted(() => {
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { InspectorCards } from '../src/components/inspector/InspectorCards';
+import { FABRIC_FIELDS } from '../src/components/inspector/garment/fabricFields';
 import { usePanels } from '../src/store/panelsStore';
 import { useStore } from '../src/store/useStore';
 import { useFabricEditor } from '../src/store/fabricEditorStore';
@@ -72,5 +73,17 @@ describe('the fabric editor', () => {
     expect(html).toContain('Chiffon, changed: save it under a name to use it.');
     expect(html).toMatch(/value="60"/); // sparkle 60%
     expect(html).toMatch(/value="55"/); // chiffon transmission 55%
+  });
+
+  it('allows stiff buckram (1.5e8 Pa) and visor boards (1e9 Pa) without clamping to 1e8 Pa', () => {
+    const youngField = FABRIC_FIELDS.find((f) => f.key === 'young')!;
+    expect(youngField.max).toBeGreaterThanOrEqual(1e9);
+
+    const buckramHtml = render('canvas', { young: 1.5e8 });
+    expect(buckramHtml).toContain('value="150.00"'); // 150 MPa
+
+    const visorHtml = render('canvas', { young: 1e9, weftScale: 0.6 });
+    expect(visorHtml).toContain('value="1000.00"'); // 1000 MPa (1 GPa)
+    expect(visorHtml).toContain('value="0.80"'); // derived biasScale = 0.5 * (1 + 0.6)
   });
 });

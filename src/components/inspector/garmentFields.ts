@@ -43,14 +43,14 @@ export const DRAFT_SLIDERS: DraftSliderField[] = [
   { key: 'sleeveL', label: 'Left sleeve', tip: 'The wearer\'s left sleeve, from the shoulder point; 0 for none on that side.', min: 0, max: 0.75, step: 0.005, unit: 'mm', shows: (s) => fromNeck(s) && sleevesApart(s), unset: (s) => s.sleeve },
   { key: 'sleeveR', label: 'Right sleeve', tip: 'The wearer\'s right sleeve, from the shoulder point; 0 for none on that side.', min: 0, max: 0.75, step: 0.005, unit: 'mm', shows: (s) => fromNeck(s) && sleevesApart(s), unset: (s) => s.sleeve },
   { key: 'cuff', label: 'Cuff', tip: 'Round the sleeve at its end; 0 for as wide as the sleeve.', min: 0, max: 0.4, step: 0.005, unit: 'mm', shows: (s) => fromNeck(s) && hasSleeves(s) },
-  { key: 'armhole', label: 'Armhole drop', tip: 'Sleeveless: the armhole cut this much deeper. Cut-on sleeve: how far below the arm it runs into the side (deep, a dolman). Raglan: its seams meet this much lower.', min: 0, max: 0.3, step: 0.005, unit: 'mm', shows: (s) => fromNeck(s) && hasSleeves(s) },
+  { key: 'armhole', label: 'Armhole drop', tip: 'Sleeveless: the armhole cut this much deeper. Cut-on sleeve: how far below the arm it runs into the side (deep, a dolman). Raglan: its seams meet this much lower.', min: 0, max: 0.3, step: 0.005, unit: 'mm', shows: fromNeck },
   { key: 'from', label: 'From', tip: 'Where along the limb it starts: 0 at the root, 100% at its end (toe, fingertips, crown).', min: 0, max: 1, step: 0.01, unit: '%', shows: tube },
   { key: 'to', label: 'To', tip: 'Where along the limb it ends.', min: 0, max: 1, step: 0.01, unit: '%', shows: tube },
-  { key: 'gores', label: 'Panels', tip: 'Panels round it, cut along it: a dome wants more (a hat six), a sock two.', min: 1, max: 12, step: 1, unit: '', shows: tube },
+  { key: 'gores', label: 'Panels', tip: 'Panels (gores) round it: 2 for front and back, more for a gored skirt, dress or crowned hat.', min: 1, max: 16, step: 1, unit: '', shows: (s) => !!s.over || !s.legs, unset: () => 2 },
 ];
 
 export const DRAFT_SWITCHES: { key: 'opening' | 'fitted' | 'legs' | 'cap'; label: string; tip: string; shows: (s: GarmentSettings & GarmentDraft) => boolean }[] = [
-  { key: 'opening', label: 'Open front', tip: 'Open down the centre front, its edges unsewn (a jacket); buttons or a zip close it.', shows: fromNeck },
+  { key: 'opening', label: 'Open front', tip: 'Open down the centre front, its edges unsewn (a jacket, buttoned skirt, fly front); buttons or a zip close it.', shows: () => true },
   { key: 'fitted', label: 'Fitted', tip: 'Shaped to the body under the bust with darts; off, it hangs straight from its widest above.', shows: body },
   { key: 'legs', label: 'Legs', tip: 'Follows each leg down (trousers) instead of hanging past them (a skirt).', shows: fromBand },
   { key: 'cap', label: 'Closed end', tip: 'Closed over the far end (a sock toe, a hat crown).', shows: tube },

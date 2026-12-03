@@ -4,13 +4,25 @@ import { FABRIC_LIMITS, FABRIC_LOOK_LIMITS } from '../../../utils/cloth/clothFab
 type NumberKey = keyof typeof FABRIC_LIMITS;
 type LookKey = keyof typeof FABRIC_LOOK_LIMITS;
 
+export interface FabricNumberField {
+  key: NumberKey;
+  label: string;
+  unit: string;
+  scale: number;
+  decimals: number;
+  min: number;
+  max: number;
+  tip: string;
+}
+
 /**
  * A fabric's numbers as the fabric editor shows them, each a materialOverrides
  * field (as MCP writes it) in the units fabric is talked about in: weight in
  * g/m², thickness in mm, stretch and ease in %. `scale` takes the stored value
- * to the shown one.
+ * to the shown one; `min`/`max` are in stored SI units (allowing stiff buckram
+ * 1.5e8 Pa and visor boards 1e9+ Pa up to 1e10 Pa).
  */
-export const FABRIC_FIELDS: { key: NumberKey; label: string; unit: string; scale: number; decimals: number; tip: string }[] = [
+export const FABRIC_FIELDS: FabricNumberField[] = ([
   { key: 'arealDensity', label: 'Weight', unit: 'g/m²', scale: 1000, decimals: 0, tip: 'Areal density: what a square metre of it weighs' },
   { key: 'thickness', label: 'Thickness', unit: 'mm', scale: 1000, decimals: 2, tip: 'How thick it is; with the modulus, sets how hard it is to stretch and bend' },
   { key: 'young', label: 'Stretch modulus', unit: 'MPa', scale: 1e-6, decimals: 2, tip: "Young's modulus: times the thickness, how hard it is to stretch (N/m)" },
@@ -23,7 +35,7 @@ export const FABRIC_FIELDS: { key: NumberKey; label: string; unit: string; scale
   { key: 'friction', label: 'Friction', unit: '', scale: 1, decimals: 2, tip: 'Against itself, other cloth and bodies: silks low, napped cloth high' },
   { key: 'windCd', label: 'Air drag', unit: '', scale: 1, decimals: 2, tip: 'Drag coefficient square on to the wind: about 1.2 closed, less for a sheer or a net' },
   { key: 'damping', label: 'Damping', unit: '%', scale: 100, decimals: 0, tip: 'How quickly it stops swinging' },
-];
+] as const).map((f) => ({ ...f, min: FABRIC_LIMITS[f.key].min, max: FABRIC_LIMITS[f.key].max }));
 
 /** A number as the field shows it. */
 export const shownValue = (m: ClothMaterial, key: NumberKey) =>
