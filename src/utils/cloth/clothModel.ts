@@ -30,6 +30,7 @@ import { LAYER_GAP, necklineCentreSlope, restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
 import { flattenPanel, mirrorFlat, symmetricFlat, type FlatPiece, type FlattenEaseEntry, type FlattenTask } from './garmentFlatten';
+import { mirrorRemeshedPanel, remeshFlatPanel, type RemeshedPanel } from './sleeveRemesh';
 import { mirrorPanels } from './shellMirror';
 import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
@@ -1280,6 +1281,18 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       };
       spreads[k] = spreadPanel(shell, k, flats[k], sides, clothLayerGap(material.thickness), under);
     });
+    // Fine isotropic 2D-pattern sleeve remeshing (~11 mm) on non-spread sleeve panels.
+    // Canonical side is remeshed and mirrored bit-for-bit to its mate so L/R symmetry & `flat.mirror` hold.
+    const remeshed: (RemeshedPanel | null)[] = new Array(shell.panels.length).fill(null);
+    shell.panels.forEach((panel, k) => {
+      if (spreads[k] || !panel.name.startsWith('sleeve')) return;
+      const mate = mirroredOf.get(k);
+      if (mate !== undefined && mate < k && !unmirrored.has(k) && !unmirrored.has(mate) && remeshed[mate]) {
+        remeshed[k] = mirrorRemeshedPanel(remeshed[mate]!, panel.name, shell.mirror!, shell.points);
+        return;
+      }
+      remeshed[k] = remeshFlatPanel(flats[k], shell.points);
+    });
     /** Flat placement frame of panel `k` in `pieces` layout. */
     const flatPanelFrame = (k: number, extraStandOff = 0) => {
       const panel = shell.panels[k], centre = [0, 0, 0];
@@ -1300,12 +1313,12 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       const along = centre[0] * n[0] + centre[1] * n[1] + stand;
       const ox = keepForward ? centre[0] + n[0] * stand : n[0] * along;
       const oy = keepForward ? centre[1] + n[1] * stand : n[1] * along;
-      const uv = (spreads[k] ?? flats[k]).uv;
+      const uv = (spreads[k] ?? remeshed[k]?.flat ?? flats[k]).uv;
       const zMean = uv.reduce((acc, q) => acc + q[1], 0) / uv.length;
       return { n, right, ox, oy, zc: centre[2], zMean };
     };
     shell.panels.forEach((panel, k) => {
-      const flat = flats[k], spread = spreads[k];
+      const flat = flats[k], spread = spreads[k], remesh = remeshed[k];
       let piece: FlatPiece = flat;
       if (spread) {
         const turn = new THREE.Vector3();
@@ -1318,6 +1331,16 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
         });
         // Its ease and darts as carried onto its own mesh: the flat piece's are by the flat piece's corners and points.
         piece = { ...flat, points: ids, uv: spread.uv, tris: spread.tris, outline: spread.outline, edgeEase: spread.edgeEase, darts: spread.darts };
+      } else if (remesh) {
+        const rNorms = asPieces ? null : vertexNormals(remesh.points3d, remesh.flat.tris, world);
+        const ids = remesh.flat.points.map((g, l) => {
+          if (asPieces) return g;
+          if (g >= 0) return g;
+          x0.push(toWorld(remesh.points3d[l])); mass.push(0);
+          shellNormals.push(rNorms![l]);
+          return x0.length - 1;
+        });
+        piece = { ...remesh.flat, points: ids };
       }
       let particleOf = (local: number) => piece.points[local];
       let facing = [0, -1, 0];
@@ -1343,7 +1366,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       if (asPieces) {
         const base = x0.length;
         // Worn over an arm (most of its points nearest one), curled round it instead (pieceCurl).
-        const limb = limbUnder(piece.points), curled = limb ? curlRound(piece.uv, piece.tris, piece.points.map((g) => (g >= 0 ? shell.points[g] : null)), limb) : null;
+        const limb = limbUnder(remesh ? flat.points : piece.points);
+        const curled = limb ? curlRound(piece.uv, piece.tris, remesh ? remesh.points3d : piece.points.map((g) => (g >= 0 ? shell.points[g] : null)), limb) : null;
         if (curled) { curledPanels.add(k); for (const p of curled.at) x0.push(toWorld(p)); }
         const f = curled ? null : flatPanelFrame(k);
         if (f) for (const [u, v] of piece.uv) x0.push(toWorld([f.ox + f.right[0] * u, f.oy + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]));
@@ -1401,7 +1425,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       if (material.bending) {
         const before = bends.quads.length / 4;
         const pressedRest = (settings.pressed || isQuiltedPanel) && !spread
-          ? piece.points.map((g, i) => (isQuiltedPanel ? x0[particleOf(i)] : toWorld(shell.points[g])))
+          ? piece.points.map((g, i) => (isQuiltedPanel ? x0[particleOf(i)] : remesh ? toWorld(remesh.points3d[i]) : toWorld(shell.points[g])))
           : undefined;
         addBends(piece.tris, piece.uv, particleOf, bends, bendScale, pressedRest);
         // Gathered or pleated cloth keeps the set of its folds as sewn, as a seam
@@ -1443,9 +1467,11 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       }
       const trims: ClothTrim[] = [];
       // The wearer's side this panel is on (+x their left), for which front laps over at an opening.
-      const side = piece.points.reduce((acc, g) => acc + (shell.points[g]?.[0] ?? 0), 0) > 0 ? 'left' : 'right';
+      const side = (remesh ? flat.points : piece.points).reduce((acc, g) => acc + (shell.points[g]?.[0] ?? 0), 0) > 0 ? 'left' : 'right';
       panelSide.push(side);
-      const localOfG = new Map(piece.points.map((g, local) => [g, local]));
+      const ids = spread ? spread.points.slice() : remesh ? remesh.flat.points.slice() : piece.points.slice();
+      const localOfG = new Map<number, number>();
+      ids.forEach((g, local) => { if (g >= 0) localOfG.set(g, local); });
       // In the order they run along their lines, not the piece's points: a
       // zip's tape is drawn through its run's teeth in turn, and in point
       // order it zigzagged across the front and hung loose once undone.
@@ -1478,7 +1504,6 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
         trims.push(...quiltStitchTrims(piece.uv, piece.tris, quilting!.pattern, quilting!.spacing));
       }
       const tint = panel.name.startsWith('back') ? 0.85 : 1;
-      const ids = spread ? spread.points.slice() : piece.points.slice();
       let near: number[] | undefined;
       if (spread) { near = ids.slice(); for (const st of spread.seamStitches) if (near[st.local] < 0) near[st.local] = st.point; }
       cutPieces.push({ group: groups.length, name: panel.name, ids, outline: piece.outline, ...(near ? { near } : {}) });
@@ -2032,7 +2057,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       const wHostPanels: HostPanel[] = [];
       const turnDir = new THREE.Vector3();
       shell.panels.forEach((panel, k) => {
-        const flat = flats[k], spread = spreads[k];
+        const flat = flats[k], spread = spreads[k], remesh = remeshed[k];
         let pPts = flat.points;
         let pUv = flat.uv;
         let pTris = flat.tris;
@@ -2045,6 +2070,16 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
           });
           pUv = spread.uv;
           pTris = spread.tris;
+        } else if (remesh) {
+          const rNorms = vertexNormals(remesh.points3d, remesh.flat.tris, world);
+          pPts = remesh.flat.points.map((g, l) => {
+            if (g >= 0) return g;
+            wX.push(toWorld(remesh.points3d[l]));
+            wNorms.push(rNorms[l]);
+            return wX.length - 1;
+          });
+          pUv = remesh.flat.uv;
+          pTris = remesh.flat.tris;
         }
         let wParticleOf = (local: number) => pPts[local];
         if (openPoints.size) {
