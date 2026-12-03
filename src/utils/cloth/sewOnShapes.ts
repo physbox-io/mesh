@@ -19,7 +19,8 @@
  * Pure and store-free.
  */
 
-import type { ClothMaterial, FabricName, GarmentAttachment } from '../../types/cloth';
+import type { ClothMaterial, FabricName, GarmentAttachment, MotifKind } from '../../types/cloth';
+import { motifOutline } from './garmentMotifs';
 
 /** The line a shape goes on, as measured on the garment, and the part of the body it goes round (if it does). */
 export interface SewOnLine {
@@ -487,6 +488,7 @@ export function pocketShape(line: SewOnLine, o: PocketShape = {}): GarmentAttach
     along: line.along,
     ...(span ? { span } : {}),
     sewn: [0, 1],
+    tacked: [[1, 0]],
     outline,
     lies: true,
     ...(o.material ? { material: o.material } : {}),
@@ -579,4 +581,62 @@ export function bowShape(line: SewOnLine, o: BowShape = {}): GarmentAttachment[]
   };
 
   return [tails, loops];
+}
+
+export interface PatchShape {
+  name?: string;
+  /** Appliqué silhouette shape (default `'patch'`). */
+  kind?: MotifKind;
+  /** Across the appliqué patch, metres (default 0.08). */
+  size?: number;
+  /** Fraction `0..1` along `line` where the patch is centred (default: 0 on closed lines, 0.5 on open lines). */
+  at?: number;
+  span?: [number, number];
+  material?: FabricName;
+  rgba?: number[];
+}
+
+export const PATCH_DEFAULTS: { kind: MotifKind; size: number } = { kind: 'patch', size: 0.08 };
+
+/**
+ * An appliqué cloth patch (`patch`, `star`, `heart`, `crest`, `flower`, `badge`,
+ * `diamond`, `circle`) generated as an ordinary `GarmentAttachment` fabric piece.
+ */
+export function patchShape(line: SewOnLine, o: PatchShape = {}): GarmentAttachment[] {
+  const kind: MotifKind = o.kind ?? PATCH_DEFAULTS.kind;
+  const size = Math.max(0.02, o.size ?? PATCH_DEFAULTS.size);
+  const raw = motifOutline(kind, size, 0);
+  // Shift polygon so its top edge sits at v = 0 along `line` and its body hangs over the cloth below, tacked all round.
+  let maxV = -Infinity, minU = Infinity, maxU = -Infinity;
+  for (const [u, v] of raw) {
+    if (v > maxV) maxV = v;
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+  }
+  const outline: [number, number][] = raw.map(([u, v]) => pt(u, v - maxV));
+  // Pick the topmost segment (highest midpoint v) as `sewn` along `line` and tack the remaining perimeter onto the garment.
+  let bestIdx = 0, bestV = -Infinity;
+  for (let i = 0; i < outline.length; i++) {
+    const j = (i + 1) % outline.length;
+    const mv = 0.5 * (outline[i][1] + outline[j][1]);
+    if (mv > bestV) { bestV = mv; bestIdx = i; }
+  }
+  const nextIdx = (bestIdx + 1) % outline.length;
+  const at = o.at ?? (line.closed ? 0 : 0.5);
+  const wSpan = Math.max(0.015, Math.hypot(outline[nextIdx][0] - outline[bestIdx][0], outline[nextIdx][1] - outline[bestIdx][1]));
+  const half = Math.min(0.45, wSpan / Math.max(wSpan * 1.1, line.length) / 2);
+  const span: [number, number] = o.span ?? (line.closed
+    ? [r4((((at - half) % 1) + 1) % 1), r4((((at + half) % 1) + 1) % 1)]
+    : [r4(Math.max(0, at - half)), r4(Math.min(1, at + half))]);
+  return [{
+    name: o.name ?? kind,
+    along: line.along,
+    span,
+    sewn: [bestIdx, nextIdx],
+    tacked: [[nextIdx, bestIdx]],
+    outline,
+    lies: true,
+    ...(o.material ? { material: o.material } : {}),
+    ...(o.rgba ? { rgba: o.rgba } : {}),
+  }];
 }

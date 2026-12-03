@@ -1,13 +1,15 @@
 import { SettledColorInput } from '../../SettledInputs';
-import type { GarmentDraft, GarmentMotif, GarmentTrim, MotifKind, TrimKind } from '../../../types/cloth';
-import { MOTIF_KINDS, TRIM_KINDS } from '../../../utils/cloth/clothValidate';
+import type { GarmentDraft, GarmentTrim, TrimKind } from '../../../types/cloth';
+import { TRIM_KINDS } from '../../../utils/cloth/clothValidate';
 import type { GarmentSettings } from '../../../utils/cloth/garments';
-import { Check, FieldSlider } from './garmentUi';
+import { FieldSlider } from './garmentUi';
 import { hex, labelCls, removeCls, rgbaOf, selectCls, smallButtonCls } from './garmentStyle';
 
 const TRIM_LABELS: Record<TrimKind, string> = {
   piping: 'Piping',
   stud: 'Stud',
+  spike: 'Spike',
+  safetyPin: 'Safety pin',
   stitch: 'Topstitch',
   rhinestone: 'Rhinestone',
   sequin: 'Sequin',
@@ -24,23 +26,13 @@ const TRIM_LABELS: Record<TrimKind, string> = {
   hook: 'Hook',
 };
 
-const MOTIF_LABELS: Record<MotifKind, string> = {
-  star: 'Star',
-  crest: 'Crest',
-  heart: 'Heart',
-  flower: 'Flower',
-  badge: 'Badge',
-  patch: 'Patch',
-  diamond: 'Diamond',
-  circle: 'Circle',
-};
-
 const CONTINUOUS_TRIMS = new Set<TrimKind>(['piping', 'zipper', 'stitch', 'ribbon']);
 const TRIM_LINES = ['neckline', 'hem', 'cuff', 'opening', 'waist', 'top', 'end', 'side'] as const;
 
 /**
- * Authoring controls for decorative & hardware `draft.trims` (along a line or
- * scattered across panels) and placed appliqué `draft.motifs`.
+ * Authoring controls for non-fabric hardware & decorative `draft.trims` (studs,
+ * spikes, safety pins, buttons, zippers, piping, pearls, sequins). Fabric
+ * appliqués/motifs are ordinary cloth pieces managed in Pattern pieces.
  */
 export function GarmentTrimsMotifsPanel({ draft, s, setDraft }: {
   draft: GarmentDraft;
@@ -48,7 +40,6 @@ export function GarmentTrimsMotifsPanel({ draft, s, setDraft }: {
   setDraft: (d: GarmentDraft, settle?: boolean) => void;
 }) {
   const trims = draft.trims ?? s.trims ?? [];
-  const motifs = draft.motifs ?? [];
 
   const setTrims = (next: GarmentTrim[], settle = false) =>
     setDraft({ ...draft, trims: next.length ? next : [] }, settle);
@@ -59,29 +50,12 @@ export function GarmentTrimsMotifsPanel({ draft, s, setDraft }: {
     setTrims([...trims, { kind: 'piping', along: defaultLine, size: 0.004 }]);
   };
 
-  const setMotifs = (next: GarmentMotif[], settle = false) =>
-    setDraft({ ...draft, motifs: next.length ? next : undefined }, settle);
-  const patchMotif = (i: number, p: Partial<GarmentMotif>, settle = true) =>
-    setMotifs(motifs.map((m, j) => (j === i ? { ...m, ...p } : m)), settle);
-  const addMotif = () =>
-    setMotifs([
-      ...motifs,
-      {
-        kind: 'star',
-        on: s.over ? undefined : 'front',
-        at: s.over ? { limb: s.over, along: 0.5, face: [0, -1, 0] } : { z: 'bust', dz: 0, x: 0.07 },
-        size: 0.055,
-        raised: 0.002,
-        rgba: [0.92, 0.78, 0.25, 1],
-      },
-    ]);
-
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between">
           <span className={labelCls}>Trims</span>
-          <button type="button" className={smallButtonCls} onClick={addTrim} title="Add piping, studs, stitching, rhinestones, sequins, pearls, beads or hardware">
+          <button type="button" className={smallButtonCls} onClick={addTrim} title="Add piping, studs, spikes, safety pins, stitching, rhinestones, sequins, pearls, beads or hardware">
             Add trim
           </button>
         </div>
@@ -97,7 +71,7 @@ export function GarmentTrimsMotifsPanel({ draft, s, setDraft }: {
                 <select
                   className={selectCls}
                   value={t.kind}
-                  title="Trim kind"
+                  title="Hardware or trim kind"
                   onChange={(e) => patchTrim(i, { kind: e.target.value as TrimKind }, false)}
                 >
                   {TRIM_KINDS.map((k) => <option key={k} value={k}>{TRIM_LABELS[k]}</option>)}
@@ -164,56 +138,21 @@ export function GarmentTrimsMotifsPanel({ draft, s, setDraft }: {
                   <FieldSlider title="Spacing" tip="Distance between adjacent trims along the line" value={t.spacing ?? 0.03} min={0.005} max={0.25} step={0.002}
                     onChange={(v) => patchTrim(i, { spacing: v })} />
                 )}
+                {(t.kind === 'spike' || t.kind === 'stud' || t.height !== undefined) && (
+                  <FieldSlider title="Height" tip="Height standing out along the surface normal" value={t.height ?? (t.kind === 'spike' ? (t.size ?? 0.012) * 2.8 : (t.size ?? 0.008) * 0.55)} min={0.002} max={0.12} step={0.002}
+                    onChange={(v) => patchTrim(i, { height: v })} />
+                )}
               </div>
             </div>
           );
         })}
       </div>
-
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between">
-          <span className={labelCls}>Motifs</span>
-          <button type="button" className={smallButtonCls} onClick={addMotif} title="Add an appliqué motif sewn onto a panel">
-            Add motif
-          </button>
+      {!!draft.motifs?.length && (
+        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400" title="Detach individual motif pieces in Pattern pieces to reshape or re-fabric them">
+          <span>Appliqué pieces ({draft.motifs.length})</span>
+          <button type="button" className="text-[11px] text-rose-500 hover:underline cursor-pointer" onClick={() => setDraft({ ...draft, motifs: undefined })}>Clear</button>
         </div>
-        {motifs.map((m, i) => (
-          <div key={i} className="flex flex-col gap-1.5 p-2 rounded-md bg-white/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
-            <div className="grid grid-cols-[1fr_1fr_auto_auto] gap-1.5 items-center">
-              <select
-                className={selectCls}
-                value={m.kind ?? 'star'}
-                title="Motif silhouette shape"
-                onChange={(e) => patchMotif(i, { kind: e.target.value as MotifKind }, false)}
-              >
-                {MOTIF_KINDS.map((k) => <option key={k} value={k}>{MOTIF_LABELS[k]}</option>)}
-              </select>
-              <input
-                className={selectCls}
-                placeholder="front"
-                value={m.on ?? ''}
-                title="Panel name to restrict placement (e.g. front, back, sleeveL)"
-                onChange={(e) => patchMotif(i, { on: e.target.value.trim() || undefined }, false)}
-              />
-              <SettledColorInput
-                value={hex(m.rgba ?? [0.92, 0.78, 0.25, 1])}
-                title="Motif colour"
-                onChange={(c) => patchMotif(i, { rgba: rgbaOf(c, m.rgba?.[3] ?? 1) }, true)}
-                className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900"
-              />
-              <button type="button" className={removeCls} title="Remove motif" onClick={() => setMotifs(motifs.filter((_, j) => j !== i))}>×</button>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <FieldSlider title="Size" tip="Across the motif" value={m.size ?? 0.06} min={0.01} max={0.3} step={0.005}
-                onChange={(v) => patchMotif(i, { size: v })} />
-              <FieldSlider title="Raised" tip="Outward puffed relief height at the motif centre (0 = flat appliqué)" value={m.raised ?? 0} min={0} max={0.03} step={0.001}
-                onChange={(v) => patchMotif(i, { raised: v })} />
-            </div>
-            <Check label="Pair, left and right" tip="Mirror across the body's centre" checked={!!m.mirror}
-              onChange={(v) => patchMotif(i, { mirror: v || undefined }, false)} />
-          </div>
-        ))}
-      </div>
+      )}
     </div>
   );
 }

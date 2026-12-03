@@ -67,7 +67,7 @@ const UNTANGLE_PASSES = 60;
  * opening is taken off the front here and comes back, turned over, as the
  * lapel. Edges named `roll`.
  */
-export function lapelCuts(lapels: GarmentLapels, L: BodyLandmarks, neck: { half: number; front: number }): ({ kind: 'plane'; name: string } & Omit<GarmentPlane, 'point'> & { point: number[] })[] {
+export function lapelCuts(lapels: GarmentLapels, L: BodyLandmarks, neck: { half: number; front: number }): ({ kind: 'plane'; name: string } & Omit<GarmentPlane, 'point' | 'z'> & { point: number[]; z?: [number, number] })[] {
   const o = { ...LAPEL_DEFAULTS, ...given(lapels) };
   const f = Math.min(0.98, Math.max(0.2, o.rollAt));
   const xr = f * neck.half, zr = L.hpsZ - neck.front * Math.sqrt(1 - f * f);

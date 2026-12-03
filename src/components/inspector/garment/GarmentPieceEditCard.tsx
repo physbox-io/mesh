@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { useStore } from '../../../store/useStore';
 import type { SceneNode } from '../../../types/scene';
-import type { GarmentAttachment, GarmentOutline } from '../../../types/cloth';
+import type { GarmentAttachment, GarmentOutline, MotifKind } from '../../../types/cloth';
+import { MOTIF_KINDS } from '../../../utils/cloth/clothValidate';
 import { detachable } from '../../../utils/cloth/garmentDetach';
 import { detachOnNode } from '../../../utils/cloth/garmentDetachNode';
 import { SEW_ON_SHAPES, sewOnNode, type SewOnShapeName } from '../../../utils/cloth/garmentSewOn';
 import { addHandle, insertOutlinePoint, moveHandle, moveOutlinePoint, panelHandles, removeHandle, removeOutlinePoint } from '../../../utils/cloth/pieceOutline';
 import { Check, FieldSlider, Heading } from './garmentUi';
-import { cardCls, selectCls, smallButtonCls } from './garmentStyle';
+import { cardCls, labelCls, selectCls, smallButtonCls } from './garmentStyle';
 import { PatternPieceSvg } from './PatternPieceSvg';
 import { SewnOnFields } from './SewnOnFields';
 import { useClothPieces, useGarmentWriters } from './useGarmentDraft';
@@ -21,8 +22,8 @@ const NEW_PIECE: Omit<GarmentAttachment, 'name'> = { outline: [[0, 0], [0.3, 0],
  * Every pattern piece edited flat: a panel's outline redrawn (the draft's
  * `outlines`), a piece sewn on drawn as its own outline, what it is sewn
  * along and its fabric; a piece the garment's settings make (a collar, a
- * pocket, a belt) detached first into a piece of its own, keeping its
- * shape, seams, fabric and place. As MCP writes the same fields.
+ * pocket, a belt, an appliqué, a strap) detached first into a piece of its own,
+ * keeping its shape, seams, fabric and place. As MCP writes the same fields.
  */
 export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const { setDraft } = useGarmentWriters(node);
@@ -35,6 +36,17 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const [drawn, setDrawn] = useState(1);
   const [panel, setPanel] = useState(0);
   const [sleeveLen, setSleeveLen] = useState(0.6);
+  const [brimDepth, setBrimDepth] = useState(0.075);
+  const [brimBend, setBrimBend] = useState(0.16);
+  const [brimBoard, setBrimBoard] = useState(true);
+  const [ruffleLen, setRuffleLen] = useState(0.16);
+  const [ruffleRatio, setRuffleRatio] = useState(1.6);
+  const [pocketW, setPocketW] = useState(0.11);
+  const [pocketH, setPocketH] = useState(0.12);
+  const [bowW, setBowW] = useState(0.16);
+  const [bowTail, setBowTail] = useState(0.16);
+  const [patchKind, setPatchKind] = useState<MotifKind>('patch');
+  const [patchSize, setPatchSize] = useState(0.08);
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const body = node.name || node.id;
@@ -50,7 +62,7 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
       const r = detachOnNode(node, useStore.getState().sceneGraph.nodes, which, useStore.getState().sceneGraph.fabrics);
       setProblem(null);
       setDraft(r.draft);
-      if (r.sources[0] !== 'darts') setPick(r.pieces.includes(current) ? current : r.pieces[0]);
+      if (r.sources[0] !== 'darts') setPick(r.sources[0] && r.pieces.includes(current) ? current : r.pieces[0]);
     } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
   };
   const setAttached = (list: GarmentAttachment[]) => setDraft({ ...draft, attached: list.length ? list : undefined });
@@ -61,19 +73,30 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
     setAttached([...attached, { name: `piece${k}`, ...structuredClone(NEW_PIECE) }]);
     setPick(`piece${k}`);
   };
-  // A shape sewn on along one of the garment's lines (its edges, seams, drawn lines), sized to it and to what it goes round.
   const curveNames = (draft.curves ?? []).filter((c) => !c.on && c.kind !== 'seam').flatMap((c) => (c.mirror ? [`${c.name}L`, `${c.name}R`] : [c.name]));
   const garmentLines = [...new Set([...pieces.filter((p) => !p.flat?.source).flatMap((p) => (p.flat?.edges ?? []).map((e) => e.line).filter((l): l is string => !!l)), ...curveNames])].sort();
   const lineNow = garmentLines.includes(sewLine) ? sewLine : garmentLines.includes('neckline') ? 'neckline' : garmentLines[0] ?? '';
+  const shapeOptions = () => {
+    switch (shape) {
+      case 'hood': return { up: hoodUp, panel, ...(drawn < 1 ? { drawn } : {}) };
+      case 'sleeve': return { length: sleeveLen };
+      case 'brim': return { depth: brimDepth, ...(brimBend > 0 ? { bend: brimBend } : {}), board: brimBoard };
+      case 'ruffle': return { length: ruffleLen, ratio: ruffleRatio };
+      case 'pocket': return { width: pocketW, height: pocketH };
+      case 'bow': return { width: bowW, tail: bowTail };
+      case 'patch': return { kind: patchKind, size: patchSize };
+      default: return undefined;
+    }
+  };
   const sewOn = async () => {
     try {
-      const r = await sewOnNode(node, useStore.getState().sceneGraph.nodes, { shape, along: lineNow, ...(shape === 'hood' ? { options: { up: hoodUp, panel, ...(drawn < 1 ? { drawn } : {}) } } : shape === 'sleeve' ? { options: { length: sleeveLen } } : {}) }, useStore.getState().sceneGraph.fabrics);
+      const opts = shapeOptions();
+      const r = await sewOnNode(node, useStore.getState().sceneGraph.nodes, { shape, along: lineNow, ...(opts ? { options: opts } : {}) }, useStore.getState().sceneGraph.fabrics);
       setProblem(null);
       setDraft(r.draft);
       setPick(r.attached[0]);
     } catch (e) { setProblem(e instanceof Error ? e.message : String(e)); }
   };
-  // A panel: its handles, as its entry has them or its outline simplified.
   const entry = (draft.outlines ?? []).find((o) => o.piece === current);
   const setEntry = (e: GarmentOutline | null) => {
     const rest = (draft.outlines ?? []).filter((o) => o.piece !== current);
@@ -93,22 +116,56 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
         <button type="button" className={smallButtonCls} onClick={addPiece} title="A new piece of cloth sewn on: a strip along the hem to begin with; draw its outline and say where it is sewn">Add piece</button>
       </div>
       <div className="flex items-center gap-1.5">
-        <select className={selectCls} value={shape} onChange={(e) => setShape(e.target.value as SewOnShapeName)} title="A shape to sew on, sized to the line and to the part of the body it goes round: a set-in sleeve, a tube, a hood (two sides seamed over the crown)">
+        <select className={selectCls} value={shape} onChange={(e) => setShape(e.target.value as SewOnShapeName)} title="A fabric piece shape to sew on (sleeve, tube, hood, brim, ruffle, pocket, bow, or appliqué patch), added as an ordinary editable pattern piece">
           {SEW_ON_SHAPES.map((k) => <option key={k} value={k}>{k}</option>)}
         </select>
-        <select className={`${selectCls} flex-1`} value={lineNow} onChange={(e) => setSewLine(e.target.value)} title="The garment line it is sewn along: an edge, a seam, a drawn curve (a closed cut is an opening)">
+        <select className={`${selectCls} flex-1`} value={lineNow} onChange={(e) => setSewLine(e.target.value)} title="The garment line it is sewn along: an edge, a seam, a drawn curve">
           {garmentLines.map((l) => <option key={l} value={l}>on {l}</option>)}
         </select>
-        <button type="button" className={smallButtonCls} disabled={!lineNow} onClick={() => void sewOn()} title="Sew it on: ordinary pieces sewn on, worn over what the line goes round, drawn and edited like any other">Sew on</button>
+        <button type="button" className={smallButtonCls} disabled={!lineNow} onClick={() => void sewOn()} title="Sew it on as an ordinary editable fabric piece">Sew on</button>
       </div>
       {shape === 'sleeve' && (
-        <FieldSlider title="Sleeve length" tip="From the shoulder down the arm; a set-in sleeve drafted as the garment's own (its cap fitted to the armhole, its elbow room), or a tube round a line that goes round no arm" value={sleeveLen} min={0.1} max={0.8} step={0.01} onChange={setSleeveLen} />
+        <FieldSlider title="Sleeve length" tip="From the shoulder down the arm; a set-in sleeve drafted as the garment's own, or a tube round a line that goes round no arm" value={sleeveLen} min={0.1} max={0.8} step={0.01} onChange={setSleeveLen} />
       )}
       {shape === 'hood' && (
         <div className="flex flex-col gap-1.5">
           <Check label="Up over what it goes round" tip="Starts worn up over the part of the body its line goes round; off, it hangs from the line" checked={hoodUp} onChange={setHoodUp} />
           <FieldSlider title="Centre panel" tip="A panel this wide between the two sides, along the crown seam; 0: the sides seamed to each other" value={panel} min={0} max={0.15} step={0.005} onChange={setPanel} />
           <FieldSlider title="Face drawn in" tip="The face opening drawn in by elastic or a drawstring to this share of its length; 100%: neither" value={drawn} min={0.5} max={1} step={0.01} unit="%" scale={100} onChange={setDrawn} />
+        </div>
+      )}
+      {shape === 'brim' && (
+        <div className="flex flex-col gap-1.5">
+          <FieldSlider title="Brim depth" tip="Projection depth outward from the seam" value={brimDepth} min={0.02} max={0.2} step={0.005} onChange={setBrimDepth} />
+          <FieldSlider title="Pre-curve" tip="Curved peak radius (0 = flat brim)" value={brimBend} min={0} max={0.4} step={0.01} onChange={setBrimBend} />
+          <Check label="Stiff board" tip="Reinforced peak/brim board" checked={brimBoard} onChange={setBrimBoard} />
+        </div>
+      )}
+      {shape === 'ruffle' && (
+        <div className="grid grid-cols-2 gap-1.5">
+          <FieldSlider title="Drop" tip="Ruffle tier length" value={ruffleLen} min={0.03} max={0.5} step={0.01} onChange={setRuffleLen} />
+          <FieldSlider title="Gather" tip="Cloth ratio along the seam" value={ruffleRatio} min={1} max={3} step={0.05} unit="×" scale={1} decimals={2} onChange={setRuffleRatio} />
+        </div>
+      )}
+      {shape === 'pocket' && (
+        <div className="grid grid-cols-2 gap-1.5">
+          <FieldSlider title="Width" tip="Patch pocket width" value={pocketW} min={0.04} max={0.3} step={0.005} onChange={setPocketW} />
+          <FieldSlider title="Height" tip="Patch pocket height" value={pocketH} min={0.04} max={0.3} step={0.005} onChange={setPocketH} />
+        </div>
+      )}
+      {shape === 'bow' && (
+        <div className="grid grid-cols-2 gap-1.5">
+          <FieldSlider title="Width" tip="Span across both bow loops" value={bowW} min={0.05} max={0.35} step={0.005} onChange={setBowW} />
+          <FieldSlider title="Tails" tip="Hanging tail length" value={bowTail} min={0.04} max={0.4} step={0.01} onChange={setBowTail} />
+        </div>
+      )}
+      {shape === 'patch' && (
+        <div className="grid grid-cols-[auto_1fr_1fr] gap-1.5 items-center">
+          <span className={labelCls}>Shape</span>
+          <select className={selectCls} value={patchKind} onChange={(e) => setPatchKind(e.target.value as MotifKind)}>
+            {MOTIF_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+          </select>
+          <FieldSlider title="Size" tip="Across the appliqué cloth patch" value={patchSize} min={0.02} max={0.25} step={0.005} onChange={setPatchSize} />
         </div>
       )}
       {isPanel && (

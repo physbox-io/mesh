@@ -115,6 +115,8 @@ export interface ClothTrimInfo {
   /** Local vertex index. */
   particle: number;
   size: number;
+  /** Optional explicit height out along the surface normal, metres. */
+  height?: number;
   rgba: number[];
   /** Between `particle` and this one (local), `t` of the way: placed finer than the cloth's points. */
   toward?: number;

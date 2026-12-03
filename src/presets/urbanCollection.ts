@@ -74,20 +74,36 @@ function roundLimb(m: BodyFormMeasurements, limb: 'armL' | 'armR', along: number
  * A puffer's quilting: seams round the body at `zs`, and round each sleeve
  * at fractions along it; channels sculpted out between them by `puff`.
  */
-function quilting(m: BodyFormMeasurements, zs: number[], sleeveRings: number[], out: number, puff: number): { curves: GarmentCurve[]; sculpt: GarmentSculpt[] } {
+function quilting(m: BodyFormMeasurements, zs: number[], sleeveRings: number[], out: number, puff: number, sleeve = 0.6): { curves: GarmentCurve[]; sculpt: GarmentSculpt[] } {
   const curves: GarmentCurve[] = [], sculpt: GarmentSculpt[] = [];
   const ring = (f: (a: number) => [number, number, number], n = 40) => Array.from({ length: n }, (_, k) => f((2 * Math.PI * k) / n));
   zs.forEach((z, i) => curves.push({ name: `quilt${i + 1}`, kind: 'seam', closed: true, points: ring((a) => round(m, z, a, out)) }));
-  const arm = formLimbs(m).armL;
-  sleeveRings.forEach((f, i) => curves.push({ name: `sleeveQuilt${i + 1}`, kind: 'seam', closed: true, mirror: true, points: ring((a) => roundLimb(m, 'armL', f * arm.length, a, out), 24) }));
+  const arm = formLimbs(m).armL, sleeveLen = Math.min(arm.path.length, sleeve);
+  sleeveRings.forEach((f, i) => curves.push({ name: `sleeveQuilt${i + 1}`, kind: 'seam', closed: true, mirror: true, points: ring((a) => roundLimb(m, 'armL', f * sleeveLen, a, out), 24) }));
   // Each channel's middle pushed out: dabs round it, on the left half (mirrored).
   for (let i = 0; i + 1 < zs.length; i++) {
     const z = (zs[i] + zs[i + 1]) / 2, half = (zs[i + 1] - zs[i]) / 2;
     for (let a = -Math.PI / 2; a <= Math.PI / 2 + 1e-9; a += Math.PI / 14) sculpt.push({ at: round(m, z, a, out), radius: r4(1.6 * half), amount: puff });
   }
+  const jAt = arm.path.jointAt;
+  const tIn = arm.path.tangent(Math.max(0, jAt - 0.08)), tOut = arm.path.tangent(Math.min(sleeveLen, jAt + 0.08));
+  const bendIn = [tOut[0] - tIn[0], tOut[1] - tIn[1], tOut[2] - tIn[2]];
+  const bendMag = Math.hypot(bendIn[0], bendIn[1], bendIn[2]);
   for (let i = 0; i + 1 < sleeveRings.length; i++) {
-    const f = (sleeveRings[i] + sleeveRings[i + 1]) / 2, half = ((sleeveRings[i + 1] - sleeveRings[i]) * arm.length) / 2;
-    for (let a = 0; a < 2 * Math.PI - 1e-9; a += Math.PI / 5) sculpt.push({ at: roundLimb(m, 'armL', f * arm.length, a, out), radius: r4(1.4 * half), amount: r4(puff * 0.45) });
+    const s = ((sleeveRings[i] + sleeveRings[i + 1]) / 2) * sleeveLen, half = ((sleeveRings[i + 1] - sleeveRings[i]) * sleeveLen) / 2;
+    const nearJoint = Math.max(0, 1 - Math.abs(s - jAt) / 0.12);
+    const sec = arm.section(s);
+    for (let a = 0; a < 2 * Math.PI - 1e-9; a += Math.PI / 5) {
+      const at = roundLimb(m, 'armL', s, a, out);
+      let fade = 1;
+      if (nearJoint > 0 && bendMag > 0.2) {
+        const rx = at[0] - sec.c[0], ry = at[1] - sec.c[1], rz = at[2] - sec.c[2];
+        const rl = Math.hypot(rx, ry, rz) || 1;
+        const intoCrook = Math.max(0, (rx * bendIn[0] + ry * bendIn[1] + rz * bendIn[2]) / (rl * bendMag));
+        fade = 1 - nearJoint * intoCrook;
+      }
+      if (fade > 0.15) sculpt.push({ at, radius: r4(1.4 * half), amount: r4(puff * 0.45 * fade) });
+    }
   }
   return { curves, sculpt };
 }
@@ -106,7 +122,7 @@ function pufferLook(x: number): SceneNode[] {
   }, form, 0);
   const puffer = wearing('puffer', {
     garment: 'jacket', material: 'taffeta', rgba: [0.93, 0.4, 0.08, 1],
-    ease: 0.24, length: 0.14, sleeve: 0.6, cuff: 0.2, neckline: 0.08,
+    ease: 0.24, length: 0.14, sleeve: 0.6, cuff: 0.2, neckline: 0.08, darts: false,
     // Padded and interfaced, as a puffer's is: it stands round the neck on its own, done up or not.
     collar: { stand: 0.06, standFront: 0.035, fall: 0, materialOverrides: { thickness: 0.003, young: 2e7 } },
     elastics: [{ along: 'cuff', ratio: 0.72 }, { along: 'hem', ratio: 0.88 }],

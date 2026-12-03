@@ -28,7 +28,7 @@ export interface GpuTie { p: number; from: number[]; anchorWorld: number[] | nul
 
 export interface SubstepState {
   x: ArrayLike<number>; prev: ArrayLike<number>; v: ArrayLike<number>; w: ArrayLike<number>;
-  floatUntil: ArrayLike<number>; extra: ArrayLike<number>; time: number;
+  floatUntil: ArrayLike<number>; extra?: ArrayLike<number> | null; time: number;
   /** Optional per-particle velocity damping rate (s^-1, default 1.0 = `5 * 0.2`). */
   dampRate?: ArrayLike<number>;
   /** Optional per-particle CCD tangled-exemption flags (`ClothCcd.tangledPoint`). */
@@ -126,7 +126,7 @@ export class GpuSubstep {
     }
     q.writeBuffer(this.floatUntil, 0, fd);
     q.writeBuffer(this.clock, 0, Float32Array.of(s.time, this.h * this.h, 0, 0));
-    this.pass.writeExtra(s.extra);
+    if (s.extra) this.pass.writeExtra(s.extra);
     if (s.tangled) this.ccd?.setTangled(s.tangled);
     this.self?.resetCadence();
     this.layers?.resetCadence();
@@ -173,9 +173,12 @@ export class GpuSubstep {
       this.contact.encodeFriction(cp);
     }
     this.contact.encodeCollide(cp);
+    if (this.layers) this.layers.encodeCollide(cp, false, false);
     this.pass.encodeTacks(cp);
     this.contact.encodeFriction(cp);
     this.contact.encodeCollide(cp);
+    if (this.layers) this.layers.encodeCollide(cp, false, false);
+    this.pass.encodeClampTacks(cp);
     own(); cp.setPipeline(this.velocity); cp.dispatchWorkgroups(wide);
     cp.end();
   }
@@ -190,7 +193,7 @@ export class GpuSubstep {
       const cp = enc.beginComputePass();
       for (let sp = 0; sp < this.passes; sp++) {
         for (let it = 0; it < this.iterations; it++) this.pass.encodePass(cp, true);
-        this.pass.encodeStitches(cp);
+        this.pass.encodeSettleStitches(cp);
         this.pass.encodeTacks(cp);
         this.contact.encodeCollide(cp);
       }
@@ -198,6 +201,8 @@ export class GpuSubstep {
       if (this.layers) this.layers.encodeCollide(cp, pass === 0, true);
       if (this.self) this.self.encodeCollide(cp, pass === 0);
       this.pass.encodeTacks(cp);
+      this.contact.encodeCollide(cp);
+      this.pass.encodeClampTacks(cp);
       if (this.mirrorCount) {
         own(cp);
         cp.setPipeline(this.holdMirroredPipe);

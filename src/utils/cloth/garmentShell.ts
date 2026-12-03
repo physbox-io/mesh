@@ -37,7 +37,7 @@ import { profileAt, turnRound } from './edgeProfile';
 import { sculptDabs, sculptField } from './garmentSculpt';
 import { sculptDarts } from './sculptDarts';
 import { curveSlit, shellLines, surfaceCurve, trimOvershoot, type ResolvedGarmentCurve } from './garmentCurves';
-import { resolveGarmentPoint } from './garmentPoint';
+import { resolveGarmentHeightRange, resolveGarmentPoint } from './garmentPoint';
 import type { EdgeProfile } from '../../types/cloth';
 
 /** The most a profile lengthens its edge anywhere (none below 0). */
@@ -266,7 +266,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     meshes[name] = { points: pts, tris: Array.from(g.faces) };
   }
   const skin = covers.get('skin');
-  if (skin) meshes.skin = formSkin(form, skin.skin?.hangFrom, skin.skin?.downTo);
+  if (skin) meshes.skin = formSkin(form, skin.skin?.hangFrom, skin.skin?.downTo, skin.skin?.hangTo);
   // Visual arm meshes stop at the palm (with separate lofted fingers); a tube/mitten
   // draped over an arm up to the fingertips uses the full arm+hand envelope.
   const overArm = garmentSettings(draft).over;
@@ -352,26 +352,38 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     triNbrs.set(part, triangleNeighbours(meshes[part].points.length, meshes[part].tris));
   }
   // A limb flared along its length (a trouser leg) stands off its tube, not
-  // what lies past its hem: measured from the foot, a bell's front just above
-  // a hem near the floor bulged out over the instep, and lay flat at 5.5-8.6%
-  // where the same bell 25 mm higher did at 3%. Its distance is at least the
-  // distance to the limb's sections up to the hem (here on the grid, and as
-  // each part's distance is read exactly, partDist).
+  // what lies past its hem; likewise a limb cut short at `limbEnd` (a short
+  // sleeve) must not fuse its uncovered forearm/wrist hanging beside the hip
+  // into the body's surface (leaving a ~3 H skirt past the cut so `clipSurface`
+  // still slices the open tube cleanly).
+  const limbCapS = new Map<Part, number>();
+  for (const c of plan.covers) {
+    if (c.flareAlong) limbCapS.set(c.part, c.flareAlong.s1);
+    else if (c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR') {
+      for (const ct of plan.cuts) {
+        if (ct.kind === 'limbEnd' && ct.limb === c.part) {
+          const cap = ct.s + profileMax(ct.profile) + 3 * H;
+          if (cap < rawLimbs[c.part].length) limbCapS.set(c.part, Math.max(limbCapS.get(c.part) ?? -Infinity, cap));
+        }
+      }
+    }
+  }
   const flareTube = (c: PartCover, q: number[]): number => {
-    const f = c.flareAlong, limb = c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR' ? rawLimbs[c.part] : null;
-    if (!f || !limb) return -Infinity;
-    const cl = limb.path.closest(q, f.s1);
-    if (cl.s <= f.s0) return -Infinity;
+    const f = c.flareAlong, sEnd = limbCapS.get(c.part);
+    const limb = c.part !== 'skin' && c.part !== 'webL' && c.part !== 'webR' ? rawLimbs[c.part] : null;
+    if (sEnd === undefined || !limb) return -Infinity;
+    const cl = limb.path.closest(q, sEnd);
+    if (f ? cl.s <= f.s0 : cl.s < sEnd - 1e-6) return -Infinity;
     const sec = limb.section(cl.s), v = [q[0] - sec.c[0], q[1] - sec.c[1], q[2] - sec.c[2]];
     const a = v[0] * sec.side[0] + v[1] * sec.side[1] + v[2] * sec.side[2], b = v[0] * sec.up[0] + v[1] * sec.up[1] + v[2] * sec.up[2];
     const ax = v[0] - a * sec.side[0] - b * sec.up[0], ay = v[1] - a * sec.side[1] - b * sec.up[1], az = v[2] - a * sec.side[2] - b * sec.up[2];
-    // Round the ellipse in its plane, and on along the line past the hem's section.
+    // Round the ellipse in its plane, and on along the line past the cut's section.
     const r = Math.hypot(a / sec.w, b / sec.h), round = Math.hypot(a, b) * (1 - 1 / Math.max(r, 1e-9));
     return Math.hypot(Math.max(0, round), Math.hypot(ax, ay, az)) * (round < 0 ? 0 : 1) + (round < 0 ? round : 0);
   };
   for (const c of plan.covers) {
     const d = sdf.get(c.part), box = boxes.get(c.part);
-    if (!c.flareAlong || !d || !box) continue;
+    if (!limbCapS.has(c.part) || !d || !box) continue;
     const [nx, ny] = grid.dims, h = grid.h, lo = box.lo, hiB = box.hi;
     const i0 = Math.max(0, Math.floor((lo[0] - grid.min[0]) / h)), i1 = Math.min(nx - 1, Math.ceil((hiB[0] - grid.min[0]) / h));
     const j0 = Math.max(0, Math.floor((lo[1] - grid.min[1]) / h)), j1 = Math.min(ny - 1, Math.ceil((hiB[1] - grid.min[1]) / h));
@@ -754,7 +766,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     if (de === null) return dg;
     // A flared leg's distance as its grid's is: at least its tube's.
     const onMesh = de;
-    if (plan.covers[ci].flareAlong) { pdQ[0] = px; pdQ[1] = py; pdQ[2] = pz; de = Math.max(de, flareTube(plan.covers[ci], pdQ)); }
+    if (limbCapS.has(plan.covers[ci].part)) { pdQ[0] = px; pdQ[1] = py; pdQ[2] = pz; de = Math.max(de, flareTube(plan.covers[ci], pdQ)); }
     const sp = coverSpan[ci];
     const read = sp ? de - spanned(spanAt(sp, px, py, pz)) : de;
     // Only the body skin has intra-part concave creases (clefts, spine, cleavage);
@@ -876,24 +888,87 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const stages: StageInvariantSnapshot[] | null = options.checkInvariants ? [] : null;
 
   const fine = { points: net.points, tris: largestPieces(net.points.length, net.tris) };
-  // On sweeping flared/trained garments (surface area past COARSEN_FROM_M2), let low-curvature
-  // regions coarsen toward cloth spacing (~36 mm) while keeping curved regions fine.
-  let fineArea = 0;
+  // On sweeping flared/trained garments (kept surface area past COARSEN_FROM_M2), let
+  // low-curvature regions far from the body coarsen smoothly toward cloth spacing (~36 mm)
+  // while keeping body-adjacent regions capped at `hMax` with no step discontinuity.
+  const limbEndMax = new Map<LimbName, number>();
+  let roughZMin = -Infinity, roughZMax = Infinity;
+  for (const ct of plan.cuts) {
+    if (ct.kind === 'limbEnd') {
+      const lim = ct.s + profileMax(ct.profile) + 0.03;
+      limbEndMax.set(ct.limb, Math.max(limbEndMax.get(ct.limb) ?? -Infinity, lim));
+    } else if (ct.kind === 'hem' && !ct.on) {
+      roughZMin = Math.max(roughZMin, ct.z - ct.train - profileMax(ct.profile) - 0.03);
+    } else if (ct.kind === 'waist') {
+      roughZMax = Math.min(roughZMax, ct.z + profileMax(ct.profile) + 0.03);
+    }
+  }
+  const roughlyKept = (p: number[]) => {
+    if (p[2] < roughZMin || p[2] > roughZMax) return false;
+    if (limbEndMax.size) {
+      const part = nearest(p);
+      if (part !== 'skin' && part !== 'webL' && part !== 'webR') {
+        const sMax = limbEndMax.get(part);
+        if (sMax !== undefined && alongLimb(part, p) > sMax) return false;
+      }
+    }
+    return true;
+  };
+  let keptArea = 0;
   for (let t = 0; t < fine.tris.length; t += 3) {
     const a = fine.points[fine.tris[t]], b = fine.points[fine.tris[t + 1]], c = fine.points[fine.tris[t + 2]];
+    const mc = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+    if (!roughlyKept(mc)) continue;
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-    fineArea += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) * 0.5;
+    keptArea += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) * 0.5;
   }
-  // Only past COARSEN_FROM_M2: a jacket (2.8 m^2) or a shirt is everyday wear,
-  // and its collar and stand, tacked a millimetre apart, cross each other on a
-  // shell coarsened by even 6%. A gown with a train (6.2 m^2) is what this is for.
-  const maxEdge = fineArea > COARSEN_FROM_M2 ? Math.min(0.036, hMax * Math.sqrt(fineArea / 2.5)) : hMax;
-  const nearBody = (p: number[]) => {
-    for (let ci = 0; ci < nCovers; ci++) if (sampleGridXYZ(grid, partSdfs[ci], p[0], p[1], p[2]) < COARSEN_BODY_CLEAR) return true;
-    return false;
+  const maxEdge = keptArea > COARSEN_FROM_M2
+    ? Math.min(0.036, hMax * Math.pow(keptArea / COARSEN_FROM_M2, 0.75))
+    : hMax;
+  const bentCrooks: { cx: number; cy: number; cz: number; bx: number; by: number; bz: number; r: number; minCap: number }[] = [];
+  for (const c of plan.covers) {
+    const limb = limbOf(c.part);
+    if (!limb) continue;
+    for (const jt of limb.path.joints) {
+      if (jt.bend <= 25) continue;
+      const cc = limb.path.at(jt.at);
+      const tIn = limb.path.tangent(Math.max(0, jt.at - 0.08)), tOut = limb.path.tangent(Math.min(limb.length, jt.at + 0.08));
+      const dx = tOut[0] - tIn[0], dy = tOut[1] - tIn[1], dz = tOut[2] - tIn[2];
+      const dl = Math.hypot(dx, dy, dz);
+      if (dl < 1e-6) continue;
+      const sec = limb.section(jt.at), rad = Math.max(sec.w, sec.h) + c.off + 0.04;
+      const strength = Math.min(1, (jt.bend - 25) / 55);
+      bentCrooks.push({ cx: cc[0], cy: cc[1], cz: cc[2], bx: dx / dl, by: dy / dl, bz: dz / dl, r: Math.max(0.11, 1.5 * rad), minCap: hMax - (hMax - H) * 0.85 * strength });
+    }
+  }
+  const edgeCapAt = (p: number[]) => {
+    let cap = hMax;
+    if (maxEdge > hMax) {
+      let dMin = Infinity;
+      for (let ci = 0; ci < nCovers; ci++) {
+        const d = sampleGridXYZ(grid, partSdfs[ci], p[0], p[1], p[2]);
+        if (d < dMin) dMin = d;
+      }
+      const u = Math.min(1, Math.max(0, (dMin - COARSEN_BODY_CLEAR) / COARSEN_BODY_CLEAR));
+      const s = u * u * (3 - 2 * u);
+      cap = hMax + (maxEdge - hMax) * s;
+    }
+    for (let bi = 0; bi < bentCrooks.length; bi++) {
+      const bc = bentCrooks[bi];
+      const vx = p[0] - bc.cx, vy = p[1] - bc.cy, vz = p[2] - bc.cz;
+      const dist = Math.hypot(vx, vy, vz);
+      if (dist >= bc.r) continue;
+      const into = (vx * bc.bx + vy * bc.by + vz * bc.bz) / Math.max(1e-6, dist);
+      if (into <= -0.15) continue;
+      const wDist = 1 - dist / bc.r;
+      const wDir = Math.min(1, (into + 0.15) / 0.65);
+      const w = wDist * wDir;
+      cap = Math.min(cap, cap - (cap - bc.minCap) * w);
+    }
+    return cap;
   };
-  const want = fine.points.map((p) => curvatureSize(fieldGrid, p, H, H, maxEdge > hMax && nearBody(p) ? H : maxEdge));
+  const want = fine.points.map((p) => curvatureSize(fieldGrid, p, H, H, edgeCapAt(p)));
   {
     const nbr: number[][] = fine.points.map(() => []);
     for (let t = 0; t < fine.tris.length; t += 3) for (let e = 0; e < 3; e++) nbr[fine.tris[t + e]].push(fine.tris[t + ((e + 1) % 3)]);
@@ -931,10 +1006,17 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     return ((p[0] - pt[0]) * pl.normal[0] + (p[1] - pt[1]) * pl.normal[1] + (p[2] - pt[2]) * pl.normal[2]) / (Math.hypot(pl.normal[0], pl.normal[1], pl.normal[2]) || 1);
   };
   // `p` as the plan draws it (straightened), `at` where it is (whose part it is on).
-  const inPlaneMask = (pl: GarmentPlane, p: number[], isFront: boolean, at = p, part?: Part) => matchesOnMask(pl.on, part ?? nearest(at), isFront, p[0])
-    && (pl.front === undefined || isFront === pl.front)
-    && (!pl.z || (p[2] >= pl.z[0] && p[2] <= pl.z[1]))
-    && (!pl.x || (p[0] >= pl.x[0] && p[0] <= pl.x[1]));
+  const inPlaneMask = (pl: GarmentPlane, p: number[], isFront: boolean, at = p, part?: Part) => {
+    let zOk = true;
+    if (pl.z) {
+      const [z0, z1] = resolveGarmentHeightRange(pl.z, form);
+      zOk = p[2] >= Math.min(z0, z1) && p[2] <= Math.max(z0, z1);
+    }
+    return matchesOnMask(pl.on, part ?? nearest(at), isFront, p[0])
+      && (pl.front === undefined || isFront === pl.front)
+      && zOk
+      && (!pl.x || (p[0] >= pl.x[0] && p[0] <= pl.x[1]));
+  };
   // Where round a part a point is, for an edge profile (GarmentEdge): round
   // the body from the centre front toward the wearer's left (+x); round a
   // limb from its underside toward the front.
@@ -1666,11 +1748,11 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         g.t01 += dl * tx * ty; g.t02 += dl * tx * tz; g.t12 += dl * ty * tz;
       };
       for (const { l, edge, open } of [...seams.map((s) => ({ l: s, edge: false, open: !!s.open })), ...edges.map((e) => ({ l: e, edge: true, open: false }))]) {
-        if (onMiddle(l.name)) continue;
+        if (onMiddle(l.name) || l.name === 'centre') continue;
         const pa = points[l.path[0]], pb = points[l.path[1]];
         const localH = 0.5 * (scale.mean[l.path[0]] + scale.mean[l.path[1]]);
         // On the middle (a centre seam, cut a little off it where it met a locked point), not a side's.
-        if (Math.abs(pa[0]) < 0.25 * localH && Math.abs(pb[0]) < 0.25 * localH) continue;
+        if (Math.abs(pa[0] + pb[0]) * 0.5 < 0.25 * localH) continue;
         const kind: 'S' | 'O' | 'E' = edge ? 'E' : open ? 'O' : 'S';
         if ((pa[0] > 0 && pb[0] < 0) || (pa[0] < 0 && pb[0] > 0)) {
           const u = pa[0] / (pa[0] - pb[0]);
@@ -1690,22 +1772,22 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         const mate = img && self ? (img.len >= self.len ? img : self) : (img ?? self);
         const w = mate?.len ?? 0;
         if (w === 0) {
-          // Never ignore a named seam/dart/curve on one side; only allow tiny boundary dust near x = 0 on 'edge'.
-          const dust = !g.edge ? 0 : g.name === 'edge' ? 2 * scale.globalMean : 0.35 * scale.globalMean;
+          // Never ignore a named seam/dart/curve on one side; only allow sub-edge boundary/junction dust near x = 0.
+          const dust = !g.edge ? 0.45 * scale.globalMean : g.name === 'edge' ? 2 * scale.globalMean : 0.45 * scale.globalMean;
           if (v > dust) { sameSides = false; break; }
           continue;
         }
         const minCheck = g.edge ? 2 * scale.globalMean : 0.5 * scale.globalMean;
-        const ratioMin = v > 2 * scale.globalMean ? 0.65 : LINE_SAME;
+        const ratioMin = v > 4 * scale.globalMean ? 0.65 : LINE_SAME;
         if (v > minCheck) {
           if (w < ratioMin * v) { sameSides = false; break; }
           const cDist = Math.hypot(g.cx / v - mate!.cx / w, g.cy / v - mate!.cy / w, g.cz / v - mate!.cz / w);
           if (cDist > posTol) { sameSides = false; break; }
-          if (v > 2 * scale.globalMean && w > 2 * scale.globalMean) {
+          if (v > 4 * scale.globalMean && w > 4 * scale.globalMean) {
             const d00 = g.t00 / v - mate!.t00 / w, d11 = g.t11 / v - mate!.t11 / w, d22 = g.t22 / v - mate!.t22 / w;
             const d01 = g.t01 / v - mate!.t01 / w, d02 = g.t02 / v - mate!.t02 / w, d12 = g.t12 / v - mate!.t12 / w;
             const tDiff = Math.sqrt(d00 * d00 + d11 * d11 + d22 * d22 + 2 * (d01 * d01 + d02 * d02 + d12 * d12));
-            if (tDiff > 0.4) { sameSides = false; break; }
+            if (tDiff > 0.55) { sameSides = false; break; }
           }
         }
       }
@@ -2789,6 +2871,159 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     const sec = limb.section(Math.min(limb.length, Math.max(0, alongLimb(part, p))));
     return Math.PI * (3 * (sec.w + sec.h) - Math.sqrt((3 * sec.w + sec.h) * (sec.w + 3 * sec.h)));
   });
+  // Subdivide triangles straddling a bent joint's inner miter crease where a short
+  // 3D posed edge spans a much longer unbent `cut` rest length (e.g. 60 mm in `cut`
+  // vs 15 mm in 3D at an 80° elbow), so the compressed crook cloth has hinged ~20 mm
+  // triangles that fold smoothly instead of buckling as one rigid 6 cm plank.
+  if (shell.cut) {
+    const maxCutEdge = 0.95 * hMax;
+    for (let pass = 0; pass < 4; pass++) {
+      const C = shell.cut, P = shell.points, T = shell.tris;
+      const split = new Map<string, number>();
+      const eKey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+      const addMid = (a: number, b: number): number => {
+        const k = eKey(a, b);
+        const got = split.get(k);
+        if (got !== undefined) return got;
+        const id = P.length;
+        split.set(k, id);
+        P.push([(P[a][0] + P[b][0]) * 0.5, (P[a][1] + P[b][1]) * 0.5, (P[a][2] + P[b][2]) * 0.5]);
+        C.push([(C[a][0] + C[b][0]) * 0.5, (C[a][1] + C[b][1]) * 0.5, (C[a][2] + C[b][2]) * 0.5]);
+        if (shell.part) shell.part.push(shell.part[a]);
+        if (shell.hang) shell.hang.push((shell.hang[a] + shell.hang[b]) * 0.5);
+        if (shell.girth) shell.girth.push((shell.girth[a] + shell.girth[b]) * 0.5);
+        if (shell.lengthen) {
+          const L = shell.lengthen;
+          for (let ri = 0; ri < L.reach.length; ri++) {
+            const ra = L.reach[ri][a], rb = L.reach[ri][b];
+            L.reach[ri].push([(ra[0] + rb[0]) * 0.5, (ra[1] + rb[1]) * 0.5, (ra[2] + rb[2]) * 0.5]);
+          }
+          const da = L.dir[a], db = L.dir[b];
+          const dx = da[0] + db[0], dy = da[1] + db[1], dz = da[2] + db[2], dl = Math.hypot(dx, dy, dz) || 1;
+          L.dir.push([dx / dl, dy / dl, dz / dl]);
+          if (L.matched) {
+            const ma = L.matched[a], mb = L.matched[b];
+            L.matched.push(Number.isNaN(ma) || Number.isNaN(mb) ? NaN : (ma + mb) * 0.5);
+          }
+        }
+        return id;
+      };
+      for (let t = 0; t < T.length; t += 3) {
+        for (let e = 0; e < 3; e++) {
+          const a = T[t + e], b = T[t + ((e + 1) % 3)];
+          const lc = Math.hypot(C[a][0] - C[b][0], C[a][1] - C[b][1], C[a][2] - C[b][2]);
+          if (lc <= maxCutEdge) continue;
+          const lp = Math.hypot(P[a][0] - P[b][0], P[a][1] - P[b][1], P[a][2] - P[b][2]);
+          if (lc > 1.25 * lp) addMid(a, b);
+        }
+      }
+      if (!split.size) break;
+      const nextTris: number[] = [];
+      const triMap: number[][] = new Array(T.length / 3);
+      const pushTri = (out: number[], i0: number, i1: number, i2: number) => {
+        out.push(nextTris.length / 3);
+        nextTris.push(i0, i1, i2);
+      };
+      for (let ti = 0; ti < T.length / 3; ti++) {
+        const v0 = T[3 * ti], v1 = T[3 * ti + 1], v2 = T[3 * ti + 2];
+        const m01 = split.get(eKey(v0, v1)), m12 = split.get(eKey(v1, v2)), m20 = split.get(eKey(v2, v0));
+        const cnt = (m01 !== undefined ? 1 : 0) + (m12 !== undefined ? 1 : 0) + (m20 !== undefined ? 1 : 0);
+        const out: number[] = [];
+        if (cnt === 0) {
+          pushTri(out, v0, v1, v2);
+        } else if (cnt === 3) {
+          pushTri(out, v0, m01!, m20!);
+          pushTri(out, m01!, v1, m12!);
+          pushTri(out, m20!, m12!, v2);
+          pushTri(out, m01!, m12!, m20!);
+        } else if (cnt === 1) {
+          const [a, b, c, m] = m01 !== undefined ? [v0, v1, v2, m01] : m12 !== undefined ? [v1, v2, v0, m12] : [v2, v0, v1, m20!];
+          pushTri(out, a, m, c);
+          pushTri(out, m, b, c);
+        } else {
+          const [a, b, c, m1, m2] = m20 === undefined ? [v0, v1, v2, m01!, m12!] : m01 === undefined ? [v1, v2, v0, m12!, m20] : [v2, v0, v1, m20, m01];
+          pushTri(out, m1, b, m2);
+          const d1 = Math.hypot(C[m1][0] - C[c][0], C[m1][1] - C[c][1], C[m1][2] - C[c][2]);
+          const d2 = Math.hypot(C[m2][0] - C[a][0], C[m2][1] - C[a][1], C[m2][2] - C[a][2]);
+          if (d1 <= d2) {
+            pushTri(out, a, m1, c);
+            pushTri(out, m1, m2, c);
+          } else {
+            pushTri(out, a, m1, m2);
+            pushTri(out, a, m2, c);
+          }
+        }
+        triMap[ti] = out;
+      }
+      shell.tris = nextTris;
+      for (const pn of shell.panels) pn.tris = pn.tris.flatMap((ti) => triMap[ti]);
+      shell.seams = carryThrough(shell.seams, split);
+      shell.edges = carryThrough(shell.edges, split);
+      if (shell.marks) shell.marks = carryThrough(shell.marks, split);
+    }
+
+    // Seed gentle outward accordion pleats on heavily compressed bent-limb crooks so excess
+    // sleeve fabric folds smoothly outward in parallel creases instead of chaotic Euler buckling.
+    const P = shell.points, C = shell.cut, T = shell.tris, nV = P.length;
+    const lockedBoundary = new Uint8Array(nV);
+    for (const e of shell.edges) { lockedBoundary[e.path[0]] = 1; lockedBoundary[e.path[1]] = 1; }
+    for (const s of shell.seams) {
+      if (s.name.startsWith('armhole')) { lockedBoundary[s.path[0]] = 1; lockedBoundary[s.path[1]] = 1; }
+    }
+    const nxArr = new Float64Array(nV), nyArr = new Float64Array(nV), nzArr = new Float64Array(nV);
+    const maxExcess = new Float64Array(nV);
+    for (let t = 0; t < T.length; t += 3) {
+      const i0 = T[t], i1 = T[t + 1], i2 = T[t + 2];
+      const ux = P[i1][0] - P[i0][0], uy = P[i1][1] - P[i0][1], uz = P[i1][2] - P[i0][2];
+      const vx = P[i2][0] - P[i0][0], vy = P[i2][1] - P[i0][1], vz = P[i2][2] - P[i0][2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      nxArr[i0] += nx; nyArr[i0] += ny; nzArr[i0] += nz;
+      nxArr[i1] += nx; nyArr[i1] += ny; nzArr[i1] += nz;
+      nxArr[i2] += nx; nyArr[i2] += ny; nzArr[i2] += nz;
+      for (let e = 0; e < 3; e++) {
+        const a = T[t + e], b = T[t + ((e + 1) % 3)];
+        const lp = Math.hypot(P[a][0] - P[b][0], P[a][1] - P[b][1], P[a][2] - P[b][2]);
+        const lc = Math.hypot(C[a][0] - C[b][0], C[a][1] - C[b][1], C[a][2] - C[b][2]);
+        if (lp > 1e-4 && lc > 1.25 * lp) {
+          const ex = lc - lp;
+          if (ex > maxExcess[a]) maxExcess[a] = ex;
+          if (ex > maxExcess[b]) maxExcess[b] = ex;
+        }
+      }
+    }
+    // Smooth excess field over 2 rings so the arch tapers smoothly into the surrounding sleeve.
+    let exField = maxExcess;
+    for (let pass = 0; pass < 2; pass++) {
+      const next = Float64Array.from(exField);
+      const cnt = new Uint16Array(nV);
+      const sum = new Float64Array(nV);
+      for (let t = 0; t < T.length; t += 3) {
+        const i0 = T[t], i1 = T[t + 1], i2 = T[t + 2];
+        sum[i0] += exField[i1] + exField[i2]; cnt[i0] += 2;
+        sum[i1] += exField[i0] + exField[i2]; cnt[i1] += 2;
+        sum[i2] += exField[i0] + exField[i1]; cnt[i2] += 2;
+      }
+      for (let i = 0; i < nV; i++) if (cnt[i] > 0) next[i] = 0.5 * exField[i] + 0.5 * (sum[i] / cnt[i]);
+      exField = next;
+    }
+    const WAVE_M = 0.036;
+    for (let i = 0; i < nV; i++) {
+      if (lockedBoundary[i] || exField[i] <= 0.0015) continue;
+      const part = shell.part?.[i] as Part | undefined;
+      const limb = part ? limbOf(part) : null;
+      if (!limb) continue;
+      const nl = Math.hypot(nxArr[i], nyArr[i], nzArr[i]);
+      if (nl < 1e-12) continue;
+      const drafted = draftedLimbs.get(part!)?.straight ?? limb.path;
+      const sCut = drafted.closest(C[i], limb.length + 0.2).s;
+      const amp = Math.min(0.014, exField[i] * 0.9);
+      const lift = amp * (0.55 + 0.45 * Math.cos((2 * Math.PI * (sCut - limb.path.jointAt)) / WAVE_M));
+      P[i][0] += (nxArr[i] / nl) * lift;
+      P[i][1] += (nyArr[i] / nl) * lift;
+      P[i][2] += (nzArr[i] / nl) * lift;
+      offSurfacePts.add(P[i]);
+    }
+  }
   // Clear any residual self-crossings on the shell (e.g. from let-down or
   // insert-slit lips at a concave underarm crease) before mirroring so both
   // sides stay identical and downstream inserts/lining start on a clean host.

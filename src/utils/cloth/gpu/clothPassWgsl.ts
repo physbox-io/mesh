@@ -9,7 +9,7 @@
  * segments in turn, behind a barrier after each.
  */
 
-import { BATCH_SEGMENTS, STITCH, TACK } from './clothGpuPack';
+import { BATCH_SEGMENTS, STITCH, STITCH_SETTLE, TACK, TACK_CLAMP } from './clothGpuPack';
 import { BEND, DIST, ELASTIC, LIMIT, ROD_BEND, ROD_LINK } from '../clothKernels';
 
 export const WIDE_WORKGROUP = 64;
@@ -193,6 +193,40 @@ fn sTack(r: u32) {
   pos[c.p.w] = vec4f(pc.xyz + (W.z * pc.w / ws) * e, pc.w);
 }
 
+// In settle, only stitches with sew <= 0 close in place (sew > 0 seams stay open until phased pre-sew).
+fn sStitchSettle(r: u32) {
+  let c = recs[r];
+  if (c.sgn == 0.0 || c.alpha > 0.0) { return; }
+  let pa = pos[c.p.x]; let pb = pos[c.p.y];
+  let ws = pa.w + pb.w;
+  if (ws <= 0.0) { return; }
+  let d = pa.xyz - pb.xyz; let len = length(d);
+  if (len < 1e-12) { return; }
+  let s = d * (1.0 / ws);
+  pos[c.p.x] = vec4f(pa.xyz - pa.w * s, pa.w); pos[c.p.y] = vec4f(pb.xyz + pb.w * s, pb.w);
+}
+
+// One-way outward tack clamp after final rigid-body collision so collider-clamped hosts still lift lapels/collars.
+fn sTackClamp(r: u32) {
+  let c = recs[r];
+  if (c.k.w <= 0.0) { return; }
+  let pp = pos[c.p.x];
+  if (pp.w <= 0.0) { return; }
+  let pa = pos[c.p.y]; let pb = pos[c.p.z]; let pc = pos[c.p.w];
+  var n = cross(pb.xyz - pa.xyz, pc.xyz - pa.xyz);
+  let nl = length(n);
+  if (nl < 1e-12) { return; }
+  n = n / nl;
+  let W = c.k.xyz;
+  let ex = extra[c.p.x] + W.x * extra[c.p.y] + W.y * extra[c.p.z] + W.z * extra[c.p.w];
+  let off = c.k.w + ex;
+  let tgt = W.x * pa.xyz + W.y * pb.xyz + W.z * pc.xyz + n * off;
+  let dn = dot(pp.xyz - tgt, n);
+  if (dn < 0.0) {
+    pos[c.p.x] = vec4f(pp.xyz - dn * n, pp.w);
+  }
+}
+
 fn solve(kind: u32, r: u32) {
   let h2 = clock[1];
   switch kind {
@@ -204,6 +238,8 @@ fn solve(kind: u32, r: u32) {
     case ${BEND}u: { sBend(r, h2); }
     case ${STITCH}u: { sStitch(r); }
     case ${TACK}u: { sTack(r); }
+    case ${STITCH_SETTLE}u: { sStitchSettle(r); }
+    case ${TACK_CLAMP}u: { sTackClamp(r); }
     default: {}
   }
 }

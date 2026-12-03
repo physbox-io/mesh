@@ -86,6 +86,7 @@ export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[]
   const elasticItems: string[] = [];
   const rodItems: string[] = [];
   const quiltItems: string[] = [];
+  const fastenerItems: string[] = [];
   let needsShaping = false;
 
   for (const n of clothNodes) {
@@ -118,6 +119,9 @@ export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[]
     for (const r of g?.rods ?? []) {
       rodItems.push(`${r.along} (${r.kind ?? 'spiralSteel'})`);
     }
+    for (const f of cloth.fasten ?? []) {
+      if (f.trim?.kind) fastenerItems.push(f.trim.kind);
+    }
     const q = g?.quilting ?? (typeof g?.lining === 'object' && g.lining ? g.lining.quilting : undefined);
     if (q) {
       quiltItems.push(
@@ -141,6 +145,7 @@ export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[]
 
   if (cordItems.length) lines.push(`Notions \u2014 cords: ${countRepeats(cordItems).join('; ')}`);
   if (elasticItems.length) lines.push(`Notions \u2014 elastics: ${countRepeats(elasticItems).join('; ')}`);
+  if (fastenerItems.length) lines.push(`Notions \u2014 fasteners: ${countRepeats(fastenerItems).join('; ')}`);
   if (rodItems.length) lines.push(`Boning / rods: ${countRepeats(rodItems).join('; ')}`);
   if (quiltItems.length) lines.push(`Quilting: batting / wadding layer required (${[...new Set(quiltItems)].join(', ')})`);
   if (needsShaping) lines.push('Shaping: steam-blocked / rigid stiffener insert required where marked');

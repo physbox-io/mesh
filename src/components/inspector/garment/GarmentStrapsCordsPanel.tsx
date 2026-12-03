@@ -1,8 +1,7 @@
 import { SettledColorInput } from '../../SettledInputs';
-import type { GarmentCord, GarmentDraft, GarmentStrap } from '../../../types/cloth';
-import { CORD_KINDS, STRAP_OVERS } from '../../../utils/cloth/clothValidate';
+import type { GarmentCord, GarmentDraft } from '../../../types/cloth';
+import { CORD_KINDS } from '../../../utils/cloth/clothValidate';
 import type { GarmentSettings } from '../../../utils/cloth/garments';
-import { FabricSelect } from './FabricSelect';
 import { Check, FieldSlider } from './garmentUi';
 import { hex, labelCls, removeCls, rgbaOf, selectCls, smallButtonCls } from './garmentStyle';
 
@@ -11,46 +10,18 @@ const CORD_LABELS: Record<GarmentCord['kind'], string> = {
   drawstring: 'Drawstring',
   lacing: 'Lacing',
 };
-const OVER_LABELS: Record<(typeof STRAP_OVERS)[number], string> = {
-  shoulder: 'Over shoulder',
-  neck: 'Halter (neck)',
-  back: 'Cross-back',
-  direct: 'Direct',
-};
 const CORD_LINES = ['waist', 'opening', 'neckline', 'hem', 'top', 'cuff', 'hoodFace'] as const;
 
 /**
- * Authoring controls for `draft.straps` and `draft.cords` (replacing the old
- * Clear-only readouts in GarmentDetails).
+ * Authoring controls for 1D `draft.cords` (ties, drawstrings, criss-cross lacing).
+ * Fabric straps are cloth pieces managed in Pattern pieces.
  */
 export function GarmentStrapsCordsPanel({ draft, s, setDraft }: {
   draft: GarmentDraft;
   s: GarmentSettings & GarmentDraft;
   setDraft: (d: GarmentDraft, settle?: boolean) => void;
 }) {
-  const straps = draft.straps ?? [];
   const cords = draft.cords ?? [];
-
-  const setStraps = (next: GarmentStrap[], settle = false) =>
-    setDraft({ ...draft, straps: next.length ? next : undefined }, settle);
-  const patchStrap = (i: number, p: Partial<GarmentStrap>, settle = true) =>
-    setStraps(straps.map((st, j) => (j === i ? { ...st, ...p } : st)), settle);
-  const addStrap = () => {
-    const taken = new Set(straps.map((st) => st.name));
-    let n = straps.length + 1;
-    while (taken.has(`strap${n}`)) n++;
-    setStraps([
-      ...straps,
-      {
-        name: `strap${n}`,
-        from: { z: 'bust', dz: 0.04, x: 0.085 },
-        to: { z: 'bust', dz: 0.04, x: 0.085, back: true },
-        width: 0.02,
-        over: 'shoulder',
-        mirror: true,
-      },
-    ]);
-  };
 
   const setCords = (next: GarmentCord[], settle = false) =>
     setDraft({ ...draft, cords: next.length ? next : undefined }, settle);
@@ -75,55 +46,6 @@ export function GarmentStrapsCordsPanel({ draft, s, setDraft }: {
 
   return (
     <div className="flex flex-col gap-2">
-      {!s.over && (
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between">
-            <span className={labelCls}>Straps</span>
-            <button type="button" className={smallButtonCls} onClick={addStrap} title="Add shoulder, halter, cross-back or direct straps">
-              Add strap
-            </button>
-          </div>
-          {straps.map((st, i) => {
-            const overVal = typeof st.over === 'string' ? st.over : st.over ? 'custom' : 'shoulder';
-            return (
-              <div key={i} className="flex flex-col gap-1.5 p-2 rounded-md bg-white/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
-                <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5 items-center">
-                  <input
-                    className={selectCls}
-                    value={st.name ?? `strap${i + 1}`}
-                    title="Strap piece name"
-                    onChange={(e) => patchStrap(i, { name: e.target.value || undefined }, false)}
-                  />
-                  <select
-                    className={selectCls}
-                    value={overVal}
-                    title="How the strap routes over the body"
-                    onChange={(e) => {
-                      if (e.target.value !== 'custom') patchStrap(i, { over: e.target.value as (typeof STRAP_OVERS)[number] }, false);
-                    }}
-                  >
-                    {STRAP_OVERS.map((o) => <option key={o} value={o}>{OVER_LABELS[o]}</option>)}
-                    {overVal === 'custom' && <option value="custom">Custom route</option>}
-                  </select>
-                  <button type="button" className={removeCls} title="Remove strap" onClick={() => setStraps(straps.filter((_, j) => j !== i))}>×</button>
-                </div>
-                <FieldSlider title="Width" tip="Strap width" value={st.width ?? 0.02} min={0.005} max={0.12} step={0.002}
-                  onChange={(v) => patchStrap(i, { width: v })} />
-                <div className="grid grid-cols-[auto_1fr_auto] gap-1.5 items-center">
-                  <Check label="Pair" tip="Mirror across the body's centre (left and right pair)" checked={!!st.mirror}
-                    onChange={(v) => patchStrap(i, { mirror: v || undefined }, false)} />
-                  <FabricSelect className={selectCls} value={st.material ?? ''} inherit="Garment's" title="Strap fabric"
-                    onChange={(m) => patchStrap(i, { material: m || undefined }, false)} />
-                  <SettledColorInput value={hex(st.rgba ?? s.rgba)} title="Strap colour"
-                    onChange={(c) => patchStrap(i, { rgba: rgbaOf(c, st.rgba?.[3] ?? 1) }, true)}
-                    className="w-7 h-6 border border-slate-200 dark:border-slate-700 rounded cursor-pointer bg-white dark:bg-slate-900" />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between">
           <span className={labelCls}>Cords</span>
@@ -189,6 +111,12 @@ export function GarmentStrapsCordsPanel({ draft, s, setDraft }: {
           </div>
         ))}
       </div>
+      {!!draft.straps?.length && (
+        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400" title="Detach individual strap pieces in Pattern pieces to reshape or re-fabric them">
+          <span>Straps ({draft.straps.length})</span>
+          <button type="button" className="text-[11px] text-rose-500 hover:underline cursor-pointer" onClick={() => setDraft({ ...draft, straps: undefined })}>Clear</button>
+        </div>
+      )}
     </div>
   );
 }

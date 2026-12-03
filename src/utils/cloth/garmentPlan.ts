@@ -44,8 +44,8 @@ export interface PartCover {
   taper?: { len: number; end: number };
   /** A web: from the limb's root `along` it, and `depth` down the body's side from the limb's root. */
   web?: { limb: LimbName; along: number; depth: number };
-  /** The skin's mesh: hung straight below `hangFrom` (no shaping under the bust), carried down as the hips to `downTo` (a skirt). */
-  skin?: { hangFrom?: number; downTo?: number };
+  /** The skin's mesh: hung straight below `hangFrom` (no shaping under the bust, tapering into the pelvis below `hangTo` when `legs` follow), carried down as the hips to `downTo` (a skirt). */
+  skin?: { hangFrom?: number; hangTo?: number; downTo?: number };
   /** How its panels are named: front and back (and which side), a sleeve, or numbered gores. */
   names: 'frontBack' | 'frontBackSide' | 'sleeve' | 'gore';
 }
@@ -248,7 +248,11 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
     // standing well off, came in to the neck so late that its neckline at the
     // back was cut low down the shell, a hand's breadth off the neck.
     snug: { z: topZ, r: fromWaist ? undefined : L.neckRadius + topOff, off: topOff, over: 0.06 + 2 * Math.max(0, off - topOff) },
-    skin: { hangFrom: !fromWaist && !d.fitted ? L.bustZ : undefined, downTo: hangsFromHips ? Math.min(hem, 0) - d.train - 0.1 : undefined },
+    skin: {
+      hangFrom: !fromWaist && !d.fitted ? L.bustZ : undefined,
+      hangTo: !fromWaist && !d.fitted && d.legs ? L.hipZ : undefined,
+      downTo: hangsFromHips ? Math.min(hem, 0) - d.train - 0.1 : undefined,
+    },
   });
   if (d.legs) for (const leg of ['legL', 'legR'] as const) covers.push({ part: leg, off, names: 'frontBackSide', ...legFlare(limbs[leg], form, hem, d.flare) });
   // The armholes are cut first: the seams that end on them (side, underarm)
@@ -261,8 +265,8 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
     if (len > 0.03) {
       const limb = limbs[arm], cut = cutOf(arm), cutOn = cut === 'cutOn';
       const sleeveLen = Math.min(limb.path.length, Math.max(0.05, len));
-      const wrist = limb.section(sleeveLen);
-      const cuffOff = d.cuff > 0 ? Math.max(0.004, d.cuff / (2 * Math.PI) - (wrist.w + wrist.h) / 2) : sleeveOff * 0.85;
+      const wrist = limb.section(sleeveLen), minCuffOff = restOff(layer);
+      const cuffOff = d.cuff > 0 ? Math.max(minCuffOff, d.cuff / (2 * Math.PI) - (wrist.w + wrist.h) / 2) : Math.max(minCuffOff, sleeveOff * 0.85);
       covers.push({ part: arm, off: sleeveOff, taper: { len: sleeveLen, end: cuffOff }, names: cutOn ? 'frontBack' : 'sleeve' });
       // A cut-on sleeve's cuff across its web too, where the web runs out to it (a short sleeve).
       cuts.push({ kind: 'limbEnd', limb: arm, s: sleeveLen, on: cutOn ? [arm, `web${arm.slice(3) as 'L' | 'R'}`] : [arm], profile: edgeOf(draft, 'cuff')?.profile });

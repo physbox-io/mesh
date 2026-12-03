@@ -40,6 +40,7 @@ import { bodyFormGeoms, bodyFormProfile, bodyFormSection, bodyLandmarks, clampBo
 import { beltPaths, beltPieces, LAP_OFF, locateFlat, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces, stackLayerOffset } from './garmentAttached';
 import { motifPieces, pieceMotifPieces, scatterTrimsOnPanels } from './garmentMotifs';
+import { resolveGarmentHeight, resolveGarmentHeightRange } from './garmentPoint';
 import { panelQuilted, quiltProfile, quiltStitchTrims, quiltVertexHeights } from './garmentQuilting';
 import { strapPieces } from './garmentStraps';
 import { cordPieces } from './garmentCords';
@@ -91,6 +92,7 @@ export interface ClothTrim {
   kind: GarmentTrim['kind'];
   particle: number;
   size: number;
+  height?: number;
   rgba: number[];
   /** Between `particle` and this one, `t` of the way (finer than the cloth's points). */
   toward?: number;
@@ -127,6 +129,8 @@ export interface ClothZip {
 
 const TRIM_DEFAULTS: Record<GarmentTrim['kind'], { size: number; spacing: number; rgba: number[] }> = {
   stud: { size: 0.008, spacing: 0.02, rgba: [0.82, 0.82, 0.85, 1] },
+  spike: { size: 0.012, spacing: 0.028, rgba: [0.86, 0.88, 0.92, 1] },
+  safetyPin: { size: 0.028, spacing: 0.05, rgba: [0.85, 0.87, 0.9, 1] },
   button: { size: 0.012, spacing: 0.08, rgba: [0.12, 0.1, 0.08, 1] },
   buttonhole: { size: 0.014, spacing: 0.08, rgba: [0.18, 0.16, 0.15, 1] },
   bead: { size: 0.006, spacing: 0.009, rgba: [0.9, 0.84, 0.45, 1] },
@@ -375,7 +379,7 @@ function placedTrim(pl: TrimPlace, localOf: (g: number) => number | undefined, k
   const particle = localOf(pl.point);
   if (particle === undefined) return null;
   const toward = pl.toward === undefined ? undefined : localOf(pl.toward);
-  return { kind, particle, size, rgba, ...(toward !== undefined && pl.t ? { toward, t: pl.t } : {}), ...(pl.offset ? { offset: pl.offset } : {}), run: pl.run, ...(pl.end ? { end: true } : {}) };
+  return { kind, particle, size, ...(kind === pl.trim.kind && pl.trim.height !== undefined ? { height: pl.trim.height } : {}), rgba, ...(toward !== undefined && pl.t ? { toward, t: pl.t } : {}), ...(pl.offset ? { offset: pl.offset } : {}), run: pl.run, ...(pl.end ? { end: true } : {}) };
 }
 
 
@@ -1425,7 +1429,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     }
     // Area-scattered trims (Poisson-disk sampling in flat UV space per panel).
     if (settings.trims?.some((tr) => tr.scatter)) {
-      const scattered = scatterTrimsOnPanels(hostPanels, x0, settings.trims, TRIM_DEFAULTS);
+      const scattered = scatterTrimsOnPanels(hostPanels, x0, settings.trims, TRIM_DEFAULTS, form.bodyForm, toWorld);
       for (const [pIdx, list] of scattered) {
         const grp = groups[cutPieces[pIdx].group];
         (grp.trims ??= []).push(...list);
@@ -1486,9 +1490,12 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     // Boning along its lines, resting as modelled; drawn on the pieces as channels.
     const rodRuns: number[][] = [];
     for (const rod of settings.rods ?? []) {
+      const rodZ = rod.z ? resolveGarmentHeightRange(rod.z, form.bodyForm!) : undefined;
+      const rodLo = rodZ ? Math.min(rodZ[0], rodZ[1]) : -Infinity;
+      const rodHi = rodZ ? Math.max(rodZ[0], rodZ[1]) : Infinity;
       for (const line of chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], rod.along)) {
         // Cut to its heights: the stretches of the line between them.
-        const inside = (p: number) => !rod.z || (shell.points[p][2] >= rod.z[0] && shell.points[p][2] <= rod.z[1]);
+        const inside = (p: number) => !rodZ || (shell.points[p][2] >= rodLo && shell.points[p][2] <= rodHi);
         const pieces: { run: number[]; closed: boolean }[] = [];
         if (line.run.every(inside)) pieces.push(line);
         else {
@@ -1898,12 +1905,10 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       }
     };
     for (const el of settings.elastics ?? []) for (const { run, closed } of chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], el.along)) addShellElasticRun(run, closed, el);
-    // Sewn on: pockets on their panels; placed appliqué motifs; a belt round it and its loops.
+    // Sewn on: pockets, placed appliqué motifs, belts, and belt loops all use the
+    // continuous 3D surface pipeline (`placeSurfacePiece` / `beltPieces`).
     const spacing = spec.spacing ?? DEFAULT_CLOTH_SPACING;
-    const addOns = pocketPieces(settings.pockets ?? [], hostPanels, x0, spacing, colour);
-    if (settings.motifs?.length) {
-      addOns.push(...motifPieces(settings.motifs, hostPanels, x0, spacing, form.bodyForm, toWorld, addOns));
-    }
+    const addOns: AddOnPiece[] = [];
     const inverseWorld = world.clone().invert(), invVecW = new THREE.Vector3();
     const fromWorld = (p: number[]) => { invVecW.set(p[0], p[1], p[2]).applyMatrix4(inverseWorld); return [invVecW.x, invVecW.y, invVecW.z]; };
     type AddOnWithRest = AddOnPiece & { pressedRest?: number[][] };
@@ -2059,8 +2064,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         return { ...tk, tri: ids, bary: loc.bary };
       };
       const priorLaidObstacles: number[][] = [];
-      const wornAddOns: AddOnPiece[] = pocketPieces(settings.pockets ?? [], wHostPanels, wX, spacing, colour);
-      if (settings.motifs?.length) wornAddOns.push(...motifPieces(settings.motifs, wHostPanels, wX, spacing, form.bodyForm!, toWorld, wornAddOns));
+      const wornAddOns: AddOnPiece[] = [];
 
       const convertToFlatPiece = (piece: AddOnWithRest): AddOnWithRest => {
         if (piece.pressed && !piece.rest3 && !piece.pressedRest) {
@@ -2224,24 +2228,47 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       return { wX, wNorms, wWedgeParticle, wShellOf, wHostPanels, wTris, wornAddOns, laidParticleOf, convertToFlatPiece };
     })() : null;
 
-    if (beltSpec || loopCount) {
-      // Where it runs is found on the garment as worn (in pieces, the loops are sewn to their flat panels and the belt is laid out flat).
-      const b = beltSpec ?? {};
-      const along = b.at === undefined && settings.top !== 'neck' ? 'top' : null;
-      const at = b.at ?? (along ? undefined : L.waistZ);
-      const wornX = shell.points.map(toWorld);
-      const wornNormal = (i: number) => shellNormals[i];
-      const lines = along ? chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along) : [];
-      const paths = beltPaths({ ...b, at: at === undefined ? undefined : toWorld([0, 0, at])[2] }, b.width ?? 0.032, lines, shell.tris, (i) => shell.part?.[i] ?? 'skin', wornX, wornNormal);
-      // Loops the belt brings (none asked for of their own) come off with it.
-      const beltBelow = wornDraft ? wornDraft.wornAddOns : addOns;
-      for (const rawP of beltPieces(b, loopCount, paths, shell.tris, wornPanels, hostPanels, x0, wornX, wornNormal, spacing, colour, !!beltSpec, beltBelow)) {
-        const p = rawP.source === 'beltLoops' && settings.beltLoops === undefined ? { ...rawP, source: 'belt' } : rawP;
-        if (wornDraft && rawP.source === 'belt') {
-          wornDraft.wornAddOns.push({ ...p, start: p.start.map((q) => q.slice()), tacks: p.tacks.map((t) => ({ ...t })) });
-          addOns.push(wornDraft.convertToFlatPiece(p));
+    {
+      const surfWedgeParticle = wornDraft ? wornDraft.wWedgeParticle : wedgeParticle;
+      const surfPanels = wornDraft ? wornDraft.wHostPanels : hostPanels;
+      const surfX = wornDraft ? wornDraft.wX : x0;
+      const surfTris = wornDraft
+        ? wornDraft.wTris
+        : shell.tris.map((g, c) => { const w = wedges.wedgeOfTri.get(g)?.get(Math.floor(c / 3)); return w === undefined ? g : wedgeParticle.get(g)?.get(w) ?? g; });
+      const surfShellOf = new Map<number, number>();
+      for (const [g, at] of surfWedgeParticle) for (const p of at.values()) surfShellOf.set(p, g);
+      const surfNormalOf = (i: number) => shellNormals[surfShellOf.get(i) ?? i];
+      const pushSurfaceAddOn = (rawP: AddOnPiece) => {
+        if (wornDraft) {
+          wornDraft.wornAddOns.push({ ...rawP, start: rawP.start.map((q) => q.slice()), tacks: rawP.tacks.map((t) => ({ ...t })) });
+          addOns.push(wornDraft.convertToFlatPiece(rawP));
         } else {
-          addOns.push(p);
+          addOns.push(rawP);
+        }
+      };
+
+      for (const pk of pocketPieces(settings.pockets ?? [], surfPanels, surfX, spacing, colour, surfTris, surfNormalOf)) {
+        pushSurfaceAddOn(pk);
+      }
+      if (settings.motifs?.length) {
+        const belowMotifs = wornDraft ? wornDraft.wornAddOns : addOns;
+        for (const mf of motifPieces(settings.motifs, surfPanels, surfX, spacing, form.bodyForm, toWorld, belowMotifs, surfTris, surfNormalOf)) {
+          pushSurfaceAddOn(mf);
+        }
+      }
+      if (beltSpec || loopCount) {
+        // Where it runs is found on the garment as worn; in pieces layout, both the belt and its loops lay out flat as ordinary fabric pieces.
+        const b = beltSpec ?? {};
+        const along = b.at === undefined && settings.top !== 'neck' ? 'top' : null;
+        const at = b.at === undefined ? (along ? undefined : L.waistZ) : resolveGarmentHeight(b.at, form.bodyForm!);
+        const wornX = shell.points.map(toWorld);
+        const wornNormal = (i: number) => shellNormals[i];
+        const lines = along ? chainLineRuns([...shell.edges, ...shell.seams, ...(shell.marks ?? [])], along) : [];
+        const paths = beltPaths({ ...b, at: at === undefined ? undefined : toWorld([0, 0, at])[2] }, b.width ?? 0.032, lines, shell.tris, (i) => shell.part?.[i] ?? 'skin', wornX, wornNormal);
+        const beltBelow = wornDraft ? wornDraft.wornAddOns : addOns;
+        for (const rawP of beltPieces(b, loopCount, paths, shell.tris, wornPanels, hostPanels, x0, wornX, wornNormal, spacing, colour, !!beltSpec, beltBelow)) {
+          const p = rawP.source === 'beltLoops' && settings.beltLoops === undefined ? { ...rawP, source: 'belt' } : rawP;
+          pushSurfaceAddOn(p);
         }
       }
     }
@@ -2348,11 +2375,17 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
             return shell.points[g][1] < cy ? frontV : backV;
           }) as [boolean, boolean];
           const joinedUnder = (wornDraft ? wornLapelsForStand : addOns).filter((pc) => pc.joinPanel === standPanels[underK].name);
+          const allUnderTris = standPanels.flatMap((hp, k) => (k === overK ? [] : hp.tris.map((l) => hp.particles[l])));
+          const standShellOf = new Map<number, number>();
+          for (const [g, at] of (wornDraft ? wornDraft.wWedgeParticle : wedgeParticle)) for (const p of at.values()) standShellOf.set(p, g);
+          const standNormalOf = (i: number) => shellNormals[standShellOf.get(i) ?? i];
           const stand = standPiece(`stand_${standPanels[overK].name}`, run, standPanels[overK], standPanels[underK], wornPanels[overK].particles, wornPanels[underK].particles, standWidth(trim), buttons, { ...trim, size: trim.size ?? TRIM_DEFAULTS.button.size, rgba: trim.rgba ?? TRIM_DEFAULTS.button.rgba }, doneUp(trim), standX,
             (across) => warnings.push(`trims[${(settings.trims ?? []).indexOf(trim)}].stand ${standWidth(trim)} m laps past the edge of the front under it, which is about ${across.toFixed(2)} m across from the opening at its narrowest; a stand laps over that front only.`),
             joinedUnder,
             stopAtEnd,
-            Math.max(LAP_OFF, stackLayerOffset(material.thickness)));
+            Math.max(LAP_OFF, stackLayerOffset(material.thickness)),
+            allUnderTris,
+            standNormalOf);
           if (stand) {
             stand.rgba = colour;
             stand.tint = 1;
@@ -2711,7 +2744,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       for (const tk of piece.tacks) tacks.push({ particle: particleOf(tk.local), tri: tk.tri, bary: tk.bary, offset: tk.offset, lift: tk.lift });
       // Drawn in, it gathers the cloth under it, which bunches rather than squeezes (as under an elastic).
       if (piece.shrink && piece.shrink < 1) for (const tk of piece.tacks) for (let e = 0; e < 3; e++) edges.setMinRatio(tk.tri[e], tk.tri[(e + 1) % 3], piece.shrink);
-      const trims: ClothTrim[] = (piece.trims ?? []).map(({ trim, local }) => ({ kind: trim.kind, particle: local, size: trim.size ?? TRIM_DEFAULTS[trim.kind].size, rgba: trim.rgba ?? TRIM_DEFAULTS[trim.kind].rgba }));
+      const trims: ClothTrim[] = (piece.trims ?? []).map(({ trim, local }) => ({ kind: trim.kind, particle: local, size: trim.size ?? TRIM_DEFAULTS[trim.kind].size, ...(trim.height !== undefined ? { height: trim.height } : {}), rgba: trim.rgba ?? TRIM_DEFAULTS[trim.kind].rgba }));
       if (host && joinGroup(host, { ...piece, tris: wound }, particleOf)) { placedOn.push({ piece, particleOf, group: null, onPiece }); continue; }
       placedOn.push({ piece, particleOf, group: groups.length, onPiece });
       groups.push({
@@ -3254,7 +3287,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
         };
       })() : undefined;
       if (pieceHost && p.trims?.some((tr) => tr.scatter)) {
-        const sc = scatterTrimsOnPanels([pieceHost], x0, p.trims, TRIM_DEFAULTS).get(0);
+        const sc = scatterTrimsOnPanels([pieceHost], x0, p.trims, TRIM_DEFAULTS, undefined, toWorld).get(0);
         if (sc?.length) trims.push(...sc);
       }
       groups.push({
@@ -3415,7 +3448,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
       nrm[0] += u[1] * v[2] - u[2] * v[1]; nrm[1] += u[2] * v[0] - u[0] * v[2]; nrm[2] += u[0] * v[1] - u[1] * v[0];
     }
     const toward = (x[3 * pb] - x[3 * pa]) * nrm[0] + (x[3 * pb + 1] - x[3 * pa + 1]) * nrm[1] + (x[3 * pb + 2] - x[3 * pa + 2]) * nrm[2];
-    (a.group.trims ??= []).push({ kind: fa.trim.kind, particle: a.local, size: fa.trim.size ?? TRIM_DEFAULTS[fa.trim.kind].size, rgba: fa.trim.rgba ?? TRIM_DEFAULTS[fa.trim.kind].rgba, ...(toward > 0 ? { flip: true } : {}) });
+    (a.group.trims ??= []).push({ kind: fa.trim.kind, particle: a.local, size: fa.trim.size ?? TRIM_DEFAULTS[fa.trim.kind].size, ...(fa.trim.height !== undefined ? { height: fa.trim.height } : {}), rgba: fa.trim.rgba ?? TRIM_DEFAULTS[fa.trim.kind].rgba, ...(toward > 0 ? { flip: true } : {}) });
   }
   // Its arrangement: each pull's point found on its piece's flat pattern.
   const pulls: { particle: number; to: number[]; via?: number[][] }[] = [];

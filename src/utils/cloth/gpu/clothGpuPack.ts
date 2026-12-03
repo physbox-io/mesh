@@ -24,7 +24,7 @@ export const RECORD_WORDS = 12;
  * (p a b; rest = gap, alt = closing gap, alpha = sew time, sign = held 1/0)
  * and tacks (p = point, a, b, c; k = barycentric w0 w1 w2 and offset; sign = lift 1/0).
  */
-export const STITCH = 6, TACK = 7;
+export const STITCH = 6, TACK = 7, STITCH_SETTLE = 8, TACK_CLAMP = 9;
 
 /** What sews the cloth together, as ClothSim holds it. */
 export interface SewArrays {

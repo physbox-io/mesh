@@ -7,11 +7,10 @@
 import type {
   BodyFormMeasurements, GarmentMotif, GarmentTrim, MotifKind, TrimKind,
 } from '../../types/cloth';
-import { meshOutline } from './clothMesh';
-import { resolveGarmentPoint } from './garmentPoint';
+import { resolveGarmentHeightRange, resolveGarmentPoint } from './garmentPoint';
 import {
-  flatTack, heightOver, hostEdge, locateFlat, panelsNamed, patchSag, SEWN_OFF,
-  type AddOnPiece, type AddOnTack, type HostPanel,
+  flatTack, locateFlat, panelsNamed, placeSurfacePiece, SEWN_OFF,
+  type AddOnPiece, type HostPanel,
 } from './garmentAddOns';
 
 /** A trim placed at exact barycentric coordinates on a panel/piece triangle. */
@@ -21,6 +20,7 @@ export interface BaryTrim {
   tri: [number, number, number];
   bary: [number, number, number];
   size: number;
+  height?: number;
   rgba: number[];
 }
 
@@ -138,6 +138,7 @@ export function scatterTrimsOnPanel(
       tri: [t0, t1, t2],
       bary: loc.bary,
       size,
+      ...(trim.height !== undefined ? { height: trim.height } : {}),
       rgba,
     });
     return true;
@@ -200,8 +201,20 @@ export function scatterTrimsOnPanels(
   x: number[][],
   trims: GarmentTrim[],
   defaults: Record<TrimKind, { size: number; spacing: number; rgba: number[] }>,
+  form?: BodyFormMeasurements,
+  toWorld?: (p: number[]) => number[],
 ): Map<number, BaryTrim[]> {
   const out = new Map<number, BaryTrim[]>();
+  const resolveBand = (z: NonNullable<GarmentTrim['scatter']>['z']): [number, number] | undefined => {
+    if (!z) return undefined;
+    const raw: [number, number] = form
+      ? resolveGarmentHeightRange(z, form)
+      : [typeof z[0] === 'number' ? z[0] : 0, typeof z[1] === 'number' ? z[1] : 3];
+    const lo = Math.min(raw[0], raw[1]), hi = Math.max(raw[0], raw[1]);
+    if (!toWorld) return [lo, hi];
+    const z0 = toWorld([0, 0, lo])[2], z1 = toWorld([0, 0, hi])[2];
+    return [Math.min(z0, z1), Math.max(z0, z1)];
+  };
   const panelArea = (panel: HostPanel, zBand?: [number, number]): number => {
     let area = 0;
     for (let t = 0; t < panel.tris.length; t += 3) {
@@ -232,7 +245,8 @@ export function scatterTrimsOnPanels(
     }
     if (!targets.length) return;
 
-    const areas = targets.map((idx) => panelArea(panels[idx], sc.z));
+    const zBand = resolveBand(sc.z);
+    const areas = targets.map((idx) => panelArea(panels[idx], zBand));
     const totalArea = areas.reduce((a, b) => a + b, 0);
     if (totalArea <= 0) return;
 
@@ -259,7 +273,7 @@ export function scatterTrimsOnPanels(
       const placed = scatterTrimsOnPanel(
         panels[pIdx], x, trim, size, rgba, minDist,
         baseSeed + pIdx * 7919 + ti * 101,
-        jitter, budget, sc.z,
+        jitter, budget, zBand,
       );
       if (placed.length) {
         const list = out.get(pIdx);
@@ -366,22 +380,14 @@ export function motifOutline(kind: MotifKind, size: number, rotationDeg = 0): [n
   return pts;
 }
 
-function panelBbox(uv: number[][]) {
-  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
-  for (const [u, v] of uv) {
-    u0 = Math.min(u0, u); u1 = Math.max(u1, u);
-    v0 = Math.min(v0, v); v1 = Math.max(v1, v);
-  }
-  return { u0, u1, v0, v1 };
-}
-
-/** Build a single placed appliqué motif on a HostPanel with 0 crossings. */
-export function buildMotifOnPanel(
+function buildMotifSurfacePiece(
   name: string,
-  panel: HostPanel,
-  centre: number[],
+  origin: [number, number, number],
+  upHint: [number, number, number],
   motif: GarmentMotif,
+  hostTris: number[],
   x: number[][],
+  normalOf: (p: number) => number[],
   spacing: number,
   below: AddOnPiece[],
   source?: string,
@@ -394,86 +400,34 @@ export function buildMotifOnPanel(
     id: `e${i}`,
     pts: [p, poly[(i + 1) % poly.length]] as [number, number][],
   }));
-  const box = panelBbox(panel.uv);
-  const mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
-  const r = size * 0.5;
-
-  const onePass = (step: number) => {
-    const m = meshOutline(edges, step);
-    let c = centre.slice();
-    for (let k = 0; k < 12; k++) {
-      if (m.uv.every(([u, v]) => locateFlat(panel, [c[0] + u, c[1] + v]).inside)) break;
-      c = [c[0] + (mid[0] - c[0]) * 0.15, c[1] + (mid[1] - c[1]) * 0.15];
-    }
-    const onBoundary = new Set<number>();
-    for (const e of edges) for (const vi of m.edgeVerts[e.id] ?? []) onBoundary.add(vi);
-    const tacks: AddOnTack[] = [], start: number[][] = [];
-    m.uv.forEach(([u, v], i) => {
-      const q = [c[0] + u, c[1] + v];
-      const isEdge = onBoundary.has(i);
-      const radial = Math.min(1, Math.hypot(u, v) / Math.max(1e-6, r));
-      const dome = isEdge ? 0 : raised * Math.cos(radial * Math.PI * 0.5);
-      let off = SEWN_OFF + dome;
-      if (below.length) {
-        const pos = flatTack(panel, q, x, 0, false, i).at;
-        const p1 = flatTack(panel, q, x, 1, false, i).at;
-        const nl = Math.hypot(p1[0] - pos[0], p1[1] - pos[1], p1[2] - pos[2]) || 1;
-        const n = [(p1[0] - pos[0]) / nl, (p1[1] - pos[1]) / nl, (p1[2] - pos[2]) / nl];
-        off = Math.max(off, heightOver(pos, n, below) + SEWN_OFF + dome);
-      }
-      const { tack, at } = flatTack(panel, q, x, off, false, i);
-      tacks.push(tack);
-      start.push(at);
-    });
-    return { m, c, tacks, start };
-  };
-
-  let step = Math.min(spacing, size / 4, hostEdge(panel, centre[0] - r, centre[1] - r, centre[0] + r, centre[1] + r));
-  step = Math.max(0.003, step);
-  let made = onePass(step);
-  for (let k = 0; k < 6 && patchSag(panel, x, made.m.uv, made.m.tris, made.c, made.start, made.tacks) > 0; k++) {
-    made = onePass((step *= 0.75));
-  }
-  const { m, tacks, start } = made;
-  const outline = edges.flatMap((e) => m.edgeVerts[e.id].slice(0, -1));
-  return {
-    name,
-    rgba: motif.rgba ?? [0.85, 0.2, 0.22, 1],
-    ...(motif.material ? { material: motif.material } : {}),
-    uv: m.uv,
-    tris: m.tris,
-    outline,
-    start,
-    tacks,
-    ...(raised > 0 ? { pressed: true } : {}),
-    ...(source ? { source } : {}),
-  };
+  const r = Math.max(1e-6, size * 0.5);
+  const piece = placeSurfacePiece(
+    {
+      name,
+      edges,
+      origin,
+      upHint,
+      sewnEdges: new Set(edges.map((e) => e.id)),
+      tackInterior: true,
+      freeOff: SEWN_OFF,
+      domeAt: raised > 0
+        ? (u, v, onBoundary) => (onBoundary ? 0 : raised * Math.cos(Math.min(1, Math.hypot(u, v) / r) * Math.PI * 0.5))
+        : undefined,
+      spacing,
+      below,
+    },
+    hostTris,
+    x,
+    normalOf,
+  );
+  piece.rgba = motif.rgba ?? [0.85, 0.2, 0.22, 1];
+  if (motif.material) piece.material = motif.material;
+  if (raised > 0) piece.pressed = true;
+  if (source) piece.source = source;
+  return piece;
 }
 
-/** Find the HostPanel and flat UV nearest to a 3D world-space point `target`. */
-function nearestPanelUv(
-  target: number[],
-  panels: HostPanel[],
-  x: number[][],
-): { panel: HostPanel; uv: [number, number] } | null {
-  let bestPanel: HostPanel | null = null;
-  let bestUv: [number, number] = [0, 0];
-  let bestD2 = Infinity;
-  for (const panel of panels) {
-    for (let i = 0; i < panel.particles.length; i++) {
-      const p = x[panel.particles[i]];
-      const d2 = (p[0] - target[0]) ** 2 + (p[1] - target[1]) ** 2 + (p[2] - target[2]) ** 2;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestPanel = panel;
-        bestUv = [panel.uv[i][0], panel.uv[i][1]];
-      }
-    }
-  }
-  return bestPanel ? { panel: bestPanel, uv: bestUv } : null;
-}
-
-/** Build placed motifs for a garment from `GarmentDraft.motifs`. */
+/** Build placed motifs for a garment from `GarmentDraft.motifs` onto the continuous 3D surface. */
 export function motifPieces(
   motifs: GarmentMotif[],
   panels: HostPanel[],
@@ -482,12 +436,28 @@ export function motifPieces(
   form: BodyFormMeasurements | undefined,
   toWorld: (p: number[]) => number[],
   below: AddOnPiece[],
+  allHostTris?: number[],
+  allNormalOf?: (p: number) => number[],
 ): AddOnPiece[] {
   const out: AddOnPiece[] = [];
+  if (!motifs.length) return out;
   const stacked = [...below];
+  const normMap = allNormalOf ? null : (() => {
+    const mp = new Map<number, number[]>();
+    for (const hp of panels) hp.particles.forEach((p, l) => { if (!mp.has(p)) mp.set(p, hp.normal(l)); });
+    return mp;
+  })();
+  const normFn = allNormalOf ?? ((p: number) => normMap!.get(p) ?? [0, 0, 1]);
+  const o0 = toWorld([0, 0, 0]), o1 = toWorld([0, 0, 1]);
+  const worldUp: [number, number, number] = [o1[0] - o0[0], o1[1] - o0[1], o1[2] - o0[2]];
+
   motifs.forEach((motif, idx) => {
     const candidates = motif.on ? panelsNamed(panels, motif.on) : panels;
     if (!candidates.length) return;
+    const targetTris = motif.on || !allHostTris
+      ? candidates.flatMap((hp) => hp.tris.map((l) => hp.particles[l]))
+      : allHostTris;
+    if (!targetTris.length) return;
     const localPt = resolveGarmentPoint(motif.at, form);
     const targets: { pt: number[]; suffix: string }[] = [{ pt: localPt, suffix: motif.mirror ? '_L' : '' }];
     if (motif.mirror) {
@@ -495,15 +465,15 @@ export function motifPieces(
     }
     const baseName = motif.name ?? `motif_${idx}`;
     for (const { pt, suffix } of targets) {
-      const worldPt = toWorld(pt);
-      const hit = nearestPanelUv(worldPt, candidates, x);
-      if (!hit) continue;
-      const piece = buildMotifOnPanel(
+      const worldPt = toWorld(pt) as [number, number, number];
+      const piece = buildMotifSurfacePiece(
         `${baseName}${suffix}`,
-        hit.panel,
-        hit.uv,
+        worldPt,
+        worldUp,
         motif,
+        targetTris,
         x,
+        normFn,
         spacing,
         stacked,
         `motifs.${idx}`,
@@ -524,18 +494,31 @@ export function pieceMotifPieces(
   toWorld: (p: number[]) => number[],
 ): AddOnPiece[] {
   const out: AddOnPiece[] = [];
+  if (!motifs.length) return out;
+  const panelTris = panel.tris.map((l) => panel.particles[l]);
+  if (!panelTris.length) return out;
+  const normMap = new Map<number, number[]>();
+  panel.particles.forEach((p, l) => { if (!normMap.has(p)) normMap.set(p, panel.normal(l)); });
+  const normFn = (p: number) => normMap.get(p) ?? [0, 0, 1];
+  const o0 = toWorld([0, 0, 0]), o1 = toWorld([0, 0, 1]);
+  const worldUp: [number, number, number] = [o1[0] - o0[0], o1[1] - o0[1], o1[2] - o0[2]];
+
   motifs.forEach((motif, idx) => {
-    let uv: [number, number];
+    let origin: [number, number, number];
+    let upHint: [number, number, number] = worldUp;
     if (Array.isArray(motif.at) && motif.at.length === 2) {
-      uv = [motif.at[0], motif.at[1]];
+      const uv: [number, number] = [motif.at[0], motif.at[1]];
+      origin = flatTack(panel, uv, x, 0, false, 0).at as [number, number, number];
+      const upPt = flatTack(panel, [uv[0], uv[1] + 0.02], x, 0, false, 0).at;
+      const du = [upPt[0] - origin[0], upPt[1] - origin[1], upPt[2] - origin[2]];
+      const dl = Math.hypot(du[0], du[1], du[2]);
+      if (dl > 1e-5) upHint = [du[0] / dl, du[1] / dl, du[2] / dl];
     } else {
       const worldPt = toWorld(resolveGarmentPoint(motif.at));
-      const hit = nearestPanelUv(worldPt, [panel], x);
-      if (!hit) return;
-      uv = hit.uv;
+      origin = [worldPt[0], worldPt[1], worldPt[2]];
     }
     const name = motif.name ?? `${panel.name}_motif_${idx}`;
-    const piece = buildMotifOnPanel(name, panel, uv, motif, x, spacing, out, `motifs.${idx}`);
+    const piece = buildMotifSurfacePiece(name, origin, upHint, motif, panelTris, x, normFn, spacing, out, `motifs.${idx}`);
     out.push(piece);
   });
   return out;

@@ -418,8 +418,7 @@ function tailoredOutfit(): SceneGraph {
  */
 function bonedGown(): SceneGraph {
   const form = bodyFormNode('form', 'form', { figure: 'female' });
-  const L = bodyLandmarks(form.bodyForm!);
-  const bones: [number, number] = [L.waistZ - 0.06, 3];
+  const bones: [{ z: 'waist'; dz: number }, number] = [{ z: 'waist', dz: -0.06 }, 3];
   return {
     nodes: [
       form,
@@ -443,7 +442,7 @@ function bonedGown(): SceneGraph {
         ],
         trims: [
           { kind: 'zipper', along: 'zip' },
-          { kind: 'pearl', size: 0.005, rgba: [0.97, 0.96, 0.92, 1], scatter: { on: 'front', count: 32, spacing: 0.032, seed: 7, jitter: 0.8, z: [L.waistZ, L.bustZ + 0.05] } },
+          { kind: 'pearl', size: 0.005, rgba: [0.97, 0.96, 0.92, 1], scatter: { on: 'front', count: 32, spacing: 0.032, seed: 7, jitter: 0.8, z: ['waist', { z: 'bust', dz: 0.05 }] } },
         ],
       }, form, 0),
       wearing('spencer', {

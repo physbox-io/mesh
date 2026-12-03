@@ -12,7 +12,7 @@
  * in the frame of the form as it now is, as it is drawn and read back.
  */
 
-import type { BodyFormMeasurements, ClothPiece, ClothPlacement, ClothPull, FormLimbName, GarmentDraft, GarmentPlane, GarmentPoint, WornPoint } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothPiece, ClothPlacement, ClothPull, FormLimbName, GarmentDraft, GarmentHeight, GarmentPlane, GarmentPoint, WornPoint } from '../../types/cloth';
 import type { SceneNode } from '../../types/scene';
 import { formLimbs, type FormLimb } from './formLimbs';
 import { proportions } from './formProportions';
@@ -88,18 +88,19 @@ export function reposeDraft(draft: GarmentDraft, from: BodyFormMeasurements, to:
   // (garmentShell, straightened): over a leg they go down with the hips only.
   const Rs = reposer(from, to, ['armL', 'armR', 'head']);
   const gp = (g: GarmentPoint | undefined): GarmentPoint | undefined => (Array.isArray(g) ? P(g) : g);
+  const rh = (h: GarmentHeight, dz: number): GarmentHeight => (typeof h === 'number' ? r6(h + dz) : h);
   const plane = <T extends GarmentPlane>(pl: T): T => {
     const plPt = formPlace(pl.point, from).point;
     const onList = pl.on === undefined ? [] : (Array.isArray(pl.on) ? pl.on : [pl.on]);
     const isArmOnly = onList.length > 0 && onList.every((part) => part === 'armL' || part === 'armR' || part === 'sleeveL' || part === 'sleeveR' || part === 'sleeve');
     let z = pl.z;
     if (z) {
-      if (isArmOnly) {
+      if (isArmOnly && typeof z[0] === 'number' && typeof z[1] === 'number') {
         const z0 = Rs.point([plPt[0], plPt[1], z[0]])[2];
         const z1 = Rs.point([plPt[0], plPt[1], z[1]])[2];
         z = [r6(Math.min(z0, z1)), r6(Math.max(z0, z1))];
       } else {
-        z = [r6(z[0] + R.dz), r6(z[1] + R.dz)];
+        z = [rh(z[0], R.dz), rh(z[1], R.dz)];
       }
     }
     return {
@@ -133,8 +134,8 @@ export function reposeDraft(draft: GarmentDraft, from: BodyFormMeasurements, to:
       };
     });
   }
-  if (draft.belt && typeof draft.belt === 'object' && draft.belt.at !== undefined) out.belt = { ...draft.belt, at: r6(draft.belt.at + R.dz) };
-  if (draft.rods) out.rods = draft.rods.map((r) => (r.z ? { ...r, z: [r6(r.z[0] + R.dz), r6(r.z[1] + R.dz)] } : r));
+  if (draft.belt && typeof draft.belt === 'object' && draft.belt.at !== undefined) out.belt = { ...draft.belt, at: rh(draft.belt.at, R.dz) };
+  if (draft.rods) out.rods = draft.rods.map((r) => (r.z ? { ...r, z: [rh(r.z[0], R.dz), rh(r.z[1], R.dz)] } : r));
   return out;
 }
 

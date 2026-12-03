@@ -691,6 +691,29 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         if (a.lip === 'both') stitches.push(...otherLipStitches(sewnTo.rest, onSewn, start, x, step + off + clear));
         raiseOverLine(new Set(tackAt.keys()), (i) => f0 + (f1 - f0) * flat[i].f, start, tackAt, line.verts, closed, off);
         tacks.push(...tackAt.values());
+        // Honour `tacked` outline stretches and `lies` interior hold on hung pieces too (e.g. a sewn-on patch pocket or appliqué).
+        const hungTacked = new Set<number>();
+        if (a.tacked?.length) {
+          const ix = (v: number) => ((Math.round(v) % n) + n) % n;
+          for (const [ti, tj] of a.tacked) for (const l of stretch(ix(ti), ix(tj))) hungTacked.add(l);
+          for (const l of hungTacked) {
+            if (onSewn.has(l) || tackAt.has(l)) continue;
+            const tk = nearestTack(start[l], hostTris, x, normalOf, SEWN_OFF, false, l);
+            tacks.push(tk.tack);
+            tackAt.set(l, tk.tack);
+            start[l] = tk.at;
+          }
+        }
+        if (a.lies) {
+          start.forEach((q, l) => {
+            if (onSewn.has(l) || hungTacked.has(l) || tackAt.has(l)) return;
+            const hit = surface(q, 0.03);
+            if (!hit || hit.h < -0.005 || hit.h > LIES_WITHIN) return;
+            const tk = nearestTack(q, hostTris, x, normalOf, Math.max(SEWN_OFF, hit.h), true, l);
+            tacks.push(tk.tack);
+            if (hit.h < SEWN_OFF) start[l] = tk.at;
+          });
+        }
         const tackTris = new Map([...tackAt].map(([i, t]) => [i, t.tri]));
         // Hung through itself, the host, or a prior attached tier (a long ruffle gathered onto a short line, a swung flared cape, or stacked tutu tiers), put right where it crosses.
         if (!pushedStart) untangle([{ start, uv: mesh.uv, tris: mesh.tris, fixed: tackAt.size ? onSewn : new Set(), farFromSeam: new Set(), tackTris }], () => {}, obstacleMesh);

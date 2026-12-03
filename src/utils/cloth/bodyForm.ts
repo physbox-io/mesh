@@ -450,7 +450,7 @@ const r4 = (x: number) => +x.toFixed(4);
  * hangs straight from it (a t-shirt). `downTo`: below the hips, the hips'
  * section carried straight down to there, for a skirt.
  */
-export function formSkin(m: BodyFormMeasurements, hangFrom?: number, downTo?: number): { points: number[][]; tris: number[] } {
+export function formSkin(m: BodyFormMeasurements, hangFrom?: number, downTo?: number, hangTo?: number): { points: number[][]; tris: number[] } {
   let rows = formRows(m);
   // On down past the seat, as the hips (a skirt hangs from them, and does not follow the legs).
   if (downTo !== undefined && downTo < rows[0].z) {
@@ -461,8 +461,17 @@ export function formSkin(m: BodyFormMeasurements, hangFrom?: number, downTo?: nu
   }
   if (hangFrom !== undefined) {
     let run: number[] | null = null;
+    const zLow = rows[0].z;
     rows = rows.slice().reverse().map((row) => {
       if (row.z > hangFrom) return row;
+      // When the garment continues into separate legs (`hangTo` at hipZ), bridge the waist hollow
+      // down to `hangTo`, then ease smoothly back into the pelvic/thigh join by `crotchZ` instead
+      // of overhanging the thighs with a flat 90-degree bottom lid at bust depth.
+      if (hangTo !== undefined && row.z < hangTo && run) {
+        const u = Math.min(1, Math.max(0, (hangTo - row.z) / Math.max(1e-4, hangTo - zLow)));
+        const w = u * u * (3 - 2 * u);
+        return { ...row, radii: row.radii.map((r, i) => run![i] + (r - run![i]) * w) };
+      }
       run = run ? run.map((r, i) => Math.max(r, row.radii[i])) : row.radii.slice();
       return { ...row, radii: run.slice() };
     }).reverse();

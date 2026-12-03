@@ -125,13 +125,13 @@ describe('the garment editor', () => {
     expect(html).toContain('value="140"'); // 0.14 m = 140 mm width
   });
 
-  it('Shape: non-destructive pockets, straps, cords, trims, motifs, plane seams/cuts, elastics, boning, quilting & pressed', () => {
+  it('Shape: lightweight pockets/belt sugar, sew-on shapes as fabric pieces, cords, hardware trims, plane seams/cuts, elastics, boning, quilting & pressed', () => {
     const fullDraft: GarmentDraft = {
       garment: 'dress',
       fitTo: 'form',
       opening: true,
       pressed: true,
-      pockets: [{ panel: 'frontL', at: [0.5, 0.66], width: 0.095, height: 0.105 }],
+      pockets: [{ panel: 'front', at: [0.6, 0.3] }],
       straps: [{ name: 'halter', from: { z: 'bust', dz: 0.04, x: 0.08 }, to: { z: 'bust', dz: 0.04, x: 0.08, back: true }, width: 0.022, over: 'neck', mirror: true }],
       cords: [{ name: 'frontLace', kind: 'lacing', along: 'opening', pairs: 6, pull: 0.6, bow: true, tail: 0.14 }],
       trims: [
@@ -154,11 +154,12 @@ describe('the garment editor', () => {
     seed(useStore, { sceneGraph: { nodes: [form, fullNode] }, model: { flexes: [] } });
     const html = render('shape', fullNode);
     for (const token of [
-      'Pockets', 'Add pocket', 'value="frontL"', 'value="95"', 'value="105"',
-      'Straps', 'Add strap', 'value="halter"', 'Halter (neck)',
+      'Pockets', 'Front', 'Back',
+      'Straps (1)',
       'Cords', 'Add cord', 'Lacing', 'Eyelet pairs', 'Pull', 'Tail', 'Bow',
-      'Trims', 'Add trim', 'Piping', 'Pearl', 'Scatter count',
-      'Motifs', 'Add motif', 'Crest', 'Raised',
+      'Trims', 'Add trim', 'Piping', 'Pearl', 'Spike', 'Safety pin', 'Scatter count',
+      'Appliqué pieces (1)',
+      'value="brim"', 'value="ruffle"', 'value="pocket"', 'value="bow"', 'value="patch"',
       'Seams &amp; cuts', 'Waist seam', 'Yoke seam', 'Princess seams', 'Centre-back zip opening', 'Add cut plane', 'value="backCut"',
       'Structure &amp; quilting', '3D steam-blocked shape', 'Quilting', 'Diamond', 'Puff',
       'Elastics', 'Add elastic', 'Stiffness',

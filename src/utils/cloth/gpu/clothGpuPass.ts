@@ -7,7 +7,7 @@
  * Browser and worker only (navigator.gpu); nothing here runs in Node.
  */
 
-import { BATCH_SEGMENTS, PASS_KINDS, RECORD_WORDS, SETTLE_KINDS, STITCH, TACK, passGroups, type DispatchGroup, type GpuPack } from './clothGpuPack';
+import { BATCH_SEGMENTS, PASS_KINDS, RECORD_WORDS, SETTLE_KINDS, STITCH, STITCH_SETTLE, TACK, TACK_CLAMP, passGroups, type DispatchGroup, type GpuPack } from './clothGpuPack';
 import { WIDE_WORKGROUP, passWgsl } from './clothPassWgsl';
 
 export interface GpuPassOptions {
@@ -56,7 +56,9 @@ export class GpuPass {
   private passList: { batch: boolean; offset: number; groups: number }[];
   private settleList: { batch: boolean; offset: number; groups: number }[];
   private stitchList: { batch: boolean; offset: number; groups: number }[];
+  private settleStitchList: { batch: boolean; offset: number; groups: number }[];
   private tackList: { batch: boolean; offset: number; groups: number }[];
+  private tackClampList: { batch: boolean; offset: number; groups: number }[];
   private scratch: Float32Array;
 
   /** `shared`: buffers a substep owns and lends (positions, the clock), made here when not given. */
@@ -97,9 +99,15 @@ export class GpuPass {
       batches.push(u);
       return { batch: true, offset: BATCH_SLOT * (batches.length - 1), groups: 1 };
     });
+    const retag = (groups: DispatchGroup[], kind: number): DispatchGroup[] =>
+      groups.map((g) => ('wide' in g ? { wide: { ...g.wide, kind } } : { batch: g.batch.map((s) => ({ ...s, kind })) }));
+    const stitchGroups = passGroups(pack.segments, opts.batchMax, new Set([STITCH]));
+    const tackGroups = passGroups(pack.segments, opts.batchMax, new Set([TACK]));
     this.passList = list(pass); this.settleList = list(settle);
-    this.stitchList = list(passGroups(pack.segments, opts.batchMax, new Set([STITCH])));
-    this.tackList = list(passGroups(pack.segments, opts.batchMax, new Set([TACK])));
+    this.stitchList = list(stitchGroups);
+    this.settleStitchList = list(retag(stitchGroups, STITCH_SETTLE));
+    this.tackList = list(tackGroups);
+    this.tackClampList = list(retag(tackGroups, TACK_CLAMP));
     const uniforms = (parts: Uint32Array[], slot: number, size: number) => {
       const b = buf(Math.max(slot, slot * parts.length), USAGE.UNIFORM | USAGE.COPY_DST);
       parts.forEach((p, i) => device.queue.writeBuffer(b, slot * i, p));
@@ -133,7 +141,9 @@ export class GpuPass {
 
   /** Every stitch (each closing over its sew time), or every tack, into an open compute pass. */
   encodeStitches(cp: GPUComputePassEncoder) { this.encodeList(cp, this.stitchList); }
+  encodeSettleStitches(cp: GPUComputePassEncoder) { this.encodeList(cp, this.settleStitchList); }
   encodeTacks(cp: GPUComputePassEncoder) { this.encodeList(cp, this.tackList); }
+  encodeClampTacks(cp: GPUComputePassEncoder) { this.encodeList(cp, this.tackClampList); }
 
   private encodeList(cp: GPUComputePassEncoder, list: { batch: boolean; offset: number; groups: number }[]) {
     if (!list.length) return;

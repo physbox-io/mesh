@@ -24,7 +24,7 @@ const all = <T extends string>(r: Record<T, true>) => Object.keys(r) as T[];
 export const GARMENT_KINDS = Object.keys(GARMENT_DEFAULTS) as GarmentKind[];
 export const CLOTH_MATERIAL_NAMES = Object.keys(CLOTH_MATERIALS) as ClothMaterialName[];
 export const TRIM_KINDS = all<GarmentTrim['kind']>({
-  stud: true, button: true, buttonhole: true, bead: true, zipper: true, buckle: true, stitch: true,
+  stud: true, spike: true, safetyPin: true, button: true, buttonhole: true, bead: true, zipper: true, buckle: true, stitch: true,
   sequin: true, rhinestone: true, pearl: true, eyelet: true, hook: true, pompom: true, tassel: true, piping: true, ribbon: true,
 });
 export const MOTIF_KINDS = all<MotifKind>({ star: true, heart: true, diamond: true, circle: true, crest: true, flower: true, badge: true, patch: true });
@@ -225,6 +225,8 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     oneOf(out, `${w}.lap`, t.lap, ['left', 'right']);
     finite(out, `${w}.spacing`, t.spacing);
     finite(out, `${w}.size`, t.size);
+    finite(out, `${w}.height`, t.height);
+    if (typeof t.height === 'number' && t.height <= 0) out.push(`${w}.height must be more than 0.`);
     checkGarmentPoint(out, `${w}.at`, t.at);
     checkTrimScatter(out, `${w}.scatter`, t.scatter);
   });
@@ -259,7 +261,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     }
     if (a.wornTris != null && (!Array.isArray(a.worn) || !Array.isArray(a.wornTris) || a.wornTris.length % 3 !== 0 || a.wornTris.some((i) => !Number.isInteger(i) || i < 0 || i >= (a.worn as unknown[]).length))) out.push(`${w}.wornTris must be triangles of its worn points, three indices each.`);
     checkHoles(out, `${w}.holes`, a.holes);
-    list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); });
+    list(out, `${w}.trims`, a.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); if (t.kind == null) out.push(`${tw}.kind is missing (one of: ${TRIM_KINDS.join(', ')}).`); finite(out, `${tw}.size`, t.size); finite(out, `${tw}.height`, t.height); if (typeof t.height === 'number' && t.height <= 0) out.push(`${tw}.height must be more than 0.`); });
   });
   if (g.inserts != null && typeof g.inserts !== 'boolean') list(out, `${at}.inserts`, g.inserts, (a, w) => {
     material(out, w, a.material);
@@ -384,10 +386,10 @@ function specProblems(cloth: Record<string, unknown>, at: string): string[] {
     material(out, w, p.material);
     finite(out, `${w}.grain`, p.grain);
     checkHoles(out, `${w}.holes`, p.holes);
-    list(out, `${w}.trims`, p.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); checkTrimScatter(out, `${tw}.scatter`, t.scatter); });
+    list(out, `${w}.trims`, p.trims, (t, tw) => { oneOf(out, `${tw}.kind`, t.kind, TRIM_KINDS); finite(out, `${tw}.size`, t.size); finite(out, `${tw}.height`, t.height); if (typeof t.height === 'number' && t.height <= 0) out.push(`${tw}.height must be more than 0.`); checkTrimScatter(out, `${tw}.scatter`, t.scatter); });
     list(out, `${w}.motifs`, p.motifs, (m, mw) => checkMotif(out, m, mw, true));
   });
-  list(out, `${at}.fasten`, cloth.fasten, (f, w) => { if (isObj(f.trim)) oneOf(out, `${w}.trim.kind`, f.trim.kind, TRIM_KINDS); });
+  list(out, `${at}.fasten`, cloth.fasten, (f, w) => { if (isObj(f.trim)) { oneOf(out, `${w}.trim.kind`, f.trim.kind, TRIM_KINDS); finite(out, `${w}.trim.size`, f.trim.size); finite(out, `${w}.trim.height`, f.trim.height); if (typeof f.trim.height === 'number' && f.trim.height <= 0) out.push(`${w}.trim.height must be more than 0.`); } });
   list(out, `${at}.ties`, cloth.ties, (t, w) => {
     const hasPiece = typeof t.piece === 'string' && t.piece.length > 0;
     const hasEdge = typeof t.edge === 'string' && t.edge.length > 0;

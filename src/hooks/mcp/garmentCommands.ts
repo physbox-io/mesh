@@ -12,7 +12,7 @@ import { findNodeInScene, type Msg } from './bridgeUtils';
 import type { McpCommands } from './types';
 
 /** A shape's settings that are lengths: mm over MCP, metres in the draft. */
-const SEW_ON_LENGTHS = ['length', 'end', 'ease', 'height', 'depth', 'panel', 'face', 'cuff'];
+const SEW_ON_LENGTHS = ['length', 'end', 'ease', 'height', 'depth', 'panel', 'face', 'cuff', 'width', 'bend', 'tail', 'size'];
 
 export const garmentCommands: McpCommands = {
   SEW_ON: async (msg, { store, toId }) => {

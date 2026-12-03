@@ -210,7 +210,7 @@ export interface ClothPoint {
 export interface ClothFastening {
   a: ClothPoint;
   b: ClothPoint;
-  trim?: { kind: GarmentTrim['kind']; size?: number; rgba?: number[] };
+  trim?: { kind: GarmentTrim['kind']; size?: number; height?: number; rgba?: number[] };
 }
 
 /**
@@ -463,7 +463,7 @@ export type GarmentLine = string;
 
 /** Trim hardware and decorative notions placed along lines, at points, or scattered across panels. */
 export type TrimKind =
-  | 'stud' | 'button' | 'buttonhole' | 'bead' | 'zipper' | 'buckle' | 'stitch'
+  | 'stud' | 'spike' | 'safetyPin' | 'button' | 'buttonhole' | 'bead' | 'zipper' | 'buckle' | 'stitch'
   | 'sequin' | 'rhinestone' | 'pearl' | 'eyelet' | 'hook' | 'pompom' | 'tassel' | 'piping' | 'ribbon';
 
 /**
@@ -481,8 +481,8 @@ export interface GarmentTrimScatter {
   seed?: number;
   /** Organic blue-noise jitter 0..1 within Poisson rings (default 0.85). */
   jitter?: number;
-  /** Optional garment-frame height band `[zMin, zMax]` in metres. */
-  z?: [number, number];
+  /** Optional garment-frame height band `[zMin, zMax]` (metres or named BodyHeight). */
+  z?: [GarmentHeight, GarmentHeight];
 }
 
 /**
@@ -503,6 +503,8 @@ export interface GarmentTrim {
   spacing?: number;
   /** Across one, metres. */
   size?: number;
+  /** Optional height out along the surface normal, metres (e.g. tall cone spikes; defaults to the kind's aspect * size). */
+  height?: number;
   rgba?: number[];
   /**
    * For buttons or a zip along an open seam (`opening`): whether each button
@@ -603,8 +605,8 @@ export interface GarmentRod {
   kind?: 'spiralSteel' | 'flatSteel' | 'plastic' | 'hoopSteel';
   /** Flexural rigidity E*I, N m^2, over its kind's. */
   stiffness?: number;
-  /** Only between these heights above the floor, metres (a bodice's bones stop at the waist). */
-  z?: [number, number];
+  /** Only between these heights above the floor, metres or named BodyHeight (a bodice's bones stop at the waist). */
+  z?: [GarmentHeight, GarmentHeight];
 }
 
 /**
@@ -687,8 +689,8 @@ export interface GarmentBelt {
   width?: number;
   /** Its length over the length round where it goes (default 0.97): how tight. */
   ratio?: number;
-  /** Round the garment at this height above the floor, metres. */
-  at?: number;
+  /** Round the garment at this height above the floor, metres or named BodyHeight. */
+  at?: GarmentHeight;
   material?: FabricName;
   rgba?: number[];
   /** Show a buckle at the centre front (default true). */
@@ -769,8 +771,8 @@ export interface GarmentPlane {
   on?: string | string[];
   /** Only on the garment's front (true) or back (false). */
   front?: boolean;
-  /** Only between these heights, metres; and these x, either side. */
-  z?: [number, number];
+  /** Only between these heights, metres or named BodyHeight; and these x, either side. */
+  z?: [GarmentHeight, GarmentHeight];
   x?: [number, number];
   /** Also its mirror image across the body's centre (x to -x): a pair, left and right. */
   mirror?: boolean;
@@ -1091,7 +1093,7 @@ export interface GarmentAttachment {
   /** Rests in the shape it starts in (`worn`), not flat: pressed, or interfaced (a collar's roll). */
   pressed?: boolean;
   /** Trims on it, each at a point of its flat outline (u, v): a buckle, buttons on a stand. */
-  trims?: { kind: GarmentTrim['kind']; at: [number, number]; size?: number; rgba?: number[] }[];
+  trims?: { kind: GarmentTrim['kind']; at: [number, number]; size?: number; height?: number; rgba?: number[] }[];
   /**
    * Set in a curve, metres: bent round an axis running out from the middle
    * of its sewn side, this radius, its sides turned down toward the garment

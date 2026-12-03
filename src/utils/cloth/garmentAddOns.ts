@@ -319,7 +319,7 @@ const LOOP_OFF = 0.0085, BELT_OFF = 0.0032;
  * place, the two lay in each other's surface and the first settle pushed
  * each through the other.
  */
-export const LAP_OFF = 0.0035;
+export const LAP_OFF = 0.0045;
 
 /**
  * How far the patch (flat `uv` + `c` on `panel`, its points at `start`, set
@@ -351,71 +351,336 @@ export function patchSag(panel: HostPanel, x: number[][], uv: number[][], tris: 
   return worst;
 }
 
+const surfaceCompCache = new WeakMap<number[], Map<number, number[]>>();
+
 /**
- * A rectangle (with a slight point at the bottom, if `point`) laid on a
- * panel at flat `centre`, meshed at `spacing`; its `sewn` edges tacked
- * down, the rest lifting off at `freeOff`. Slid along the panel, away from
- * its edge, until it lies on it whole.
+ * Edge-connected triangle component of `hostTris` containing `seedVert`.
+ * Sewn seams share vertices in `hostTris` so they belong to one continuous
+ * component (crossed freely); open cuts/zippers have split lip vertices so
+ * they form separate components (respected as true cloth boundaries).
  */
-function patch(name: string, panel: HostPanel, centre: number[], w: number, h: number, point: number, sewn: Set<string>, freeOff: number, x: number[][], spacing: number, below: AddOnPiece[] = []): AddOnPiece {
-  const edges = [
-    { id: 'bottom', pts: point > 0 ? [[-w / 2, -h / 2], [0, -h / 2 - point], [w / 2, -h / 2]] : [[-w / 2, -h / 2], [w / 2, -h / 2]] },
-    { id: 'right', pts: [[w / 2, -h / 2], [w / 2, h / 2]] },
-    { id: 'top', pts: [[w / 2, h / 2], [-w / 2, h / 2]] },
-    { id: 'left', pts: [[-w / 2, h / 2], [-w / 2, -h / 2]] },
-  ] as { id: string; pts: [number, number][] }[];
-  const box = bbox(panel.uv);
-  const mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
-  const r = Math.max(w, h + point) / 2;
-  const onePass = (step: number) => {
-    const m = meshOutline(edges, step);
-    let c = centre.slice();
-    for (let k = 0; k < 12; k++) {
-      if (m.uv.every(([u, v]) => locateFlat(panel, [c[0] + u, c[1] + v]).inside)) break;
-      c = [c[0] + (mid[0] - c[0]) * 0.15, c[1] + (mid[1] - c[1]) * 0.15];
+export function connectedSurfaceTris(hostTris: number[], seedVert: number): number[] {
+  let byVert = surfaceCompCache.get(hostTris);
+  if (!byVert) {
+    byVert = new Map();
+    const nTri = Math.floor(hostTris.length / 3);
+    const edgeTris = new Map<string, number[]>();
+    for (let ti = 0; ti < nTri; ti++) {
+      const a = hostTris[3 * ti], b = hostTris[3 * ti + 1], c = hostTris[3 * ti + 2];
+      for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+        const k = p < q ? `${p},${q}` : `${q},${p}`;
+        (edgeTris.get(k) ?? edgeTris.set(k, []).get(k)!).push(ti);
+      }
     }
+    const visited = new Uint8Array(nTri);
+    for (let start = 0; start < nTri; start++) {
+      if (visited[start]) continue;
+      const queue = [start];
+      visited[start] = 1;
+      const compTris: number[] = [];
+      const compVerts = new Set<number>();
+      for (let head = 0; head < queue.length; head++) {
+        const ti = queue[head];
+        const a = hostTris[3 * ti], b = hostTris[3 * ti + 1], c = hostTris[3 * ti + 2];
+        compTris.push(a, b, c);
+        compVerts.add(a); compVerts.add(b); compVerts.add(c);
+        for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+          const k = p < q ? `${p},${q}` : `${q},${p}`;
+          for (const nb of edgeTris.get(k) ?? []) {
+            if (!visited[nb]) { visited[nb] = 1; queue.push(nb); }
+          }
+        }
+      }
+      for (const v of compVerts) byVert.set(v, compTris);
+    }
+    surfaceCompCache.set(hostTris, byVert);
+  }
+  return byVert.get(seedVert) ?? hostTris;
+}
+
+export interface SurfacePieceSpec {
+  name: string;
+  edges: { id: string; pts: [number, number][] }[];
+  origin: V3;
+  upHint: V3;
+  rightHint?: V3;
+  /** Boundary edge IDs sewn tight (`lift: false`, `SEWN_OFF`). */
+  sewnEdges: Set<string>;
+  /** True if interior vertices are also sewn tight (`lift: false`, e.g. flat/raised appliqué); false if free to lift (`lift: true`, e.g. pocket body, belt loop arch). */
+  tackInterior: boolean;
+  /** Outward offset for unsewn vertices (metres). */
+  freeOff: number;
+  /** Optional extra dome height per `(u, v)` (metres). */
+  domeAt?: (u: number, v: number, onBoundary: boolean) => number;
+  spacing: number;
+  below?: AddOnPiece[];
+}
+
+/**
+ * Generic 3D surface-piece placer: lays any 2D cloth outline (`edges`) onto
+ * the continuous 3D sewn garment surface (`hostTris`) around `origin`, crossing
+ * internal sewn seams (`centre`, `side`, `princess`, `yoke`, `dart`) seamlessly
+ * while nudging strictly perpendicular to open garment edges if needed.
+ */
+export function placeSurfacePiece(
+  spec: SurfacePieceSpec,
+  hostTris: number[],
+  x: number[][],
+  normalOf: (p: number) => number[],
+): AddOnPiece {
+  const below = spec.below ?? [];
+  const allPts = spec.edges.flatMap((e) => e.pts);
+  const box = bbox(allPts);
+  const wSpan = Math.max(0.006, box.u1 - box.u0), hSpan = Math.max(0.006, box.v1 - box.v0);
+  const r = Math.max(
+    Math.hypot(box.u0, box.v0),
+    Math.hypot(box.u1, box.v0),
+    Math.hypot(box.u1, box.v1),
+    Math.hypot(box.u0, box.v1),
+  );
+
+  const seedHit = nearestTack(spec.origin, hostTris, x, normalOf, 0, false, 0);
+  const compTris = connectedSurfaceTris(hostTris, seedHit.tack.tri[0]);
+
+  const makeFrame = (pt: V3) => {
+    const hit = nearestTack(pt, compTris, x, normalOf, 0, false, 0);
+    const c3 = hit.at;
+    const n0 = unit([0, 1, 2].map((k) => hit.tack.tri.reduce((acc, p, j) => acc + hit.tack.bary[j] * normalOf(p)[k], 0)));
+    let up = [
+      spec.upHint[0] - n0[0] * dot(spec.upHint, n0),
+      spec.upHint[1] - n0[1] * dot(spec.upHint, n0),
+      spec.upHint[2] - n0[2] * dot(spec.upHint, n0),
+    ];
+    if (Math.hypot(up[0], up[1], up[2]) < 1e-6) {
+      const fb = Math.abs(n0[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+      up = [fb[0] - n0[0] * dot(fb, n0), fb[1] - n0[1] * dot(fb, n0), fb[2] - n0[2] * dot(fb, n0)];
+    }
+    up = unit(up);
+    let right: V3;
+    if (spec.rightHint) {
+      const rh = [
+        spec.rightHint[0] - n0[0] * dot(spec.rightHint, n0),
+        spec.rightHint[1] - n0[1] * dot(spec.rightHint, n0),
+        spec.rightHint[2] - n0[2] * dot(spec.rightHint, n0),
+      ];
+      if (Math.hypot(rh[0], rh[1], rh[2]) > 1e-6) {
+        right = unit(rh);
+        let upOrtho = unit(cross(n0, right));
+        if (dot(upOrtho, up) < 0) {
+          right = [-right[0], -right[1], -right[2]];
+          upOrtho = unit(cross(n0, right));
+        }
+        up = upOrtho;
+      } else {
+        right = unit(cross(up, n0));
+      }
+    } else {
+      right = unit(cross(up, n0));
+    }
+    return { c3, right, up, n0 };
+  };
+
+  // Walk (u, v) along the curved surface in small tangent steps so curved limbs/waists
+  // preserve true arc length and open-edge clamping is detected purely tangentially.
+  const walkOnSurface = (frame: ReturnType<typeof makeFrame>, u: number, v: number) => {
+    let cur = frame.c3, curUp = frame.up, curRight = frame.right, curN = frame.n0;
+    let defU = 0, defV = 0;
+    const vSteps = Math.max(1, Math.ceil(Math.abs(v) / 0.03));
+    const dv = v / vSteps;
+    if (Math.abs(dv) > 1e-9) {
+      for (let s = 0; s < vSteps; s++) {
+        const aim: V3 = [cur[0] + curUp[0] * dv, cur[1] + curUp[1] * dv, cur[2] + curUp[2] * dv];
+        const hit = nearestTack(aim, compTris, x, normalOf, 0, false, 0);
+        const resid = sub(hit.at, aim);
+        defV += dot(resid, curUp);
+        defU += dot(resid, curRight);
+        cur = hit.at;
+        curN = unit([0, 1, 2].map((k) => hit.tack.tri.reduce((acc, p, j) => acc + hit.tack.bary[j] * normalOf(p)[k], 0)));
+        const nextUp = [curUp[0] - curN[0] * dot(curUp, curN), curUp[1] - curN[1] * dot(curUp, curN), curUp[2] - curN[2] * dot(curUp, curN)];
+        if (Math.hypot(nextUp[0], nextUp[1], nextUp[2]) > 1e-6) {
+          curUp = unit(nextUp);
+          curRight = unit(cross(curUp, curN));
+        }
+      }
+    }
+    const uSteps = Math.max(1, Math.ceil(Math.abs(u) / 0.03));
+    const du = u / uSteps;
+    if (Math.abs(du) > 1e-9) {
+      for (let s = 0; s < uSteps; s++) {
+        const aim: V3 = [cur[0] + curRight[0] * du, cur[1] + curRight[1] * du, cur[2] + curRight[2] * du];
+        const hit = nearestTack(aim, compTris, x, normalOf, 0, false, 0);
+        const resid = sub(hit.at, aim);
+        defU += dot(resid, curRight);
+        defV += dot(resid, curUp);
+        cur = hit.at;
+        curN = unit([0, 1, 2].map((k) => hit.tack.tri.reduce((acc, p, j) => acc + hit.tack.bary[j] * normalOf(p)[k], 0)));
+        const nextRight = [curRight[0] - curN[0] * dot(curRight, curN), curRight[1] - curN[1] * dot(curRight, curN), curRight[2] - curN[2] * dot(curRight, curN)];
+        if (Math.hypot(nextRight[0], nextRight[1], nextRight[2]) > 1e-6) {
+          curRight = unit(nextRight);
+          curUp = unit(cross(curN, curRight));
+        }
+      }
+    }
+    return { pos: cur, n: curN, defU, defV };
+  };
+
+  // Nudge `frame` ONLY if an outline point steps off an open boundary of `compTris`
+  // (tangential residual > 1.5 mm), strictly inward from that violated open boundary.
+  let frame = makeFrame(seedHit.at);
+  for (let it = 0; it < 8; it++) {
+    let shiftU = 0, shiftV = 0;
+    for (const [u, v] of allPts) {
+      const w = walkOnSurface(frame, u, v);
+      if (Math.abs(w.defU) > Math.abs(shiftU)) shiftU = w.defU;
+      if (Math.abs(w.defV) > Math.abs(shiftV)) shiftV = w.defV;
+    }
+    if (Math.hypot(shiftU, shiftV) < 1.5e-3) break;
+    frame = makeFrame([
+      frame.c3[0] + frame.right[0] * shiftU + frame.up[0] * shiftV,
+      frame.c3[1] + frame.right[1] * shiftU + frame.up[1] * shiftV,
+      frame.c3[2] + frame.right[2] * shiftU + frame.up[2] * shiftV,
+    ]);
+  }
+
+  // Host edge length and nearby host vertices within `r + 0.025` for chord-sag clearance.
+  const lens: number[] = [];
+  const nearVertSet = new Set<number>();
+  const reach = r + 0.025;
+  for (let t = 0; t < compTris.length; t += 3) {
+    const ia = compTris[t], ib = compTris[t + 1], ic = compTris[t + 2];
+    const a = x[ia], b = x[ib], c = x[ic];
+    const near = [a, b, c].some((q) => Math.hypot(q[0] - frame.c3[0], q[1] - frame.c3[1], q[2] - frame.c3[2]) <= reach);
+    if (!near) continue;
+    nearVertSet.add(ia); nearVertSet.add(ib); nearVertSet.add(ic);
+    lens.push(
+      Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]),
+      Math.hypot(b[0] - c[0], b[1] - c[1], b[2] - c[2]),
+      Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]),
+    );
+  }
+  lens.sort((p, q) => p - q);
+  const medHost = lens.length ? lens[lens.length >> 1] : spec.spacing;
+  const nearVerts = [...nearVertSet];
+
+  const surfaceSag = (uv: number[][], tris: number[], start: number[][], tacks: AddOnTack[]): number => {
+    let worst = 0;
+    for (const vp of nearVerts) {
+      const hp = x[vp];
+      const rel = sub(hp, frame.c3);
+      const q = [dot(rel, frame.right), dot(rel, frame.up)];
+      if (q[0] < box.u0 - 1e-4 || q[0] > box.u1 + 1e-4 || q[1] < box.v0 - 1e-4 || q[1] > box.v1 + 1e-4) continue;
+      const hn = normalOf(vp);
+      for (let t = 0; t < tris.length; t += 3) {
+        const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+        const a = uv[i0], b = uv[i1], d0 = uv[i2];
+        const det = (b[1] - d0[1]) * (a[0] - d0[0]) + (d0[0] - b[0]) * (a[1] - d0[1]);
+        if (Math.abs(det) < 1e-14) continue;
+        const l0 = ((b[1] - d0[1]) * (q[0] - d0[0]) + (d0[0] - b[0]) * (q[1] - d0[1])) / det;
+        const l1 = ((d0[1] - a[1]) * (q[0] - d0[0]) + (a[0] - d0[0]) * (q[1] - d0[1])) / det;
+        const l2 = 1 - l0 - l1;
+        if (l0 < -1e-9 || l1 < -1e-9 || l2 < -1e-9) continue;
+        const P0 = start[i0], P1 = start[i1], P2 = start[i2];
+        const at = [0, 1, 2].map((k) => l0 * P0[k] + l1 * P1[k] + l2 * P2[k]);
+        let nTri = unit(cross(sub(P1, P0), sub(P2, P0)));
+        if (dot(nTri, hn) < 0) nTri = [-nTri[0], -nTri[1], -nTri[2]];
+        const want = 0.5 * (l0 * tacks[i0].offset + l1 * tacks[i1].offset + l2 * tacks[i2].offset);
+        worst = Math.max(worst, want - dot(sub(at, hp), nTri));
+        break;
+      }
+    }
+    return worst;
+  };
+
+  const onePass = (step: number) => {
+    const m = meshOutline(spec.edges, step);
     const onSewn = new Set<number>();
-    for (const id of sewn) for (const i of m.edgeVerts[id] ?? []) onSewn.add(i);
+    const onBoundary = new Set<number>();
+    for (const e of spec.edges) {
+      const verts = m.edgeVerts[e.id] ?? [];
+      for (const vi of verts) {
+        onBoundary.add(vi);
+        if (spec.sewnEdges.has(e.id)) onSewn.add(vi);
+      }
+    }
     const tacks: AddOnTack[] = [], start: number[][] = [];
     m.uv.forEach(([u, v], i) => {
-      const sewnHere = onSewn.has(i), q = [c[0] + u, c[1] + v];
-      let off = sewnHere ? SEWN_OFF : freeOff;
+      const sewnHere = onSewn.has(i);
+      const lift = sewnHere ? false : !spec.tackInterior;
+      const dome = spec.domeAt ? spec.domeAt(u, v, onBoundary.has(i)) : 0;
+      const w = walkOnSurface(frame, u, v);
+      let off = (sewnHere ? SEWN_OFF : spec.freeOff) + dome;
       if (below.length) {
-        const pos = flatTack(panel, q, x, 0, false, i).at, n = unit(sub(flatTack(panel, q, x, 1, false, i).at, pos));
-        off = Math.max(off, heightOver(pos, n, below) + SEWN_OFF);
+        off = Math.max(off, heightOver(w.pos, w.n, below) + SEWN_OFF + dome);
       }
-      const { tack, at } = flatTack(panel, q, x, off, !sewnHere, i);
+      const { tack, at } = nearestTack(w.pos, compTris, x, normalOf, off, lift, i);
       tacks.push(tack);
       start.push(at);
     });
-    return { m, c, tacks, start };
+    return { m, tacks, start };
   };
-  // No coarser than the garment under it (hostEdge), and fine enough that its
-  // flat triangles stand clear of the garment's points under them by half
-  // what each is set out at: the garment's triangles are chords too, and a
-  // point of it under the middle of one of the patch's stood up through it
-  // where the cloth curves (a cardigan's chest pocket over the bust, its
-  // 3 cm triangles over a garment point 2.1 mm higher than their corners'
-  // feet, through it in 17 places).
-  let step = Math.min(spacing, Math.min(w, h) / 3, hostEdge(panel, centre[0] - r, centre[1] - r, centre[0] + r, centre[1] + r));
+
+  let step = Math.max(0.003, Math.min(spec.spacing, Math.min(wSpan, hSpan) / 3, medHost));
   let made = onePass(step);
-  for (let k = 0; k < 6 && patchSag(panel, x, made.m.uv, made.m.tris, made.c, made.start, made.tacks) > 0; k++) made = onePass((step *= 0.75));
-  const { m, tacks, start } = made;
-  const outline = edges.flatMap((e) => m.edgeVerts[e.id].slice(0, -1));
-  return { name, rgba: [0, 0, 0, 1], uv: m.uv, tris: m.tris, outline, start, tacks };
+  for (let k = 0; k < 5 && step > 0.004 && surfaceSag(made.m.uv, made.m.tris, made.start, made.tacks) > 0; k++) {
+    made = onePass((step *= 0.75));
+  }
+  const outline = spec.edges.flatMap((e) => made.m.edgeVerts[e.id].slice(0, -1));
+  return { name: spec.name, rgba: [0, 0, 0, 1], uv: made.m.uv, tris: made.m.tris, outline, start: made.start, tacks: made.tacks };
 }
 
 /** Pockets: on the panels named, at `at` (fractions across and up the panel; mirrored on a right-hand panel), sewn round three sides, open at the top. */
-export function pocketPieces(pockets: GarmentPocket[], panels: HostPanel[], x: number[][], spacing: number, colour: number[]): AddOnPiece[] {
+export function pocketPieces(
+  pockets: GarmentPocket[],
+  panels: HostPanel[],
+  x: number[][],
+  spacing: number,
+  colour: number[],
+  hostTris?: number[],
+  normalOf?: (p: number) => number[],
+): AddOnPiece[] {
   const out: AddOnPiece[] = [];
+  if (!pockets.length) return out;
+  const allTris = hostTris ?? panels.flatMap((hp) => hp.tris.map((l) => hp.particles[l]));
+  const normMap = normalOf ? null : (() => {
+    const mp = new Map<number, number[]>();
+    for (const hp of panels) hp.particles.forEach((p, l) => { if (!mp.has(p)) mp.set(p, hp.normal(l)); });
+    return mp;
+  })();
+  const normFn = normalOf ?? ((p: number) => normMap!.get(p) ?? [0, 0, 1]);
   for (const [k, pk] of pockets.entries()) {
     for (const panel of panelsNamed(panels, pk.panel)) {
       const box = bbox(panel.uv);
       const [fu, fv] = pk.at ?? [0.5, 0.6];
       const across = panel.name.endsWith('R') ? 1 - fu : fu;
-      const w = pk.width ?? 0.11, h = pk.height ?? 0.12;
-      const centre = [box.u0 + across * (box.u1 - box.u0), box.v0 + fv * (box.v1 - box.v0)];
-      const piece = patch(`pocket_${panel.name}`, panel, centre, w, h, 0.1 * h, new Set(['left', 'bottom', 'right']), SEWN_OFF + 0.0006, x, spacing, out);
+      const w = pk.width ?? 0.11, h = pk.height ?? 0.12, point = 0.1 * h;
+      const centreUv = [box.u0 + across * (box.u1 - box.u0), box.v0 + fv * (box.v1 - box.v0)];
+      const origin = flatTack(panel, centreUv, x, 0, false, 0).at;
+      const dv = Math.max(0.01, 0.05 * (box.v1 - box.v0));
+      const upPt = flatTack(panel, [centreUv[0], Math.min(box.v1, centreUv[1] + dv)], x, 0, false, 0).at;
+      const upRaw = sub(upPt, origin);
+      const upHint: V3 = Math.hypot(upRaw[0], upRaw[1], upRaw[2]) > 1e-5 ? unit(upRaw) : [0, 0, 1];
+      const edges = [
+        { id: 'bottom', pts: [[-w / 2, -h / 2], [0, -h / 2 - point], [w / 2, -h / 2]] as [number, number][] },
+        { id: 'right', pts: [[w / 2, -h / 2], [w / 2, h / 2]] as [number, number][] },
+        { id: 'top', pts: [[w / 2, h / 2], [-w / 2, h / 2]] as [number, number][] },
+        { id: 'left', pts: [[-w / 2, h / 2], [-w / 2, -h / 2]] as [number, number][] },
+      ];
+      const piece = placeSurfacePiece(
+        {
+          name: `pocket_${panel.name}`,
+          edges,
+          origin,
+          upHint,
+          sewnEdges: new Set(['left', 'bottom', 'right']),
+          tackInterior: false,
+          freeOff: SEWN_OFF + 0.0006,
+          spacing,
+          below: out,
+        },
+        allTris,
+        x,
+        normFn,
+      );
       piece.rgba = pk.rgba ?? [colour[0] * 0.86, colour[1] * 0.86, colour[2] * 0.86, colour[3] ?? 1];
       if (!pk.rgba) piece.tint = 0.86;
       piece.source = `pockets.${k}`;
@@ -431,7 +696,7 @@ export function pocketPieces(pockets: GarmentPocket[], panels: HostPanel[], x: n
  * belt's width; or round it at a height, on the body (round the limbs only
  * where the body has none there: both ankles).
  */
-export function beltPaths(belt: GarmentBelt, width: number, lines: { run: number[]; closed: boolean }[], hostTris: number[], partOf: (particle: number) => string, x: number[][], normalOf: (particle: number) => number[]): V3[][] {
+export function beltPaths(belt: Omit<GarmentBelt, 'at'> & { at?: number }, width: number, lines: { run: number[]; closed: boolean }[], hostTris: number[], partOf: (particle: number) => string, x: number[][], normalOf: (particle: number) => number[]): V3[][] {
   const paths: V3[][] = [];
   if (belt.at === undefined) {
     // Into the garment from its edge: toward the triangles beside it (along a seam, with cloth both sides, down).
@@ -474,19 +739,35 @@ export function beltPaths(belt: GarmentBelt, width: number, lines: { run: number
     (seg.get(crossings[0]) ?? seg.set(crossings[0], []).get(crossings[0])!).push(crossings[1]);
     (seg.get(crossings[1]) ?? seg.set(crossings[1], []).get(crossings[1])!).push(crossings[0]);
   }
-  const loops: { pts: V3[]; part: string }[] = [], seen = new Set<string>();
-  for (const start of seg.keys()) {
+  const loops: { pts: V3[]; onBody: boolean }[] = [], seen = new Set<string>();
+  // Visit open degree-1 endpoints before closed degree-2 cycles so open/clipped contours never split mid-run.
+  const orderedStarts = [...seg.keys()].sort((ka, kb) => (seg.get(ka)!.length - seg.get(kb)!.length));
+  for (const start of orderedStarts) {
     if (seen.has(start)) continue;
-    const chainKeys = [start];
+    const nbrs = (seg.get(start) ?? []).filter((k) => !seen.has(k));
+    const walk = (seed: string): string[] => {
+      const out: string[] = [];
+      for (let cur = seed; ;) {
+        seen.add(cur);
+        out.push(cur);
+        const nxt = (seg.get(cur) ?? []).find((k) => !seen.has(k));
+        if (!nxt) break;
+        cur = nxt;
+      }
+      return out;
+    };
     seen.add(start);
-    for (let cur = start; ;) {
-      const nxt = (seg.get(cur) ?? []).find((k) => !seen.has(k));
-      if (!nxt) break;
-      seen.add(nxt); chainKeys.push(nxt); cur = nxt;
+    const fwd = nbrs[0] ? walk(nbrs[0]) : [];
+    const restNbr = (seg.get(start) ?? []).find((k) => !seen.has(k));
+    const bwd = restNbr ? walk(restNbr) : [];
+    const chainKeys = [...bwd.reverse(), start, ...fwd];
+    if (chainKeys.length >= 6) {
+      let skinCount = 0;
+      for (const k of chainKeys) if (part.get(k) === 'skin') skinCount++;
+      loops.push({ pts: chainKeys.map((k) => where.get(k)!), onBody: skinCount * 2 >= chainKeys.length });
     }
-    if (chainKeys.length >= 6) loops.push({ pts: chainKeys.map((k) => where.get(k)!), part: part.get(start)! });
   }
-  const onBody = loops.filter((l) => l.part === 'skin');
+  const onBody = loops.filter((l) => l.onBody);
   return (onBody.length ? onBody : loops).map((l) => l.pts);
 }
 
@@ -597,7 +878,7 @@ function closedCurve(pts: V3[]) {
  * (`wornX`); the loops are sewn to `panels` as they are (`x`): the same, or
  * the pieces laid flat.
  */
-export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], hostTris: number[], wornPanels: HostPanel[], panels: HostPanel[], x: number[][], wornX: number[][], normalOf: (p: number) => number[], spacing: number, colour: number[], withBelt: boolean, below: AddOnPiece[] = []): AddOnPiece[] {
+export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], hostTris: number[], _wornPanels: HostPanel[], _panels: HostPanel[], _x: number[][], wornX: number[][], normalOf: (p: number) => number[], spacing: number, colour: number[], withBelt: boolean, below: AddOnPiece[] = []): AddOnPiece[] {
   const out: AddOnPiece[] = [];
   const width = belt.width ?? 0.032;
   paths.forEach((path, k) => {
@@ -664,19 +945,38 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
         ...(belt.buckle !== false ? { trims: m.edgeVerts.left.map((local, j, arr) => (j === Math.floor(arr.length / 2) ? { trim: buckle, local } : null)).filter((q): q is { trim: GarmentTrim; local: number } => q !== null) } : {}),
       });
     }
-    // Loops, evenly round from the back, each on the panel under it: one at
-    // the centre back if there are an odd number, and so never one at the
-    // front, over the fly and the belt's ends at its buckle (half a spacing
-    // round from the back whatever the count, five put one there).
+    // Loops, evenly round from the back, placed directly in 3D on the continuous
+    // garment surface `hostTris` so any count, height, or seam crossing works cleanly.
+    const loopW = 0.013, loopH = width * 1.4;
+    const loopEdges = [
+      { id: 'bottom', pts: [[-loopW / 2, -loopH / 2], [loopW / 2, -loopH / 2]] as [number, number][] },
+      { id: 'right', pts: [[loopW / 2, -loopH / 2], [loopW / 2, loopH / 2]] as [number, number][] },
+      { id: 'top', pts: [[loopW / 2, loopH / 2], [-loopW / 2, loopH / 2]] as [number, number][] },
+      { id: 'left', pts: [[-loopW / 2, loopH / 2], [-loopW / 2, -loopH / 2]] as [number, number][] },
+    ];
+    const loopBelow = beltPiece ? [...below, beltPiece] : below;
     for (let j = 0; j < loops; j++) {
-      const { p } = curve.at(curve.total * (j + (loops % 2 ? 0 : 0.5)) / loops + curve.total / 2);
-      const hit = nearestTack(p, hostTris, wornX, normalOf, 0, false, 0).tack;
-      const worn = wornPanels.find((pn) => hit.tri.every((q) => pn.particles.includes(q)));
-      const panel = worn && panels.find((pn) => pn.name === worn.name);
-      if (!worn || !panel) continue;
-      const local = hit.tri.map((q) => worn.particles.indexOf(q));
-      const uv = [0, 1].map((c) => local.reduce((acc, l, i) => acc + hit.bary[i] * worn.uv[l][c], 0));
-      const piece = patch(`beltLoop${suffix}_${j + 1}`, panel, uv, 0.013, width * 1.4, 0, new Set(['top', 'bottom']), LOOP_OFF, x, spacing, x === wornX && beltPiece ? [...below, beltPiece] : below);
+      const { p, t } = curve.at(curve.total * (j + (loops % 2 ? 0 : 0.5)) / loops + curve.total / 2);
+      const n = normalOf(nearestTack(p, hostTris, wornX, normalOf, 0, false, 0).tack.tri[0]);
+      let up = unit(cross(t, n));
+      if (up[2] < 0) up = [-up[0], -up[1], -up[2]];
+      const piece = placeSurfacePiece(
+        {
+          name: `beltLoop${suffix}_${j + 1}`,
+          edges: loopEdges,
+          origin: p,
+          upHint: up,
+          rightHint: t,
+          sewnEdges: new Set(['top', 'bottom']),
+          tackInterior: false,
+          freeOff: LOOP_OFF,
+          spacing,
+          below: loopBelow,
+        },
+        hostTris,
+        wornX,
+        normalOf,
+      );
       piece.rgba = [colour[0] * 0.78, colour[1] * 0.78, colour[2] * 0.78, colour[3] ?? 1];
       piece.tint = 0.78;
       piece.source = 'beltLoops';
@@ -696,7 +996,7 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
  * across anywhere, it runs off that front's far edge, and `pastEdge` is told
  * how far across it the front is at its narrowest.
  */
-export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean | number, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = [], stopAtEnd: [boolean, boolean] = [false, false], lapOff = LAP_OFF): AddOnPiece | null {
+export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean | number, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = [], stopAtEnd: [boolean, boolean] = [false, false], lapOff = LAP_OFF, allUnderTris?: number[], allNormalOf?: (p: number) => number[]): AddOnPiece | null {
   const uLocal = run.map((g) => underShell.indexOf(g)), oLocal = run.map((g) => overShell.indexOf(g));
   if (uLocal.some((l) => l < 0) || oLocal.some((l) => l < 0) || run.length < 3) return null;
   const box = bbox(under.uv), mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
@@ -716,8 +1016,11 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
   // over itself there (0.18 m, female: 3 crossings, 27-42 at 0.25 m).
   const OFF = lapOff, step = width / ROWS;
   const localOf = new Map(under.particles.map((pt, l) => [pt, l]));
-  const underTris = under.tris.map((l) => under.particles[l]);
-  const normalOf = (pt: number) => under.normal(localOf.get(pt) ?? 0);
+  const underTris = allUnderTris ? connectedSurfaceTris(allUnderTris, under.particles[uLocal[0]]) : under.tris.map((l) => under.particles[l]);
+  const normalOf = (pt: number) => {
+    const loc = localOf.get(pt);
+    return loc !== undefined ? under.normal(loc) : (allNormalOf ? allNormalOf(pt) : [0, 0, 1]);
+  };
   const onCloth = (tk: AddOnTack) => [0, 1, 2].map((k) => tk.bary[0] * x[tk.tri[0]][k] + tk.bary[1] * x[tk.tri[1]][k] + tk.bary[2] * x[tk.tri[2]][k]);
   const tangent = (d: V3, n: V3) => { const k = dot(d, n); return unit([d[0] - n[0] * k, d[1] - n[1] * k, d[2] - n[2] * k]); };
   const runAt = (i: number) => x[under.particles[uLocal[Math.max(0, Math.min(run.length - 1, i))]]];
@@ -899,7 +1202,9 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
     const i = runAtLocal.get(local);
     if (i !== undefined) {
       const p = over.particles[oLocal[i]];
-      if (rowFastened(arcs[i])) tacks.push({ ...edges[i].tack, local });
+      // Do not tack the stitched opening edge (`o = 0`) directly onto `under`'s raw boundary
+      // edge: horizontal pull from `over` otherwise wrenches `under`'s boundary triangles over
+      // themselves into a CCD/tack limit cycle; interior columns (`o > 0`) hold the lap flat.
       x[p] = edges[i].at.slice();
       stitches.push({ local, particle: p });
       start.push(edges[i].at);
@@ -915,7 +1220,9 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
       got = nearestTack(A.map((v, q) => v + (B[q] - v) * f), underTris, x, normalOf, OFF, true, 0);
     }
     got.tack.local = local;
-    if (rowFastened(s)) tacks.push(got.tack);
+    // Only tack from the button column outward (`o >= 0.35 * width`), keeping `under`'s raw
+    // opening boundary triangles (`o < 0.35 * width`) free of sideways pull from `over`.
+    if (rowFastened(s) && o >= 0.35 * width - 1e-9) tacks.push(got.tack);
     start.push(got.at);
   });
   // Wide stands over a curved front (e.g. a deep V neck's far corner over the

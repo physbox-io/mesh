@@ -17,8 +17,8 @@ import { formLimbs, LIMB_NAMES, type FormLimb } from './formLimbs';
 import { limbThrough, type FitLimbs } from './attachedFit';
 import { orientRun } from './garmentAttached';
 import {
-  bowShape, brimShape, hoodShape, pocketShape, ruffleShape, tubeShape,
-  type BowShape, type BrimShape, type HoodShape, type PocketShape, type RuffleShape, type SewOnLine, type TubeShape,
+  bowShape, brimShape, hoodShape, patchShape, pocketShape, ruffleShape, tubeShape,
+  type BowShape, type BrimShape, type HoodShape, type PatchShape, type PocketShape, type RuffleShape, type SewOnLine, type TubeShape,
 } from './sewOnShapes';
 import type { BodyFormMeasurements } from '../../types/cloth';
 import { sleevedDraft, sleeveEntries, type SleeveShape } from './sewOnSleeve';
@@ -27,7 +27,7 @@ import { modelClothAside } from './clothModelClient';
 import { garmentSettings } from './garments';
 
 /** The shapes there are to sew on. */
-export const SEW_ON_SHAPES = ['sleeve', 'tube', 'hood', 'brim', 'ruffle', 'pocket', 'bow'] as const;
+export const SEW_ON_SHAPES = ['sleeve', 'tube', 'hood', 'brim', 'ruffle', 'pocket', 'bow', 'patch'] as const;
 export type SewOnShapeName = (typeof SEW_ON_SHAPES)[number];
 
 export interface SewOnRequest {
@@ -35,7 +35,7 @@ export interface SewOnRequest {
   /** The garment line it goes on (an edge, a seam, a drawn curve), naming one line. */
   along: string;
   /** The shape's own settings; unset, its defaults. */
-  options?: SleeveShape | TubeShape | HoodShape | BrimShape | RuffleShape | PocketShape | BowShape;
+  options?: SleeveShape | TubeShape | HoodShape | BrimShape | RuffleShape | PocketShape | BowShape | PatchShape;
 }
 
 /** The form's limbs in the garment's world, for finding the one a line goes round. */
@@ -96,6 +96,7 @@ export function sewOnEntries(draft: GarmentDraft, line: SewOnLine, req: SewOnReq
     case 'ruffle': return ruffleShape(line, o as RuffleShape);
     case 'pocket': return pocketShape(line, o as PocketShape);
     case 'bow': return bowShape(line, o as BowShape);
+    case 'patch': return patchShape(line, o as PatchShape);
     case 'tube':
     case 'sleeve':
     default: return tubeShape(line, o as TubeShape);

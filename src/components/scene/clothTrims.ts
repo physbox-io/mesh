@@ -17,6 +17,19 @@ type Trim = NonNullable<FlexInfo['trims']>[number];
 /** A unit trim of each kind, its base on the cloth and its height up +y (turned to the surface normal), its length along +x (along its line), scaled by the trim's size. */
 const TRIM_GEOMETRY: Record<string, () => THREE.BufferGeometry> = {
   stud: () => new THREE.ConeGeometry(0.5, 0.55, 10).translate(0, 0.27, 0),
+  spike: () => new THREE.ConeGeometry(0.5, 1.0, 12).translate(0, 0.5, 0),
+  safetyPin: () => {
+    const parts = [
+      // Coiled spring loop at one end (-x), clasp head at the other (+x), and twin parallel wire shanks.
+      new THREE.TorusGeometry(0.11, 0.032, 6, 12).rotateX(Math.PI / 2).translate(-0.42, 0.08, 0),
+      new THREE.CylinderGeometry(0.028, 0.028, 0.78, 6).rotateZ(Math.PI / 2).translate(0, 0.08, -0.085),
+      new THREE.CylinderGeometry(0.028, 0.028, 0.78, 6).rotateZ(Math.PI / 2).translate(0, 0.08, 0.085),
+      new THREE.BoxGeometry(0.18, 0.12, 0.24).translate(0.41, 0.09, 0),
+    ];
+    const merged = mergeGeometries(parts)!;
+    for (const p of parts) p.dispose();
+    return merged;
+  },
   // A low dome on a thin rim, as a button is, its rim reaching a little down
   // into the cloth: flat on its base, a cap's button stood on top of the
   // point its gores meet in, and their tips showed under it all round. Below
@@ -93,9 +106,11 @@ const TRIM_GEOMETRY: Record<string, () => THREE.BufferGeometry> = {
   },
 };
 /** Turned along its line rather than up the body. */
-const ALONG = new Set(['zipper', 'stitch', 'slider', 'piping']);
+const ALONG = new Set(['zipper', 'stitch', 'slider', 'piping', 'safetyPin']);
 /** Rigid and wider than the cloth's spacing: raised onto the highest cloth under it (a cap's button onto the tips of its gores, not among them). */
-const RESTS_ON = new Set(['buckle', 'button']);
+const RESTS_ON = new Set(['buckle', 'button', 'safetyPin']);
+/** Unit normal-axis (+y) height of trims whose `height` field scales directly in metres. */
+const TRIM_UNIT_HEIGHT: Record<string, number> = { stud: 0.55, spike: 1.0, rhinestone: 0.34, pearl: 0.92, bead: 0.9 };
 /** A slider is this many teeth across. */
 const SLIDER_SCALE = 3;
 /** A zip's tape, each side of the line, in teeth. */
@@ -286,20 +301,31 @@ export function placeClothTrims(
       // over it and hid it).
       if (isRestsOn) {
         const reach2 = (t.size * 0.7) ** 2;
+        const maxUp = t.size * 0.85;
         const ax = _at.x, ay = _at.y, az = _at.z;
         const nx = _nv.x, ny = _nv.y, nz = _nv.z;
         let lift = 0;
         for (let j = 0; j < p.length; j += 3) {
           const dx = p[j] - ax, dy = p[j + 1] - ay, dz = p[j + 2] - az, up = dx * nx + dy * ny + dz * nz;
-          if (dx * dx + dy * dy + dz * dz - up * up < reach2 && up + h > lift) lift = up + h;
+          if (up < -maxUp || up > maxUp) continue;
+          const r2 = dx * dx + dy * dy + dz * dz - up * up;
+          if (r2 < reach2) {
+            // Smooth C1 radial taper to 0 at r = reach so vertices crossing the footprint never pop.
+            const u = 1 - r2 / reach2;
+            const cand = (up + h) * u * u;
+            if (cand > lift) lift = cand;
+          }
         }
         _at.addScaledVector(_nv, lift);
       }
       // Write column-major scaled orthonormal basis + translation directly (skips Quaternion round-trip).
       const sc = isSlider ? t.size * SLIDER_SCALE : t.size;
+      const sy = !isSlider && t.height !== undefined
+        ? t.height / (TRIM_UNIT_HEIGHT[kind] ?? 1)
+        : (kind === 'spike' ? sc * 2.8 : sc);
       const base = i * 16;
       const e0 = Math.fround(_tx.x * sc), e1 = Math.fround(_tx.y * sc), e2 = Math.fround(_tx.z * sc);
-      const e4 = Math.fround(_nv.x * sc), e5 = Math.fround(_nv.y * sc), e6 = Math.fround(_nv.z * sc);
+      const e4 = Math.fround(_nv.x * sy), e5 = Math.fround(_nv.y * sy), e6 = Math.fround(_nv.z * sy);
       const e8 = Math.fround(_tz.x * sc), e9 = Math.fround(_tz.y * sc), e10 = Math.fround(_tz.z * sc);
       const e12 = Math.fround(_at.x), e13 = Math.fround(_at.y), e14 = Math.fround(_at.z);
       if (

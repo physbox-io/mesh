@@ -972,11 +972,14 @@ export class ClothSim {
   private ccdOwed = false;
 
   /** Releases GPU buffers held by this simulation, if any. */
+  private gpuExtraUploaded = false;
+
   disposeGpu() {
     this.gpuRunner?.destroy();
     this.gpuRunner = null;
     this.gpuStepsPending = 0;
     this.gpuCcdPending = false;
+    this.gpuExtraUploaded = false;
   }
 
   private getGpuRunner(gravity: number[], mirrorPairs: Uint32Array | null = null): ClothGpuRunner | null {
@@ -1056,20 +1059,41 @@ export class ClothSim {
         const ok = runner.startBatch({
           steps, doCcd, poses, ties,
           wind: env.wind, airDensity: env.airDensity, settled: this.settled, wakes,
-          stateIfUnsynced: () => ({
-            x: this.x, prev: this.prev, v: this.v, w: this.w,
-            floatUntil: this.floatUntil, extra: this.self.extra, time: this.time,
-            dampRate: this.dampRate, tangled: this.ccdOf().tangledPoint,
-          }),
+          stateIfUnsynced: () => {
+            const firstUpload = !this.gpuExtraUploaded;
+            this.gpuExtraUploaded = true;
+            return {
+              x: this.x, prev: this.prev, v: this.v, w: this.w,
+              floatUntil: this.floatUntil, extra: firstUpload ? this.self.extra : null, time: this.time,
+              dampRate: this.dampRate, tangled: this.ccdOf().tangledPoint,
+            };
+          },
           xOut: this.x, vOut: this.v,
           onTieLambdas: this.ties.length ? (lams) => { for (let k = 0; k < this.ties.length; k++) this.ties[k].lambda = lams[k]; } : undefined,
           onCcdHit: (x0) => {
+            const before = this.ccdBefore;
+            before.set(this.x);
             const stats = this.ccdOf().resolve(x0, this.x, this.w);
             this.ccdTotals.calls++;
             this.ccdTotals.met += stats.met;
             this.ccdTotals.pushes += stats.pushes;
             if (stats.zones) { this.ccdTotals.zoneCalls++; this.ccdTotals.zonePoints += stats.zonePoints; }
             if (stats.frozen) this.ccdTotals.frozen++;
+            if (stats.met) {
+              const span = Math.max(CLOTH_SUBSTEP, (this.ccdSince + steps) * CLOTH_SUBSTEP);
+              const v = this.v;
+              for (let i = 0; i < this.n; i++) {
+                const k = 3 * i;
+                if (this.x[k] === before[k] && this.x[k + 1] === before[k + 1] && this.x[k + 2] === before[k + 2]) continue;
+                for (let c = 0; c < 3; c++) v[k + c] = 0.5 * ((this.x[k + c] - x0[k + c]) / span);
+              }
+              x0.set(this.x);
+              this.collide(CLOTH_THICKNESS, false);
+              const again = this.ccdOf().resolve(x0, this.x, this.w);
+              this.ccdTotals.met += again.met;
+              this.ccdTotals.pushes += again.pushes;
+            }
+            this.prev.set(this.x);
           },
         });
         if (ok) {
@@ -1100,6 +1124,7 @@ export class ClothSim {
       } else {
         this.time += this.gpuStepsPending * CLOTH_SUBSTEP;
         this.accumulator -= this.gpuStepsPending * CLOTH_SUBSTEP;
+        this.prev.set(this.x);
         if (this.gpuCcdPending) this.ccdSince = 0;
         else this.ccdSince += this.gpuStepsPending;
         this.gpuStepsPending = 0;
@@ -1482,6 +1507,19 @@ export class ClothSim {
       return;
     }
     const built = Float64Array.from(this.x);
+    // Exempt genuinely as-built crossed piece pairs during GPU settle just like CPU settleNow().
+    const tangle = (this.tangleMesh ??= untangleMesh(this.n, this.tris, this.stitches));
+    const builtCrossed = findCrossings(built, tangle);
+    if (builtCrossed.length > 0) {
+      const piece = new Int32Array(this.n);
+      let nPieces = 0;
+      for (const pc of this.pieces) {
+        for (const g of pc.model.groups) { for (const i of g.particles) piece[pc.base + i] = nPieces; nPieces++; }
+      }
+      const freePairs = builtCrossed.map((c) => [piece[c.a], piece[this.tris[3 * c.t]]] as [number, number]).filter(([a, b]) => a !== b);
+      this.ccdOf().setFreePieces(freePairs.length ? piece : null, freePairs);
+      this.self.setFreePieces(freePairs.length ? piece : null, freePairs);
+    }
     const mir = mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches);
     let mirrorPairs: Uint32Array | null = null;
     if (mir) {
@@ -1527,7 +1565,9 @@ export class ClothSim {
     }
     this.aim();
     this.settleNow(built);
-    this.gpuRunner?.invalidate();
+    // Destroy the pre-settle runner so Play rebuilds packed stitches/tacks/ties/self/ccd from post-settle state.
+    this.disposeGpu();
+    this.gpuTried = false;
   }
 
   /**
@@ -1562,7 +1602,7 @@ export class ClothSim {
     // pulled open by the wearer was dragged through the neckerchief under
     // it, and a knot's ends falling into place through the collar over them.
     const tangle = (this.tangleMesh ??= untangleMesh(this.n, this.tris, this.stitches));
-    const builtCrossed = findCrossings(this.x, tangle);
+    const builtCrossed = findCrossings(preRelaxedBuilt ?? this.x, tangle);
     this.ccdOf().setTangled(builtCrossed);
     // And while it is sewn into place, two pieces a builder made through each
     // other free of each other wholly: being sewn on is what carries a piece
@@ -2282,9 +2322,12 @@ export class ClothSim {
       if (!skipSettleCheck || t >= this.maxFloatUntil) this.applyFriction();
     }
     this.collide(CLOTH_THICKNESS, true);
+    if (doLayers) this.layers.collide(x, prev, CLOTH_THICKNESS, this.contactN, this.contactPush, this.contactMu, this.contactDisp, false, false, this.settled);
     this.solveTacks();
     if (!skipSettleCheck || t >= this.maxFloatUntil) this.applyFriction();
     this.collide(CLOTH_THICKNESS, false);
+    if (doLayers) this.layers.collide(x, prev, CLOTH_THICKNESS, this.contactN, this.contactPush, this.contactMu, this.contactDisp, false, false, this.settled);
+    this.clampTacksAboveHost();
     // Velocities from the post-contact, post-friction positions: strongly
     // damped and bounded to terminal free-fall speed over the post-float release
     // window so 3D-vs-2D rest-length reconciliation does not turn into momentum.
@@ -2478,6 +2521,44 @@ export class ClothSim {
       x[ia] += s0 * cx; x[ia + 1] += s0 * cy; x[ia + 2] += s0 * cz;
       x[ib] += s1 * cx; x[ib + 1] += s1 * cy; x[ib + 2] += s1 * cz;
       x[ic] += s2 * cx; x[ic + 1] += s2 * cy; x[ic + 2] += s2 * cz;
+    }
+  }
+
+  /**
+   * Keeps outward-lying tacked particles (`tackOff > 0`, e.g. lapels, collars,
+   * pockets, stands) at least `tackOff + extra` above their host triangle along
+   * `+n` after final rigid-body collision has clamped the host triangle out of
+   * the collider, without pushing the host triangle back into the collider.
+   */
+  private clampTacksAboveHost() {
+    const { x, w, tackP, tackA, tackB, tackC, tackW0, tackW1, tackW2, tackOff, tackSewEnd } = this;
+    if (!tackP.length) return;
+    const X = this.self.extra, t = this.time;
+    for (let i = 0; i < tackP.length; i++) {
+      const baseOff = tackOff[i];
+      if (baseOff <= 0) continue;
+      if (tackSewEnd && tackSewEnd[i] > 0 && t < tackSewEnd[i]) continue;
+      const p = tackP[i];
+      if (w[p] <= 0) continue;
+      const a = tackA[i], b = tackB[i], c = tackC[i];
+      const ia = 3 * a, ib = 3 * b, ic = 3 * c, ip = 3 * p;
+      const ux = x[ib] - x[ia], uy = x[ib + 1] - x[ia + 1], uz = x[ib + 2] - x[ia + 2];
+      const vx = x[ic] - x[ia], vy = x[ic + 1] - x[ia + 1], vz = x[ic + 2] - x[ia + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nl < 1e-12) continue;
+      const invNl = 1 / nl;
+      nx *= invNl; ny *= invNl; nz *= invNl;
+      const w0 = tackW0[i], w1 = tackW1[i], w2 = tackW2[i];
+      const off = baseOff + X[p] + w0 * X[a] + w1 * X[b] + w2 * X[c];
+      const fx = w0 * x[ia] + w1 * x[ib] + w2 * x[ic];
+      const fy = w0 * x[ia + 1] + w1 * x[ib + 1] + w2 * x[ic + 1];
+      const fz = w0 * x[ia + 2] + w1 * x[ib + 2] + w2 * x[ic + 2];
+      const h = (x[ip] - fx) * nx + (x[ip + 1] - fy) * ny + (x[ip + 2] - fz) * nz;
+      if (h < off) {
+        const lift = off - h;
+        x[ip] += nx * lift; x[ip + 1] += ny * lift; x[ip + 2] += nz * lift;
+      }
     }
   }
 

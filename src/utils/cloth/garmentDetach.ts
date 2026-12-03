@@ -279,9 +279,11 @@ export function detachPieces(draft: GarmentDraft, model: Pick<ClothModel, 'group
   let next: GarmentDraft = { ...draft };
   const cuts = sources.includes('lapels') ? lapelDraftCuts(draft, form, layer).map((c) => ({ ...c, name: 'roll' })) : [];
   for (const src of sources) next = withoutSource(next, src);
-  for (const k of ['pockets', 'trims', 'straps'] as const) if (Array.isArray(next[k])) next = { ...next, [k]: (next[k] as unknown[]).filter((v) => v !== undefined) };
+  if (sources.includes('beltLoops') && next.belt && draft.beltLoops === undefined) next = { ...next, beltLoops: false };
+  for (const k of ['pockets', 'trims', 'straps', 'motifs'] as const) if (Array.isArray(next[k])) next = { ...next, [k]: (next[k] as unknown[]).filter((v) => v !== undefined) };
   if (next.pockets && !next.pockets.length) delete next.pockets;
   if (next.straps && !next.straps.length) delete next.straps;
+  if (next.motifs && !next.motifs.length) delete next.motifs;
   if (cuts.length) next = { ...next, cuts: [...(next.cuts ?? []), ...cuts] };
   next = { ...next, attached: [...(next.attached ?? []), ...made] };
   return { draft: next, pieces: made.map((a) => a.name), sources };

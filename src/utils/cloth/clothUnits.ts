@@ -45,7 +45,7 @@ const TRIM_SCATTER: UnitTable<GarmentTrimScatter> = {
 };
 
 const TRIM: UnitTable<GarmentTrim> = {
-  kind: 'text', along: 'text', at: sub(() => GARMENT_POINT, 'len'), scatter: sub(() => TRIM_SCATTER), spacing: 'len', size: 'len', rgba: 'rgba',
+  kind: 'text', along: 'text', at: sub(() => GARMENT_POINT, 'len'), scatter: sub(() => TRIM_SCATTER), spacing: 'len', size: 'len', height: 'len', rgba: 'rgba',
   fastened: 'fraction', lap: 'text', stand: 'len', offset: 'len',
 };
 
@@ -86,7 +86,7 @@ const TIE: UnitTable<ClothTie> = {
 const ELASTIC: UnitTable<ClothElastic> = { name: 'text', along: 'refs', ratio: 'ratio', length: 'len', stiffness: 'newtons' };
 const ARRANGE: UnitTable<ClothPull | ClothTurn> = { piece: 'text', at: 'len', to: 'len', via: 'len', turn: 'deg' };
 const POINT: UnitTable<ClothPoint> = { piece: 'text', at: 'len' };
-const FASTEN_TRIM: UnitTable<NonNullable<ClothFastening['trim']>> = { kind: 'text', size: 'len', rgba: 'rgba' };
+const FASTEN_TRIM: UnitTable<NonNullable<ClothFastening['trim']>> = { kind: 'text', size: 'len', height: 'len', rgba: 'rgba' };
 const FASTEN: UnitTable<ClothFastening> = { a: sub(() => POINT), b: sub(() => POINT), trim: sub(() => FASTEN_TRIM) };
 
 const GARMENT_ELASTIC: UnitTable<GarmentElastic> = { along: 'text', ratio: 'ratio', length: 'len', stiffness: 'newtons' };
@@ -139,7 +139,7 @@ const ATTACHED: UnitTable<GarmentAttachment> = {
   tacked: 'index', worn: sub(() => GARMENT_POINT, 'len'), wornTris: 'index', lies: 'flag', pressed: 'flag', fit: 'flag', pushedBack: 'flag', elastics: sub(() => ATTACHED_ELASTIC), trims: sub(() => ATTACHED_TRIM),
 };
 const ATTACHED_ELASTIC: UnitTable<NonNullable<GarmentAttachment['elastics']>[number]> = { edge: 'index', ratio: 'ratio', stiffness: 'newtons' };
-const ATTACHED_TRIM: UnitTable<NonNullable<GarmentAttachment['trims']>[number]> = { kind: 'text', at: 'len', size: 'len', rgba: 'rgba' };
+const ATTACHED_TRIM: UnitTable<NonNullable<GarmentAttachment['trims']>[number]> = { kind: 'text', at: 'len', size: 'len', height: 'len', rgba: 'rgba' };
 const INSERT: UnitTable<GarmentInsert> = { name: 'text', outline: 'len', ends: 'index', along: 'text', near: sub(() => GARMENT_POINT, 'len'), at: 'fraction', material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), materialOverrides: sub(() => MATERIAL_UNITS), grain: 'deg' };
 const OUTLINE: UnitTable<GarmentOutline> = { piece: 'text', from: 'len', to: 'len', mirror: 'flag' };
 const FACE: UnitTable<GarmentFace> = { rgba: 'rgba', pattern: sub(() => PATTERN), material: 'text' };
