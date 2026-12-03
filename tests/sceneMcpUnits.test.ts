@@ -23,6 +23,7 @@ import { objectCommands } from '../src/hooks/mcp/objectCommands';
 import { viewCommands } from '../src/hooks/mcp/viewCommands';
 import { useStore } from '../src/store/useStore';
 import { PRESETS } from '../src/presets/presetScenes';
+import { fabricNamesOf } from '../src/utils/cloth/clothFabrics';
 import { stateNode, objectReply } from '../src/utils/objectReply';
 import { frameToMcp } from '../src/utils/historyUnits';
 import { mergeAndNormalizeNodes, serializeNodesCompact } from '../src/utils/sceneNodes';
@@ -271,11 +272,13 @@ describe('scene units at the MCP boundary', () => {
       const count = { numbers: 0, inexact: 0 };
       const failures: string[] = [];
       for (const [name, p] of named) {
+        // The scene's own fabrics, as update_scene passes them.
+        const fabrics = fabricNamesOf(p.scene!.fabrics);
         for (const node of p.scene!.nodes) {
           let once: SceneNode, twice: SceneNode;
           try {
-            once = fillBodyDefaults(nodeToMcp(node) as never);
-            twice = fillBodyDefaults(nodeToMcp(once) as never);
+            once = fillBodyDefaults(nodeToMcp(node) as never, null, undefined, fabrics);
+            twice = fillBodyDefaults(nodeToMcp(once) as never, null, undefined, fabrics);
           } catch (err) {
             failures.push(`${name}/${node.id}: ${String(err)}`);
             continue;

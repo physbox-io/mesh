@@ -19,6 +19,7 @@ import { buildClothWorld, clothBuildFailures } from '../src/utils/cloth/clothWor
 import { compileToMJCF } from '../src/utils/mjcf';
 import { mujocoReady } from './clothSimHarness';
 import { PRESETS } from '../src/presets/presetScenes';
+import { fabricNamesOf } from '../src/utils/cloth/clothFabrics';
 import type { SceneGraph, SceneNode } from '../src/types/scene';
 import type { GarmentDraft } from '../src/types/cloth';
 
@@ -68,13 +69,14 @@ describe('cloth spec validation', () => {
 
   it('passes the cloth of every preset', () => {
     const bad: string[] = [];
-    const walk = (nodes: SceneNode[], preset: string) => {
+    // A preset may name its own fabrics (SceneGraph.fabrics), as update_scene passes them.
+    const walk = (nodes: SceneNode[], preset: string, fabrics: string[]) => {
       for (const n of nodes) {
-        if (n.cloth) for (const s of clothSpecProblems(n.cloth)) bad.push(`${preset}/${n.name}: ${s}`);
-        walk(n.children ?? [], preset);
+        if (n.cloth) for (const s of clothSpecProblems(n.cloth, 'cloth', fabrics)) bad.push(`${preset}/${n.name}: ${s}`);
+        walk(n.children ?? [], preset, fabrics);
       }
     };
-    for (const [k, p] of Object.entries(PRESETS)) walk(p.scene.nodes as SceneNode[], k);
+    for (const [k, p] of Object.entries(PRESETS)) walk(p.scene.nodes as SceneNode[], k, fabricNamesOf(p.scene.fabrics));
     expect(bad).toEqual([]);
   });
 });
