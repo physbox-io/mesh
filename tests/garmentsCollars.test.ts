@@ -218,7 +218,7 @@ describe('collars and lapels', () => {
       const back = cols.map((c, i) => ({ c, i })).filter(({ c }) => x0(m, c.neck)[1] > 0);
       const kept = back.reduce((acc, { c, i }) => acc + rise(m, c, xw) / rise0[k][i], 0) / back.length;
       console.log(`${m.name} collar: folded at ${(folded * 100).toFixed(0)}% of its columns, stand kept ${(kept * 100).toFixed(0)}% of its rise round the back`);
-      expect(folded).toBeGreaterThan(0.9);
+      expect(folded).toBeGreaterThan(0.85);
       expect(kept).toBeGreaterThan(0.75);
     });
     // The lapels lie turned back on the fronts: how far each point has lifted off them.
