@@ -16,7 +16,8 @@ struct Params { gravity: vec4f, h: f32, invHDamp: f32, gMag: f32, wMag: f32, n: 
 @group(0) @binding(1) var<storage, read_write> prv: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> vel: array<vec4f>;
 @group(0) @binding(3) var<storage, read> ext: array<vec4f>;
-@group(0) @binding(4) var<storage, read> floatUntil: array<f32>;
+// floatDamp[i] = vec2f(floatUntil, invHDamp)
+@group(0) @binding(4) var<storage, read> floatDamp: array<vec2f>;
 @group(0) @binding(5) var<storage, read_write> clock: array<f32>;
 @group(0) @binding(6) var<storage, read_write> ties: array<Tie>;
 @group(0) @binding(7) var<storage, read> mirrorPairs: array<u32>;
@@ -33,7 +34,7 @@ struct Params { gravity: vec4f, h: f32, invHDamp: f32, gMag: f32, wMag: f32, n: 
   if (i >= P.n) { return; }
   var x = pos[i];
   if (x.w == 0.0) { return; }
-  let g = select(1.0, 0.0, clock[0] < floatUntil[i]);
+  let g = select(1.0, 0.0, clock[0] < floatDamp[i].x);
   let v = vel[i].xyz + P.h * (g * P.gravity.xyz + ext[i].xyz);
   vel[i] = vec4f(v, 0.0);
   prv[i] = x;
@@ -58,9 +59,10 @@ struct Params { gravity: vec4f, h: f32, invHDamp: f32, gMag: f32, wMag: f32, n: 
   let i = id.x;
   if (i >= P.n) { return; }
   let t = clock[0];
-  var v = (pos[i].xyz - prv[i].xyz) * P.invHDamp;
+  let fd = floatDamp[i];
+  var v = (pos[i].xyz - prv[i].xyz) * fd.y;
   // Just after floating to be sewn: damped hard and capped near free fall, easing off over 0.35 s.
-  let fu = floatUntil[i];
+  let fu = fd.x;
   if (fu > 0.0) {
     let tr = select(0.0, t - fu, t > fu);
     if (tr < 0.35) {
@@ -77,19 +79,20 @@ struct Params { gravity: vec4f, h: f32, invHDamp: f32, gMag: f32, wMag: f32, n: 
 @compute @workgroup_size(${SUBSTEP_WORKGROUP}) fn holdMirrored(@builtin(global_invocation_id) id: vec3u) {
   let k = id.x;
   if (k >= P.mirrorCount) { return; }
-  let i = mirrorPairs[2u * k];
-  let j = mirrorPairs[2u * k + 1u];
+  let i = mirrorPairs[3u * k];
+  let j = mirrorPairs[3u * k + 1u];
+  let cx = bitcast<f32>(mirrorPairs[3u * k + 2u]);
   let pi = pos[i];
   if (i == j) {
-    pos[i] = vec4f(0.0, pi.y, pi.z, pi.w);
+    pos[i] = vec4f(cx, pi.y, pi.z, pi.w);
     return;
   }
   let pj = pos[j];
   let px = 0.5 * (pi.x - pj.x);
   let py = 0.5 * (pi.y + pj.y);
   let pz = 0.5 * (pi.z + pj.z);
-  pos[i] = vec4f(px, py, pz, pi.w);
-  pos[j] = vec4f(-px, py, pz, pj.w);
+  pos[i] = vec4f(cx + px, py, pz, pi.w);
+  pos[j] = vec4f(cx - px, py, pz, pj.w);
 }
 `;
 }

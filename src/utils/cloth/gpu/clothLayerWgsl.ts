@@ -250,8 +250,10 @@ fn layerRecipApply(@builtin(global_invocation_id) id: vec3u) {
   if (cnt == 0) { return; }
   let inv = INV_SCALE / f32(cnt);
   let dp = vec3f(f32(atomicLoad(&delta[o])), f32(atomicLoad(&delta[o + 1u])), f32(atomicLoad(&delta[o + 2u]))) * inv;
-  let cn = vec4f(f32(atomicLoad(&delta[o + 4u])), f32(atomicLoad(&delta[o + 5u])), f32(atomicLoad(&delta[o + 6u])), f32(atomicLoad(&delta[o + 7u]))) * inv;
-  let cd = vec4f(f32(atomicLoad(&delta[o + 8u])), f32(atomicLoad(&delta[o + 9u])), f32(atomicLoad(&delta[o + 10u])), f32(atomicLoad(&delta[o + 11u]))) * inv;
+  // Position delta dp is Jacobi-averaged by cnt to prevent overshoot, whereas normal impulse
+  // (contactN) and Coulomb friction budget (contactDisp) sum across all inner vertices pressing on the triangle.
+  let cn = vec4f(f32(atomicLoad(&delta[o + 4u])), f32(atomicLoad(&delta[o + 5u])), f32(atomicLoad(&delta[o + 6u])), f32(atomicLoad(&delta[o + 7u]))) * INV_SCALE;
+  let cd = vec4f(f32(atomicLoad(&delta[o + 8u])), f32(atomicLoad(&delta[o + 9u])), f32(atomicLoad(&delta[o + 10u])), f32(atomicLoad(&delta[o + 11u]))) * INV_SCALE;
   let p = pos[i];
   pos[i] = vec4f(p.xyz + dp, p.w);
   contactN[i] += cn;

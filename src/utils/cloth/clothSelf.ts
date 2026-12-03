@@ -197,6 +197,24 @@ export class SelfContacts {
     if (x) for (const gr of this.groups) this.sagitta(gr, x);
   }
 
+  /** Rebuilds neighbour exclusions in place (preserving `this.extra`) when dynamic zipper state changes. */
+  rebuild(pieces: SelfPiece[], links: ArrayLike<number> = [], x?: Float64Array, zipFastened?: ReadonlyMap<string, number>) {
+    this.groups.length = 0;
+    this.extra.fill(0);
+    const mine = pieces.filter((p) => p.model.selfCollide !== false);
+    const g = buildGroup(mine, this.w, links, zipFastened);
+    if (g) {
+      const share = this.sh;
+      g.tris = share(g.tris); g.box = share(g.box); g.nearStart = share(g.nearStart); g.near = share(g.near);
+      g.pPiece = share(g.pPiece); g.tPiece = share(g.tPiece); g.layered = share(g.layered); g.particles = share(g.particles);
+      g.start = share(g.start); g.entries = share(g.entries); g.range = share(g.range);
+      g.active = share(g.active); g.candStart = share(g.candStart); g.cand = share(g.cand); g.candD = share(g.candD); g.found = share(g.found);
+      this.groups.push(g);
+    }
+    if (x) for (const gr of this.groups) this.sagitta(gr, x);
+    this.version++;
+  }
+
   /** Each particle's extra gap: its half thickness plus the sagitta of its edges, up to MAX_HALF. */
   private sagitta(g: Group, x: Float64Array) {
     const T = g.tris, N = this.normal, E = this.extra, all = g.all, allHalf = g.allHalf;
@@ -530,7 +548,7 @@ function has(a: Int32Array, lo: number, hi: number, v: number): boolean {
   return false;
 }
 
-function buildGroup(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<number>): Group | null {
+function buildGroup(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<number>, zipFastened?: ReadonlyMap<string, number>): Group | null {
   if (!pieces.length) return null;
   const nPieces = pieces.length;
   const layered = new Uint8Array(nPieces * nPieces);
@@ -564,8 +582,13 @@ function buildGroup(pieces: SelfPiece[], w: Float64Array, links: ArrayLike<numbe
       join(base + model.edges[e], base + model.edges[e + 1], model.edgeRest[e / 2]);
     }
     for (let s = 0; s < model.stitches.length; s += 2) join(base + model.stitches[s], base + model.stitches[s + 1], 0);
-    // A zip's two sides at each tooth, done up or not: they meet where it is shut, and the slider runs them together.
-    for (const z of model.zips ?? []) for (let s = 0; s < z.pairs.length; s += 2) join(base + z.pairs[s], base + z.pairs[s + 1], 0);
+    // A zip's two sides at each tooth where it is done up (plus the ~5% slider throat zone): completely open edges still self-collide.
+    for (const z of model.zips ?? []) {
+      const fast = zipFastened?.get(`${model.name}#${z.trim}`) ?? z.fastened;
+      for (let s = 0; s < z.pairs.length; s += 2) {
+        if (z.at[s / 2] <= fast + 0.05) join(base + z.pairs[s], base + z.pairs[s + 1], 0);
+      }
+    }
     for (const tk of model.tacks ?? []) for (const q of tk.tri) join(base + tk.particle, base + q, 0);
     const half = clothLayerGap(model.material.thickness) / 2;
     for (let t = 0; t < model.tris.length; t += 3) {

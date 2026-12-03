@@ -29,6 +29,10 @@ export interface GpuTie { p: number; from: number[]; anchorWorld: number[] | nul
 export interface SubstepState {
   x: ArrayLike<number>; prev: ArrayLike<number>; v: ArrayLike<number>; w: ArrayLike<number>;
   floatUntil: ArrayLike<number>; extra: ArrayLike<number>; time: number;
+  /** Optional per-particle velocity damping rate (s^-1, default 1.0 = `5 * 0.2`). */
+  dampRate?: ArrayLike<number>;
+  /** Optional per-particle CCD tangled-exemption flags (`ClothCcd.tangledPoint`). */
+  tangled?: ArrayLike<number>;
 }
 
 export class GpuSubstep {
@@ -59,12 +63,12 @@ export class GpuSubstep {
     air?: GpuAirData | null; mirrorPairs?: Uint32Array | null;
   }) {
     this.device = device; this.n = o.n; this.passes = o.passes; this.iterations = Math.max(1, o.iterations ?? 2); this.h = o.h; this.tieCount = o.ties.length;
-    this.mirrorCount = o.mirrorPairs ? o.mirrorPairs.length / 2 : 0;
+    this.mirrorCount = o.mirrorPairs ? Math.floor(o.mirrorPairs.length / 3) : 0;
     this.gravity = o.gravity.slice(0, 3);
     const n = o.n, S = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
     const buf = (size: number, usage = S) => device.createBuffer({ size: Math.max(16, size), usage });
     this.pos = buf(16 * n); this.prev = buf(16 * n); this.vel = buf(16 * n); this.ext = buf(16 * n);
-    this.floatUntil = buf(4 * n); this.clock = buf(16); this.ties = buf(4 * TIE_WORDS * Math.max(1, o.ties.length));
+    this.floatUntil = buf(8 * n); this.clock = buf(16); this.ties = buf(4 * TIE_WORDS * Math.max(1, o.ties.length));
     this.mirrorPairs = buf(4 * Math.max(4, o.mirrorPairs?.length ?? 0));
     if (o.mirrorPairs?.length) device.queue.writeBuffer(this.mirrorPairs, 0, o.mirrorPairs.buffer, o.mirrorPairs.byteOffset, o.mirrorPairs.byteLength);
     this.pass = new GpuPass(device, o.pack, n, o.opts ?? gpuPassOptions(device), { pos: this.pos, clock: this.clock });
@@ -114,9 +118,16 @@ export class GpuSubstep {
     };
     const q = this.device.queue;
     q.writeBuffer(this.pos, 0, v4(s.x, s.w)); q.writeBuffer(this.prev, 0, v4(s.prev, s.w)); q.writeBuffer(this.vel, 0, v4(s.v, null));
-    q.writeBuffer(this.floatUntil, 0, Float32Array.from(s.floatUntil));
+    const fd = new Float32Array(2 * n), defaultInvHDamp = Math.exp(-this.h) / this.h;
+    for (let i = 0; i < n; i++) {
+      fd[2 * i] = s.floatUntil[i];
+      const rate = s.dampRate ? s.dampRate[i] : 1;
+      fd[2 * i + 1] = rate === 1 ? defaultInvHDamp : Math.exp(-rate * this.h) / this.h;
+    }
+    q.writeBuffer(this.floatUntil, 0, fd);
     q.writeBuffer(this.clock, 0, Float32Array.of(s.time, this.h * this.h, 0, 0));
     this.pass.writeExtra(s.extra);
+    if (s.tangled) this.ccd?.setTangled(s.tangled);
     this.self?.resetCadence();
     this.layers?.resetCadence();
     this.layerTick = 0;

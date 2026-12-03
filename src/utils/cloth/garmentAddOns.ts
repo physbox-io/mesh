@@ -676,7 +676,7 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
       if (!worn || !panel) continue;
       const local = hit.tri.map((q) => worn.particles.indexOf(q));
       const uv = [0, 1].map((c) => local.reduce((acc, l, i) => acc + hit.bary[i] * worn.uv[l][c], 0));
-      const piece = patch(`beltLoop${suffix}_${j + 1}`, panel, uv, 0.013, width * 1.4, 0, new Set(['top', 'bottom']), LOOP_OFF, x, spacing, beltPiece ? [...below, beltPiece] : below);
+      const piece = patch(`beltLoop${suffix}_${j + 1}`, panel, uv, 0.013, width * 1.4, 0, new Set(['top', 'bottom']), LOOP_OFF, x, spacing, x === wornX && beltPiece ? [...below, beltPiece] : below);
       piece.rgba = [colour[0] * 0.78, colour[1] * 0.78, colour[2] * 0.78, colour[3] ?? 1];
       piece.tint = 0.78;
       piece.source = 'beltLoops';
@@ -696,7 +696,7 @@ export function beltPieces(belt: GarmentBelt, loops: number, paths: V3[][], host
  * across anywhere, it runs off that front's far edge, and `pastEdge` is told
  * how far across it the front is at its narrowest.
  */
-export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = [], stopAtEnd: [boolean, boolean] = [false, false], lapOff = LAP_OFF): AddOnPiece | null {
+export function standPiece(name: string, run: number[], over: HostPanel, under: HostPanel, overShell: number[], underShell: number[], width: number, buttonAt: Set<number>, button: GarmentTrim, fastened: boolean | number, x: number[][], pastEdge?: (across: number) => void, joined: AddOnPiece[] = [], stopAtEnd: [boolean, boolean] = [false, false], lapOff = LAP_OFF): AddOnPiece | null {
   const uLocal = run.map((g) => underShell.indexOf(g)), oLocal = run.map((g) => overShell.indexOf(g));
   if (uLocal.some((l) => l < 0) || oLocal.some((l) => l < 0) || run.length < 3) return null;
   const box = bbox(under.uv), mid = [(box.u0 + box.u1) / 2, (box.v0 + box.v1) / 2];
@@ -890,12 +890,16 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
     }
     return got;
   };
+  const doneUpFrac = typeof fastened === 'boolean' ? (fastened ? 1 : 0) : Math.max(0, Math.min(1, fastened));
+  const topLast = runAt(N - 1)[2] >= runAt(0)[2];
+  const rowFastened = (s: number) =>
+    doneUpFrac > 0 && (doneUpFrac >= 1 - 1e-9 || (topLast ? s / Math.max(1e-12, arcEnd) : (arcEnd - s) / Math.max(1e-12, arcEnd)) <= doneUpFrac + 1e-9);
   const tacks: AddOnTack[] = [], start: number[][] = [], stitches: { local: number; particle: number }[] = [];
   m.uv.forEach(([o, s], local) => {
     const i = runAtLocal.get(local);
     if (i !== undefined) {
       const p = over.particles[oLocal[i]];
-      if (fastened) tacks.push({ ...edges[i].tack, local });
+      if (rowFastened(arcs[i])) tacks.push({ ...edges[i].tack, local });
       x[p] = edges[i].at.slice();
       stitches.push({ local, particle: p });
       start.push(edges[i].at);
@@ -911,7 +915,7 @@ export function standPiece(name: string, run: number[], over: HostPanel, under: 
       got = nearestTack(A.map((v, q) => v + (B[q] - v) * f), underTris, x, normalOf, OFF, true, 0);
     }
     got.tack.local = local;
-    if (fastened) tacks.push(got.tack);
+    if (rowFastened(s)) tacks.push(got.tack);
     start.push(got.at);
   });
   // Wide stands over a curved front (e.g. a deep V neck's far corner over the

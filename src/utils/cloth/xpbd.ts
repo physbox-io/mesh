@@ -15,7 +15,7 @@
  * World frame, Z-up, metres, seconds.
  */
 
-import { holdMirrored, mirrorCloth, type MirrorCloth } from './clothMirrorSim';
+import { holdMirrored, holdMirroredVel, mirrorCloth, type MirrorCloth } from './clothMirrorSim';
 import * as THREE from 'three';
 import { chainLineRuns, sampleLineRun, type ClothModel, type ClothTieSpec, type ClothTrim, type FlatPattern } from './clothModel';
 import type { ClothPatternPrint, FabricName, InterfacingKind } from '../../types/cloth';
@@ -221,11 +221,18 @@ export class ClothSim {
   private posedBy: [(body: string) => THREE.Matrix4 | null, (geom: number) => THREE.Matrix4 | null] | null = null;
   private carryClock = 0; private carryAccumulator = 0;
   /** Each zip: its cloth, its trim, its pairs' stitches and places up the run (0-1), its length (m), how far it is done up and where its slider is being moved to. */
-  private zips: { cloth: string; trim: number; stitch: Int32Array; at: Float64Array; length: number; fastened: number; want: number }[] = [];
+  private zips: { cloth: string; trim: number; stitch: Int32Array; at: Float64Array; length: number; fastened: number; want: number; selfFastened: number }[] = [];
+  private zipStitchStart = 0;
   private zipGrabbed = -1;
   private rodLinks: Int32Array; private rodLinkRest: Float64Array; private rodBends: Int32Array; private rodBendRest: Float64Array; private rodBendAlpha: Float64Array; private rodBendLambda: Float64Array; private rodBendDir: Float64Array;
   private tackP: Int32Array; private tackA: Int32Array; private tackB: Int32Array; private tackC: Int32Array;
   private tackW0: Float64Array; private tackW1: Float64Array; private tackW2: Float64Array; private tackOff: Float64Array; private tackLift: Uint8Array;
+  private tackSewGap: Float64Array | null = null;
+  private tackSewEnd: Float64Array | null = null;
+  private activeTackMask: Uint8Array | null = null;
+  private dampRate: Float64Array;
+  private invHDampFine: Float64Array;
+  private invHDampPresew: Float64Array;
   private ties: { name: string; p: number; body: string | null; anchor: number[] | null; anchorWorld: number[] | null; from: number[]; sew: number; lambda: number; broken?: boolean }[];
   private tris: Int32Array; private triCd: Float64Array; private triPiece: Int32Array;
   private edgePiece: Int32Array; private edgePrevLen: Float64Array;
@@ -340,12 +347,15 @@ export class ClothSim {
     const sh = <T extends Float64Array | Int32Array | Int8Array | Uint8Array>(a: T): T => (share ? shareArray(a) : a);
     this.x = sh(new Float64Array(3 * n)); this.prev = sh(new Float64Array(3 * n)); this.v = sh(new Float64Array(3 * n));
     this.w = sh(new Float64Array(n)); this.ext = sh(new Float64Array(3 * n)); this.floatUntil = new Float64Array(n);
+    this.dampRate = new Float64Array(n);
+    this.invHDampFine = new Float64Array(n);
+    this.invHDampPresew = new Float64Array(n);
     const E: number[] = [], ER: number[] = [], EM: number[] = [], EA: number[] = [], EP: number[] = [];
     const B: number[] = [], BR: number[] = [], BA: number[] = [], BC: number[] = [], BS: (number | undefined)[] = [], BP: number[] = [], BSI: number[] = [];
     const EL: number[] = [], ELF: number[] = [], ELR: number[] = [], ELA: number[] = [];
     const RL: number[] = [], RLR: number[] = [], RB: number[] = [], RBR: number[] = [], RBA: number[] = [];
     const S: number[] = [], SS: number[] = [], T: number[] = [], TC: number[] = [], TP: number[] = [], LP: number[] = [], LR: number[] = [];
-    const tacksList: { p: number; a: number; b: number; c: number; w0: number; w1: number; w2: number; offset: number; lift: boolean }[] = [];
+    const tacksList: { p: number; a: number; b: number; c: number; w0: number; w1: number; w2: number; offset: number; lift: boolean; laidOut: boolean; sewTime: number }[] = [];
     this.ties = [];
     const nPieces = this.pieces.length;
     this.pieceStitchFrom = new Int32Array(nPieces); this.pieceStitchTo = new Int32Array(nPieces);
@@ -367,6 +377,17 @@ export class ClothSim {
       this.x.set(m.x0, 3 * base);
       this.w.set(m.invMass, base);
       const mat = m.material;
+      const nvPiece = m.x0.length / 3;
+      const baseDamp = mat.damping ?? 0.2;
+      const pDamp = m.particleDamping;
+      for (let lv = 0; lv < nvPiece; lv++) {
+        const rawRate = Math.max(0, 5 * (pDamp ? pDamp[lv] : baseDamp));
+        const rate = Math.abs(rawRate - 1) < 1e-12 ? 1 : rawRate;
+        const gi = base + lv;
+        this.dampRate[gi] = rate;
+        this.invHDampFine[gi] = Math.exp(-rate * CLOTH_SUBSTEP) / CLOTH_SUBSTEP;
+        this.invHDampPresew[gi] = Math.exp(-rate * PRESEW_STEP) / PRESEW_STEP;
+      }
       // Stretch: an edge's compliance is the inverse of the sheet's stiffness
       // (E t, N/m). Bending: the sheet's flexural rigidity (N m).
       const stretchAlpha = 1 / Math.max(1, mat.young * mat.thickness);
@@ -406,6 +427,8 @@ export class ClothSim {
             w2: tk.bary[2],
             offset: tk.offset,
             lift: Boolean(tk.lift),
+            laidOut: Boolean(m.laidOut),
+            sewTime: m.sewTime,
           });
         }
       }
@@ -463,11 +486,37 @@ export class ClothSim {
     this.tackP = new Int32Array(nTacks); this.tackA = new Int32Array(nTacks); this.tackB = new Int32Array(nTacks); this.tackC = new Int32Array(nTacks);
     this.tackW0 = new Float64Array(nTacks); this.tackW1 = new Float64Array(nTacks); this.tackW2 = new Float64Array(nTacks);
     this.tackOff = new Float64Array(nTacks); this.tackLift = new Uint8Array(nTacks);
+    let anyDeferredTack = false;
+    const deferredGap = new Float64Array(nTacks), deferredEnd = new Float64Array(nTacks);
     for (let i = 0; i < nTacks; i++) {
       const tk = tacksList[i];
       this.tackP[i] = tk.p; this.tackA[i] = tk.a; this.tackB[i] = tk.b; this.tackC[i] = tk.c;
       this.tackW0[i] = tk.w0; this.tackW1[i] = tk.w1; this.tackW2[i] = tk.w2;
       this.tackOff[i] = tk.offset; this.tackLift[i] = tk.lift ? 1 : 0;
+      if (tk.laidOut && tk.sewTime > 0) {
+        const ia = 3 * tk.a, ib = 3 * tk.b, ic = 3 * tk.c, ip = 3 * tk.p;
+        const ux = this.x[ib] - this.x[ia], uy = this.x[ib + 1] - this.x[ia + 1], uz = this.x[ib + 2] - this.x[ia + 2];
+        const vx = this.x[ic] - this.x[ia], vy = this.x[ic + 1] - this.x[ia + 1], vz = this.x[ic + 2] - this.x[ia + 2];
+        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const nl = Math.hypot(nx, ny, nz);
+        if (nl > 1e-12) { nx /= nl; ny /= nl; nz /= nl; }
+        const tx = tk.w0 * this.x[ia] + tk.w1 * this.x[ib] + tk.w2 * this.x[ic] + nx * tk.offset;
+        const ty = tk.w0 * this.x[ia + 1] + tk.w1 * this.x[ib + 1] + tk.w2 * this.x[ic + 1] + ny * tk.offset;
+        const tz = tk.w0 * this.x[ia + 2] + tk.w1 * this.x[ib + 2] + tk.w2 * this.x[ic + 2] + nz * tk.offset;
+        const d0 = Math.hypot(this.x[ip] - tx, this.x[ip + 1] - ty, this.x[ip + 2] - tz);
+        if (d0 > 0.015) {
+          anyDeferredTack = true;
+          deferredGap[i] = d0;
+          deferredEnd[i] = tk.sewTime;
+        }
+      }
+    }
+    if (anyDeferredTack) {
+      this.tackSewGap = deferredGap;
+      this.tackSewEnd = deferredEnd;
+      const mask = new Uint8Array(n).fill(1);
+      for (let i = 0; i < nTacks; i++) if (deferredEnd[i] > 0) mask[this.tackP[i]] = 0;
+      this.activeTackMask = mask;
     }
     // Ties to another cloth: either matched along a named line (`toLine`) by arc-length
     // correspondence, or sewn to its nearest point where the two start, closing over sewTime.
@@ -575,6 +624,7 @@ export class ClothSim {
       }
     }
     // Zips: every pair along each, held only where it is done up.
+    this.zipStitchStart = S.length / 2;
     for (const { model: m, base } of this.pieces) for (const z of m.zips ?? []) {
       const first = S.length / 2, count = z.at.length;
       let length = 0;
@@ -585,7 +635,7 @@ export class ClothSim {
           length += Math.hypot(this.x[a] - this.x[b], this.x[a + 1] - this.x[b + 1], this.x[a + 2] - this.x[b + 2]);
         }
       }
-      this.zips.push({ cloth: m.name, trim: z.trim, stitch: Int32Array.from({ length: count }, (_, k) => first + k), at: Float64Array.from(z.at), length, fastened: z.fastened, want: z.fastened });
+      this.zips.push({ cloth: m.name, trim: z.trim, stitch: Int32Array.from({ length: count }, (_, k) => first + k), at: Float64Array.from(z.at), length, fastened: z.fastened, want: z.fastened, selfFastened: z.fastened });
     }
     this.edges = Int32Array.from(E); this.edgeRest = Float64Array.from(ER); this.edgeMin = Float64Array.from(EM); this.edgeAlpha = Float64Array.from(EA); this.edgeLambda = new Float64Array(ER.length);
     this.edgePiece = Int32Array.from(EP); this.edgePrevLen = Float64Array.from(ER);
@@ -665,7 +715,7 @@ export class ClothSim {
     this.ccdBefore = new Float64Array(3 * n);
     this.layers = new LayerContacts(this.pieces, this.w, share ? shareArray : undefined);
     this.layers.split = this.layerSplit;
-    this.self = new SelfContacts(this.pieces, this.w, this.stitches, this.x, share ? shareArray : undefined);
+    this.self = new SelfContacts(this.pieces, this.w, this.activeSelfLinks(), this.x, share ? shareArray : undefined);
     this.self.split = this.selfSplit;
     this.self.search = this.selfSearch;
     this.self.hashSplit = this.hashSplit;
@@ -780,6 +830,32 @@ export class ClothSim {
     }
     if (!this.poolTried && this.x.buffer instanceof SharedArrayBuffer) this.joinPool();
     return this.pool;
+  }
+
+  /** Returns non-zip stitches plus only fastened/throat zip pairs (`at <= fastened + 0.05`) for `SelfContacts`. */
+  private activeSelfLinks(): Int32Array {
+    if (!this.zips.length) return this.stitches;
+    const out: number[] = [];
+    const nonZipLen = 2 * this.zipStitchStart;
+    for (let i = 0; i < nonZipLen; i++) out.push(this.stitches[i]);
+    for (const z of this.zips) {
+      for (let j = 0; j < z.stitch.length; j++) {
+        if (z.at[j] <= z.fastened + 0.05) {
+          const k = z.stitch[j];
+          out.push(this.stitches[2 * k], this.stitches[2 * k + 1]);
+        }
+      }
+    }
+    return Int32Array.from(out);
+  }
+
+  private rebuildSelfContacts() {
+    const zipMap = new Map<string, number>();
+    for (const z of this.zips) {
+      zipMap.set(`${z.cloth}#${z.trim}`, z.fastened);
+      z.selfFastened = z.fastened;
+    }
+    this.self.rebuild(this.pieces, this.activeSelfLinks(), this.x, zipMap);
   }
 
   /** Each stitch's gap and each tie's start, from where the cloth is now. */
@@ -920,7 +996,8 @@ export class ClothSim {
       const sg = this.self.gpuInput();
       const selfData = sg ? packSelfData(sg, this.n) : null;
       const layersData = this.layers.active ? packLayerGroups(this.layers.arrays().groups) : null;
-      const ccdData = this.tris.length ? packCcdData(this.n, this.ccdOf().arrays().tris, this.ccdOf().arrays().root) : null;
+      const ccd = this.ccdOf();
+      const ccdData = this.tris.length ? packCcdData(this.n, ccd.arrays().tris, ccd.arrays().root, undefined, ccd.tangledPoint) : null;
       const airData = this.tris.length ? packAirData(this.tris, this.triCd, this.triPiece, this.pieceChord) : null;
       const ties = this.ties.map((t) => ({ p: t.p, from: t.from, anchorWorld: t.anchorWorld, sew: t.sew }));
       this.gpuRunner = new ClothGpuRunner(dev, {
@@ -982,6 +1059,7 @@ export class ClothSim {
           stateIfUnsynced: () => ({
             x: this.x, prev: this.prev, v: this.v, w: this.w,
             floatUntil: this.floatUntil, extra: this.self.extra, time: this.time,
+            dampRate: this.dampRate, tangled: this.ccdOf().tangledPoint,
           }),
           xOut: this.x, vOut: this.v,
           onTieLambdas: this.ties.length ? (lams) => { for (let k = 0; k < this.ties.length; k++) this.ties[k].lambda = lams[k]; } : undefined,
@@ -1391,7 +1469,15 @@ export class ClothSim {
    */
   async settleNowAsync() {
     if (this.settled) return;
-    if (this.time !== 0 || this.carryHeld || this.carryInvolved || this.boards.active || this.zips.length > 0 || !getClothGpuDevice()) {
+    if (
+      this.time !== 0 ||
+      this.carryHeld ||
+      this.carryInvolved ||
+      this.boards.active ||
+      this.zips.length > 0 ||
+      this.activeTackMask !== null ||
+      !getClothGpuDevice()
+    ) {
       this.settleNow();
       return;
     }
@@ -1399,12 +1485,15 @@ export class ClothSim {
     const mir = mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches);
     let mirrorPairs: Uint32Array | null = null;
     if (mir) {
-      mirrorPairs = new Uint32Array(2 * mir.list.length);
+      const buf = new ArrayBuffer(12 * mir.list.length);
+      const u = new Uint32Array(buf), f = new Float32Array(buf);
       for (let k = 0; k < mir.list.length; k++) {
         const i = mir.list[k];
-        mirrorPairs[2 * k] = i;
-        mirrorPairs[2 * k + 1] = mir.mirror[i];
+        u[3 * k] = i;
+        u[3 * k + 1] = mir.mirror[i];
+        f[3 * k + 2] = mir.centreX[k];
       }
+      mirrorPairs = u;
     }
     const runner = this.getGpuRunner([0, 0, -9.81], mirrorPairs);
     if (!runner) {
@@ -1421,7 +1510,11 @@ export class ClothSim {
     const ok = await runner.settleAsync(
       SETTLE_PASSES,
       poses,
-      { x: this.x, prev: this.prev, v: this.v, w: this.w, floatUntil: this.floatUntil, extra: this.self.extra, time: this.time },
+      {
+        x: this.x, prev: this.prev, v: this.v, w: this.w,
+        floatUntil: this.floatUntil, extra: this.self.extra, time: this.time,
+        dampRate: this.dampRate, tangled: this.ccdOf().tangledPoint,
+      },
       this.x, this.prev, this.v,
     );
     if (!ok) {
@@ -1476,19 +1569,12 @@ export class ClothSim {
     // out (a bow modelled through a gown's back).
     const piece = new Int32Array(this.n);
     let nPieces = 0;
-    // And pieces a builder asks to be sewn up through each other (ClothModel.sewFree: a garment laid out as pieces round its lining), till the sewing is done.
-    const forcedPairs: [number, number][] = [];
     for (const pc of this.pieces) {
-      const first = nPieces;
       for (const g of pc.model.groups) { for (const i of g.particles) piece[pc.base + i] = nPieces; nPieces++; }
-      for (const [a, b] of pc.model.sewFree ?? []) forcedPairs.push([first + a, first + b]);
     }
-    const forced = new Set<number>();
-    for (const [a, b] of forcedPairs) { forced.add(a * nPieces + b); forced.add(b * nPieces + a); }
-    let sewingFree = forcedPairs.length > 0;
     const setFree = (pairs: [number, number][]) => { this.ccdOf().setFreePieces(pairs.length ? piece : null, pairs); this.self.setFreePieces(pairs.length ? piece : null, pairs); };
     // Two pieces, not a piece and itself: a pleat folded through itself is held at its crossings, as running.
-    let freePairs = [...builtCrossed.map((c) => [piece[c.a], piece[this.tris[3 * c.t]]] as [number, number]).filter(([a, b]) => a !== b), ...forcedPairs];
+    let freePairs = builtCrossed.map((c) => [piece[c.a], piece[this.tris[3 * c.t]]] as [number, number]).filter(([a, b]) => a !== b);
     setFree(freePairs);
     // Two pieces carried out of each other are held apart from then on, as
     // any other two: left free till the sewing was done, a handle carried out
@@ -1504,7 +1590,7 @@ export class ClothSim {
       }
       const still = new Set<number>();
       for (const c of findCrossings(this.x, tangle, freeTris)) { const a = piece[c.a], b = piece[this.tris[3 * c.t]]; still.add(a * nPieces + b); still.add(b * nPieces + a); }
-      const kept = freePairs.filter(([a, b]) => still.has(a * nPieces + b) || (sewingFree && forced.has(a * nPieces + b)));
+      const kept = freePairs.filter(([a, b]) => still.has(a * nPieces + b));
       if (kept.length === freePairs.length) return;
       freePairs = kept; freeTris = null;
       setFree(kept);
@@ -1527,6 +1613,11 @@ export class ClothSim {
     // Not what was carried over still closing: it goes on closing as the scene runs, as it was.
     const open = (k: number) => this.stitchOn[k] && this.stitchSew[k] > 0 && this.stitchGap[k] > 0.002 && !carryStitch?.[k];
     for (let k = 0; k < this.stitchGap.length; k++) if (open(k)) sewing = Math.max(sewing, this.stitchSew[k]);
+    if (this.tackSewEnd && !carryHeld) {
+      for (let i = 0; i < this.tackSewEnd.length; i++) {
+        if (this.tackSewEnd[i] > 0) sewing = Math.max(sewing, this.tackSewEnd[i]);
+      }
+    }
     const dropped: number[] = [], pulls: { p: number; route: number[][]; started: boolean }[] = [];
     // Not what was carried over: dropped and pulled into place already.
     this.pieces.forEach((pc, pi) => { if (!this.carryPiece?.[pi]) for (const i of pc.model.drop ?? []) dropped.push(pc.base + i); });
@@ -1563,6 +1654,14 @@ export class ClothSim {
       }
       for (const i of dropped) moving.add(find(i));
       for (const pl of pulls) moving.add(find(pl.p));
+      if (this.tackSewEnd && !carryHeld) {
+        for (let i = 0; i < this.tackSewEnd.length; i++) {
+          if (this.tackSewEnd[i] > 0) {
+            if (!isCarried(this.tackP[i])) moving.add(find(this.tackP[i]));
+            if (!isCarried(this.tackA[i])) moving.add(find(this.tackA[i]));
+          }
+        }
+      }
       // Laid out as pieces, a piece's seams to itself (a sleeve's underarm, a
       // dart) are sewn once its seams to the others are: sewn all at once, a
       // sleeve laid out beside the arm closed into a tube there, over the top
@@ -1772,7 +1871,7 @@ export class ClothSim {
           }
         }
         this.substep(h, env, true);
-        if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev);
+        if (this.mirrored) { holdMirrored(this.mirrored, this.x, this.prev); holdMirroredVel(this.mirrored, this.v); }
         if (pulls.length && t >= letGo && t < letGo + h) for (const pl of pulls) this.w[pl.p] = held[pl.p];
         if (pulls.length && t >= pullFrom && t < letGo) {
           const f = Math.min(1, (t - pullFrom) / PULL_TIME), e = f * f * (3 - 2 * f);
@@ -1803,12 +1902,11 @@ export class ClothSim {
         // Collision too is held the same either side (the order it resolves
         // contacts in is not): cloth sewn into a crease (an armpit) touched
         // there, and one side settled a micron off the other's mirror image.
-        if (span >= CCD_EVERY * PRESEW_STEP - 1e-9) { this.collideAlong(span); span = 0; holdApart(); if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev); }
+        if (span >= CCD_EVERY * PRESEW_STEP - 1e-9) { this.collideAlong(span); span = 0; holdApart(); if (this.mirrored) { holdMirrored(this.mirrored, this.x, this.prev); holdMirroredVel(this.mirrored, this.v); } }
         t += h;
       }
-      if (span > 0) { this.collideAlong(span); if (this.mirrored) holdMirrored(this.mirrored, this.x, this.v, this.prev); }
-      // Sewn: what was sewn up through each other held apart from here on, but where it still crosses.
-      if (sewingFree) { sewingFree = false; holdApart(); }
+      if (span > 0) { this.collideAlong(span); if (this.mirrored) { holdMirrored(this.mirrored, this.x, this.prev); holdMirroredVel(this.mirrored, this.v); } }
+      this.activeTackMask = null; this.tackSewGap = null; this.tackSewEnd = null;
       // Let go: what was held weighs again.
       this.w.set(held);
       this.time = 0; this.accumulator = 0;
@@ -1831,6 +1929,7 @@ export class ClothSim {
     }
     this.ccdOf().setFreePieces(null);
     this.self.setFreePieces(null);
+    this.activeTackMask = null; this.tackSewGap = null; this.tackSewEnd = null;
     // Then nothing through cloth before it is first drawn: whatever its
     // builders modelled crossed, untangled, and from here kept so.
     this.untangle();
@@ -1987,6 +2086,7 @@ export class ClothSim {
         for (let k = 0; k < held.length; k++) if (region[E[2 * k]] || region[E[2 * k + 1]]) this.project(E[2 * k], E[2 * k + 1], held[k], 0);
         for (let k = 0; k < this.stitchGap.length; k++) if (this.stitchOn[k] && this.stitchSew[k] <= 0 && (region[this.stitches[2 * k]] || region[this.stitches[2 * k + 1]])) this.project(this.stitches[2 * k], this.stitches[2 * k + 1], 0, 0);
         this.solveTacks(region);
+        if (this.colliders.length) this.collide(CLOTH_THICKNESS, false, region);
       }
       // What the holding nudged by no more than rounding, put back: else all of it reads as moved, and the collision check below looked over the whole scene each step.
       for (let i = 0; i < this.n; i++) { const k = 3 * i; if (Math.abs(this.x[k] - x0[k]) + Math.abs(this.x[k + 1] - x0[k + 1]) + Math.abs(this.x[k + 2] - x0[k + 2]) < 1e-8) { this.x[k] = x0[k]; this.x[k + 1] = x0[k + 1]; this.x[k + 2] = x0[k + 2]; } }
@@ -2190,22 +2290,33 @@ export class ClothSim {
     // window so 3D-vs-2D rest-length reconciliation does not turn into momentum.
     const gMag = Math.sqrt(gx * gx + gy * gy + gz * gz);
     const wMag = Math.sqrt(env.wind[0] * env.wind[0] + env.wind[1] * env.wind[1] + env.wind[2] * env.wind[2]);
-    const invHDamp = Math.exp(-1.0 * h) / h;
+    const dampArr = h === CLOTH_SUBSTEP ? this.invHDampFine : h === PRESEW_STEP ? this.invHDampPresew : null;
+    const dampRates = this.dampRate;
     const checkFloat = this.maxFloatUntil > 0 && t < this.maxFloatUntil + 0.35;
     if (!checkFloat) {
-      for (let i = 0; i < n; i++) {
-        const k = 3 * i;
-        v[k] = (x[k] - prev[k]) * invHDamp;
-        v[k + 1] = (x[k + 1] - prev[k + 1]) * invHDamp;
-        v[k + 2] = (x[k + 2] - prev[k + 2]) * invHDamp;
+      if (dampArr) {
+        for (let i = 0; i < n; i++) {
+          const k = 3 * i, d = dampArr[i];
+          v[k] = (x[k] - prev[k]) * d;
+          v[k + 1] = (x[k + 1] - prev[k + 1]) * d;
+          v[k + 2] = (x[k + 2] - prev[k + 2]) * d;
+        }
+      } else {
+        for (let i = 0; i < n; i++) {
+          const k = 3 * i, d = Math.exp(-dampRates[i] * h) / h;
+          v[k] = (x[k] - prev[k]) * d;
+          v[k + 1] = (x[k + 1] - prev[k + 1]) * d;
+          v[k + 2] = (x[k + 2] - prev[k + 2]) * d;
+        }
       }
     } else {
       const fu = this.floatUntil;
       for (let i = 0; i < n; i++) {
         const k = 3 * i;
-        let vx = (x[k] - prev[k]) * invHDamp;
-        let vy = (x[k + 1] - prev[k + 1]) * invHDamp;
-        let vz = (x[k + 2] - prev[k + 2]) * invHDamp;
+        const d = dampArr ? dampArr[i] : Math.exp(-dampRates[i] * h) / h;
+        let vx = (x[k] - prev[k]) * d;
+        let vy = (x[k + 1] - prev[k + 1]) * d;
+        let vz = (x[k + 2] - prev[k + 2]) * d;
         // Apply post-float velocity cap only to particles that actually floated while sewing (`floatUntil[i] > 0`).
         const fui = fu[i];
         if (fui > 0) {
@@ -2313,7 +2424,61 @@ export class ClothSim {
    */
   /** Each tack drawn to its place (only those whose point is in `only`, if given): clothKernels.solveTacksRange, on the backend. */
   private solveTacks(only: Uint8Array | null = null) {
-    if (this.tackP.length) this.backend.tacks(only);
+    if (!this.tackP.length) return;
+    if (!this.activeTackMask) {
+      this.backend.tacks(only);
+      return;
+    }
+    if (only) {
+      const combined = new Uint8Array(this.n);
+      for (let i = 0; i < this.n; i++) combined[i] = only[i] & this.activeTackMask[i];
+      this.backend.tacks(combined);
+    } else {
+      this.backend.tacks(this.activeTackMask);
+    }
+    const sewEnd = this.tackSewEnd, sewGap = this.tackSewGap;
+    if (!sewEnd || !sewGap || this.time <= 0) return;
+    const { x, w, tackP, tackA, tackB, tackC, tackW0, tackW1, tackW2, tackOff, tackLift } = this;
+    const X = this.self.extra, t = this.time;
+    for (let i = 0; i < tackP.length; i++) {
+      const end = sewEnd[i];
+      if (end <= 0) continue;
+      const p = tackP[i];
+      if (only && !only[p]) continue;
+      const a = tackA[i], b = tackB[i], c = tackC[i];
+      const ia = 3 * a, ib = 3 * b, ic = 3 * c, ip = 3 * p;
+      const ux = x[ib] - x[ia], uy = x[ib + 1] - x[ia + 1], uz = x[ib + 2] - x[ia + 2];
+      const vx = x[ic] - x[ia], vy = x[ic + 1] - x[ia + 1], vz = x[ic + 2] - x[ia + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nl < 1e-12) continue;
+      nx /= nl; ny /= nl; nz /= nl;
+      const w0 = tackW0[i], w1 = tackW1[i], w2 = tackW2[i];
+      const ex = X[p] + w0 * X[a] + w1 * X[b] + w2 * X[c];
+      const off = tackOff[i] < 0 ? tackOff[i] - ex : tackOff[i] + ex;
+      const tx = w0 * x[ia] + w1 * x[ib] + w2 * x[ic] + nx * off;
+      const ty = w0 * x[ia + 1] + w1 * x[ib + 1] + w2 * x[ic + 1] + ny * off;
+      const tz = w0 * x[ia + 2] + w1 * x[ib + 2] + w2 * x[ic + 2] + nz * off;
+      let cx = x[ip] - tx, cy = x[ip + 1] - ty, cz = x[ip + 2] - tz;
+      if (tackLift[i]) {
+        const out = cx * nx + cy * ny + cz * nz;
+        if (out > 0) { cx -= out * nx; cy -= out * ny; cz -= out * nz; }
+      }
+      const dist = Math.hypot(cx, cy, cz);
+      const allow = sewGap[i] * Math.max(0, 1 - t / end);
+      if (dist <= allow || dist < 1e-12) continue;
+      const shrink = (dist - allow) / dist;
+      cx *= shrink; cy *= shrink; cz *= shrink;
+      const wp = w[p], wa = w[a], wb = w[b], wc = w[c];
+      const ws = wp + w0 * w0 * wa + w1 * w1 * wb + w2 * w2 * wc;
+      if (ws <= 0) continue;
+      const invWs = 1 / ws, sp = wp * invWs;
+      x[ip] -= sp * cx; x[ip + 1] -= sp * cy; x[ip + 2] -= sp * cz;
+      const s0 = w0 * wa * invWs, s1 = w1 * wb * invWs, s2 = w2 * wc * invWs;
+      x[ia] += s0 * cx; x[ia + 1] += s0 * cy; x[ia + 2] += s0 * cz;
+      x[ib] += s1 * cx; x[ib + 1] += s1 * cy; x[ib + 2] += s1 * cz;
+      x[ic] += s2 * cx; x[ic + 1] += s2 * cy; x[ic + 2] += s2 * cz;
+    }
   }
 
 
@@ -2337,12 +2502,12 @@ export class ClothSim {
    * (clothKernels.collideRange); split by point over the helper threads when
    * there are.
    */
-  private collide(margin: number, updateBudget = true) {
+  private collide(margin: number, updateBudget = true, only: Uint8Array | null = null) {
     const { x, w, n, prev, clearBudget, nearest, skip, activeCollideIdx } = this;
     const maxBudgetNear = 0.01 + CLOTH_THICKNESS;
     let nActive = 0;
     for (let i = 0; i < n; i++) {
-      if (!w[i]) continue;
+      if (!w[i] || (only && !only[i])) continue;
       const k = 3 * i;
       if (skip[i]) {
         const cb = clearBudget[i];
@@ -2486,6 +2651,7 @@ export class ClothSim {
       this.stitchSew[k] = 0;
       this.stitchClose[k] = Math.hypot(x[a] - x[b], x[a + 1] - x[b + 1], x[a + 2] - x[b + 2]);
     });
+    if (Math.abs(z.fastened - z.selfFastened) > 0.04) this.rebuildSelfContacts();
   }
 
   /**
@@ -3082,6 +3248,7 @@ export class ClothSim {
     if (s.boardsQ) this.boards.restoreQuats(s.boardsQ);
     else this.boards.resetWarm();
     this.settled = true;
+    this.activeTackMask = null; this.tackSewGap = null; this.tackSewEnd = null;
     // Its seams as sewn as they were: carried without, every stitch the
     // settle had sewn shut was held at the gap it started at, and on Run a
     // hood split open over the crown and a neckerchief tore off its band.
@@ -3089,10 +3256,13 @@ export class ClothSim {
     // Its zips as far done up as they were.
     if (s.stitchOn && s.stitchClose && s.zips && s.stitchOn.length === this.stitchOn.length && s.zips.length === this.zips.length) {
       this.stitchOn.set(s.stitchOn); this.stitchClose.set(s.stitchClose);
+      let zipDrift = false;
       this.zips.forEach((z, i) => {
         z.fastened = s.zips![i];
         z.want = s.zipWants && s.zipWants.length === s.zips!.length ? s.zipWants[i] : s.zips![i];
+        if (Math.abs(z.fastened - z.selfFastened) > 0.04) zipDrift = true;
       });
+      if (zipDrift) this.rebuildSelfContacts();
     } else if (s.zips && s.zips.length === this.zips.length) {
       this.zips.forEach((z, i) => {
         z.fastened = s.zips![i];

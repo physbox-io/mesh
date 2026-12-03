@@ -126,7 +126,7 @@ export function ccdPointTriWgsl(): string {
 ${CCD_PARAMS_STRUCT}
 @group(0) @binding(0) var<storage, read> pos0: array<vec4f>;
 @group(0) @binding(1) var<storage, read> pos1: array<vec4f>;
-// pInfo[i]: bits 0..30 = root, bit 31 = onCloth
+// pInfo[i]: bits 0..29 = root, bit 30 = tangled, bit 31 = onCloth
 @group(0) @binding(2) var<storage, read> pInfo: array<u32>;
 @group(0) @binding(3) var<storage, read> tris: array<u32>;
 @group(0) @binding(4) var<storage, read> triBoxes: array<vec4f>;
@@ -134,6 +134,10 @@ ${CCD_PARAMS_STRUCT}
 @group(0) @binding(6) var<storage, read> triEntries: array<u32>;
 @group(0) @binding(7) var<storage, read_write> hitCount: array<atomic<u32>>;
 @group(1) @binding(0) var<uniform> P: CcdParams;
+
+const ROOT_MASK: u32 = 0x3fffffffu;
+const TANGLED_BIT: u32 = 0x40000000u;
+const ON_CLOTH_BIT: u32 = 0x80000000u;
 
 ${WGSL_HASH_CELL}
 ${WGSL_CLOSEST_TRI}
@@ -181,8 +185,9 @@ fn ccdPointTri(@builtin(global_invocation_id) id: vec3u) {
   let p = id.x;
   if (p >= P.count) { return; }
   let info = pInfo[p];
-  if ((info & 0x80000000u) == 0u) { return; }
-  let rp = info & 0x7fffffffu;
+  if ((info & ON_CLOTH_BIT) == 0u) { return; }
+  let rp = info & ROOT_MASK;
+  let pTangled = (info & TANGLED_BIT) != 0u;
   let p0 = pos0[p].xyz;
   let p1 = pos1[p].xyz;
   let mvP = any(p0 != p1);
@@ -204,7 +209,9 @@ fn ccdPointTri(@builtin(global_invocation_id) id: vec3u) {
           let i0 = tris[3u * t];
           let i1 = tris[3u * t + 1u];
           let i2 = tris[3u * t + 2u];
-          if (rp == (pInfo[i0] & 0x7fffffffu) || rp == (pInfo[i1] & 0x7fffffffu) || rp == (pInfo[i2] & 0x7fffffffu)) { continue; }
+          let inf0 = pInfo[i0]; let inf1 = pInfo[i1]; let inf2 = pInfo[i2];
+          if (rp == (inf0 & ROOT_MASK) || rp == (inf1 & ROOT_MASK) || rp == (inf2 & ROOT_MASK)) { continue; }
+          if (pTangled && (((inf0 | inf1 | inf2) & TANGLED_BIT) != 0u)) { continue; }
           let a0 = pos0[i0].xyz; let a1 = pos1[i0].xyz;
           let b0 = pos0[i1].xyz; let b1 = pos1[i1].xyz;
           let c0 = pos0[i2].xyz; let c1 = pos1[i2].xyz;
@@ -233,6 +240,9 @@ ${CCD_PARAMS_STRUCT}
 @group(0) @binding(6) var<storage, read> edgeEntries: array<u32>;
 @group(0) @binding(7) var<storage, read_write> hitCount: array<atomic<u32>>;
 @group(1) @binding(0) var<uniform> P: CcdParams;
+
+const ROOT_MASK: u32 = 0x3fffffffu;
+const TANGLED_BIT: u32 = 0x40000000u;
 
 ${WGSL_HASH_CELL}
 ${CCD_MATH}
@@ -290,8 +300,11 @@ fn ccdEdgeEdge(@builtin(global_invocation_id) id: vec3u) {
   if (e >= P.count) { return; }
   let ia0 = edges[2u * e];
   let ia1 = edges[2u * e + 1u];
-  let ra0 = pInfo[ia0] & 0x7fffffffu;
-  let ra1 = pInfo[ia1] & 0x7fffffffu;
+  let infA0 = pInfo[ia0];
+  let infA1 = pInfo[ia1];
+  let ra0 = infA0 & ROOT_MASK;
+  let ra1 = infA1 & ROOT_MASK;
+  let aTangled = ((infA0 | infA1) & TANGLED_BIT) != 0u;
   let a0 = pos0[ia0].xyz; let a1 = pos1[ia0].xyz;
   let b0 = pos0[ia1].xyz; let b1 = pos1[ia1].xyz;
   let mvA = any(a0 != a1) || any(b0 != b1);
@@ -313,9 +326,12 @@ fn ccdEdgeEdge(@builtin(global_invocation_id) id: vec3u) {
           if (any(ehi < flo) || any(elo > fhi)) { continue; }
           let ib0 = edges[2u * f];
           let ib1 = edges[2u * f + 1u];
-          let rb0 = pInfo[ib0] & 0x7fffffffu;
-          let rb1 = pInfo[ib1] & 0x7fffffffu;
+          let infB0 = pInfo[ib0];
+          let infB1 = pInfo[ib1];
+          let rb0 = infB0 & ROOT_MASK;
+          let rb1 = infB1 & ROOT_MASK;
           if (ra0 == rb0 || ra0 == rb1 || ra1 == rb0 || ra1 == rb1) { continue; }
+          if (aTangled && (((infB0 | infB1) & TANGLED_BIT) != 0u)) { continue; }
           let c0 = pos0[ib0].xyz; let c1 = pos1[ib0].xyz;
           let d0 = pos0[ib1].xyz; let d1 = pos1[ib1].xyz;
           if (!mvA && all(c0 == c1) && all(d0 == d1)) { continue; }

@@ -23,8 +23,9 @@ const STEP = 0.004;
 const area = (pts: number[][]) => { let s = 0; for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; s += p[0] * q[1] - q[0] * p[1]; } return s / 2; };
 
 /** The flat place under a 3D point on a piece as worn, if it is near it. */
-function flatUnder(worn: number[][]): (q: number[]) => V2 | null {
-  const uv = worn.map((s) => [s[0], s[1]] as V2), tris = delaunay(uv);
+function flatUnder(worn: number[][], wornTris?: number[]): (q: number[]) => V2 | null {
+  const uv = worn.map((s) => [s[0], s[1]] as V2);
+  const tris = wornTris && wornTris.length >= 3 ? wornTris : delaunay(uv);
   return (q) => {
     let best: { d: number; uv: V2 } | null = null;
     for (let t = 0; t + 2 < tris.length; t += 3) {
@@ -130,7 +131,7 @@ export function linesOnAttached(list: Piece[], curves: GarmentCurve[], form?: Bo
     for (let i = 0; i < pieces.length; i++) {
       const a = pieces[i];
       if (!a.worn || a.worn.length < 3 || !(c.on === a.name || c.on.startsWith(`${a.name}_`))) continue;
-      const line = lineOn(c, flatUnder(resolveWornPoints(a.worn, form)), form);
+      const line = lineOn(c, flatUnder(resolveWornPoints(a.worn, form), a.wornTris), form);
       if (!line) continue;
       const out = a.outline, n = out.length, hits = crossings(line.pts, out);
       const retarget = (others: Piece[], to: (j: NonNullable<Piece['joins']>[number]) => NonNullable<Piece['joins']>[number] | null) =>
@@ -185,4 +186,76 @@ export function linesOnAttached(list: Piece[], curves: GarmentCurve[], form?: Bo
     }
   }
   return { list: pieces, done };
+}
+
+/**
+ * Traces a `kind: 'line'` curve `c` onto a placed mesh `(uv, pts, tris)` (where `pts` are in form-local 3D coordinates),
+ * returning consecutive local vertex pairs `[a, b]` along the mesh's edges.
+ */
+export function traceLineOnMesh(c: GarmentCurve, uv: number[][], pts: number[][], tris: number[], form?: BodyFormMeasurements): [number, number][] {
+  if (c.points.length < 2 || uv.length < 3 || tris.length < 3) return [];
+  const samples = uv.map((q, i) => [q[0], q[1], pts[i][0], pts[i][1], pts[i][2]]);
+  const line = lineOn({ ...c, closed: !!c.closed }, flatUnder(samples, tris), form);
+  if (!line || line.pts.length < 2) return [];
+  // Keep only interior samples inside the piece (drop the ON_PIECE overshoot extensions when open).
+  const queryPts = c.closed
+    ? line.pts
+    : line.pts.slice(line.startIn ? 0 : 1, line.endIn ? line.pts.length : line.pts.length - 1);
+  if (queryPts.length < 2) return [];
+
+  const nbr: number[][] = uv.map(() => []);
+  for (let t = 0; t < tris.length; t += 3) {
+    for (let e = 0; e < 3; e++) {
+      const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
+      if (!nbr[a].includes(b)) nbr[a].push(b);
+      if (!nbr[b].includes(a)) nbr[b].push(a);
+    }
+  }
+  const nearestUv = (q: V2) => {
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < uv.length; i++) {
+      const d = (uv[i][0] - q[0]) ** 2 + (uv[i][1] - q[1]) ** 2;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  };
+  const waypoints: number[] = [];
+  for (const q of queryPts) {
+    const v = nearestUv(q);
+    if (waypoints[waypoints.length - 1] !== v) waypoints.push(v);
+  }
+  if (c.closed && waypoints.length > 2 && waypoints[0] !== waypoints[waypoints.length - 1]) {
+    waypoints.push(waypoints[0]);
+  }
+  if (waypoints.length < 2) return [];
+
+  const chainVerts: number[] = [waypoints[0]];
+  for (let w = 1; w < waypoints.length; w++) {
+    const goal = waypoints[w];
+    let cur = chainVerts[chainVerts.length - 1];
+    if (cur === goal) continue;
+    const seen = new Set<number>([cur]);
+    for (let step = 0; step < 64 && cur !== goal; step++) {
+      const gx = uv[goal][0], gy = uv[goal][1];
+      let best = -1, bd = (uv[cur][0] - gx) ** 2 + (uv[cur][1] - gy) ** 2;
+      for (const nb of nbr[cur]) {
+        if (seen.has(nb)) continue;
+        const d = (uv[nb][0] - gx) ** 2 + (uv[nb][1] - gy) ** 2;
+        if (d < bd) { bd = d; best = nb; }
+      }
+      if (best < 0) {
+        chainVerts.push(goal);
+        break;
+      }
+      seen.add(best);
+      chainVerts.push(best);
+      cur = best;
+    }
+  }
+  const segs: [number, number][] = [];
+  for (let i = 1; i < chainVerts.length; i++) {
+    const a = chainVerts[i - 1], b = chainVerts[i];
+    if (a !== b) segs.push([a, b]);
+  }
+  return segs;
 }

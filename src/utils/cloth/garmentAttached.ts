@@ -32,14 +32,6 @@ const DOWN = [0, 0, -1];
 const LEVEL_ACROSS = 0.02;
 /** The finest a piece sewn on is meshed, metres. */
 const MIN_STEP = 0.008;
-/** The most a piece is lifted, point by point, to lie over what it hangs on; more, and it is moved clear and sewn on. */
-const LIFT_MAX = 0.06;
-/**
- * Whether a piece may start laid on the garment, lifted point by point: off,
- * as measured on a hem ruffle and a cape (3 and 28 crossings moved clear and
- * sewn on; 50 and 150 laid on).
- */
-const LAY_ON = false;
 /** How far from its seam (flat, metres) a piece placed as worn follows its seam onto its line. */
 const SEAM_FOLLOW = 0.06;
 /** How far off the garment a point of a piece that lies on it (`lies`) may be and still be held there, metres. */
@@ -62,8 +54,6 @@ export const stackLayerOffset = (priorThickness: number, selfThickness = priorTh
   priorThickness + selfThickness + STACK_CLEAR;
 /** A piece sewn on before counts as on the same stretch where it starts this near the line laterally, metres. */
 const STACK_NEAR = 0.006;
-/** The share of its points that may start not quite clear, for it to start laid on all the same. */
-const STRAY = 0.03;
 
 /** The outline's points from `i` round to `j`, both included. */
 function chain(outline: [number, number][], i: number, j: number): [number, number][] {
@@ -586,7 +576,7 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         // loop when the outline flares past its sewn ends so they do not cross
         // over each other at the seam split.
         const across = whole && flat.some((q) => Math.abs(q.along) > 1e-4) ? acrossShares(mesh.uv, flat, a.outline.map((q) => fromEdge(q, sewnEdge, inward)), sewnLen) : null;
-        const base: number[][] = [], onFace: number[][] = [], lineAt: ReturnType<typeof line.at>[] = [], hangs: { root: number[]; down: number[]; out: number[]; away: number }[] = [];
+        const base: number[][] = [], lineAt: ReturnType<typeof line.at>[] = [], hangs: { root: number[]; down: number[]; out: number[]; away: number }[] = [];
         // Across the line, the same side of it all along the stretch, the
         // side that is down by most of it: turned down point by point, a
         // piece off a line running down (where across it is level) was laid
@@ -618,9 +608,6 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
           // Swung out about the line: off the face, square to how it hangs.
           const dn = dot(L.n, down), out = unit(L.n.map((v, c) => v - down[c] * dn)) ?? L.n;
           hangs.push({ root: [0, 1, 2].map((c) => L.p[c] + L.n[c] * off + aside[c] * along), down, out, away });
-          // Laid on the garment instead: down its face from the line, however gently it slopes.
-          const face = hang[2] < -1e-3 ? hang : DOWN;
-          onFace.push([0, 1, 2].map((c) => L.p[c] + L.n[c] * off + aside[c] * along + face[c] * away));
         });
         // Then out from the garment, all of it together, as far as it takes
         // to start clear of it, of the body, and of what is sewn on already,
@@ -653,28 +640,11 @@ export function attachedPieces(list: GarmentAttachment[], runsOf: (along: string
         // cloth it is sewn to: judged so, no start cleared and the piece was
         // pulled in from afar, its seam ragged.
         const atSeam = (i: number) => onSewn.has(i) || (onEdge && flat[i].away < 1.5 * LIE_OFF);
-        const radial = lineAt.map((L) => L.n);
-        const need = onFace.map((b, i) => {
-          if (atSeam(i)) return 0;
-          for (let d = 0; d <= LIFT_MAX + 1e-9; d += 0.004) if (clearAt(b.map((v, c) => v + radial[i][c] * d))) return d;
-          return Infinity;
-        });
         // Arranged turned about its line (ClothTurn): started so, let settle.
         const turned = turns.get(name) ?? turns.get(a.name);
         let lifted: number[][] | null = null;
-        // A stray few that cannot be cleared so (by the garment's edge) do not stop it; the settle sees to them.
-        const stray = need.filter((v) => !Number.isFinite(v)).length, few = Math.floor(STRAY * need.length);
-        if (turned === undefined && stray <= few && LAY_ON) {
-          for (let i = 0; i < need.length; i++) if (!Number.isFinite(need[i])) need[i] = LIFT_MAX;
-          const nbr: number[][] = base.map(() => []);
-          for (let t = 0; t < mesh.tris.length; t += 3) for (let e = 0; e < 3; e++) nbr[mesh.tris[t + e]].push(mesh.tris[t + ((e + 1) % 3)]);
-          let lift = need.slice();
-          for (let it = 0; it < 30; it++) lift = lift.map((_, i) => (onSewn.has(i) ? 0 : Math.max(need[i], nbr[i].reduce((acc, j) => acc + lift[j], 0) / Math.max(1, nbr[i].length))));
-          const at = onFace.map((b, i) => b.map((v, c) => v + radial[i][c] * lift[i]));
-          if (at.filter((q, i) => !atSeam(i) && !clearAt(q)).length <= few) lifted = at;
-        }
-        let swing = turned !== undefined ? (turned * Math.PI) / 180 : lifted ? 0 : -1;
-        if (!lifted && turned === undefined) for (let th = 0; th <= Math.PI / 2 + 1e-9; th += Math.PI / 30) if (base.every((_, i) => atSeam(i) || clearAt(swung(i, th)))) { swing = th; break; }
+        let swing = turned !== undefined ? (turned * Math.PI) / 180 : -1;
+        if (turned === undefined) for (let th = 0; th <= Math.PI / 2 + 1e-9; th += Math.PI / 30) if (base.every((_, i) => atSeam(i) || clearAt(swung(i, th)))) { swing = th; break; }
         // Started as it would rest: of hanging and swung out about its line,
         // whichever takes least energy to hold (bent, by its own stiffness;
         // raised, by its weight). A soft piece hangs; a stiff one cut to stand

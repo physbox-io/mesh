@@ -20,7 +20,7 @@ export interface GpuCcdData {
   nt: number;
   ne: number;
   cell: number;
-  /** u32[n]: bits 0..30 = root, bit 31 = onCloth. */
+  /** u32[n]: bits 0..29 = root, bit 30 = tangled, bit 31 = onCloth. */
   pInfo: Uint32Array;
   /** u32[3*nt]: global triangle indices. */
   tris: Uint32Array;
@@ -28,7 +28,13 @@ export interface GpuCcdData {
   edges: Uint32Array;
 }
 
-export function packCcdData(n: number, tris: ArrayLike<number>, root: ArrayLike<number>, cell = CCD_CELL): GpuCcdData {
+export function packCcdData(
+  n: number,
+  tris: ArrayLike<number>,
+  root: ArrayLike<number>,
+  cell = CCD_CELL,
+  tangled?: ArrayLike<number>,
+): GpuCcdData {
   const nt = tris.length / 3;
   const onCloth = new Uint8Array(n);
   const seen = new Set<number>(), E: number[] = [];
@@ -41,7 +47,9 @@ export function packCcdData(n: number, tris: ArrayLike<number>, root: ArrayLike<
     }
   }
   const pInfo = new Uint32Array(n);
-  for (let i = 0; i < n; i++) pInfo[i] = (root[i] & 0x7fffffff) | (onCloth[i] ? 0x80000000 : 0);
+  for (let i = 0; i < n; i++) {
+    pInfo[i] = ((root[i] & 0x3fffffff) | (tangled?.[i] ? 0x40000000 : 0) | (onCloth[i] ? 0x80000000 : 0)) >>> 0;
+  }
   const tOut = new Uint32Array(Math.max(3, 3 * nt));
   for (let k = 0; k < 3 * nt; k++) tOut[k] = tris[k];
   return { n, nt, ne: E.length / 2, cell, pInfo, tris: tOut, edges: Uint32Array.from(E.length ? E : [0, 0]) };
@@ -117,6 +125,17 @@ export class GpuCcd {
     this.gEe = bg(l0, [this.pos0, pos, this.pInfo, this.edges, this.edgeHash.boxes, this.edgeHash.start, this.edgeHash.entries, this.hitCount]);
     this.gPtParam = bg(lParam, [this.ptParams]);
     this.gEeParam = bg(lParam, [this.eeParams]);
+  }
+
+  /** Updates per-particle tangled exemption flags (bit 30 of `pInfo`). */
+  setTangled(tangled: ArrayLike<number>) {
+    const P = this.data.pInfo, n = Math.min(this.data.n, tangled.length);
+    let changed = false;
+    for (let i = 0; i < n; i++) {
+      const next = ((P[i] & ~0x40000000) | (tangled[i] ? 0x40000000 : 0)) >>> 0;
+      if (next !== P[i]) { P[i] = next; changed = true; }
+    }
+    if (changed) this.device.queue.writeBuffer(this.pInfo, 0, P.buffer, P.byteOffset, P.byteLength);
   }
 
   /** Snapshots current `pos` into `pos0` as the start of a CCD window. */
