@@ -59,9 +59,16 @@ export function patternLines(pieces: PatternPiece[]): string[] {
   return [...new Set(pieces.flatMap((p) => (p.edges ?? []).map((e) => e.line).filter((l): l is string => !!l)))].sort();
 }
 
+function countRepeats(items: string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(item, (counts.get(item) ?? 0) + 1);
+  return [...counts.entries()].map(([item, n]) => (n > 1 ? `${item} \u00d7${n}` : item));
+}
+
 /**
  * A title block's lines: the garments, the form each is fitted to and its
- * measurements, the fabrics, the allowances, how to read the marks.
+ * measurements, the fabrics, notions/boning/quilting/blocking BOM notes, the
+ * allowances, and how to read the marks.
  */
 export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[], pieces: PatternPiece[], o: PatternLayoutOptions): string[] {
   const forms = new Map<string, SceneNode>();
@@ -74,6 +81,70 @@ export function patternTitle(clothNodes: SceneNode[], allSceneNodes: SceneNode[]
   }
   const fabrics = [...new Set(pieces.map((p) => (p.fabric ? `${fabricLabel(p.fabric)}${p.use ? ` ${p.use}` : ''}` : undefined)).filter((f): f is string => !!f))];
   if (fabrics.length) lines.push(`Fabric: ${fabrics.join(', ')}`);
+
+  const cordItems: string[] = [];
+  const elasticItems: string[] = [];
+  const rodItems: string[] = [];
+  const quiltItems: string[] = [];
+  let needsShaping = false;
+
+  for (const n of clothNodes) {
+    const cloth = n.cloth;
+    if (!cloth) continue;
+    const g = cloth.garment ?? cloth.draft;
+    for (const c of g?.cords ?? []) {
+      const prefix = c.name ? `${c.name} ` : '';
+      if (c.kind === 'lacing') {
+        cordItems.push(`${prefix}lacing${c.along ? ` along ${c.along}` : ''} (${c.pairs ?? 5} pairs${c.bow ? ', bow' : ''})`);
+      } else {
+        cordItems.push(`${prefix}${c.kind}${c.along ? ` along ${c.along}` : ''}${c.bow ? ' (bow)' : ''}`);
+      }
+    }
+    for (const e of g?.elastics ?? []) {
+      const spec = e.length !== undefined ? `${Math.round(e.length * 1000)} mm` : `${Math.round((e.ratio ?? 0.75) * 100)}%`;
+      elasticItems.push(`${e.along} (${spec})`);
+    }
+    for (const e of cloth.elastics ?? []) {
+      const along = Array.isArray(e.along) ? e.along.map((s) => `${s.piece}.${s.edge}`).join('+') : `${e.along.piece}.${e.along.edge}`;
+      const label = e.name ? `${e.name} along ${along}` : along;
+      const spec = e.length !== undefined ? `${Math.round(e.length * 1000)} mm` : `${Math.round((e.ratio ?? 0.75) * 100)}%`;
+      elasticItems.push(`${label} (${spec})`);
+    }
+    for (const a of g?.attached ?? []) {
+      for (const ae of a.elastics ?? []) {
+        elasticItems.push(`${a.name} (${Math.round((ae.ratio ?? 0.75) * 100)}%)`);
+      }
+    }
+    for (const r of g?.rods ?? []) {
+      rodItems.push(`${r.along} (${r.kind ?? 'spiralSteel'})`);
+    }
+    const q = g?.quilting ?? (typeof g?.lining === 'object' && g.lining ? g.lining.quilting : undefined);
+    if (q) {
+      quiltItems.push(
+        typeof q === 'object'
+          ? `${q.pattern ?? 'diamond'}${q.spacing ? ` ${Math.round(q.spacing * 1000)} mm` : ''}`
+          : 'diamond',
+      );
+    }
+    const baseYoung = cloth.materialOverrides?.young ?? 0;
+    const rigidSceneFabric = Object.values(cloth.sceneFabrics ?? {}).some((sf) => sf.young >= 1e8);
+    const rigidPiece =
+      baseYoung >= 1e8 ||
+      rigidSceneFabric ||
+      (g?.collar?.materialOverrides?.young ?? 0) >= 1e8 ||
+      (g?.pieceFabrics ?? []).some((pf) => (pf.materialOverrides?.young ?? 0) >= 1e8) ||
+      (g?.attached ?? []).some((a) => a.pressed || (a.bend !== undefined && Math.abs(a.bend) > 0) || (a.materialOverrides?.young ?? 0) >= 1e8) ||
+      (Array.isArray(g?.inserts) ? g.inserts : []).some((ins) => (ins.materialOverrides?.young ?? 0) >= 1e8) ||
+      (cloth.pieces ?? []).some((cp) => (cp.stiffnessScale ?? 1) * baseYoung >= 1e8);
+    if (g?.pressed || rigidPiece) needsShaping = true;
+  }
+
+  if (cordItems.length) lines.push(`Notions \u2014 cords: ${countRepeats(cordItems).join('; ')}`);
+  if (elasticItems.length) lines.push(`Notions \u2014 elastics: ${countRepeats(elasticItems).join('; ')}`);
+  if (rodItems.length) lines.push(`Boning / rods: ${countRepeats(rodItems).join('; ')}`);
+  if (quiltItems.length) lines.push(`Quilting: batting / wadding layer required (${[...new Set(quiltItems)].join(', ')})`);
+  if (needsShaping) lines.push('Shaping: steam-blocked / rigid stiffener insert required where marked');
+
   const sa = o.seamAllowanceMm ?? 0, hem = o.hemAllowanceMm ?? sa;
   const byLine = Object.entries(o.edgeAllowanceMm ?? {}).map(([k, v]) => `${k} ${v}`).join(', ');
   lines.push(sa > 0 ? `${sa} mm seam allowance included, hem ${hem} mm${byLine ? `; ${byLine} mm` : ''}` : `Net sewing lines: add your own allowance${hem > 0 ? ` (hem ${hem} mm included)` : ''}`);
@@ -308,7 +379,7 @@ export function fabricLayouts(pieces: PatternPiece[], options: PatternLayoutOpti
   }
   return [...groups.entries()].map(([k, list]) => {
     const [fabric, use, colour] = JSON.parse(k) as [string, string, string];
-    const layout = layoutPattern(list, { ...options, fold: false, titleBlock: undefined, widthMm: fabricWidthMm, marginMm: 10 });
+    const layout = layoutPattern(list, { ...options, fold: false, alignGrain: true, titleBlock: undefined, widthMm: fabricWidthMm, marginMm: 10 });
     const lengthMm = Math.ceil(layout.height);
     return {
       fabric, ...(use === 'lining' ? { use: 'lining' as const } : {}), ...(byColour && colour ? { colour } : {}), widthMm: fabricWidthMm, lengthMm,
@@ -329,7 +400,7 @@ export function cutLayoutSvg(pieces: PatternPiece[], layouts: FabricLayout[], ti
   const width = Math.max(100, ...layouts.map((l) => l.layout.width));
   for (const l of layouts) {
     const group = pieces.filter((p) => l.pieces.includes(p.name));
-    const one = patternSvg(group, title, { ...options, fold: false, titleBlock: undefined, widthMm: l.widthMm, marginMm: 10 });
+    const one = patternSvg(group, title, { ...options, fold: false, alignGrain: true, titleBlock: undefined, widthMm: l.widthMm, marginMm: 10 });
     const inner = one.slice(one.indexOf('>', one.indexOf('<svg')) + 1, one.lastIndexOf('</svg>')).replace(/<title>[^<]*<\/title>\n?/, '');
     const head = `${fabricLabel(l.fabric)}${l.use ? ` ${l.use}` : ''}${l.colour ? ` ${l.colour}` : ''}: ${Math.round(l.widthMm / 10)} cm wide, buy ${l.metres.toFixed(1)} m (${l.yards} yd); single layer, grain along the selvedge`;
     parts.push(`<text x="0" y="${(y + 9).toFixed(1)}" font-size="7" font-family="sans-serif">${head.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`);

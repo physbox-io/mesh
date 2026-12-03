@@ -59,6 +59,8 @@ export interface PatternLayoutOptions {
   widthMm?: number;
   /** Draw each mirror pair once (cut 2) and halve each symmetric piece on its fold (cut 1 on fold). Default false: every piece whole. */
   fold?: boolean;
+  /** Rotate off-grain pieces (when not halved on a fold) by `-grain` degrees so their grainline arrow runs vertically along the selvedge. */
+  alignGrain?: boolean;
   /** Lines for a title block (garment, size, fabric, allowances), drawn with a 50 mm test square. */
   titleBlock?: string[];
   /** Clear border round the sheet, mm (default 20). */
@@ -157,6 +159,8 @@ interface DrawOptions {
   notches: { k: number; t: number }[];
   /** Halve it on the line x = foldAt (mm, its own frame), keeping x >= foldAt. */
   foldAt?: number;
+  /** Rotate off-grain pieces (when foldAt is unset) so their grainline arrow runs vertically along the selvedge. */
+  alignGrain?: boolean;
   names: string[];
   cut: string;
 }
@@ -187,9 +191,16 @@ function drawPiece(p: PatternPiece, o: DrawOptions): Drawn | null {
 
 function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   if (p.outline.length < 3) return null;
-  const at = (i: number): Pt => ({ x: p.uv[i][0] * MM, y: -p.uv[i][1] * MM });
+  const rawGrain = p.grain ?? 0;
+  const align = !!(o.alignGrain && o.foldAt === undefined && Math.abs(rawGrain) >= 1e-6);
+  const rotRad = align ? -(rawGrain * Math.PI) / 180 : 0;
+  const cosR = Math.cos(rotRad), sinR = Math.sin(rotRad);
+  const at = (i: number): Pt => {
+    const x = p.uv[i][0] * MM, y = -p.uv[i][1] * MM;
+    return align ? { x: x * cosR - y * sinR, y: x * sinR + y * cosR } : { x, y };
+  };
   const m = p.outline.length;
-  const net = netOf(p);
+  const net = align ? p.outline.map(at) : netOf(p);
   const edge = (k: number): FlatEdge => p.edges?.[((k % m) + m) % m] ?? {};
   // A hem sewn to something (a ruffle on it) is a seam there, not turned up.
   // A lining's edge sewn to a turn-up is seamed (with its jump pleat past it), not hemmed.
@@ -327,11 +338,11 @@ function drawPieceNow(p: PatternPiece, o: DrawOptions): Drawn | null {
   }
 
   const label = deepPoint(shown, holes.map((h) => h.sew ?? h.cut));
-  const gDeg = p.grain ?? 0;
+  const gDeg = align ? 0 : rawGrain;
   const gRad = (gDeg * Math.PI) / 180;
   const gDir = { x: -Math.sin(gRad), y: Math.cos(gRad) };
   const chord = Math.abs(gDeg) < 1e-6
-    ? (() => { const vc = verticalChord(shown, label.x, label.y); return vc ? [vc[0] - label.y, vc[1] - label.y] as [number, number] : null; })()
+    ? (() => { const vc = verticalChord(shown, label.x, label.y); return vc ? [vc[0] - label.y, vc[1] - label.y] as [number, number] : lineChord(shown, label, gDir); })()
     : lineChord(shown, label, gDir);
   const grain = chord ? (() => {
     const t0 = chord[0] + 0.12 * (chord[1] - chord[0]);
@@ -483,7 +494,7 @@ export function drawPieces(pieces: PatternPiece[], options?: PatternLayoutOption
   const notches = placeNotches(sorted, sorted.map((p) => wedgeEdges(p).edges));
   const notchOf = new Map(sorted.map((p, i) => [p, notches[i]]));
   return cutPlan(sorted, !!options?.fold)
-    .map((c) => drawPiece(c.piece, { sa, hem, byLine, notches: notchOf.get(c.piece) ?? [], names: c.names, cut: c.cut, ...(c.foldAt !== undefined ? { foldAt: c.foldAt } : {}) }))
+    .map((c) => drawPiece(c.piece, { sa, hem, byLine, notches: notchOf.get(c.piece) ?? [], names: c.names, cut: c.cut, ...(c.foldAt !== undefined ? { foldAt: c.foldAt } : {}), ...(options?.alignGrain ? { alignGrain: true } : {}) }))
     .filter((d): d is Drawn => !!d);
 }
 

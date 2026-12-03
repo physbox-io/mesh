@@ -25,7 +25,7 @@ import { contourStep, edgeStep, findCrossings, regionStep, untangleMesh } from '
 import { clothMemoised } from './clothMemo';
 import { closingSpan, exactMeshDistance, gridOver, isCreaseFree, meshSdfWithin, nearestSeededPacked, packTriangles, sampleGrid, sampleGridXYZ, sheetSeeds, spanAt, triangleNeighbours, type Grid, type NearestHit } from './formSdf';
 import { fabricMaterial } from './clothMesh';
-import { garmentSettings } from './garments';
+import { garmentSettings, sleeveCut } from './garments';
 import { ontoField, surfaceNet } from './surfaceNets';
 import { coarsenSurface, curvatureSize } from './surfaceCoarsen';
 import { boundaryLoops, clipSurface, refineNear, collapseShortBoundaryEdges, compact, healFlatTriangles, insertPoint, splitAlong, splitPanels } from './garmentSurface';
@@ -1049,22 +1049,31 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // the same at a point's mirror image.
   let sameSides: boolean;
   {
-    const m = (p: number[]) => [-p[0], p[1], p[2]];
-    let field = 0, drafted = 0;
-    for (const p of points) {
-      const a = cutsAt(p), b = cutsAt(m(p));
-      if (Math.min(Math.abs(a), Math.abs(b)) < 2 * H) drafted = Math.max(drafted, Math.abs(a - b));
-      // What the cuts take away need not be the same either side (a hand past a cuff).
-      if (Math.max(a, b) < -2 * H) continue;
-      const u = [p[0], p[1], p[2] - sinkAt(p)];
-      drafted = Math.max(drafted, Math.abs(sinkAt(m(p)) - sinkAt(p)), Math.abs(sculpt.at(m(u)) - sculpt.at(u)));
-      // As the surface is read (fieldPoint): off the grid, whose nodes need not lie the same either side, a shell the same both sides read up to half a millimetre apart.
-      const mu = m(u);
-      field = Math.max(field, Math.abs(fieldPoint(mu[0], mu[1], mu[2]) - fieldPoint(u[0], u[1], u[2])));
-      // Once either side differs past what is the same, it is not: the rest need not be read.
-      if (field > SAME_SURFACE || drafted > SAME_SIDES) break;
+    const d = garmentSettings(draft);
+    const explicitAsym =
+      !!(d.over && d.over !== 'head') ||
+      Math.abs((d.sleeveL ?? d.sleeve ?? 0) - (d.sleeveR ?? d.sleeve ?? 0)) > 1e-6 ||
+      sleeveCut(draft, 'armL') !== sleeveCut(draft, 'armR');
+    if (explicitAsym) {
+      sameSides = false;
+    } else {
+      const m = (p: number[]) => [-p[0], p[1], p[2]];
+      let field = 0, drafted = 0;
+      for (const p of points) {
+        const a = cutsAt(p), b = cutsAt(m(p));
+        if (Math.min(Math.abs(a), Math.abs(b)) < 2 * H) drafted = Math.max(drafted, Math.abs(a - b));
+        // What the cuts take away need not be the same either side (a hand past a cuff).
+        if (Math.max(a, b) < -2 * H) continue;
+        const u = [p[0], p[1], p[2] - sinkAt(p)];
+        drafted = Math.max(drafted, Math.abs(sinkAt(m(p)) - sinkAt(p)), Math.abs(sculpt.at(m(u)) - sculpt.at(u)));
+        // As the surface is read (fieldPoint): off the grid, whose nodes need not lie the same either side, a shell the same both sides read up to half a millimetre apart.
+        const mu = m(u);
+        field = Math.max(field, Math.abs(fieldPoint(mu[0], mu[1], mu[2]) - fieldPoint(u[0], u[1], u[2])));
+        // Once either side differs past what is the same, it is not: the rest need not be read.
+        if (field > SAME_SURFACE || drafted > SAME_SIDES) break;
+      }
+      sameSides = field <= SAME_SURFACE && drafted <= SAME_SIDES;
     }
-    sameSides = field <= SAME_SURFACE && drafted <= SAME_SIDES;
   }
   const clipped = clipSurface(points, tris, cutsAt);
   tris = clipped.tris;
@@ -1295,7 +1304,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
           (c, _, t) => inParts(sm.on, t) && (triFront[t] || c[1] < (limb ? limb.section(Math.min(limb.length, Math.max(0, alongLimb(sm.on[0], c)))).c[1] : centreY(c[2]))),
           true,
           undefined,
-          !limb,
+          !limb || sm.on[0] === 'head',
         );
         break;
       }
@@ -1613,21 +1622,93 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // triangulated apart, differ by a few per cent (a dart, 182 against 198 mm).
   if (sameSides) {
     const scale = vertexEdgeScale(points.length, tris, points, H);
-    const len = new Map<string, number>();
-    for (const l of [...seams, ...edges]) {
-      // On the middle (a centre seam, cut a little off it where it met a locked point), not a side's.
-      const [a, b] = l.path.map((q) => points[q]), mx = (a[0] + b[0]) / 2;
-      const localH = 0.5 * (scale.mean[l.path[0]] + scale.mean[l.path[1]]);
-      if (onMiddle(l.name) || Math.abs(mx) < 0.25 * localH) continue;
-      const k = `${mx > 0 ? '+' : '-'}${l.name}`;
-      len.set(k, (len.get(k) ?? 0) + Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+    const posTol = Math.max(0.025, 1.5 * scale.globalMean);
+    if (inserts.length) {
+      const midOf = (pi: ShellInsert) => [0, 1, 2].map((c) => (pi.ends[0][c] + pi.ends[1][c]) / 2);
+      const lenOf = (pi: ShellInsert) => Math.hypot(pi.ends[0][0] - pi.ends[1][0], pi.ends[0][1] - pi.ends[1][1], pi.ends[0][2] - pi.ends[1][2]);
+      for (let i = 0; i < inserts.length; i++) {
+        const pi = inserts[i], mi = midOf(pi), li = lenOf(pi);
+        if (Math.abs(mi[0]) < Math.max(0.012, 0.5 * scale.globalMean) && Math.abs(pi.ends[0][0] + pi.ends[1][0]) < posTol) continue;
+        const hasMate = inserts.some((pj, j) => {
+          if (j === i) return false;
+          const mj = midOf(pj), lj = lenOf(pj);
+          return Math.hypot(mi[0] + mj[0], mi[1] - mj[1], mi[2] - mj[2]) <= posTol && Math.min(li, lj) >= 0.7 * Math.max(li, lj);
+        });
+        if (!hasMate) { sameSides = false; break; }
+      }
     }
-    const other = (name: string) => name.replace(/L(?=\d*$)/, '\u0001').replace(/R(?=\d*$)/, 'L').replace('\u0001', 'R');
-    for (const [k, v] of len) {
-      const side = k[0], name = k.slice(1), img = (side === '+' ? '-' : '+') + other(name), self = (side === '+' ? '-' : '+') + name;
-      const w = Math.max(len.get(img) ?? 0, len.get(self) ?? 0);
-      // Not a few millimetres of a line by the middle: a line drawn one side runs triangles long.
-      if (v > 2 * scale.globalMean && w < LINE_SAME * v) { sameSides = false; break; }
+    if (sameSides) {
+      type SideGroup = {
+        side: '+' | '-';
+        kind: 'S' | 'O' | 'E';
+        edge: boolean;
+        name: string;
+        len: number;
+        cx: number; cy: number; cz: number;
+        t00: number; t11: number; t22: number; t01: number; t02: number; t12: number;
+      };
+      const groups = new Map<string, SideGroup>();
+      const addSeg = (side: '+' | '-', kind: 'S' | 'O' | 'E', edge: boolean, name: string, pa: number[], pb: number[]) => {
+        const dl = Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
+        if (dl < 1e-9) return;
+        const k = `${side}|${kind}|${name}`;
+        let g = groups.get(k);
+        if (!g) {
+          g = { side, kind, edge, name, len: 0, cx: 0, cy: 0, cz: 0, t00: 0, t11: 0, t22: 0, t01: 0, t02: 0, t12: 0 };
+          groups.set(k, g);
+        }
+        const sgn = side === '+' ? 1 : -1;
+        const mx = sgn * (pa[0] + pb[0]) * 0.5, my = (pa[1] + pb[1]) * 0.5, mz = (pa[2] + pb[2]) * 0.5;
+        const tx = (sgn * (pb[0] - pa[0])) / dl, ty = (pb[1] - pa[1]) / dl, tz = (pb[2] - pa[2]) / dl;
+        g.len += dl;
+        g.cx += dl * mx; g.cy += dl * my; g.cz += dl * mz;
+        g.t00 += dl * tx * tx; g.t11 += dl * ty * ty; g.t22 += dl * tz * tz;
+        g.t01 += dl * tx * ty; g.t02 += dl * tx * tz; g.t12 += dl * ty * tz;
+      };
+      for (const { l, edge, open } of [...seams.map((s) => ({ l: s, edge: false, open: !!s.open })), ...edges.map((e) => ({ l: e, edge: true, open: false }))]) {
+        if (onMiddle(l.name)) continue;
+        const pa = points[l.path[0]], pb = points[l.path[1]];
+        const localH = 0.5 * (scale.mean[l.path[0]] + scale.mean[l.path[1]]);
+        // On the middle (a centre seam, cut a little off it where it met a locked point), not a side's.
+        if (Math.abs(pa[0]) < 0.25 * localH && Math.abs(pb[0]) < 0.25 * localH) continue;
+        const kind: 'S' | 'O' | 'E' = edge ? 'E' : open ? 'O' : 'S';
+        if ((pa[0] > 0 && pb[0] < 0) || (pa[0] < 0 && pb[0] > 0)) {
+          const u = pa[0] / (pa[0] - pb[0]);
+          const pm = [0, pa[1] + u * (pb[1] - pa[1]), pa[2] + u * (pb[2] - pa[2])];
+          addSeg(pa[0] > 0 ? '+' : '-', kind, edge, l.name, pa, pm);
+          addSeg(pb[0] > 0 ? '+' : '-', kind, edge, l.name, pm, pb);
+        } else {
+          addSeg(pa[0] + pb[0] >= 0 ? '+' : '-', kind, edge, l.name, pa, pb);
+        }
+      }
+      const other = (name: string) => name.replace(/L(?=\d*$)/, '\u0001').replace(/R(?=\d*$)/, 'L').replace('\u0001', 'R');
+      for (const g of groups.values()) {
+        const v = g.len;
+        const opp = g.side === '+' ? '-' : '+';
+        const img = groups.get(`${opp}|${g.kind}|${other(g.name)}`);
+        const self = groups.get(`${opp}|${g.kind}|${g.name}`);
+        const mate = img && self ? (img.len >= self.len ? img : self) : (img ?? self);
+        const w = mate?.len ?? 0;
+        if (w === 0) {
+          // Never ignore a named seam/dart/curve on one side; only allow tiny boundary dust near x = 0 on 'edge'.
+          const dust = !g.edge ? 0 : g.name === 'edge' ? 2 * scale.globalMean : 0.35 * scale.globalMean;
+          if (v > dust) { sameSides = false; break; }
+          continue;
+        }
+        const minCheck = g.edge ? 2 * scale.globalMean : 0.5 * scale.globalMean;
+        const ratioMin = v > 2 * scale.globalMean ? 0.65 : LINE_SAME;
+        if (v > minCheck) {
+          if (w < ratioMin * v) { sameSides = false; break; }
+          const cDist = Math.hypot(g.cx / v - mate!.cx / w, g.cy / v - mate!.cy / w, g.cz / v - mate!.cz / w);
+          if (cDist > posTol) { sameSides = false; break; }
+          if (v > 2 * scale.globalMean && w > 2 * scale.globalMean) {
+            const d00 = g.t00 / v - mate!.t00 / w, d11 = g.t11 / v - mate!.t11 / w, d22 = g.t22 / v - mate!.t22 / w;
+            const d01 = g.t01 / v - mate!.t01 / w, d02 = g.t02 / v - mate!.t02 / w, d12 = g.t12 / v - mate!.t12 / w;
+            const tDiff = Math.sqrt(d00 * d00 + d11 * d11 + d22 * d22 + 2 * (d01 * d01 + d02 * d02 + d12 * d12));
+            if (tDiff > 0.4) { sameSides = false; break; }
+          }
+        }
+      }
     }
   }
   if (sameSides) {

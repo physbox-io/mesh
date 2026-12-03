@@ -16,6 +16,7 @@ import { objectReply } from '../src/utils/objectReply';
 import { cutCommands } from '../src/hooks/mcp/cutCommands';
 import { bodyFormNode } from '../src/utils/cloth/clothNodes';
 import { useStore } from '../src/store/useStore';
+import { bonedGownPreset, dartedSheathPreset, shirtAndJacketPreset } from '../src/presets/clothPresets';
 
 const form = clampBodyForm({ figure: 'female' });
 const L = bodyLandmarks(form);
@@ -312,6 +313,144 @@ describe('Asymmetric Garment Audit Fixes', () => {
       expect(cs!.triCount).toBeGreaterThan(50);
       expect(cs!.bboxMm).toBeTruthy();
       expect(cs!.bboxMm!.size[2]).toBeGreaterThan(400);
+    }, 120000);
+  });
+
+  describe('6. sameSides asymmetric feature preservation vs symmetric mirror pairing', () => {
+    it('preserves a single short (3 cm) open slit curve on -x (x = -0.08) instead of erasing it via +x mirror', () => {
+      const draft: GarmentDraft = {
+        garment: 'skirt',
+        fitTo: 'form',
+        length: 0.45,
+        curves: [
+          {
+            kind: 'open',
+            name: 'short_right_slit',
+            points: [
+              [-0.08, -0.14, L.hipZ + 0.02],
+              [-0.08, -0.14, L.hipZ - 0.01],
+            ],
+          },
+        ],
+      };
+      const shell = garmentShell(draft, form);
+      expect(shell.mirror).toBeUndefined();
+      const slit = shell.seams.filter((s) => s.name === 'short_right_slit');
+      expect(slit.length).toBeGreaterThan(0);
+      expect(slit.every((s) => s.open)).toBe(true);
+      const xs = slit.flatMap((s) => s.path.map((i) => shell.points[i][0]));
+      expect(Math.max(...xs)).toBeLessThan(-0.04);
+    }, 120000);
+
+    it('preserves a single short (3 cm) dart on -x (x = -0.08) instead of erasing it via +x mirror', () => {
+      const draft: GarmentDraft = {
+        garment: 'skirt',
+        fitTo: 'form',
+        length: 0.45,
+        darts: [
+          {
+            name: 'short_right_dart',
+            apex: { z: 'waist', dz: -0.03, x: -0.08 },
+            direction: [0, 0, 1],
+            length: 0.03,
+          },
+        ],
+      };
+      const shell = garmentShell(draft, form);
+      expect(shell.mirror).toBeUndefined();
+      const dart = shell.seams.filter((s) => s.name === 'short_right_dart');
+      expect(dart.length).toBeGreaterThan(0);
+      const xs = dart.flatMap((s) => s.path.map((i) => shell.points[i][0]));
+      expect(Math.max(...xs)).toBeLessThan(-0.04);
+    }, 120000);
+
+    it('preserves asymmetric-height +x and -x seams (waistZ + 0.08 vs waistZ - 0.04) instead of mirroring +x onto -x', () => {
+      const zPlus = L.waistZ + 0.08;
+      const zMinus = L.waistZ - 0.04;
+      const draft: GarmentDraft = {
+        garment: 'dress',
+        fitTo: 'form',
+        sleeve: 0,
+        seams: [
+          {
+            name: 'tierL',
+            point: [0, 0, zPlus],
+            normal: [0, 0, 1],
+            on: ['frontL', 'backL'],
+            x: [0.002, 1],
+          },
+          {
+            name: 'tierR',
+            point: [0, 0, zMinus],
+            normal: [0, 0, 1],
+            on: ['frontR', 'backR'],
+            x: [-1, -0.002],
+          },
+        ],
+      };
+      const shell = garmentShell(draft, form);
+      expect(shell.mirror).toBeUndefined();
+      const leftZs = shell.seams.filter((s) => s.name === 'tierL').flatMap((s) => s.path.map((i) => shell.points[i][2]));
+      const rightZs = shell.seams.filter((s) => s.name === 'tierR').flatMap((s) => s.path.map((i) => shell.points[i][2]));
+      expect(leftZs.length).toBeGreaterThan(3);
+      expect(rightZs.length).toBeGreaterThan(3);
+      const mean = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
+      // Left tier sits ~12 cm higher than right tier.
+      expect(mean(leftZs) - mean(rightZs)).toBeGreaterThan(0.09);
+    }, 120000);
+
+    it('preserves asymmetric-angle curves sharing the same [|x|, y, z] centroid and asymmetric sleeveCutL/sleeveCutR', () => {
+      const zMid = L.hipZ;
+      const angleDraft: GarmentDraft = {
+        garment: 'skirt',
+        fitTo: 'form',
+        length: 0.5,
+        curves: [
+          {
+            kind: 'seam',
+            name: 'slashL',
+            points: [
+              [0.04, -0.14, zMid - 0.04],
+              [0.12, -0.14, zMid + 0.04],
+            ],
+          },
+          {
+            kind: 'seam',
+            name: 'slashR',
+            points: [
+              [-0.04, -0.14, zMid + 0.04],
+              [-0.12, -0.14, zMid - 0.04],
+            ],
+          },
+        ],
+      };
+      const angleShell = garmentShell(angleDraft, form);
+      expect(angleShell.mirror).toBeUndefined();
+      expect(angleShell.seams.some((s) => s.name === 'slashL')).toBe(true);
+      expect(angleShell.seams.some((s) => s.name === 'slashR')).toBe(true);
+
+      const cutDraft: GarmentDraft = {
+        garment: 'tshirt',
+        fitTo: 'form',
+        sleeve: 0.35,
+        sleeveCutL: 'raglan',
+        sleeveCutR: 'setIn',
+      };
+      const cutShell = garmentShell(cutDraft, form);
+      expect(cutShell.mirror).toBeUndefined();
+    }, 120000);
+
+    it('keeps exact mirror pairs (shell.mirror defined) on symmetric preset garments', () => {
+      const symCases: Array<{ label: string; draft: GarmentDraft; meas: typeof form }> = [
+        { label: 'bonedGown', draft: bonedGownPreset.nodes[1].cloth!.garment!, meas: bonedGownPreset.nodes[0].bodyForm! },
+        { label: 'shirt', draft: shirtAndJacketPreset.nodes[1].cloth!.garment!, meas: shirtAndJacketPreset.nodes[0].bodyForm! },
+        { label: 'jacket', draft: shirtAndJacketPreset.nodes[2].cloth!.garment!, meas: shirtAndJacketPreset.nodes[0].bodyForm! },
+        { label: 'dartedSheath', draft: dartedSheathPreset.nodes[1].cloth!.garment!, meas: dartedSheathPreset.nodes[0].bodyForm! },
+      ];
+      for (const c of symCases) {
+        const sh = garmentShell(c.draft, c.meas);
+        expect(sh.mirror, `${c.label} should keep exact mirror`).toBeDefined();
+      }
     }, 120000);
   });
 });
