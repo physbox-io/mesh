@@ -10,9 +10,9 @@
  * Z-up, metres, in the form's frame; +x the wearer's left, -y the front.
  */
 
-import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentInsert, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
+import type { BodyFormMeasurements, ClothMaterial, EdgeProfile, GarmentDart, GarmentDraft, GarmentHeight, GarmentInsert, GarmentPlane, GarmentPlaneSeam } from '../../types/cloth';
 import { mirrorSide, shellLines, type ResolvedGarmentCurve } from './garmentCurves';
-import { resolveGarmentPoint } from './garmentPoint';
+import { resolveGarmentHeight, resolveGarmentHeightRange, resolveGarmentPoint } from './garmentPoint';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
 import { DRAFT_ELBOW, ELBOW_ROOM, defaultLimbGirths, formLimbs, type FormLimb, type LimbName } from './formLimbs';
 import { garmentSettings, sleeveCut, sleevePieces } from './garments';
@@ -23,8 +23,8 @@ import { edgeOf, profileAt } from './edgeProfile';
 import { CAP_NEED, capEase } from './garmentFullness';
 import { diamondOutline } from './garmentInserts';
 
-type ResolvedPlane = Omit<GarmentPlane, 'point'> & { point: number[] };
-type ResolvedPlaneSeam = Omit<GarmentPlaneSeam, 'point'> & { point: number[] };
+type ResolvedPlane = Omit<GarmentPlane, 'point' | 'z'> & { point: number[]; z?: [number, number] };
+type ResolvedPlaneSeam = Omit<GarmentPlaneSeam, 'point' | 'z'> & { point: number[]; z?: [number, number] };
 
 /** A part of the form, or a web: a sheet strung between a limb's underside and the body's side, as a batwing is. */
 export type Part = 'skin' | LimbName | 'webL' | 'webR';
@@ -212,7 +212,7 @@ export function garmentPlan(draft: GarmentDraft, form: BodyFormMeasurements, lay
   // ---- On the body: from the neck (a bodice), or from a band (at the waist
   // or at a height): down to a hem.
   const fromWaist = d.top !== 'neck';
-  const waistTop = (typeof d.top === 'number' ? d.top : L.waistZ) - (d.legs ? 0.02 * s : 0);
+  const waistTop = resolveGarmentHeight(d.top !== 'neck' ? (d.top ?? 'waist') : 'waist', form) - (d.legs ? 0.02 * s : 0);
   const topZ = fromWaist ? waistTop : L.hpsZ;
   const topOff = standOff(d.waistEase ?? 0.02, layer);
   // A trouser hem is down the leg hung straight (garmentShell, straightened):
@@ -501,7 +501,7 @@ function ownRound(draft: GarmentDraft, form: BodyFormMeasurements): { d: Garment
     if (!d.mirror) return [{ d, apex: formPlace(a, form), limb: a.limb as LimbName }];
     // A pair: on the other limb too, its face mirrored, each named by its side.
     const other = (a.limb.endsWith('L') ? `${a.limb.slice(0, -1)}R` : `${a.limb.slice(0, -1)}L`) as LimbName;
-    const b = { ...a, limb: other, face: [-a.face[0], a.face[1], a.face[2]] };
+    const b = { ...a, limb: other, ...(a.face ? { face: [-a.face[0], a.face[1], a.face[2]] } : {}) };
     return [
       { d: { ...d, name: `${d.name}${a.limb.slice(-1)}` }, apex: formPlace(a, form), limb: a.limb as LimbName },
       { d: { ...d, name: `${d.name}${other.slice(-1)}`, apex: b }, apex: formPlace(b, form), limb: other },
@@ -513,9 +513,11 @@ function ownRound(draft: GarmentDraft, form: BodyFormMeasurements): { d: Garment
 function roundDarts(draft: GarmentDraft, form: BodyFormMeasurements): GarmentSeam[] {
   const limbs = formLimbs(form);
   return ownRound(draft, form).map(({ d, limb }) => {
-    const a = d.apex as { limb: LimbName; along: number | 'joint'; dAlong?: number; face: number[] };
-    const L = limbs[limb], sAt = Math.min(L.length, Math.max(0, (a.along === 'joint' ? L.path.jointAt : a.along * L.length) + (a.dAlong ?? 0)));
-    return { kind: 'limbDart' as const, name: d.name, limb, s: sAt, toward: a.face.slice(0, 3) };
+    const a = d.apex as { limb: LimbName; along: number | 'joint' | 'apex'; dAlong?: number; face?: number[] };
+    const L = limbs[limb];
+    const baseS = a.along === 'joint' ? L.path.jointAt : a.along === 'apex' ? L.length : a.along * L.length;
+    const sAt = Math.min(L.length, Math.max(0, baseS + (a.dAlong ?? 0)));
+    return { kind: 'limbDart' as const, name: d.name, limb, s: sAt, toward: (a.face ?? L.path.tangent(sAt)).slice(0, 3) };
   });
 }
 
@@ -532,8 +534,18 @@ const draftDarts = (draft: GarmentDraft, form: BodyFormMeasurements) => (Array.i
  * `p` (a point on the body), on that face: where it reaches, as the shell
  * cuts it (its `on`, `front`, `z` and `x`).
  */
+function resolvePlane<T extends GarmentPlane>(raw: T, form: BodyFormMeasurements): Omit<T, 'point' | 'z'> & { point: number[]; z?: [number, number] } {
+  const { point: _pt, z, ...rest } = raw;
+  void _pt;
+  return {
+    ...rest,
+    point: resolveGarmentPoint(raw.point, form),
+    ...(z ? { z: resolveGarmentHeightRange(z as [GarmentHeight, GarmentHeight], form) } : {}),
+  };
+}
+
 function seamedNear(draft: GarmentDraft, form: BodyFormMeasurements, p: number[], front: boolean, r: number): boolean {
-  return (draft.seams ?? []).map((sm) => ({ ...sm, point: resolveGarmentPoint(sm.point, form) })).flatMap((sm) => (sm.mirror ? [sm, mirrored(sm)] : [sm])).some((sm) => {
+  return (draft.seams ?? []).map((sm) => resolvePlane(sm, form)).flatMap((sm) => (sm.mirror ? [sm, mirrored(sm)] : [sm])).some((sm) => {
     if (!matchesOnMask(sm.on, 'skin', front, p[0])) return false;
     if (sm.front !== undefined && sm.front !== front) return false;
     if (sm.z && (p[2] < sm.z[0] || p[2] > sm.z[1])) return false;
@@ -589,12 +601,12 @@ function mirrored<T extends ResolvedPlane>(pl: T): T {
 /** The draft's own cuts and seams, after the kind's, each with its mirror image if asked (a pair named L and R). */
 function addDraftPlanes(draft: GarmentDraft, form: BodyFormMeasurements, cuts: GarmentCut[], seams: GarmentSeam[]) {
   for (const raw of draft.cuts ?? []) {
-    const c = { ...raw, point: resolveGarmentPoint(raw.point, form) };
+    const c = resolvePlane(raw, form);
     cuts.push({ kind: 'plane', ...c });
     if (c.mirror) cuts.push({ kind: 'plane', ...mirrored(c) });
   }
   for (const raw of draft.seams ?? []) {
-    const sm = { ...raw, point: resolveGarmentPoint(raw.point, form) };
+    const sm = resolvePlane(raw, form);
     if (!sm.mirror) { seams.push({ kind: 'plane', ...sm }); continue; }
     // Which of the pair is the wearer's left: by where it passes, else where it
     // is limited to, else the part it is on, else which way it leans. A plane

@@ -1,5 +1,5 @@
 /**
- * Full 13-preset WebGPU acceptance sweep:
+ * Full 14-preset WebGPU acceptance sweep:
  *   - 2x coloured constraint iterations per stretch pass
  *   - Air/wind + wakes, self contact + sagitta, layer contact, swept CCD (with CPU Bridson fallback)
  *   - GPU settle timing (15 passes)
@@ -37,8 +37,8 @@ interface AcceptMeta {
 
 const DEFAULT_PRESETS = [
   'tshirt_on_form', 'skirt_on_form', 'dress_on_form', 'darted_sheath_on_form',
-  'knitwear_on_form', 'menswear_on_form', 'shirt_and_jacket_on_form', 'tailored_outfit_on_form',
-  'ballgown_on_form', 'boned_gown_on_form', 'urban_collection', 'shade_sail', 'flag_in_wind',
+  'gathers_and_pleats_on_form', 'knitwear_on_form', 'menswear_on_form', 'shirt_and_jacket_on_form',
+  'tailored_outfit_on_form', 'ballgown_on_form', 'boned_gown_on_form', 'urban_collection', 'shade_sail', 'flag_in_wind',
 ];
 
 const post = (o: object) => fetch('/__bench', { method: 'POST', body: JSON.stringify({ at: new Date().toISOString(), test: 'accept', ...o }) }).catch(() => {});

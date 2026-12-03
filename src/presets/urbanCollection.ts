@@ -23,6 +23,7 @@ import { garmentNode, lazyBodyFormNode as bodyFormNode } from '../utils/cloth/cl
 import { bodyFormSection, bodyLandmarks } from '../utils/cloth/bodyForm';
 import { formLimbs } from '../utils/cloth/formLimbs';
 import { garmentPlan } from '../utils/cloth/garmentPlan';
+import { brimShape } from '../utils/cloth/sewOnShapes';
 import type { BodyFormMeasurements } from '../types/cloth';
 
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
@@ -126,13 +127,21 @@ function pufferLook(x: number): SceneNode[] {
   // The band: the head's oval there stood off by its ease.
   const bh = half + 0.004, bd = deep + 0.004, bandC = Math.PI * (3 * (bh + bd) - Math.sqrt((3 * bh + bd) * (bh + 3 * bd)));
   // The peak round the front third of the band, to the temples (round the front quarter, it stuck out as a duck's bill).
-  const PEAK = peakOutline(bh, bd, 2 * CAP_PEAK * bandC, 0.07);
+  const bandPts = Array.from({ length: 96 }, (_, k) => {
+    const a = (2 * Math.PI * k) / 96;
+    return [bh * Math.sin(a), -bd * Math.cos(a), 0];
+  });
+  const [peak] = brimShape(
+    { along: 'top', length: bandC, closed: true, linePoints: bandPts },
+    { name: 'peak', span: [r4(1 - CAP_PEAK), CAP_PEAK], depth: 0.07, bend: CAP_CURVE, board: true, material: 'canvas', rgba: [0.09, 0.13, 0.3, 1] },
+  );
+  const peakArc = peak.sewn![1];
   // How far the band drops round from the front (tau, of the way round): under the peak as its seam
   // curves (across its chord, round CAP_CURVE), behind it on down to CAP_BACK more at the back.
   const peakDrop = (x: number) => CAP_CURVE - Math.sqrt(Math.max(0, CAP_CURVE ** 2 - x * x));
   const capDrop = (tau: number) => {
-    const k = Math.min(1, tau / CAP_PEAK) * (PEAK_ARC / 2), k0 = Math.floor(k), k1 = Math.min(PEAK_ARC / 2, k0 + 1);
-    const x = PEAK[PEAK_ARC / 2 + k0][0] + (PEAK[PEAK_ARC / 2 + k1][0] - PEAK[PEAK_ARC / 2 + k0][0]) * (k - k0);
+    const k = Math.min(1, tau / CAP_PEAK) * (peakArc / 2), k0 = Math.floor(k), k1 = Math.min(peakArc / 2, k0 + 1);
+    const x = peak.outline[peakArc / 2 + k0][0] + (peak.outline[peakArc / 2 + k1][0] - peak.outline[peakArc / 2 + k0][0]) * (k - k0);
     const f = Math.max(0, (tau - CAP_PEAK) / (0.5 - CAP_PEAK));
     return peakDrop(x) + (CAP_BACK * (1 - Math.cos(Math.PI * f))) / 2;
   };
@@ -181,11 +190,7 @@ function pufferLook(x: number): SceneNode[] {
     // to the head's line, it pitched down at the front and the peak with it,
     // over the eyes. A strap across the opening at the back (curves).
     edges: [{ along: 'top', profile: { points: Array.from({ length: 49 }, (_, k) => { const t = k / 48, tau = Math.min(t, 1 - t); return [r4(t), r4(capDrop(tau))]; }) } }],
-    attached: [{
-      name: 'peak', outline: PEAK, sewn: [0, PEAK_ARC], along: 'top', span: [r4(1 - CAP_PEAK), CAP_PEAK], bend: CAP_CURVE, rgba: [0.09, 0.13, 0.3, 1],
-      // A plastic board inside it (polyethylene, about a gigapascal): it holds itself out.
-      material: 'canvas', materialOverrides: { thickness: 0.0015, young: 1e9, arealDensity: 0.9, give: 0, easeIn: 0 },
-    }],
+    attached: [peak],
   }, form, 0);
   // A structured cap: its crown steam-blocked over heavy buckram with taped seams and a sweatband, so it stays crisp and inextensible.
   cap.cloth!.materialOverrides = { thickness: 0.0018, young: 1.5e8, give: 0, easeIn: 0 };
@@ -196,50 +201,6 @@ function pufferLook(x: number): SceneNode[] {
     { piece: 'collar', at: [0.425, 0.099], to: [0.08, -0.15, 1.41] },
   ];
   return [form, neckerchief(form), shorts, puffer, cap];
-}
-
-/**
- * A cap's peak: its inner edge the band's own curve laid flat (the band is
- * level round the head, an oval: `half` across, `deep` front to back), so
- * the only way it can be sewn on without stretching or buckling is standing
- * out level, as a peak does; its outer edge the inner one stood off by the
- * peak's depth, rounding into the band at the temples (a D). Drafted as a circle, it matched
- * the band at the front only: rounder than the band, it lay on it as a cone
- * tilted down over the eyes; as curved as the front, its sides (where the
- * oval is straighter) hung down in a wall either side of the face.
- */
-const PEAK_ARC = 12;
-/** Points round the peak's outer edge. */
-const PEAK_OUTER = 24;
-function peakOutline(half: number, deep: number, arcLen: number, depth: number): [number, number][] {
-  // The oval from its front, finely, both ways, by arc length.
-  const at = (th: number) => [half * Math.cos(th), deep * Math.sin(th)];
-  const fine: { s: number; th: number }[] = [{ s: 0, th: -Math.PI / 2 }];
-  for (let k = 1, prev = at(-Math.PI / 2); k <= 2000; k++) {
-    const th = -Math.PI / 2 + (Math.PI * k) / 2000, q = at(th);
-    fine.push({ s: fine[k - 1].s + Math.hypot(q[0] - prev[0], q[1] - prev[1]), th });
-    prev = q;
-  }
-  const thAt = (s: number) => { const i = fine.findIndex((f) => f.s >= s); if (i <= 0) return fine[Math.max(0, i)].th; const f0 = fine[i - 1], f1 = fine[i]; return f0.th + ((f1.th - f0.th) * (s - f0.s)) / (f1.s - f0.s); };
-  // Flat: across x, out from the head +y, the band's front at the origin.
-  const point = (u: number) => {
-    const th = thAt(Math.abs(u)), sg = Math.sign(u) || 1, [x, y] = at(th);
-    const n = [Math.cos(th) / half, Math.sin(th) / deep], l = Math.hypot(n[0], n[1]);
-    return { p: [sg * x, -(deep + y)], n: [(sg * n[0]) / l, -n[1] / l] };
-  };
-  const inner: [number, number][] = [];
-  for (let k = 0; k <= PEAK_ARC; k++) { const u = -arcLen / 2 + (arcLen * k) / PEAK_ARC, { p } = point(u); inner.push([r4(p[0]), r4(p[1])]); }
-  // Its outer edge the sewn one stood forward (not out round the head) by
-  // `depth`, less toward the ends and then quickly none: its sides run
-  // forward from the temples, its corners rounded into the band. A half
-  // ellipse from end to end met the band tangent, in slivers; stood off the
-  // band square to it all along, it wrapped round like a brim.
-  const outer: [number, number][] = [];
-  for (let k = PEAK_OUTER - 1; k >= 1; k--) {
-    const f = -1 + (2 * k) / PEAK_OUTER, { p } = point((f * arcLen) / 2);
-    outer.push([r4(p[0]), r4(p[1] + depth * Math.sqrt(1 - f ** 4))]);
-  }
-  return [...inner, ...outer];
 }
 
 /**

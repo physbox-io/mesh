@@ -5,7 +5,7 @@
  * pieces, planes and inserts follow another figure or size.
  */
 
-import type { BodyFormMeasurements, BodyHeight, GarmentPoint, WornPoint } from '../../types/cloth';
+import type { BodyFormMeasurements, BodyHeight, GarmentHeight, GarmentPoint, WornPoint } from '../../types/cloth';
 import { bodyFormSection, bodyLandmarks } from './bodyForm';
 import { formLimbs } from './formLimbs';
 
@@ -20,6 +20,20 @@ const HEIGHT_KEY: Record<BodyHeight, 'hpsZ' | 'shoulderZ' | 'bustZ' | 'waistZ' |
   hps: 'hpsZ', shoulder: 'shoulderZ', bust: 'bustZ', waist: 'waistZ', hip: 'hipZ', crotch: 'crotchZ',
 };
 
+/** Resolve a GarmentHeight (metres, BodyHeight name, or `{ z, dz }`) to metres above the floor on `form`. */
+export function resolveGarmentHeight(h: GarmentHeight, form: BodyFormMeasurements): number {
+  const L = bodyLandmarks(form);
+  if (typeof h === 'number') return h;
+  if (typeof h === 'string') return L[HEIGHT_KEY[h]];
+  const base = typeof h.z === 'number' ? h.z : L[HEIGHT_KEY[h.z]];
+  return base + (h.dz ?? 0);
+}
+
+/** Resolve a `[zMin, zMax]` GarmentHeight range to metres above the floor on `form`. */
+export function resolveGarmentHeightRange(z: [GarmentHeight, GarmentHeight], form: BodyFormMeasurements): [number, number] {
+  return [resolveGarmentHeight(z[0], form), resolveGarmentHeight(z[1], form)];
+}
+
 /** Where a GarmentPoint is on this form. */
 export function formPlace(at: GarmentPoint, form: BodyFormMeasurements): FormPlace {
   if (Array.isArray(at)) return { point: at.slice(0, 3) };
@@ -30,8 +44,13 @@ export function formPlace(at: GarmentPoint, form: BodyFormMeasurements): FormPla
   }
   if ('limb' in at) {
     const limb = formLimbs(form)[at.limb];
+    if (at.along === 'apex') {
+      const end = limb.path.at(limb.length), tan = limb.path.tangent(limb.length);
+      const cap = (limb.endCap ?? 0.01) + (at.dAlong ?? 0);
+      return { point: [end[0] + tan[0] * cap, end[1] + tan[1] * cap, end[2] + tan[2] * cap], facing: tan };
+    }
     const s = Math.min(limb.length, Math.max(0, (at.along === 'joint' ? limb.path.jointAt : at.along * limb.length) + (at.dAlong ?? 0)));
-    const t = limb.path.tangent(s), f = at.face, sec = limb.section(s);
+    const t = limb.path.tangent(s), f = at.face ?? [0, -1, 0], sec = limb.section(s);
     // The face square to the limb there: out from its line to that side, to its surface.
     const facing = unit(sub(f, t.map((v) => v * dot(f, t))));
     if (!facing) return { point: sec.c };

@@ -9,7 +9,7 @@ import type { SceneGraph, SceneNode } from '../types/scene';
 import type { ClothEdge, ClothPiece, ClothSeam, ClothTie, GarmentTrim, SceneFabric, UV } from '../types/cloth';
 import { garmentNode, lazyBodyFormNode as bodyFormNode } from '../utils/cloth/clothNodes';
 import { bodyFormSection, bodyLandmarks } from '../utils/cloth/bodyForm';
-import { formLimbs } from '../utils/cloth/formLimbs';
+import { withSceneFabrics } from '../utils/cloth/clothFabrics';
 import { GARMENT_DEFAULTS } from '../utils/cloth/garments';
 import { samplePathStations } from '../utils/cloth/clothMesh';
 
@@ -33,11 +33,10 @@ const LUREX_JERSEY: SceneFabric = {
 
 function dressOnForm(): SceneGraph {
   const form = bodyFormNode('form', 'form', { figure: 'female' });
-  const L = bodyLandmarks(form.bodyForm!);
   const worn = garmentNode('dress', 'dress', {
     garment: 'dress',
     material: 'lurexJersey',
-    top: L.bustZ + 0.04,
+    top: { z: 'bust', dz: 0.04 },
     straps: [
       {
         name: 'shoulderStrap',
@@ -61,7 +60,7 @@ function dressOnForm(): SceneGraph {
     ],
     trims: [{ kind: 'rhinestone', along: 'top', spacing: 0.028, size: 0.005, rgba: [0.95, 0.96, 1, 1] }],
   }, form);
-  return { nodes: [form, worn], fabrics: [LUREX_JERSEY] } as SceneGraph;
+  return { nodes: [form, withSceneFabrics(worn, [LUREX_JERSEY])], fabrics: [LUREX_JERSEY] } as SceneGraph;
 }
 
 /** Lazily computes `.nodes` and `.fabrics` on first access so importing presets at app startup takes ~0 ms. */
@@ -253,9 +252,7 @@ function ballgown(): SceneGraph {
  */
 function knitwear(): SceneGraph {
   const form = bodyFormNode('form', 'form', { figure: 'female' });
-  const m = form.bodyForm!, L = bodyLandmarks(m);
-  const head = formLimbs(m).head, apex = head.path.at(head.length);
-  const crownTop: [number, number, number] = [apex[0], apex[1], apex[2] + (head.endCap ?? 0.01) + 0.01];
+  const L = bodyLandmarks(form.bodyForm!);
   const scarfEdges: ClothEdge[] = [
     { id: 'bottom', pts: [[0, -0.05], [0.9, -0.05]] },
     { id: 'right', pts: [[0.9, -0.05], [0.9, 0.05]] },
@@ -294,7 +291,7 @@ function knitwear(): SceneGraph {
       form,
       wearing('hat', {
         garment: 'hat',
-        trims: [{ kind: 'pompom', at: crownTop, size: 0.045, rgba: [0.92, 0.88, 0.82, 1] }],
+        trims: [{ kind: 'pompom', at: { limb: 'head', along: 'apex', dAlong: 0.01 }, size: 0.045, rgba: [0.92, 0.88, 0.82, 1] }],
       }, form, 0),
       scarf,
       wearing('sockL', { garment: 'sock', over: 'legL' }, form, 0),
@@ -428,13 +425,13 @@ function bonedGown(): SceneGraph {
       form,
       wearing('gown', {
         garment: 'dress',
-        top: L.bustZ + 0.05,
+        top: { z: 'bust', dz: 0.05 },
         length: 1.0,
         flare: 2.4,
         material: 'taffeta',
         rgba: [0.1, 0.32, 0.36, 1],
         seams: [
-          { name: 'princess', point: [L.bustPoint[0], 0, 0], normal: [1, 0, 0], mirror: true, on: ['skin'] },
+          { name: 'princess', point: { landmark: 'bustPoint' }, normal: [1, 0, 0], mirror: true, on: ['skin'] },
           { name: 'zip', point: [0, 0, 0], normal: [1, 0, 0], front: false, open: true },
           { name: 'hoop', point: [0, 0, 0.36], normal: [0, 0, 1] },
         ],
@@ -556,14 +553,13 @@ function dartedSheath(): SceneGraph {
 function gathersAndPleats(): SceneGraph {
   const left = bodyFormNode('formA', 'formA', { figure: 'female' }, [-0.45, 0, 0]);
   const right = bodyFormNode('formB', 'formB', { figure: 'female' }, [0.45, 0, 0]);
-  const L = bodyLandmarks(left.bodyForm!);
   return {
     nodes: [
       left,
       wearing('gathered', {
         garment: 'dress',
         rgba: [0.2, 0.36, 0.62, 1],
-        seams: [{ name: 'waist', point: [0, 0, L.waistZ], normal: [0, 0, 1] }],
+        seams: [{ name: 'waist', point: { z: 'waist' }, normal: [0, 0, 1] }],
         // Two release tucks up the back bodice from the waist: stitched 6 cm,
         // falling open above. (The front's bust darts reach the waist's
         // stretch; spread across a dart, its legs no longer match.)
@@ -578,7 +574,7 @@ function gathersAndPleats(): SceneGraph {
         length: 0.55,
         flare: 1.3,
         rgba: [0.55, 0.16, 0.2, 1],
-        seams: [{ name: 'yoke', point: [0, 0, L.waistZ - 0.07], normal: [0, 0, 1] }],
+        seams: [{ name: 'yoke', point: { z: 'waist', dz: -0.07 }, normal: [0, 0, 1] }],
         fullness: [{ along: 'yoke', kind: 'knife', ratio: 2.5, count: 6, stitched: 0.1 }],
       }, right, 0),
     ],

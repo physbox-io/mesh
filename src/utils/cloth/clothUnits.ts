@@ -8,12 +8,15 @@
  */
 
 import type {
-  BodyFormMeasurements, ClothElastic, ClothFastening, ClothHole, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
+  BodyFormMeasurements, BodyHeight, ClothElastic, ClothFastening, ClothHole, ClothMaterial, ClothPatternPrint, ClothPiece, ClothPlacement,
   ClothPoint, ClothPull, ClothSpec, ClothTie, ClothTurn, EdgeProfile, FabricLook, GarmentAttachment, GarmentInsert, GarmentBelt, GarmentCollar,
   GarmentCord, GarmentCurve, GarmentDart, GarmentDraft, GarmentEdge, GarmentElastic, GarmentFace, GarmentFullness, GarmentInterfacing, GarmentLapels, GarmentLining, GarmentMotif, GarmentOutline, GarmentPieceFabric,
   GarmentPlane, GarmentPlaneSeam, GarmentPocket, GarmentPoint, GarmentQuilting, GarmentRod, GarmentSculpt, GarmentStrap, GarmentTrim, GarmentTrimScatter, SceneFabric,
 } from '../../types/cloth';
 import { convertByTable, metresToMm, mmToMetres, sub, type UnitTable } from '../unitTable';
+
+const HEIGHT_SPEC: UnitTable<{ z: number | BodyHeight; dz?: number }> = { z: 'len', dz: 'len' };
+const GARMENT_HEIGHT = sub(() => HEIGHT_SPEC, 'len');
 
 export const MATERIAL_UNITS: UnitTable<Partial<ClothMaterial>> = {
   arealDensity: 'density', young: 'modulus', weftScale: 'ratio', biasScale: 'ratio', poisson: 'ratio', thickness: 'len', bending: 'flag', bendFactor: 'ratio',
@@ -38,7 +41,7 @@ const PATTERN: UnitTable<ClothPatternPrint> = {
 };
 
 const TRIM_SCATTER: UnitTable<GarmentTrimScatter> = {
-  on: 'text', count: 'count', spacing: 'len', seed: 'count', jitter: 'fraction', z: 'len',
+  on: 'text', count: 'count', spacing: 'len', seed: 'count', jitter: 'fraction', z: GARMENT_HEIGHT,
 };
 
 const TRIM: UnitTable<GarmentTrim> = {
@@ -87,9 +90,9 @@ const FASTEN_TRIM: UnitTable<NonNullable<ClothFastening['trim']>> = { kind: 'tex
 const FASTEN: UnitTable<ClothFastening> = { a: sub(() => POINT), b: sub(() => POINT), trim: sub(() => FASTEN_TRIM) };
 
 const GARMENT_ELASTIC: UnitTable<GarmentElastic> = { along: 'text', ratio: 'ratio', length: 'len', stiffness: 'newtons' };
-const ROD: UnitTable<GarmentRod> = { along: 'text', kind: 'text', stiffness: 'ratio', z: 'len' };
+const ROD: UnitTable<GarmentRod> = { along: 'text', kind: 'text', stiffness: 'ratio', z: GARMENT_HEIGHT };
 const POCKET: UnitTable<GarmentPocket> = { panel: 'text', at: 'fraction', width: 'len', height: 'len', rgba: 'rgba' };
-const BELT: UnitTable<GarmentBelt> = { width: 'len', ratio: 'ratio', at: 'len', material: 'text', rgba: 'rgba', buckle: 'flag' };
+const BELT: UnitTable<GarmentBelt> = { width: 'len', ratio: 'ratio', at: GARMENT_HEIGHT, material: 'text', rgba: 'rgba', buckle: 'flag' };
 const STRAP: UnitTable<GarmentStrap> = {
   name: 'text', from: sub(() => GARMENT_POINT, 'len'), to: sub(() => GARMENT_POINT, 'len'), width: 'len',
   over: sub(() => GARMENT_POINT, 'len'), mirror: 'flag', material: 'text', rgba: 'rgba', pattern: sub(() => PATTERN), grain: 'deg',
@@ -105,9 +108,9 @@ const COLLAR: UnitTable<GarmentCollar> = {
 };
 const LAPELS: UnitTable<GarmentLapels> = { break: 'len', width: 'len', peak: 'len', rollAt: 'fraction', notch: 'len', shawl: 'flag' };
 const PLANE: UnitTable<GarmentPlane & GarmentPlaneSeam> = {
-  point: sub(() => GARMENT_POINT, 'len'), normal: 'dir', on: 'text', front: 'flag', z: 'len', x: 'len', mirror: 'flag', name: 'text', open: 'flag',
+  point: sub(() => GARMENT_POINT, 'len'), normal: 'dir', on: 'text', front: 'flag', z: GARMENT_HEIGHT, x: 'len', mirror: 'flag', name: 'text', open: 'flag',
 };
-/** A place on the form: a bare [x, y, z], or one of the object forms (a limb's `along` is a fraction of it, or 'joint'). */
+/** A place on the form: a bare [x, y, z], or one of the object forms (a limb's `along` is a fraction of it, 'joint', or 'apex'). */
 const GARMENT_POINT: UnitTable<Exclude<GarmentPoint, number[]>> = {
   landmark: 'text', offset: 'len', z: 'len', dz: 'len', x: 'len', back: 'flag',
   limb: 'text', along: 'fraction', dAlong: 'len', face: 'dir',
@@ -159,7 +162,7 @@ export const BODY_FORM_UNITS: UnitTable<BodyFormMeasurements> = {
 const BODY_FORM_AS_BUILT: UnitTable<BodyFormMeasurements & { outseam: number }> = { ...BODY_FORM_UNITS, outseam: 'len' };
 
 export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
-  garment: 'text', fitTo: 'text', form: sub(() => BODY_FORM_UNITS), top: 'len', legs: 'flag',
+  garment: 'text', fitTo: 'text', form: sub(() => BODY_FORM_UNITS), top: GARMENT_HEIGHT, legs: 'flag',
   ease: 'len', waistEase: 'len', length: 'len', flare: 'ratio', train: 'len',
   sleeve: 'len', sleeveL: 'len', sleeveR: 'len', cuff: 'len', sleevePieces: 'count', sleeveCut: 'text', sleeveCutL: 'text', sleeveCutR: 'text', armhole: 'len', neckline: 'len', opening: 'flag',
   cuts: sub(() => PLANE), seams: sub(() => PLANE), trims: sub(() => TRIM), motifs: sub(() => MOTIF), rods: sub(() => ROD),

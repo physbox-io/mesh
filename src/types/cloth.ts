@@ -785,6 +785,9 @@ export interface GarmentPlaneSeam extends GarmentPlane {
 /** A height on the body by name: the high point of the shoulder, the shoulder, bust, waist, hip, crotch. */
 export type BodyHeight = 'hps' | 'shoulder' | 'bust' | 'waist' | 'hip' | 'crotch';
 
+/** A garment height: metres above the floor, a named body height, or a height offset by `dz`. */
+export type GarmentHeight = number | BodyHeight | { z: number | BodyHeight; dz?: number };
+
 /**
  * A place on the form, found on the garment where it lies over it, so it
  * follows the form when the form's measurements change. Metres, the form's
@@ -793,15 +796,16 @@ export type BodyHeight = 'hps' | 'shoulder' | 'bust' | 'waist' | 'hip' | 'crotch
  * - a landmark of the form (its +x one), moved by `offset`;
  * - on the body's front (or `back`) at a height (a number, or a named one
  *   moved by `dz`), `x` across from the centre;
- * - on a limb: `along` it from its root (a fraction of its length, or its
- *   `joint`: the elbow, the ankle), moved `dAlong` metres, on the side of it
- *   that `face` points to (`[0, 1, 0]`: the back of an arm).
+ * - on a limb: `along` it from its root (a fraction of its length, `joint`:
+ *   the elbow or ankle, or `apex`: the tip of its dome cap), moved `dAlong`
+ *   metres, on the side of it that `face` points to (`[0, 1, 0]`: the back of
+ *   an arm; optional at `apex`).
  */
 export type GarmentPoint =
   | number[]
   | { landmark: 'bustPoint' | 'shoulderPoint' | 'armOrigin'; offset?: number[] }
   | { z: number | BodyHeight; dz?: number; x?: number; back?: boolean }
-  | { limb: FormLimbName; along: number | 'joint'; dAlong?: number; face: number[] };
+  | { limb: FormLimbName; along: number | 'joint' | 'apex'; dAlong?: number; face?: number[] };
 
 /**
  * One sample of where a piece sewn on lies as worn (GarmentAttachment.worn):
@@ -1199,10 +1203,11 @@ export interface GarmentDraft {
   form?: BodyFormMeasurements;
   /**
    * Where it starts on the body: at the neck, with a neckline (a bodice); or
-   * from a band, at the waist or at a height above the floor in metres (a
-   * strapless bodice, a hip-slung skirt). Not for a tube (`over`).
+   * from a band, at a named body height (`'waist'`, `'bust'`, ...), an offset
+   * `{ z, dz }`, or a height above the floor in metres (a strapless bodice, a
+   * hip-slung skirt). Not for a tube (`over`).
    */
-  top?: 'neck' | 'waist' | number;
+  top?: 'neck' | GarmentHeight;
   /** Follows each leg down (trousers) instead of hanging past them (a skirt, a dress). */
   legs?: boolean;
   /** Ease over the body, metres of circumference at chest, waist and hip. */

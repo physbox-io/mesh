@@ -23,6 +23,7 @@ import { isNonlinearPlateCandidate } from './nonlinearPlateAcoustics';
 import type { SceneFabric } from '../types/cloth';
 import type { ModelMirror } from '../types/sceneLayer';
 import { clothFabricName, sceneFabricMaterial } from './cloth/clothFabrics';
+import { bodyLandmarks } from './cloth/bodyForm';
 import { sizeChanges } from './cloth/bodyFormSize';
 import { bodyFormLandmarksSummary, clothNodeSummary } from './cloth/clothSummary';
 import { formMeasurementsShown } from './cloth/formMeasurements';
@@ -331,6 +332,23 @@ function replyNode(node: SceneNode, opts: ObjectReplyOptions): Record<string, un
   const summary = node.cloth ? clothNodeSummary(node, opts) : null;
   const clothSummary = summary?.draftResolved ? { ...summary, draftResolved: draftToMcp(summary.draftResolved) } : summary;
   const formLandmarks = node.bodyForm ? bodyFormLandmarksSummary(node.bodyForm) : null;
+  const bodyFormLandmarks = node.bodyForm ? (() => {
+    const L = bodyLandmarks(node.bodyForm);
+    const mm = (v: number) => metresToMm(round(v));
+    const vec = (p: number[]) => p.map(mm);
+    return {
+      hpsZ: mm(L.hpsZ),
+      shoulderZ: mm(L.shoulderZ),
+      bustZ: mm(L.bustZ),
+      waistZ: mm(L.waistZ),
+      hipZ: mm(L.hipZ),
+      crotchZ: mm(L.crotchZ),
+      neckRadius: mm(L.neckRadius),
+      bustPoint: vec(L.bustPoint),
+      shoulderPoint: vec(L.shoulderPoint),
+      armOrigin: vec(L.armOrigin),
+    };
+  })() : null;
   // Every measurement as built, those left unset filled from the rest, as the Measurements card shows them (to 0.1 mm).
   const formAsBuilt = node.bodyForm
     ? formAsBuiltToMcp(Object.fromEntries(Object.entries(formMeasurementsShown(node.bodyForm)).map(([k, v]) => [k, typeof v === 'number' ? +v.toFixed(4) : v])))
@@ -356,6 +374,7 @@ function replyNode(node: SceneNode, opts: ObjectReplyOptions): Record<string, un
     ...(opts.full && csgScad !== undefined ? { csgScad } : {}),
     ...(clothSummary ? { clothSummary } : {}),
     ...(formLandmarks ? formLandmarks : {}),
+    ...(bodyFormLandmarks ? { bodyFormLandmarks } : {}),
     ...(formAsBuilt ? { bodyFormAsBuilt: formAsBuilt } : {}),
     ...(node.bodyForm?.size ? { bodyFormSize: { size: node.bodyForm.size, changed: sizeChanges(node.bodyForm) } } : {}),
     ...(() => {

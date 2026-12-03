@@ -57,6 +57,35 @@ function finite(out: Problems, where: string, value: unknown): void {
 
 const isVec3 = (v: unknown): boolean => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x));
 
+/** A GarmentHeight: a finite number (metres), a named BodyHeight, or `{ z: number | BodyHeight, dz?: number }`. */
+export function checkGarmentHeight(out: Problems, where: string, value: unknown, allowNeck = false): void {
+  if (value == null) return;
+  if (allowNeck && value === 'neck') return;
+  if (typeof value === 'number' && Number.isFinite(value)) return;
+  if (typeof value === 'string' && (BODY_HEIGHTS as readonly string[]).includes(value)) return;
+  if (isObj(value) && 'z' in value) {
+    const z = value.z;
+    if (!(typeof z === 'number' && Number.isFinite(z)) && !(typeof z === 'string' && (BODY_HEIGHTS as readonly string[]).includes(z))) {
+      out.push(`${where}.z is ${JSON.stringify(z)}: use a height or one of: ${BODY_HEIGHTS.join(', ')}.`);
+    }
+    finite(out, `${where}.dz`, value.dz);
+    return;
+  }
+  const extra = allowNeck ? "'neck', " : '';
+  out.push(`${where} is ${JSON.stringify(value)}: use ${extra}one of ${BODY_HEIGHTS.join(', ')}, { z, dz }, or a height above the floor.`);
+}
+
+/** A `[zMin, zMax]` pair of GarmentHeights. */
+export function checkHeightRange(out: Problems, where: string, value: unknown): void {
+  if (value == null) return;
+  if (!Array.isArray(value) || value.length !== 2) {
+    out.push(`${where} must be [zMin, zMax].`);
+    return;
+  }
+  checkGarmentHeight(out, `${where}[0]`, value[0]);
+  checkGarmentHeight(out, `${where}[1]`, value[1]);
+}
+
 /** A GarmentPoint: [x, y, z] or one of the body-relative place objects ({ landmark }, { z }, { limb, along, face }). */
 function checkGarmentPoint(out: Problems, where: string, value: unknown): void {
   if (value == null) return;
@@ -75,11 +104,15 @@ function checkGarmentPoint(out: Problems, where: string, value: unknown): void {
   }
   if ('limb' in value) {
     oneOf(out, `${where}.limb`, value.limb, FORM_LIMBS);
-    if (value.along !== 'joint' && (typeof value.along !== 'number' || !Number.isFinite(value.along))) {
-      out.push(`${where}.along must be a fraction (0..1) or 'joint'.`);
+    if (value.along !== 'joint' && value.along !== 'apex' && (typeof value.along !== 'number' || !Number.isFinite(value.along))) {
+      out.push(`${where}.along must be a fraction (0..1), 'joint', or 'apex'.`);
     }
     finite(out, `${where}.dAlong`, value.dAlong);
-    if (!isVec3(value.face)) out.push(`${where}.face must be a direction [x, y, z].`);
+    if (value.along === 'apex') {
+      if (value.face != null && !isVec3(value.face)) out.push(`${where}.face must be a direction [x, y, z].`);
+    } else if (!isVec3(value.face)) {
+      out.push(`${where}.face must be a direction [x, y, z].`);
+    }
     return;
   }
   if ('z' in value) {
@@ -143,9 +176,7 @@ function checkTrimScatter(out: Problems, where: string, value: unknown): void {
   finite(out, `${where}.seed`, value.seed);
   finite(out, `${where}.jitter`, value.jitter);
   if (typeof value.jitter === 'number' && (value.jitter < 0 || value.jitter > 1)) out.push(`${where}.jitter must be between 0 and 1.`);
-  if (value.z != null && (!Array.isArray(value.z) || value.z.length !== 2 || value.z.some((v) => typeof v !== 'number' || !Number.isFinite(v)))) {
-    out.push(`${where}.z must be [zMin, zMax].`);
-  }
+  checkHeightRange(out, `${where}.z`, value.z);
 }
 
 function checkMotif(out: Problems, m: Record<string, unknown>, w: string, allowUv2: boolean): void {
@@ -184,9 +215,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   else oneOf(out, `${at}.garment`, g.garment, GARMENT_KINDS);
   material(out, at, g.material);
   for (const k of DRAFT_NUMBERS) finite(out, `${at}.${k}`, g[k]);
-  if (g.top != null && g.top !== 'neck' && g.top !== 'waist' && !(typeof g.top === 'number' && Number.isFinite(g.top))) {
-    out.push(`${at}.top is ${JSON.stringify(g.top)}: use 'neck', 'waist' or a height above the floor.`);
-  }
+  checkGarmentHeight(out, `${at}.top`, g.top, true);
   oneOf(out, `${at}.over`, g.over, FORM_LIMBS);
   for (const k of ['sleeveCut', 'sleeveCutL', 'sleeveCutR']) oneOf(out, `${at}.${k}`, g[k], SLEEVE_CUTS);
   if (g.sleevePieces != null && g.sleevePieces !== 1 && g.sleevePieces !== 2) out.push(`${at}.sleevePieces is ${JSON.stringify(g.sleevePieces)}: use 1 (one piece, an underarm seam) or 2 (a top and under sleeve), or leave it unset.`);
@@ -200,7 +229,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     checkTrimScatter(out, `${w}.scatter`, t.scatter);
   });
   list(out, `${at}.motifs`, g.motifs, (m, w) => checkMotif(out, m, w, false));
-  list(out, `${at}.rods`, g.rods, (r, w) => oneOf(out, `${w}.kind`, r.kind, ROD_KINDS));
+  list(out, `${at}.rods`, g.rods, (r, w) => { oneOf(out, `${w}.kind`, r.kind, ROD_KINDS); checkHeightRange(out, `${w}.z`, r.z); });
   list(out, `${at}.fullness`, g.fullness, (f, w) => {
     oneOf(out, `${w}.kind`, f.kind, FULLNESS_KINDS);
     oneOf(out, `${w}.facing`, f.facing, ['left', 'right']);
@@ -272,8 +301,8 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
   list(out, `${at}.pockets`, g.pockets, () => {});
   list(out, `${at}.elastics`, g.elastics, () => {});
   list(out, `${at}.sculpt`, g.sculpt, (d, w) => checkGarmentPoint(out, `${w}.at`, d.at));
-  list(out, `${at}.cuts`, g.cuts, (pl, w) => checkGarmentPoint(out, `${w}.point`, pl.point));
-  list(out, `${at}.seams`, g.seams, (pl, w) => checkGarmentPoint(out, `${w}.point`, pl.point));
+  list(out, `${at}.cuts`, g.cuts, (pl, w) => { checkGarmentPoint(out, `${w}.point`, pl.point); checkHeightRange(out, `${w}.z`, pl.z); });
+  list(out, `${at}.seams`, g.seams, (pl, w) => { checkGarmentPoint(out, `${w}.point`, pl.point); checkHeightRange(out, `${w}.z`, pl.z); });
   if (g.darts != null && typeof g.darts !== 'boolean') list(out, `${at}.darts`, g.darts, (d, w) => { checkGarmentPoint(out, `${w}.apex`, d.apex); checkGarmentPoint(out, `${w}.to`, d.to); });
   if (g.collar != null) {
     if (!isObj(g.collar)) out.push(`${at}.collar must be an object.`);
@@ -283,7 +312,7 @@ function checkDraft(out: Problems, g: Record<string, unknown>, at: string): void
     if (!isObj(g.lapels)) out.push(`${at}.lapels must be an object.`);
     else for (const k of ['break', 'width', 'peak', 'rollAt', 'notch']) finite(out, `${at}.lapels.${k}`, g.lapels[k]);
   }
-  if (isObj(g.belt)) material(out, `${at}.belt`, g.belt.material);
+  if (isObj(g.belt)) { material(out, `${at}.belt`, g.belt.material); checkGarmentHeight(out, `${at}.belt.at`, g.belt.at); }
   list(out, `${at}.straps`, g.straps, (st, w) => {
     if (st.from == null) out.push(`${w}.from is missing.`);
     else checkGarmentPoint(out, `${w}.from`, st.from);
