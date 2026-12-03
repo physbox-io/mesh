@@ -58,7 +58,7 @@ describe('an insert let into a slit', () => {
     expect(garmentPlan({ garment: 'gown' }, form).autoInserts?.length).toBe(2);
   });
 
-  it('is checked at the door, kept through a change of kind, and detached to the draft to edit', () => {
+  it('is checked at the door, kept through a change of kind, and detached to the draft to edit', async () => {
     const one = { name: 'g1', along: 'side', outline: [[0, 0], [0.05, -0.04], [0.1, 0], [0.05, 0.04]] as [number, number][] };
     expect(clothSpecProblems({ garment: { ...woven, inserts: [one] } })).toEqual([]);
     expect(clothSpecProblems({ garment: { ...woven, inserts: false } })).toEqual([]);
@@ -68,7 +68,7 @@ describe('an insert let into a slit', () => {
     expect(changeGarmentKind({ ...woven, inserts: [one] }, 'dress').draft.inserts).toEqual([one]);
     const form = bodyFormNode('form', 'form', {}), g = garmentNode('g', 'g', woven, form);
     expect(planInserts(g, [form, g])).toEqual(['gussetL', 'gussetR']);
-    const r = detachOnNode(g, [form, g], 'inserts');
+    const r = await detachOnNode(g, [form, g], 'inserts');
     expect(r.pieces).toEqual(['gussetL', 'gussetR']);
     expect((r.draft.inserts as { name: string }[]).map((a) => a.name)).toEqual(['gussetL', 'gussetR']);
     expect(planInserts({ ...g, cloth: { ...g.cloth!, garment: r.draft } }, [form, g])).toEqual([]);

@@ -42,7 +42,7 @@ export const PAR_REACH = 13, PAR_MAX_DEPTH = 14;
 export const PAR_AIR = 16;
 export const PARAMS = 32;
 
-export const CMD_DETACH = 1, CMD_PASS = 2, CMD_COLLIDE = 3, CMD_RELOAD = 4, CMD_CCD_PT = 5, CMD_CCD_EE = 6, CMD_LAYER = 7, CMD_AIR = 8, CMD_SELF_LIST = 9, CMD_SELF_SEARCH = 10, CMD_HASH_COUNT = 11, CMD_HASH_FILL = 12, CMD_CCD_COUNT = 13, CMD_CCD_FILL = 14;
+export const CMD_DETACH = 1, CMD_PASS = 2, CMD_COLLIDE = 3, CMD_RELOAD = 4, CMD_CCD_PT = 5, CMD_CCD_EE = 6, CMD_LAYER = 7, CMD_AIR = 8, CMD_SELF_LIST = 9, CMD_SELF_SEARCH = 10, CMD_HASH_COUNT = 11, CMD_HASH_FILL = 12, CMD_CCD_COUNT = 13, CMD_CCD_FILL = 14, CMD_COLOUR_SLICE = 15;
 /** A look ahead's reach squared and reach (clothSelf.searchRange). */
 export const PAR_REACH2 = 26, PAR_REACH_HAIR = 27;
 
@@ -73,6 +73,8 @@ export interface HelperState extends ConstraintArrays, Omit<ContactArrays, 'coll
   self?: { group: SelfGroup & SelfSearchGroup & { found: Float64Array }; lists: HelperLists[]; moved: Float64Array };
   /** The layer groups, and the contact arrays their loops write. */
   layers?: { groups: LayerGroup[] } & Omit<LayerBuffers, 'x' | 'prev' | 'w'>;
+  /** Graph-coloured constraint arrays (shared memory) for single-island parallel passes (CMD_COLOUR_SLICE). */
+  coloured?: ConstraintArrays;
 }
 
 /** A helper thread as the pool talks to it: a browser Worker, or a Node worker_threads one adapted. */

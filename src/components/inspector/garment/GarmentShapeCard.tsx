@@ -29,11 +29,11 @@ export function GarmentShapeCard({ node }: { node: SceneNode }) {
   const draft = node.cloth?.garment;
   if (!draft) return null;
   const s = garmentSettings(draft);
-  const detachDart = (which: string) => {
-    try { setDraft(detachOnNode(node, scene, which, fabrics).draft); setDartProblem(null); } catch (e) { setDartProblem(e instanceof Error ? e.message : String(e)); }
+  const detachDart = async (which: string) => {
+    try { setDraft((await detachOnNode(node, scene, which, fabrics)).draft); setDartProblem(null); } catch (e) { setDartProblem(e instanceof Error ? e.message : String(e)); }
   };
-  const detachInsert = (which: string) => {
-    try { setDraft(detachOnNode(node, scene, which, fabrics).draft); setInsertProblem(null); } catch (e) { setInsertProblem(e instanceof Error ? e.message : String(e)); }
+  const detachInsert = async (which: string) => {
+    try { setDraft((await detachOnNode(node, scene, which, fabrics)).draft); setInsertProblem(null); } catch (e) { setInsertProblem(e instanceof Error ? e.message : String(e)); }
   };
   return (
     <>

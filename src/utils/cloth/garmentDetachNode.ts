@@ -9,6 +9,8 @@ import type { GarmentDraft, SceneFabric } from '../../types/cloth';
 import { fabricTable, specFabric } from './clothFabrics';
 import type { SceneNode } from '../../types/scene';
 import { modelForReadBack } from './clothReadBack';
+import { clothInputs } from './clothInputs';
+import { modelClothAside } from './clothModelClient';
 import { clothWorldMatrix } from './clothFrame';
 import { garmentForm } from './garments';
 import { detachDarts, detachInserts, detachPieces } from './garmentDetach';
@@ -45,7 +47,7 @@ export function planInserts(node: SceneNode, scene: SceneNode[], fabrics?: reado
  * `darts` for all the plan's darts, or one of them by name; `inserts` for all
  * the plan's inserts, or one of them by name.
  */
-export function detachOnNode(node: SceneNode, scene: SceneNode[], which: string, fabrics?: readonly SceneFabric[]): NodeDetach {
+export async function detachOnNode(node: SceneNode, scene: SceneNode[], which: string, fabrics?: readonly SceneFabric[]): Promise<NodeDetach> {
   const draft = node.cloth?.garment;
   if (!draft) throw new Error(`'${node.name || node.id}' is not a garment.`);
   const form = garmentForm(draft, scene);
@@ -61,7 +63,13 @@ export function detachOnNode(node: SceneNode, scene: SceneNode[], which: string,
     const r = detachDarts(draft, form, layer, which === 'darts' ? undefined : [which], cutFabric(node, fabrics));
     return { draft: r.draft, pieces: r.darts, sources: ['darts'] };
   }
-  const model = modelForReadBack(node, scene, fabrics);
+  let model = modelForReadBack(node, scene, fabrics);
+  if (!model && typeof Worker !== 'undefined') {
+    const input = clothInputs(scene, fabrics).find((c) => c.node === node || (c.node.name || c.node.id) === (node.name || node.id));
+    const targetNode = input?.node ?? node;
+    const targetWorld = (input?.world ?? clothWorldMatrix(scene, node)).elements.slice();
+    model = await modelClothAside(targetNode, targetWorld, scene);
+  }
   if (!model) throw new Error(`'${node.name || node.id}' is still being modelled: detach again once it is built.`);
   const inverse = clothWorldMatrix(scene, node).clone().invert().elements;
   const toForm = (p: number[]) => {

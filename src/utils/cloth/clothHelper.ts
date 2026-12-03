@@ -7,12 +7,12 @@
 
 import type { Collider } from './clothColliders';
 import { SdfGrid, type ColliderShape, type ContactOut } from './clothShapes';
-import { airPlan, boxHashCount, boxHashFill, collideRange, solvePassPlan } from './clothKernels';
+import { airPlan, boxHashCount, boxHashFill, collideRange, solveConstraintKindRange, solvePassPlan } from './clothKernels';
 import { edgeCount, edgeEdgeRange, edgeFill, pointTriRange, triCount, triFill, type CcdLook, type Hit } from './clothCcd';
 import { layerRange, type LayerBuffers } from './clothLayers';
 import { listRange, searchRange, type SelfLists } from './clothSelf';
 import {
-  CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_DETACH, CMD_LAYER, CMD_PASS, CMD_RELOAD, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_ACK, CTL_CMD, CTL_DEAD, CTL_GEN, CTL_HITS,
+  CMD_AIR, CMD_CCD_COUNT, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_COLOUR_SLICE, CMD_HASH_COUNT, CMD_HASH_FILL, CMD_DETACH, CMD_LAYER, CMD_PASS, CMD_RELOAD, CMD_SELF_LIST, CMD_SELF_SEARCH, CTL_ACK, CTL_CMD, CTL_DEAD, CTL_GEN, CTL_HITS,
   CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, CTL_I5, CTL_I6, CTL_MAIN_SLEEP, CTL_PENDING, CTL_SLEEP, HIT_CAP, HIT_SIZE,
   PAR_AIR, PAR_H2, PAR_INV_CELL, PAR_REACH2, PAR_REACH_HAIR, PAR_INV_COARSE, PAR_MARGIN, PAR_MAX_DEPTH, PAR_MOVE_SCALE, PAR_R0, PAR_REACH, PAR_THICK, PAR_TIME, type HelperState,
 } from './clothPool';
@@ -59,7 +59,12 @@ function serve(held: Held): boolean {
     seen = g;
     const cmd = Atomics.load(ctl, CTL_CMD);
     if (cmd === CMD_PASS) {
-      if (plan) solvePassPlan(S, plan, params[PAR_H2], params[PAR_TIME]);
+      if (plan) solvePassPlan(S, plan, params[PAR_H2], params[PAR_TIME], ctl[CTL_I0] === 0);
+    } else if (cmd === CMD_COLOUR_SLICE && S.coloured) {
+      const kind = ctl[CTL_I0], c0 = ctl[CTL_I1], c1 = ctl[CTL_I2], parts = ctl[CTL_I3], part = index + 1;
+      const count = c1 - c0;
+      const a = c0 + Math.floor((part * count) / parts), b = c0 + Math.floor(((part + 1) * count) / parts);
+      if (a < b) solveConstraintKindRange(S.coloured, kind, a, b, params[PAR_H2], params[PAR_TIME]);
     } else if (cmd === CMD_COLLIDE) {
       const nActive = ctl[CTL_I0], parts = ctl[CTL_I1], part = index + 1;
       const a0 = Math.floor((part * nActive) / parts), a1 = Math.floor(((part + 1) * nActive) / parts);

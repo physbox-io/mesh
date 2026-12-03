@@ -108,12 +108,12 @@ describe('a cloth naming one', () => {
     expect(mass(all) / mass(bare)).toBeCloseTo(0.3 / 0.185, 1);
   }, 240_000);
 
-  it("its give and ease decide the plan's darts the editor and MCP detach", () => {
+  it("its give and ease decide the plan's darts the editor and MCP detach", async () => {
     const jacket = garmentNode('j', 'j', { garment: 'jacket', material: 'heavy linen', trims: [] }, form);
     const stretchy: SceneFabric = { ...LINEN, overrides: { ...LINEN.overrides, give: 0.3 } };
     expect(planDarts(jacket, [form, jacket], [LINEN]).some((n) => /^cap/.test(n))).toBe(true);
     expect(planDarts(jacket, [form, jacket], [stretchy]).some((n) => /^cap/.test(n))).toBe(false);
-    expect(detachOnNode(jacket, [form, jacket], 'darts', [LINEN]).pieces.some((n) => /^cap/.test(n))).toBe(true);
+    expect((await detachOnNode(jacket, [form, jacket], 'darts', [LINEN])).pieces.some((n) => /^cap/.test(n))).toBe(true);
   });
 
   it('is graded across sizes in it, its name on every size', async () => {

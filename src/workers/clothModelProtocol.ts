@@ -3,10 +3,16 @@
 
 import type { SceneNode } from '../types/scene';
 import type { ClothModel } from '../utils/cloth/clothModel';
+import type { FlatPiece, FlattenTask } from '../utils/cloth/garmentFlatten';
 
-/** One cloth to model: its node, its world frame (column-major, as THREE.Matrix4.elements), and the scene as the physics worker gets it. */
-export type ClothModelRequest = { type: 'MODEL'; id: number; node: SceneNode; world: number[]; nodes: SceneNode[] };
+/** One cloth to model, one panel to flatten on an idle slot, or the fan-out results for a batch. */
+export type ClothModelRequest =
+  | { type: 'MODEL'; id: number; node: SceneNode; world: number[]; nodes: SceneNode[] }
+  | { type: 'FLATTEN_PANEL'; id: number; task: FlattenTask }
+  | { type: 'FLATTEN_BATCH_RESULT'; batchId: number; flats: FlatPiece[] | null };
 
 export type ClothModelResponse =
   | { type: 'MODELLED'; id: number; model: ClothModel }
+  | { type: 'FLATTENED'; id: number; flat: FlatPiece }
+  | { type: 'FLATTEN_BATCH'; id: number; batchId: number; tasks: FlattenTask[] }
   | { type: 'FAILED'; id: number; error: string };

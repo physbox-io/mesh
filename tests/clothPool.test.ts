@@ -5,10 +5,13 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { sheetNode } from '../src/utils/cloth/clothSheet';
 import type { SceneNode } from '../src/types/scene';
-import { CMD_AIR, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CMD_HASH_FILL, setClothPool, type ClothPool } from '../src/utils/cloth/clothPool';
+import { CMD_AIR, CMD_CCD_EE, CMD_CCD_FILL, CMD_CCD_PT, CMD_COLLIDE, CMD_COLOUR_SLICE, CMD_LAYER, CMD_PASS, CMD_SELF_LIST, CMD_SELF_SEARCH, CMD_HASH_FILL, setClothPool, type ClothPool } from '../src/utils/cloth/clothPool';
+import { setClothBackend } from '../src/utils/cloth/clothBackend';
 import { ClothSim } from '../src/utils/cloth/xpbd';
-import { clothRun } from './clothSimHarness';
+import { clothRun, setHarnessPoolEnabled } from './clothSimHarness';
 import { nodeClothPool } from './clothPoolNode';
+
+setHarnessPoolEnabled(false);
 
 /** A sheet over a ball and one over a box (two islands), and a third dropped onto the first: cloth meets cloth. */
 const scene = (): SceneNode[] => {
@@ -107,5 +110,35 @@ describe('cloth helper threads', () => {
     first.run(0.2); second.run(0.2); alone.run(0.2);
     expect(Array.from(first.sim.x)).toEqual(Array.from(alone.sim.x));
     expect(Array.from(second.sim.x)).toEqual(Array.from(alone.sim.x));
+  }, 300_000);
+
+  it('single-island cloth splits graph-coloured XPBD passes and settlePass across helpers, bit-identical to coloured backend', async () => {
+    const ball = { id: 'ball', name: 'ball', pos: [0, 0, 0.3], geoms: [{ name: 'ball_g', type: 'sphere', size: [0.15], rgba: [1, 1, 1, 1] }], joints: [], children: [] } as unknown as SceneNode;
+    const one = () => [ball, sheetNode([ball], ball)];
+
+    // Reference: single-threaded ColouredBackend (exact same colour schedule, 1 thread).
+    setClothBackend('coloured');
+    const ref = await clothRun(one());
+    setClothBackend('cpu');
+
+    // Pooled CpuBackend on a single island: automatically uses graph-coloured slices over ClothPool.
+    pool ??= await nodeClothPool(3);
+    setClothPool(pool);
+    const beforeSlice = pool.handed.get(CMD_COLOUR_SLICE) ?? 0;
+    const split = await clothRun(one());
+    setClothPool(null);
+
+    expect((split.sim as any).islandShares).toBeNull();
+    expect(pool.serves(split.sim)).toBe(true);
+    // Initial settlePass() during buildClothWorld should already have dispatched coloured slices.
+    expect((pool.handed.get(CMD_COLOUR_SLICE) ?? 0) - beforeSlice).toBeGreaterThan(0);
+    expect(Array.from(split.sim.x)).toEqual(Array.from(ref.sim.x));
+
+    const beforeRun = pool.handed.get(CMD_COLOUR_SLICE) ?? 0;
+    ref.run(0.3);
+    split.run(0.3);
+    expect((pool.handed.get(CMD_COLOUR_SLICE) ?? 0) - beforeRun).toBeGreaterThan(500);
+    expect(Array.from(split.sim.x)).toEqual(Array.from(ref.sim.x));
+    expect(Array.from(split.sim.v)).toEqual(Array.from(ref.sim.v));
   }, 300_000);
 });

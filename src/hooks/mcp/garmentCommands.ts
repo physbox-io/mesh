@@ -35,7 +35,7 @@ export const garmentCommands: McpCommands = {
     const id = String(toId(targetId));
     const node = findNodeInScene(store.sceneGraph.nodes, id);
     if (!node?.cloth) throw new Error(`No garment with id '${targetId}'`);
-    const r = detachOnNode(node, store.sceneGraph.nodes, piece, store.sceneGraph.fabrics);
+    const r = await detachOnNode(node, store.sceneGraph.nodes, piece, store.sceneGraph.fabrics);
     // One edit: one undo step.
     store.updateNode(node.id, { cloth: { ...node.cloth, garment: r.draft } });
     const cloth = clothWarningsFor([node.name || node.id]);

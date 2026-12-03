@@ -14,8 +14,8 @@ import {
   solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan, solveRodBendsRange, solveRodLinksRange, solveTacksRange,
   type ConstraintArrays, type PassPlan, type TackArrays,
 } from './clothKernels';
-import { PAR_H2, PAR_TIME, CMD_PASS, type ClothPool } from './clothPool';
-import { ColouredBackend } from './clothColoured';
+import { CTL_I0, PAR_H2, PAR_TIME, CMD_PASS, type ClothPool } from './clothPool';
+import { ColouredBackend, resetColouredLambdas, solveColouredPass, type ColouredData } from './clothColoured';
 
 /**
  * `cpu`: the solver's own order, the reference. `coloured`: the GPU's
@@ -39,6 +39,9 @@ export interface ClothSolveBackend {
 /** The helper threads a pass may be split over, and the calling thread's own share (null: run it whole, alone). */
 export type PassShare = () => { pool: ClothPool; mine: PassPlan } | null;
 
+/** Graph-coloured parallel share when a single-island garment has helper threads attached. */
+export type ColourShare = () => { pool: ClothPool; data: ColouredData; minSplit: number } | null;
+
 let wanted: ClothBackendKind = 'cpu';
 let wantedIterations = 1;
 
@@ -51,16 +54,29 @@ export function setClothBackend(kind: ClothBackendKind, iterations = 1): void { 
 export function clothBackendWanted(): ClothBackendKind { return wanted; }
 
 /** The backend for a cloth with these arrays. */
-export function clothBackend(S: ConstraintArrays, n: number, whole: PassPlan, T: TackArrays, share: PassShare): ClothSolveBackend {
-  if (wanted !== 'cpu') return new ColouredBackend(S, n, T, wanted === 'coloured-f32', wantedIterations);
-  return new CpuBackend(S, whole, T, share, wantedIterations);
+export function clothBackend(
+  S: ConstraintArrays,
+  n: number,
+  whole: PassPlan,
+  T: TackArrays,
+  share: PassShare,
+  colourShare?: ColourShare,
+  shared = false,
+): ClothSolveBackend {
+  if (wanted !== 'cpu') {
+    const poolOf = colourShare ? () => { const c = colourShare(); return c ? { pool: c.pool, minSplit: c.minSplit } : null; } : undefined;
+    return new ColouredBackend(S, n, T, wanted === 'coloured-f32', wantedIterations, shared, poolOf);
+  }
+  return new CpuBackend(S, whole, T, share, colourShare ?? null, wantedIterations);
 }
 
 /** The solver's own loops (clothKernels), over the helper threads when they hold the cloth. */
 class CpuBackend implements ClothSolveBackend {
   readonly kind = 'cpu' as const;
-  private S: ConstraintArrays; private whole: PassPlan; private T: TackArrays; private share: PassShare; private iterations: number;
-  constructor(S: ConstraintArrays, whole: PassPlan, T: TackArrays, share: PassShare, iterations: number) { this.S = S; this.whole = whole; this.T = T; this.share = share; this.iterations = iterations; }
+  private S: ConstraintArrays; private whole: PassPlan; private T: TackArrays; private share: PassShare; private colourShare: ColourShare | null; private iterations: number;
+  constructor(S: ConstraintArrays, whole: PassPlan, T: TackArrays, share: PassShare, colourShare: ColourShare | null, iterations: number) {
+    this.S = S; this.whole = whole; this.T = T; this.share = share; this.colourShare = colourShare; this.iterations = iterations;
+  }
 
   tacks(only: Uint8Array | null) { solveTacksRange(this.T, 0, this.T.tackP.length, only); }
 
@@ -70,23 +86,48 @@ class CpuBackend implements ClothSolveBackend {
     S.elasticLambda.fill(0);
     S.rodBendLambda.fill(0);
     S.bendLambda.fill(0);
+    const cs = this.colourShare?.();
+    if (cs) resetColouredLambdas(cs.data.C);
   }
 
-  /** Split by island over the helper threads when there are (two islands share no particle, so the order within each is all there is to keep). */
+  /** Split by island when there are multiple islands, or by graph-coloured slices for a single-island garment on helpers. */
   pass(h2: number, time: number) {
     for (let it = 0; it < this.iterations; it++) {
       const sh = this.share();
-      if (!sh) { solvePassPlan(this.S, this.whole, h2, time); continue; }
-      sh.pool.params[PAR_H2] = h2; sh.pool.params[PAR_TIME] = time;
-      sh.pool.start(CMD_PASS);
-      solvePassPlan(this.S, sh.mine, h2, time);
-      sh.pool.join();
+      if (sh) {
+        sh.pool.ctl[CTL_I0] = 0;
+        sh.pool.params[PAR_H2] = h2; sh.pool.params[PAR_TIME] = time;
+        sh.pool.start(CMD_PASS);
+        solvePassPlan(this.S, sh.mine, h2, time, true);
+        sh.pool.join();
+        continue;
+      }
+      const cs = this.colourShare?.();
+      if (cs) {
+        solveColouredPass(this.S, cs.data, h2, time, true, cs.pool, cs.minSplit);
+        continue;
+      }
+      solvePassPlan(this.S, this.whole, h2, time, true);
     }
   }
 
   settlePass(h2: number) {
     const S = this.S;
     for (let it = 0; it < this.iterations; it++) {
+      const sh = this.share();
+      if (sh) {
+        sh.pool.ctl[CTL_I0] = 1;
+        sh.pool.params[PAR_H2] = h2;
+        sh.pool.start(CMD_PASS);
+        solvePassPlan(S, sh.mine, h2, 0, false);
+        sh.pool.join();
+        continue;
+      }
+      const cs = this.colourShare?.();
+      if (cs) {
+        solveColouredPass(S, cs.data, h2, 0, false, cs.pool, cs.minSplit);
+        continue;
+      }
       solveDistancesRange(S, 0, S.edgeRest.length, h2);
       solveLimitsRange(S, 0, S.limitRest.length);
       solveRodLinksRange(S, 0, S.rodLinkRest.length);

@@ -32,12 +32,12 @@ import { mcpMoldSubject, type MoldSubject } from '../../utils/moldSubject';
 import { isPourTooling, withoutTooling } from '../../utils/pourTooling';
 import { isNodeRotationBaked } from '../../utils/sceneTree';
 import { findNodeInScene, describeFiles } from './bridgeUtils';
-import { collectClothNodes, cutLayoutSvg, DEFAULT_PATTERN_OPTIONS, exportClothPatternUnfold, patternLines, stalePatternIds } from '../../utils/cloth/patternExport';
+import { collectClothNodes, DEFAULT_PATTERN_OPTIONS, patternLines, stalePatternIds } from '../../utils/cloth/patternExport';
+import { cutLayoutSvgAsync, exportClothPatternUnfoldAsync, patternSvgAsync } from '../../utils/cloth/patternWorkerClient';
 import { staleBodies } from '../../utils/sceneSummary';
 import { modelBuiltFrom } from '../../store/modelProvenance';
 import { PAPER_SPECS, type PaperFormat } from '../../utils/tiledPaperPrint';
 import { sceneFabricMaterial } from '../../utils/cloth/clothFabrics';
-import { patternSvg } from '../../utils/cloth/patternSvg';
 
 const PAPER_FORMATS = Object.keys(PAPER_SPECS) as PaperFormat[];
 import { modelClothsForBuild } from '../../utils/cloth/clothModelClient';
@@ -303,7 +303,7 @@ export const cutCommands: McpCommands = {
         if (!fabricW.ok) return fabricW;
         const rawFold = msg.fold;
         if (rawFold !== undefined && rawFold !== null && typeof rawFold !== 'boolean') return { ok: false, error: 'fold must be a boolean.' };
-        const clothRes = exportClothPatternUnfold(clothNodes, store.sceneGraph.nodes, state.model?.flexes, {
+        const clothRes = await exportClothPatternUnfoldAsync(clothNodes, store.sceneGraph.nodes, state.model?.flexes, {
           seamAllowanceMm: clothSeamMm,
           ...(hem.value !== undefined ? { hemAllowanceMm: hem.value } : {}),
           ...(rawByLine ? { edgeAllowanceMm: rawByLine as Record<string, number> } : {}),
@@ -352,7 +352,7 @@ export const cutCommands: McpCommands = {
         const files: Array<{ name: string; bytes: Uint8Array }> = [];
         if (splitSheets && clothRes.cut.layouts.length > 1) {
           for (const l of clothRes.cut.layouts) {
-            const one = cutLayoutSvg(clothRes.pieces, [l], subject.label, clothRes.options).svg;
+            const one = (await cutLayoutSvgAsync(clothRes.pieces, [l], subject.label, clothRes.options)).svg;
             files.push({ name: `${stem}_cut_${fileSafe(l.fabric + (l.use ? `_${l.use}` : '') + (l.colour ? `_${l.colour.slice(1)}` : ''))}.svg`, bytes: enc(one) });
           }
         } else {
@@ -361,7 +361,7 @@ export const cutCommands: McpCommands = {
         if (rawOnePartPerSheet === true) {
           for (const piece of clothRes.pieceNames) {
             const one = clothRes.pieces.filter((p) => p.name === piece);
-            files.push({ name: `${stem}_${fileSafe(piece)}.svg`, bytes: enc(patternSvg(one, `${subject.label} ${piece}`, clothRes.options)) });
+            files.push({ name: `${stem}_${fileSafe(piece)}.svg`, bytes: enc(await patternSvgAsync(one, `${subject.label} ${piece}`, clothRes.options)) });
           }
         } else {
           files.push({ name: `${stem}.svg`, bytes: enc(clothRes.svg) });

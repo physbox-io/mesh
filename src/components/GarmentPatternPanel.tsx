@@ -1,17 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ExternalLink, Printer, Ruler, Scissors } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import type { SceneNode } from '../types/scene';
 import type { ModelMirror } from '../types/sceneLayer';
-import { layoutPattern, patternSvg } from '../utils/cloth/patternSvg';
-import { cutLayoutSvg, DEFAULT_PATTERN_OPTIONS, FABRIC_WIDTHS_MM, fabricLayouts, garmentPatternPieces, patternLayoutOptions, patternLines, patternTitle, printPattern, printWidth, stalePatternIds } from '../utils/cloth/patternExport';
+import { layoutRects } from '../utils/cloth/patternSvg';
+import { DEFAULT_PATTERN_OPTIONS, FABRIC_WIDTHS_MM, garmentPatternPieces, patternLayoutOptions, patternLines, patternTitle, stalePatternIds } from '../utils/cloth/patternExport';
+import { cutLayoutSvgAsync, layoutPatternPreviewAsync, patternSvgAsync, printPatternAsync, type PatternPreviewResult } from '../utils/cloth/patternWorkerClient';
 import { buildEtchHandoffUrl, openInEtch } from '../utils/etchHandoff';
 import { sceneFabricMaterial } from '../utils/cloth/clothFabrics';
 import { staleBodies } from '../utils/sceneSummary';
 import { modelBuiltFrom } from '../store/modelProvenance';
 import { downloadBlob } from '../utils/downloadBlob';
 import { openTiledPrintWindow, PAPER_SPECS, type PaperFormat } from '../utils/tiledPaperPrint';
-import { layoutRects } from '../utils/cloth/patternSvg';
 import { GradedPatternExport } from './GradedPatternExport';
 
 /** Overlay colours on the pattern preview. */
@@ -45,6 +45,7 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
   const [fabricWidthMm, setFabricWidthMm] = useState<number>(DEFAULT_PATTERN_OPTIONS.fabricWidthMm);
   const [byColour, setByColour] = useState(false);
   const [etchError, setEtchError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PatternPreviewResult | null>(null);
   // From the compiled model only: modelling a garment again here would stall the editor.
   const pieces = useMemo(() => garmentPatternPieces(nodes, sceneNodes, model?.flexes, { build: false }).pieces, [nodes, sceneNodes, model]);
   const lines = useMemo(() => patternLines(pieces), [pieces]);
@@ -52,13 +53,22 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
     const base = patternLayoutOptions({ seamAllowanceMm, hemAllowanceMm, edgeAllowanceMm, fold });
     return { ...base, titleBlock: patternTitle(nodes, sceneNodes, pieces, base) };
   }, [seamAllowanceMm, hemAllowanceMm, edgeAllowanceMm, fold, nodes, sceneNodes, pieces]);
-  const layout = useMemo(() => layoutPattern(pieces, opts), [pieces, opts]);
+  useEffect(() => {
+    if (pieces.length === 0) return;
+    let cancelled = false;
+    void layoutPatternPreviewAsync(pieces, opts, fabricWidthMm, byColour, paperFormat).then((res) => {
+      if (!cancelled) setPreview(res);
+    });
+    return () => { cancelled = true; };
+  }, [pieces, opts, fabricWidthMm, byColour, paperFormat]);
+  const layout = pieces.length > 0 ? (preview?.layout ?? null) : null;
   // Each fabric's pieces on its width, along the grain: the cut layout and what to buy.
-  const fabrics = useMemo(() => (pieces.length ? fabricLayouts(pieces, opts, fabricWidthMm, byColour) : []), [pieces, opts, fabricWidthMm, byColour]);
-  const u = layout.width / 250;
+  const fabrics = useMemo(() => (pieces.length > 0 ? (preview?.fabrics ?? []) : []), [pieces, preview]);
+  const u = (layout?.width ?? 250) / 250;
   // Packed to print on the fewest pages of the paper chosen, blank pages left out.
-  const pages = useMemo(() => (pieces.length ? printWidth(pieces, opts, paperFormat).pages : 0), [pieces, opts, paperFormat]);
+  const pages = pieces.length > 0 ? (preview?.pages ?? 0) : 0;
   const legend = useMemo(() => {
+    if (!layout) return [];
     const kinds = new Set(layout.pieces.flatMap((p) => p.marks.map((m) => m.kind)));
     const out: [string, string, boolean][] = [];
     if (layout.pieces.some((p) => p.channels.length)) out.push(['Boning', OVERLAY.boning, true]);
@@ -70,7 +80,9 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
   if (pieces.length === 0) {
     return <div className="text-xs text-slate-500 dark:text-slate-400">Built with the scene; run or rebuild to lay the pieces out.</div>;
   }
-  const svg = () => patternSvg(pieces, title, opts);
+  if (!layout) {
+    return <div className="text-xs text-slate-500 dark:text-slate-400">Laying out pattern pieces…</div>;
+  }
   return (
     <>
       {stale && (
@@ -203,7 +215,10 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
       <div className="flex items-center gap-1.5">
         <button
           disabled={stale}
-          onClick={() => downloadBlob(new Blob([cutLayoutSvg(pieces, fabrics, title, opts).svg], { type: 'image/svg+xml' }), `${fileStem(title)}_cut_layout.svg`)}
+          onClick={async () => {
+            const c = await cutLayoutSvgAsync(pieces, fabrics, title, opts);
+            downloadBlob(new Blob([c.svg], { type: 'image/svg+xml' }), `${fileStem(title)}_cut_layout.svg`);
+          }}
           className="flex items-center justify-center gap-1.5 flex-1 py-1.5 px-2 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           title="Download each fabric's pieces laid on its width, every piece whole and once, to cut single layer (a laser, a rotary cutter)"
         >
@@ -216,7 +231,7 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
             const thick = Math.max(...fabrics.map((f) => sceneFabricMaterial(f.fabric, sceneGraph.fabrics).thickness)) * 1000;
             try {
               await openInEtch(async () => {
-                const c = cutLayoutSvg(pieces, fabrics, title, opts);
+                const c = await cutLayoutSvgAsync(pieces, fabrics, title, opts);
                 return buildEtchHandoffUrl({ svg: c.svg, name: `${title} cut layout`, thicknessMm: +thick.toFixed(2), machine: 'laser', sheets: c.sheets.map((sh) => ({ widthMm: sh.widthMm, heightMm: sh.heightMm, thicknessMm: +thick.toFixed(2) })) });
               });
             } catch (err) {
@@ -232,7 +247,10 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
       {etchError && <div className="text-[11px] text-red-600 dark:text-red-400">{etchError}</div>}
       <button
         disabled={stale}
-        onClick={() => downloadBlob(new Blob([svg()], { type: 'image/svg+xml' }), `${fileStem(title)}_pattern.svg`)}
+        onClick={async () => {
+          const text = await patternSvgAsync(pieces, title, opts);
+          downloadBlob(new Blob([text], { type: 'image/svg+xml' }), `${fileStem(title)}_pattern.svg`);
+        }}
         className="flex items-center justify-center gap-2 w-full py-2 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 hover:border-emerald-300 transition-colors shadow-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         title="Download the pieces as a 1:1 millimetre SVG (with seam allowance and dashed stitching line if > 0 mm)"
       >
@@ -250,8 +268,8 @@ export function GarmentPatternPanel({ nodes, title, fill }: {
         <button
           type="button"
           disabled={stale}
-          onClick={() => {
-            const pr = printPattern(pieces, title, opts, paperFormat);
+          onClick={async () => {
+            const pr = await printPatternAsync(pieces, title, opts, paperFormat);
             openTiledPrintWindow(pr.svg, { paper: paperFormat, title: `${title} sewing pattern`, fileStem: `${fileStem(title)}_pattern`, occupied: layoutRects(pr.layout) });
           }}
           className="flex items-center justify-center gap-1.5 flex-1 py-1.5 px-2.5 border border-indigo-200 dark:border-indigo-800 rounded-lg text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors shadow-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"

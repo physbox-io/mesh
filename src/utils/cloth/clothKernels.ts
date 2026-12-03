@@ -304,21 +304,26 @@ export const CONSTRAINT_KINDS = 6;
  */
 export type PassPlan = Int32Array;
 
+/** One constraint kind's range a..b: shared by solvePassPlan and graph-coloured parallel slices. */
+export function solveConstraintKindRange(S: ConstraintArrays, kind: number, a: number, b: number, h2: number, time: number) {
+  switch (kind) {
+    case DIST: solveDistancesRange(S, a, b, h2); break;
+    case ELASTIC: solveElasticsRange(S, a, b, h2, time); break;
+    case LIMIT: solveLimitsRange(S, a, b); break;
+    case ROD_LINK: solveRodLinksRange(S, a, b); break;
+    case ROD_BEND: solveRodBendsRange(S, a, b, h2); break;
+    default: solveBendsRange(S, a, b, h2);
+  }
+}
+
 /** A stretch pass's constraints over a plan's runs (all of them, for the plan of everything), kind by kind. */
-export function solvePassPlan(S: ConstraintArrays, plan: PassPlan, h2: number, time: number) {
+export function solvePassPlan(S: ConstraintArrays, plan: PassPlan, h2: number, time: number, withElastics = true) {
   let o = 0;
   for (let kind = 0; kind < CONSTRAINT_KINDS; kind++) {
     const count = plan[o++];
+    if (kind === ELASTIC && !withElastics) { o += 2 * count; continue; }
     for (let r = 0; r < count; r++, o += 2) {
-      const a = plan[o], b = plan[o + 1];
-      switch (kind) {
-        case DIST: solveDistancesRange(S, a, b, h2); break;
-        case ELASTIC: solveElasticsRange(S, a, b, h2, time); break;
-        case LIMIT: solveLimitsRange(S, a, b); break;
-        case ROD_LINK: solveRodLinksRange(S, a, b); break;
-        case ROD_BEND: solveRodBendsRange(S, a, b, h2); break;
-        default: solveBendsRange(S, a, b, h2);
-      }
+      solveConstraintKindRange(S, kind, plan[o], plan[o + 1], h2, time);
     }
   }
 }

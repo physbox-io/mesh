@@ -3,11 +3,14 @@
 // the app sends it to the worker, and the cloth built by the same
 // buildClothWorld (utils/cloth/clothWorld), stepped beside mj_step.
 
+import { availableParallelism } from 'node:os';
 import * as THREE from 'three';
 import type { SceneNode } from '../src/types/scene';
 import type { ClothModel } from '../src/utils/cloth/clothModel';
 import { colliderContact, type Collider } from '../src/utils/cloth/clothColliders';
+import { clothPool, setClothPool, type ClothPool } from '../src/utils/cloth/clothPool';
 import { setSettleBudgetMs, setUntangleBudgetMs, type ClothEnv, type ClothSim } from '../src/utils/cloth/xpbd';
+import { nodeClothPool } from './clothPoolNode';
 
 // The physics, not the machine's speed: a settle cut short by the wall clock
 // leaves crossings a faster machine would have sewn out.
@@ -45,6 +48,24 @@ function withBuiltBodyForms(nodes: SceneNode[]): SceneNode[] {
 let mjPromise: Promise<any> | null = null;
 export const mujocoReady = () => (mjPromise ??= load_mujoco());
 
+// Shared Node worker_threads pool for Vitest drape tests (MESH_CLOTH_POOL=0 disables it).
+let harnessPoolEnabled = process.env.MESH_CLOTH_POOL !== '0';
+let harnessPoolPromise: Promise<ClothPool | null> | null = null;
+
+/** Enable or disable the harness's automatic Node ClothPool (tests comparing 1-thread vs pooled disable it). */
+export function setHarnessPoolEnabled(enabled: boolean) {
+  harnessPoolEnabled = enabled;
+}
+
+async function ensureHarnessPool(): Promise<void> {
+  if (!harnessPoolEnabled || clothPool()) return;
+  const helpers = Math.max(1, Math.min(3, availableParallelism() - 1));
+  if (helpers < 1) return;
+  harnessPoolPromise ??= nodeClothPool(helpers, { unref: true }).catch(() => null);
+  const p = await harnessPoolPromise;
+  if (p && !clothPool() && harnessPoolEnabled) setClothPool(p);
+}
+
 export interface ClothRun {
   sim: ClothSim;
   models: ClothModel[];
@@ -66,7 +87,7 @@ export interface ClothRun {
 }
 
 export async function clothRun(scene: SceneNode[], fabrics?: SceneFabric[]): Promise<ClothRun> {
-  const mj = await mujocoReady();
+  const [mj] = await Promise.all([mujocoReady(), ensureHarnessPool()]);
   const graph = { nodes: withBuiltBodyForms(scene), ...(fabrics?.length ? { fabrics } : {}) } as SceneGraph;
   const model = mj.MjModel.from_xml_string(compileToMJCF(graph));
   const data = new mj.MjData(model);

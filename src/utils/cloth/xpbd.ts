@@ -37,6 +37,7 @@ import {
 } from './clothPool';
 import { clothBendRigidity } from './clothMesh';
 import { clothBackend, type ClothSolveBackend } from './clothBackend';
+import { buildColouredConstraints, ColouredBackend, type ColouredData } from './clothColoured';
 import { getClothGpuDevice } from './gpu/clothGpuDevice';
 import { packAirData } from './gpu/clothGpuAir';
 import { packCcdData } from './gpu/clothGpuCcd';
@@ -324,6 +325,8 @@ export class ClothSim {
   /** A stretch pass's constraints: all of them, or one share per thread (null: one island, nothing to share). */
   private passPlan: PassPlan;
   private islandShares: PassPlan[] | null = null;
+  /** Graph-coloured constraints for single-island CPU parallelization on helper threads. */
+  private colouredData: ColouredData | null = null;
   /** Where the constraint passes run (clothBackend). */
   private backend: ClothSolveBackend;
   /** The helper threads, once they hold this cloth (clothPool). */
@@ -784,7 +787,11 @@ export class ClothSim {
     }, () => {
       const pool = this.islandShares ? this.helpers() : null;
       return pool ? { pool, mine: this.islandShares![0] } : null;
-    });
+    }, () => {
+      const data = this.backend instanceof ColouredBackend ? this.backend.data : this.colouredData;
+      const pool = data ? this.helpers() : null;
+      return pool && data ? { pool, data, minSplit: Math.min(64, ClothSim.splitFrom) } : null;
+    }, share);
     if (share) this.joinPool();
   }
 
@@ -798,6 +805,16 @@ export class ClothSim {
     if (!pool || !pool.ready || !(this.x.buffer instanceof SharedArrayBuffer)) return;
     this.poolTried = true;
     this.islandShares = islandPlans(this.ks, this.n, this.joins(), pool.helpers + 1, this.tris);
+    let coloured: ConstraintArrays | undefined;
+    if (this.backend instanceof ColouredBackend) {
+      coloured = this.backend.data.C;
+    } else if (!this.islandShares) {
+      const minC = Math.min(64, ClothSim.splitFrom);
+      if (this.ks.edgeRest.length >= minC || this.ks.bendAlpha.length >= minC) {
+        this.colouredData ??= buildColouredConstraints(this.ks, this.n, true);
+        coloured = this.colouredData.C;
+      }
+    }
     const shareGrid = (g: SdfGrid) => {
       let d = sharedGrids.get(g);
       if (!d) { d = shareArray(g.d); sharedGrids.set(g, d); }
@@ -807,7 +824,7 @@ export class ClothSim {
       body: c.body, geom: c.geom, friction: c.friction, bounds: c.bounds, local: null,
       shape: c.shape.kind === 'sdf' ? { kind: 'sdf', grid: shareGrid(c.shape.grid) } : c.shape,
     })) as unknown as Collider[];
-    const state: HelperState = { ...this.ks, colliders, plans: this.islandShares ?? [], air: this.air };
+    const state: HelperState = { ...this.ks, colliders, plans: this.islandShares ?? [], air: this.air, ...(coloured ? { coloured } : {}) };
     if (pool.attach(this, state)) this.pool = pool;
   }
 
@@ -3500,6 +3517,9 @@ export class ClothSim {
     });
     sub.carryClock = this.carryClock; sub.carryAccumulator = this.carryAccumulator;
     sub.settleNow();
+    // sub attached to clothPool during settleNow(); allow this sim to re-attach on its next substep.
+    this.pool = null;
+    this.poolTried = false;
     // And back, settled.
     this.copyCloths(sub, idx.map((pi, si) => [pi, si] as [number, number]), new Uint8Array(this.stitchGap.length));
     this.time = sub.time; this.accumulator = sub.accumulator;

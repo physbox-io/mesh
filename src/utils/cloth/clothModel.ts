@@ -29,7 +29,7 @@ import { clothLayerGap } from './clothSelf';
 import { LAYER_GAP, necklineCentreSlope, restOff } from './garmentPlan';
 import { garmentShell, type GarmentShell } from './garmentShell';
 import { doneUp } from './fastening';
-import { flattenPanel, mirrorFlat, symmetricFlat, type FlatPiece } from './garmentFlatten';
+import { flattenPanel, mirrorFlat, symmetricFlat, type FlatPiece, type FlattenEaseEntry, type FlattenTask } from './garmentFlatten';
 import { mirrorPanels } from './shellMirror';
 import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
@@ -902,7 +902,90 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
   return clothMemoised('clothModel', [node, Array.from(world.elements), scene], () => modelCloth(node, world, scene));
 }
 
-function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): ClothModel {
+/**
+ * Extracts independent (non-mirrored) panel flattening tasks for a garment node so
+ * `clothModelWorker` can fan their ARAP flattens out across idle worker slots.
+ * Returns null when the node is not a garment or has fewer than 2 independent panels.
+ */
+export function prepareGarmentFlattenTasks(node: SceneNode, scene: SceneNode[]): { panelIndices: number[]; tasks: FlattenTask[] } | null {
+  const spec = node.cloth;
+  if (!spec?.garment) return null;
+  const name = node.name || node.id;
+  const form = garmentForm(spec.garment, scene);
+  if (!form) return null;
+  const material = specFabric(spec), materialName: FabricName = garmentFabricName(spec);
+  const fabrics = spec.sceneFabrics;
+  const quilting = quiltingSettings(spec.garment);
+  const standLayer = (spec.layer ?? 0) + (spec.garment.lining || quilting ? liningRoom(material.thickness) / LAYER_GAP : 0);
+  const shell = paintlessShell({ ...spec.garment, material: materialName }, form, standLayer, material, Object.keys(fabrics ?? {}));
+  const settings = garmentSettings(spec.garment);
+  const seamPaths = shell.seams.map((sm) => sm.path);
+  const sides = fullSides(shell, settings.fullness, material);
+  const mates = mirrorPanels(shell);
+  const eases = shell.panels.map((_, k) => panelEdgeEase(shell, sides, k));
+  const easedAlike = (k: number, j: number) => {
+    const ek = eases[k], ej = eases[j], m = shell.mirror!;
+    if (!ek && !ej) return true;
+    return shell.panels[j].tris.every((t) => [0, 1, 2].every((e) => {
+      const a = shell.tris[3 * t + e], b = shell.tris[3 * t + ((e + 1) % 3)];
+      return (ej?.(a, b) ?? 0) === (ek?.(m[a], m[b]) ?? 0);
+    }));
+  };
+  const shellPoints = shell.cut ?? shell.points;
+  const panelIndices: number[] = [];
+  const tasks: FlattenTask[] = [];
+  shell.panels.forEach((panel, k) => {
+    const j = mates?.[k];
+    if (j !== undefined && j < k && easedAlike(k, j)) return;
+    const mine = sides.filter((s) => s.panel === k && s.kind === 'ease');
+    const easeEntries: FlattenEaseEntry[] | undefined = mine.length
+      ? mine.map((s) => ({ edges: [...s.edges], ratio: s.ratio }))
+      : undefined;
+    panelIndices.push(k);
+    tasks.push({
+      name: panel.name,
+      shellPoints,
+      shellTris: shell.tris,
+      panelTris: panel.tris,
+      seamPaths,
+      arapIters: 15,
+      upAxis: panel.upAxis ?? [0, 0, 1],
+      ...(easeEntries ? { easeEntries } : {}),
+      ...(shell.lengthen ? { lengthen: shell.lengthen } : {}),
+    });
+  });
+  if (tasks.length < 2) return null;
+  if (!name) return null;
+  return { panelIndices, tasks };
+}
+
+/**
+ * Async variant of `clothModel`: when `flattenBatch` is provided (e.g. by
+ * `clothModelWorker` fanning out across idle `clothModelClient` workers),
+ * flattens independent garment panels in parallel before assembling the model.
+ */
+export async function clothModelAsync(
+  node: SceneNode,
+  world: THREE.Matrix4,
+  scene: SceneNode[],
+  flattenBatch?: (tasks: FlattenTask[]) => Promise<FlatPiece[] | null>,
+): Promise<ClothModel> {
+  assertClothSpec(node.cloth!, node.name || node.id);
+  if (flattenBatch && node.cloth?.garment) {
+    const prep = prepareGarmentFlattenTasks(node, scene);
+    if (prep && prep.tasks.length >= 2) {
+      const results = await flattenBatch(prep.tasks);
+      if (results && results.length === prep.tasks.length) {
+        const preFlattened = new Map<number, FlatPiece>();
+        for (let i = 0; i < prep.panelIndices.length; i++) preFlattened.set(prep.panelIndices[i], results[i]);
+        return clothMemoised('clothModel', [node, Array.from(world.elements), scene], () => modelCloth(node, world, scene, preFlattened));
+      }
+    }
+  }
+  return clothModel(node, world, scene);
+}
+
+function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], preFlattened?: Map<number, FlatPiece>): ClothModel {
   const spec = node.cloth!;
   // A kind or fabric that is not one stops here in words: read off undefined, it hung the worker.
   assertClothSpec(spec, node.name || node.id);
@@ -1126,7 +1209,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[]): 
     shell.panels.forEach((panel, k) => {
       const j = mates?.[k];
       if (j !== undefined && j < k && easedAlike(k, j)) { flats.push(mirrorFlat(flats[j], shell.mirror!, panel.name)); mirroredOf.set(k, j).set(j, k); return; }
-      const flat = flattenPanel(panel.name, shell.cut ?? shell.points, shell.tris, panel.tris, seamPaths, 15, panel.upAxis, eases[k], shell.lengthen);
+      const flat = preFlattened?.get(k) ?? flattenPanel(panel.name, shell.cut ?? shell.points, shell.tris, panel.tris, seamPaths, 15, panel.upAxis, eases[k], shell.lengthen);
       if (ease < 0 || bandEase < 0) {
         const girths = panelGirths(flat.points);
         for (let i = 0; i < flat.uv.length; i++) flat.uv[i] = [flat.uv[i][0] * uScale(flat.points[i], girths[i]), flat.uv[i][1]];

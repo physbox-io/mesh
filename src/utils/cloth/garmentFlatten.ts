@@ -614,6 +614,41 @@ export interface PanelLengthen {
   matched?: number[];
 }
 
+/** Serializable edge-ease entry (from garmentFullness.FullSide) for worker panel flattening. */
+export interface FlattenEaseEntry {
+  edges: number[];
+  ratio: number;
+}
+
+/** Serializable inputs to `flattenPanel` so independent panels can fan out across worker slots. */
+export interface FlattenTask {
+  name: string;
+  shellPoints: number[][];
+  shellTris: number[];
+  panelTris: number[];
+  seamPaths: number[][];
+  arapIters: number;
+  upAxis: number[];
+  easeEntries?: FlattenEaseEntry[];
+  lengthen?: PanelLengthen;
+}
+
+/** Runs a serialized `FlattenTask` (used by `clothModelWorker` when fanning out panel ARAP flattens). */
+export function runFlattenTask(t: FlattenTask): FlatPiece {
+  const n = t.shellPoints.length;
+  const edgeEase = t.easeEntries?.length
+    ? (() => {
+        const sets = t.easeEntries!.map((e) => ({ set: new Set(e.edges), ratio: e.ratio }));
+        return (a: number, b: number) => {
+          const ek = a < b ? a * n + b : b * n + a;
+          for (const s of sets) if (s.set.has(ek)) return s.ratio - 1;
+          return 0;
+        };
+      })()
+    : undefined;
+  return flattenPanel(t.name, t.shellPoints, t.shellTris, t.panelTris, t.seamPaths, t.arapIters, t.upAxis, edgeEase, t.lengthen);
+}
+
 /** `layOn` (internal): the piece's flat points to lay `lengthen` on; null, as it lies without it, and not again. */
 export function flattenPanel(name: string, shellPoints: number[][], shellTris: number[], panelTris: number[], seamPaths: number[][] = [], arapIters = 15, upAxis: number[] = [0, 0, 1], edgeEase?: (a: number, b: number) => number, lengthen?: PanelLengthen, layOn?: V2[] | null): FlatPiece {
   // Lengthened, laid again on the piece as it then lies: laid on it as it lay

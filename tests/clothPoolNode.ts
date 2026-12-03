@@ -26,11 +26,12 @@ runClothHelper((m) => parentPort!.postMessage(m), (cb) => { parentPort!.on('mess
   })());
 }
 
-/** A pool of `helpers` Node threads, ready. */
-export async function nodeClothPool(helpers: number): Promise<ClothPool> {
+/** A pool of `helpers` Node threads, ready. Pass `unref: true` so idle helpers never keep a test process alive on exit. */
+export async function nodeClothPool(helpers: number, opts?: { unref?: boolean }): Promise<ClothPool> {
   const file = await bundle();
   const ports: HelperPort[] = Array.from({ length: helpers }, () => {
     const w = new Worker(file);
+    if (opts?.unref) w.unref();
     return { postMessage: (m) => w.postMessage(m), onMessage: (cb) => { w.on('message', cb); }, terminate: () => { void w.terminate(); } };
   });
   const pool = new ClothPool(ports);
