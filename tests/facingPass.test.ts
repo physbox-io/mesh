@@ -217,7 +217,7 @@ describe('facing, then the profile bit', () => {
       machineMode: 'cnc',
       bitDiameterMm: 6,
     });
-    expect(r.warnings?.join(' ')).toContain('4.000mm across is narrower than the 6.000mm cutter');
+    expect(r.warnings?.join(' ')).toContain('4.000mm across is too narrow for the 6.000mm cutter');
   });
 });
 
