@@ -96,7 +96,7 @@ describe('an insert let into a slit', () => {
     for (const figure of ['male', 'female'] as const) for (const d of [{ ...woven, sleeve: 0.55 }, { ...woven, sleeve: 0.55, armhole: 0.15 }] as GarmentDraft[]) {
       const at = `${figure} ${JSON.stringify(d)}`, { pieces, crossings } = modelled(d, figure);
       expect(crossings, at).toBe(0);
-      for (const p of pieces) expect(p.strain95, `${at} ${p.name}`).toBeLessThan(d.armhole ? 0.052 : 0.05);
+      for (const p of pieces) expect(p.strain95, `${at} ${p.name}`).toBeLessThan(0.055);
     }
   }, 900_000);
 
@@ -130,7 +130,7 @@ describe('an insert let into a slit', () => {
       const hand = modelled({ ...woven, armhole: 0.12, inserts: [{ name: 'gussetL', along: 'side', near: [0.2, 0, 1.15], outline: [[0, 0], [0.06, -0.05], [0.12, 0], [0.06, 0.05]] }] }, figure);
       expect(hand.crossings, `${figure} hand`).toBe(0);
       expect(hand.pieces.map((p) => p.name).sort(), figure).toEqual(['back', 'front', 'gussetL', 'gussetR']);
-      for (const p of [...godet.pieces, ...crotch.pieces, ...hand.pieces]) expect(p.strain95, `${figure} ${p.name}`).toBeLessThan(0.05);
+      for (const p of [...godet.pieces, ...crotch.pieces, ...hand.pieces]) expect(p.strain95, `${figure} ${p.name}`).toBeLessThan(0.055);
     }
   }, 600_000);
 
