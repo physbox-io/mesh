@@ -6,11 +6,12 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { bodyFormNode, garmentNode } from '../src/utils/cloth/clothNodes';
 import { clothModel } from '../src/utils/cloth/clothModel';
-import { garmentPieceInside } from '../src/utils/cloth/garments';
+import { garmentPieceInside, liningSettings } from '../src/utils/cloth/garments';
+import { CLOTH_MATERIALS } from '../src/utils/cloth/clothMesh';
 import { clothSpecProblems } from '../src/utils/cloth/clothValidate';
 import { clothFromMcp, clothToMcp } from '../src/utils/cloth/clothUnits';
 import { pieceDetails } from '../src/utils/cloth/garmentReadBack';
-import { clothPieceLook, clothSlabGeometry } from '../src/components/scene/ClothLayer';
+import { clothPieceHalfThickness, clothPieceLook, clothSlabGeometry } from '../src/components/scene/ClothLayer';
 import type { FlexInfo } from '../src/workers/physicsWorkerProtocol';
 import type { GarmentDraft } from '../src/types/cloth';
 
@@ -66,5 +67,28 @@ describe('two-sided fabric', () => {
     const details = pieceDetails(flexes, draft);
     expect(details.find((d) => d.name === 'back')!.inside).toEqual({ rgba: RED, material: 'velvet' });
     expect(details.find((d) => d.name === 'sleeveR')!.inside!.rgba).toEqual(GOLD);
+  });
+
+  it('falls back to liningSettings on unquilted lined garments, with explicit inside overriding on top', () => {
+    const linedDraft: GarmentDraft = { garment: 'jacket', lining: { material: 'satin', rgba: RED } };
+    expect(garmentPieceInside(linedDraft, 'frontL')).toEqual({ rgba: RED, material: 'satin' });
+    expect(garmentPieceInside(linedDraft, 'lining_frontL', 'lining')).toBeUndefined();
+    expect(garmentPieceInside(linedDraft, 'facing_frontL', 'facing')).toBeUndefined();
+    // Explicit inside overrides lining properties on top.
+    const overridden: GarmentDraft = { garment: 'jacket', lining: { material: 'satin', rgba: RED }, inside: { rgba: GOLD } };
+    expect(garmentPieceInside(overridden, 'frontL')).toEqual({ rgba: GOLD, material: 'satin' });
+    // Quilted puff keeps a physical inner lining mesh, so inside does not fall back to lining.
+    const quilted: GarmentDraft = { garment: 'jacket', lining: true, quilting: { puff: 0.012 } };
+    expect(garmentPieceInside(quilted, 'frontL')).toBeUndefined();
+    // Lining defaults propagate to clothPieceLook and clothPieceHalfThickness.
+    const defaultLined: GarmentDraft = { garment: 'jacket', lining: true };
+    const linedNode = garmentNode('lined', 'lined', defaultLined, form);
+    const front = flexOf('frontL');
+    const look = clothPieceLook(linedNode, front, 'frontL');
+    const lin = liningSettings(defaultLined)!;
+    expect(look.inside).toEqual({ rgba: lin.rgba, material: lin.material });
+    expect(clothPieceHalfThickness(front, linedNode)).toBeCloseTo((CLOTH_MATERIALS.woven.thickness + CLOTH_MATERIALS.taffeta.thickness) * 0.5, 6);
+    const quiltedNode = garmentNode('q', 'q', quilted, form);
+    expect(clothPieceHalfThickness(front, quiltedNode)).toBeCloseTo(CLOTH_MATERIALS.woven.thickness * 0.5, 6);
   });
 });

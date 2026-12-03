@@ -302,3 +302,30 @@ export function fused(m: ClothMaterial, kind: 'woven' | 'knit'): ClothMaterial {
     give: Math.min(m.give, f.give), easeIn: Math.min(m.easeIn, 0.02),
   };
 }
+
+/**
+ * A shell fabric backed by an unfused lining: combined areal density and caliper
+ * thickness, parallel membrane tensile stiffness (0.85 slip factor on the lining),
+ * unfused parallel-plate bending rigidity (B_outer + B_lining), and mass-weighted
+ * damping.
+ */
+export function lined(outer: ClothMaterial, lining: ClothMaterial): ClothMaterial {
+  const arealDensity = outer.arealDensity + lining.arealDensity;
+  const thickness = outer.thickness + lining.thickness;
+  const tensile = outer.young * outer.thickness + 0.85 * lining.young * lining.thickness;
+  const young = tensile / thickness;
+  const outerB = ((outer.bendFactor ?? 1) * outer.young * outer.thickness ** 3) / 12;
+  const liningB = ((lining.bendFactor ?? 1) * lining.young * lining.thickness ** 3) / 12;
+  const bending = outerB + liningB;
+  const damping = arealDensity > 0
+    ? (outer.arealDensity * outer.damping + lining.arealDensity * lining.damping) / arealDensity
+    : outer.damping;
+  return {
+    ...outer,
+    arealDensity,
+    thickness,
+    young,
+    bendFactor: (12 * bending) / (young * thickness ** 3),
+    damping,
+  };
+}

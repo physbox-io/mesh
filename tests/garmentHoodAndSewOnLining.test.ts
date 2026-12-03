@@ -52,12 +52,13 @@ function stretch95(m: ClothModel, re: RegExp): number {
 }
 
 function areaOf(g: ClothRenderGroup): number {
+  const f = g.flat!;
   let s = 0;
-  for (let t = 0; t < g.tris.length; t += 3) {
-    const [p, q, r] = [0, 1, 2].map((c) => g.flat!.uv[g.tris[t + c]]);
-    s += Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])) / 2;
+  for (let i = 0; i < f.outline.length; i++) {
+    const p = f.uv[f.outline[i]], q = f.uv[f.outline[(i + 1) % f.outline.length]];
+    s += p[0] * q[1] - q[0] * p[1];
   }
-  return s;
+  return Math.abs(s) / 2;
 }
 
 async function sewn(figure: Figure, draft: GarmentDraft, reqs: SewOnRequest[]) {
@@ -124,9 +125,7 @@ describe('hood down (up: false)', () => {
 });
 
 describe('lining for hoods and other sewn-on pieces', () => {
-  // TODO(cloth): re-enable once attachedLiningPieces sibling-host untangle runs within CI time budget
-  // (up=false hood lining previously had 2 residual crossings against hoodR and 4-round combinedShellHost untangle was slow).
-  it.skip('generates lining_<piece> with role lining inside a sewn-on hood (up & down), 0 crossings, laid out in lining yardage, settles cleanly', async () => {
+  it('generates pattern-only lining_<piece> with role lining inside a sewn-on hood (up & down), 0 crossings, laid out in lining yardage, settles cleanly', async () => {
     for (const up of [true, false]) {
       const { form, node, model } = await sewn('female', { garment: 'jacket', sleeve: 0, lining: true }, [{ shape: 'hood', along: 'neckline', options: { up } }]);
       const names = model.groups.map(pieceName);
@@ -136,6 +135,10 @@ describe('lining for hoods and other sewn-on pieces', () => {
       expect(lhL.role).toBe('lining');
       expect(lhR.role).toBe('lining');
       expect(lhL.material).toBe('taffeta');
+      expect(lhL.particles.length).toBe(0);
+      expect(lhL.tris.length).toBe(0);
+      expect(lhR.particles.length).toBe(0);
+      expect(lhR.tris.length).toBe(0);
       expect(lhL.flat?.mirror).toBe('lining_hoodR');
       expect(lhR.flat?.mirror).toBe('lining_hoodL');
       // Lining is cut back at the open face edge (smaller than outer hood side).

@@ -150,8 +150,14 @@ export type GarmentPieceRole = 'lining' | 'facing';
  */
 export function garmentPieceInside(draft: GarmentDraft, piece: string, role?: GarmentPieceRole): GarmentFace | undefined {
   const own = (draft.pieceFabrics ?? []).filter((f) => f.inside && pieceNamePicks(piece, f.piece)).map((f) => f.inside!);
+  const q = quiltingSettings(draft);
+  const hasQuiltPuff = !!q && q.puff > 0;
+  const lin = !role && !hasQuiltPuff ? liningSettings(draft) : null;
+  const linFace: GarmentFace | undefined = lin
+    ? { rgba: lin.rgba, material: lin.material, ...(lin.pattern ? { pattern: lin.pattern } : {}) }
+    : undefined;
   const base = role ? undefined : draft.inside;
-  const merged = Object.assign({}, base, ...own) as GarmentFace;
+  const merged = Object.assign({}, linFace, base, ...own) as GarmentFace;
   return merged.rgba || merged.pattern || merged.material ? merged : undefined;
 }
 

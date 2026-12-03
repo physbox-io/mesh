@@ -5,7 +5,9 @@
 // was cut as a whole garment with no facings.
 
 import * as THREE from 'three';
-import { CLOTH_MATERIALS } from '../src/utils/cloth/clothMesh';
+import { CLOTH_MATERIALS, clothBendRigidity } from '../src/utils/cloth/clothMesh';
+import { lined } from '../src/utils/cloth/clothFabricData';
+import { clothPieceHalfThickness, clothPieceLook } from '../src/components/scene/ClothLayer';
 import { describe, expect, it } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -62,36 +64,57 @@ function outsideShell(m: ClothModel, x: ArrayLike<number>): number {
   return out;
 }
 
-/** The shell's points along a line of one of its panels (by its flat edges). */
-function linePoints(m: ClothModel, panel: string, line: string): number[] {
-  const g = m.groups.find((q) => pieceName(q) === panel)!, f = g.flat!, n = f.outline.length, out = new Set<number>();
-  f.edges!.forEach((e, k) => { if (e.line === line) { out.add(g.particles[f.outline[k]]); out.add(g.particles[f.outline[(k + 1) % n]]); } });
-  return [...out];
-}
-
 const asPattern = (m: ClothModel): PatternPiece[] => m.groups.filter((g) => g.flat).map((g) => ({ ...g.flat!, name: pieceName(g), fabric: g.material, ...(g.role === 'lining' ? { use: 'lining' as const } : {}) }));
 
 describe('a lined garment', () => {
-  it('is drafted: a lining piece per panel in the lining fabric, facings in the garment\'s, all inside the shell', () => {
+  const flatArea = (g: ClothRenderGroup) => {
+    const f = g.flat!;
+    let s = 0;
+    for (let i = 0; i < f.outline.length; i++) {
+      const p = f.uv[f.outline[i]], q = f.uv[f.outline[(i + 1) % f.outline.length]];
+      s += p[0] * q[1] - q[0] * p[1];
+    }
+    return Math.abs(s) / 2;
+  };
+
+  it('is drafted as a composite two-sided shell: pattern-only lining/facing pieces, composite mass/rigidity, zero duplicate mesh', () => {
     const shellPanels = model.groups.filter((g) => !g.role).map(pieceName);
     for (const p of ['frontL', 'frontR', 'back', 'sleeveL', 'sleeveR']) {
       expect(shellPanels).toContain(p);
-      expect(group(`lining_${p}`).role).toBe('lining');
-      expect(group(`lining_${p}`).material).toBe('taffeta');
+      const lg = group(`lining_${p}`);
+      expect(lg.role).toBe('lining');
+      expect(lg.material).toBe('taffeta');
+      expect(lg.particles.length).toBe(0);
+      expect(lg.tris.length).toBe(0);
+      expect(lg.flat!.outline.length).toBeGreaterThan(2);
     }
     for (const p of ['facing_frontL', 'facing_frontR', 'facing_back']) {
-      expect(group(p).role).toBe('facing');
-      expect(group(p).material).toBe('woven');
+      const fg = group(p);
+      expect(fg.role).toBe('facing');
+      expect(fg.material).toBe('woven');
+      expect(fg.particles.length).toBe(0);
+      expect(fg.tris.length).toBe(0);
+      expect(fg.flat!.outline.length).toBeGreaterThan(2);
     }
     // The lining is cut back from the opening by the facing and from the hem by the turn-up: smaller than its panel.
-    const area = (g: ClothRenderGroup) => { let s = 0; for (let t = 0; t < g.tris.length; t += 3) { const [p, q, r] = [0, 1, 2].map((c) => g.flat!.uv[g.tris[t + c]]); s += Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])) / 2; } return s; };
-    expect(area(group('lining_frontL'))).toBeLessThan(0.85 * area(group('frontL')));
-    // Every lining point starts inside the shell; the facings are held to it, and the lining's edges.
-    expect(outsideShell(model, model.x0)).toBe(0);
-    const facingPts = new Set(model.groups.filter((g) => g.role === 'facing').flatMap((g) => g.particles));
-    const tacked = new Set(model.tacks!.map((t) => t.particle));
-    expect([...facingPts].every((p) => tacked.has(p))).toBe(true);
-    expect(model.tacks!.filter((t) => facingPts.has(t.particle)).every((t) => t.offset < 0)).toBe(true);
+    expect(flatArea(group('lining_frontL'))).toBeLessThan(0.85 * flatArea(group('frontL')));
+    // No duplicate lining particles exist in the unquilted composite shell, and total garment mass increases by the lining weight.
+    expect(liningParticles(model).length).toBe(0);
+    const unlinedNode = garmentNode('unlined', 'unlined', { garment: 'jacket' }, form);
+    const unlinedModel = clothModel(unlinedNode, new THREE.Matrix4(), [form, unlinedNode]);
+    const totalMass = (m: ClothModel) => Array.from(m.invMass).reduce((s, im) => s + (im > 0 ? 1 / im : 0), 0);
+    expect(totalMass(model)).toBeGreaterThan(totalMass(unlinedModel) * 1.4);
+    expect(model.x0.length).toBe(unlinedModel.x0.length);
+    // Composite fabric helper `lined(outer, lining)` combines areal density, thickness, tensile, unfused bending, and mass-weighted damping.
+    const comp = lined(CLOTH_MATERIALS.woven, CLOTH_MATERIALS.taffeta);
+    expect(comp.arealDensity).toBeCloseTo(CLOTH_MATERIALS.woven.arealDensity + CLOTH_MATERIALS.taffeta.arealDensity, 6);
+    expect(comp.thickness).toBeCloseTo(CLOTH_MATERIALS.woven.thickness + CLOTH_MATERIALS.taffeta.thickness, 6);
+    expect(comp.young * comp.thickness).toBeCloseTo(CLOTH_MATERIALS.woven.young * CLOTH_MATERIALS.woven.thickness + 0.85 * CLOTH_MATERIALS.taffeta.young * CLOTH_MATERIALS.taffeta.thickness, 3);
+    expect(clothBendRigidity(comp)).toBeCloseTo(clothBendRigidity(CLOTH_MATERIALS.woven) + clothBendRigidity(CLOTH_MATERIALS.taffeta), 9);
+    // Quilted puff chambers still keep a physical inner lining mesh.
+    const quiltedNode = garmentNode('quilted', 'quilted', { garment: 'jacket', lining: true, quilting: { puff: 0.012 } }, form);
+    const quiltedModel = clothModel(quiltedNode, new THREE.Matrix4(), [form, quiltedNode]);
+    expect(liningParticles(quiltedModel).length).toBeGreaterThan(0);
     // The lining is under its fabric's colour (the garment's, darker) unless given.
     expect(group('lining_back').rgba[0]).toBeLessThan(group('frontL').rgba[0] + 1e-9);
   });
@@ -206,39 +229,19 @@ describe('a lined garment', () => {
     expect(outsideShell(m, x)).toBe(0);
   }, 600_000);
 
-  it('settles with the lining inside the shell, crossing nothing, showing at no opening', async () => {
+  it('settles cleanly as a composite lined shell with zero crossings and lining rendered on the inner face', async () => {
     const r = await clothRun([form, jacket]);
     r.run(1.5);
-    const m = r.models[0], x = r.sim.x;
+    const m = r.models[0];
     expect(r.crossings().length).toBe(0);
-    expect(outsideShell(m, x)).toBe(0);
-    const lin = liningParticles(m);
-    // Not below the hem: it is sewn to the turn-up's edge.
-    const hemZ = Math.min(...linePoints(m, 'back', 'hem').map((p) => x[3 * p + 2]));
-    const linZ = Math.min(...lin.map((p) => x[3 * p + 2]));
-    expect(linZ - hemZ).toBeGreaterThan(0.02);
-    // Not past the cuffs: every point of a sleeve's lining short of its cuff, along the arm.
-    for (const side of ['L', 'R']) {
-      const cuff = linePoints(m, `sleeve${side}`, `cuff${side}`), arm = linePoints(m, `sleeve${side}`, `armhole${side}`);
-      const mean = (ps: number[]) => [0, 1, 2].map((c) => ps.reduce((s, p) => s + x[3 * p + c], 0) / ps.length);
-      const C = mean(cuff), A = mean(arm), L = Math.hypot(C[0] - A[0], C[1] - A[1], C[2] - A[2]), d = [0, 1, 2].map((c) => (C[c] - A[c]) / L);
-      const sleeveLining = [...new Set(m.groups.find((g) => pieceName(g) === `lining_sleeve${side}`)!.particles)];
-      const past = Math.max(...sleeveLining.map((p) => (x[3 * p] - C[0]) * d[0] + (x[3 * p + 1] - C[1]) * d[1] + (x[3 * p + 2] - C[2]) * d[2]));
-      // Along the chord from armhole to cuff, which a bent sleeve's elbow
-      // crosses: a soft sleeve's lining reached 0.03 mm past the cuff's middle
-      // along it (still 25 mm and more from every cuff point, below), where
-      // the card-stiff old woven held it short. Held to 2 mm.
-      expect(past).toBeLessThan(0.002);
-      // And a turn-up's width (most of it) back from the cuff's edge.
-      let near = Infinity;
-      for (const p of sleeveLining) for (const q of cuff) near = Math.min(near, Math.hypot(x[3 * p] - x[3 * q], x[3 * p + 1] - x[3 * q + 1], x[3 * p + 2] - x[3 * q + 2]));
-      expect(near).toBeGreaterThan(0.025);
-    }
-    // Not at the open front: kept a facing's width (most of it) back from the opening's edge.
-    const opening = [...linePoints(m, 'frontL', 'opening'), ...linePoints(m, 'frontR', 'opening')];
-    let nearest = Infinity;
-    for (const p of lin) for (const q of opening) nearest = Math.min(nearest, Math.hypot(x[3 * p] - x[3 * q], x[3 * p + 1] - x[3 * q + 1], x[3 * p + 2] - x[3 * q + 2]));
-    expect(nearest).toBeGreaterThan(0.035);
+    expect(liningParticles(m).length).toBe(0);
     expect(r.clearance()).toBeGreaterThan(-0.002);
+    // Shell panels render the lining fabric on their inner face and include lining half-thickness.
+    const front = m.groups.find((g) => pieceName(g) === 'frontL')!;
+    const flex: FlexInfo = { name: front.name, vertadr: 0, vertnum: front.particles.length, elems: front.tris, rgba: front.rgba, material: front.material, flat: front.flat };
+    const look = clothPieceLook(jacket, flex, 'frontL');
+    expect(look.inside?.material).toBe('taffeta');
+    expect(look.insideRgba[0]).toBeLessThan(look.rgba[0]);
+    expect(clothPieceHalfThickness(flex, jacket)).toBeCloseTo((CLOTH_MATERIALS.woven.thickness + CLOTH_MATERIALS.taffeta.thickness) * 0.5, 6);
   }, 600_000);
 });

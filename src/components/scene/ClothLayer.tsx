@@ -17,7 +17,7 @@ import type { SceneFabric } from '../../types/cloth';
 import type { DataMirror, FrameFlagWindow, ModelMirror } from '../../types/sceneLayer';
 import type { FlexInfo } from '../../workers/physicsWorkerProtocol';
 import { fabricLook, resolveFabricLook, sceneFabricMaterial } from '../../utils/cloth/clothFabrics';
-import { garmentPieceInside, garmentPieceRgba, garmentSettings, liningSettings } from '../../utils/cloth/garments';
+import { garmentPieceInside, garmentPieceRgba, garmentSettings, liningSettings, quiltingSettings } from '../../utils/cloth/garments';
 import { useClothSculpt } from './useClothSculpt';
 import { useClothGrab } from './useClothGrab';
 import { useClothTrims } from './clothTrims';
@@ -82,10 +82,18 @@ export function clothPieceLook(node: SceneNode | undefined, flex: FlexInfo, piec
 
 /** Physical half-thickness (metres) of a cloth piece from its real fabric material (`0.1 mm` ripstop .. `0.8 mm` velvet). */
 // eslint-disable-next-line react-refresh/only-export-components
-export function clothPieceHalfThickness(flex: Pick<FlexInfo, 'material'>, node?: SceneNode, fabrics?: readonly SceneFabric[]): number {
+export function clothPieceHalfThickness(flex: Pick<FlexInfo, 'material' | 'role'>, node?: SceneNode, fabrics?: readonly SceneFabric[]): number {
   const overrideT = node?.cloth?.materialOverrides?.thickness;
   const matT = sceneFabricMaterial(flex.material, fabrics).thickness;
-  return Math.max(5e-5, (overrideT ?? matT) * 0.5);
+  let half = Math.max(5e-5, (overrideT ?? matT) * 0.5);
+  const draft = node?.cloth?.garment;
+  if (draft?.lining && !flex.role) {
+    const q = quiltingSettings(draft);
+    const hasQuiltPuff = !!q && q.puff > 0;
+    const lin = !hasQuiltPuff ? liningSettings(draft) : null;
+    if (lin) half += sceneFabricMaterial(lin.material, fabrics).thickness * 0.5;
+  }
+  return half;
 }
 
 /** Synced cloth slab geometry from `src` (`flexvert_xpos`), returning `true` only when vertex positions changed. */
@@ -452,6 +460,7 @@ export function ClothLayer({ model, data, sceneGraph }: Props) {
     if (!flexes?.length) return [];
     const grouped = new Map<string, { node?: SceneNode; items: FlexInfo[] }>();
     for (const flex of flexes) {
+      if (!flex.vertnum || !flex.elems.length) continue;
       const entry = byName.get(flex.name.slice(0, flex.name.lastIndexOf('__')));
       if (entry?.hidden) continue;
       const key = entry?.node.id ?? `__loose__:${flex.name}`;

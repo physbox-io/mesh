@@ -35,7 +35,7 @@ import { meshSpacing, spreadOver, spreadPanel } from './garmentSpread';
 import { addRod, rodLines, type RodConstraints } from './clothRods';
 import { BOARD_STIFFNESS, type Board } from './clothBoards';
 import { garmentFabricName, garmentForm, garmentInterfacing, garmentSettings, interfacingOf, LINING_DEFAULTS, LINING_SHADE, liningSettings, quiltingSettings, type GarmentPieceRole } from './garments';
-import { fused } from './clothFabricData';
+import { fused, lined } from './clothFabricData';
 import { bodyFormGeoms, bodyFormProfile, bodyFormSection, bodyLandmarks, clampBodyForm } from './bodyForm';
 import { beltPaths, beltPieces, LAP_OFF, locateFlat, nearestTack, pocketPieces, standPiece, type AddOnPiece, type HostPanel } from './garmentAddOns';
 import { attachedPieces, stackLayerOffset } from './garmentAttached';
@@ -915,8 +915,10 @@ export function prepareGarmentFlattenTasks(node: SceneNode, scene: SceneNode[]):
   if (!form) return null;
   const material = specFabric(spec), materialName: FabricName = garmentFabricName(spec);
   const fabrics = spec.sceneFabrics;
+  const asPieces = spec.layout === 'pieces';
   const quilting = quiltingSettings(spec.garment);
-  const standLayer = (spec.layer ?? 0) + (spec.garment.lining || quilting ? liningRoom(material.thickness) / LAYER_GAP : 0);
+  const hasQuiltPuff = !asPieces && !!quilting && quilting.puff > 0;
+  const standLayer = (spec.layer ?? 0) + (hasQuiltPuff ? liningRoom(material.thickness) / LAYER_GAP : 0);
   const shell = paintlessShell({ ...spec.garment, material: materialName }, form, standLayer, material, Object.keys(fabrics ?? {}));
   const settings = garmentSettings(spec.garment);
   const seamPaths = shell.seams.map((sm) => sm.path);
@@ -1085,9 +1087,12 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     if (!form.bodyForm) throw new Error(`the garment '${name}' is fitted to '${spec.garment.fitTo}', which is not a body form here`);
     fitTo = spec.garment.fitTo;
     loose = !spec.garment.fitTo;
-    // Lined or quilted, it stands off the body further by the lining's room, as if worn a little further out.
+    // Quilted puff chambers keep a physical inner lining mesh and stand off the body by the lining's room.
+    // Unquilted lined garments use a composite two-sided shell (no duplicate colliding lining mesh, no standLayer inflation).
+    const asPieces = spec.layout === 'pieces';
     const quilting = quiltingSettings(spec.garment);
-    const standLayer = (spec.layer ?? 0) + (spec.garment.lining || quilting ? liningRoom(material.thickness) / LAYER_GAP : 0);
+    const hasQuiltPuff = !asPieces && !!quilting && quilting.puff > 0;
+    const standLayer = (spec.layer ?? 0) + (hasQuiltPuff ? liningRoom(material.thickness) / LAYER_GAP : 0);
     const shell = paintlessShell({ ...spec.garment, material: materialName }, form.bodyForm, standLayer, material, Object.keys(fabrics ?? {}));
     if (shell.warnings?.length) warnings.push(...shell.warnings);
     if (shell.part?.length) garmentParts = [...new Set(shell.part)];
@@ -1109,6 +1114,23 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     };
     const L = bodyLandmarks(form.bodyForm);
     const colour = settings.rgba;
+    const lining = liningSettings(spec.garment) ?? (quilting ? {
+      ...LINING_DEFAULTS,
+      facing: 0,
+      turnUp: 0,
+      jump: 0,
+      rgba: [colour[0] * LINING_SHADE, colour[1] * LINING_SHADE, colour[2] * LINING_SHADE, colour[3] ?? 1],
+    } : null);
+    const compositeLining = !!lining && !hasQuiltPuff;
+    const liningMat = lining ? resolveClothMaterial(fabricMaterial(lining.material, fabrics)) : null;
+    const liningMatFor = (pieceName: string): ClothMaterial | null => {
+      if (!compositeLining || !lining) return null;
+      const lfab = fabricOf(`lining_${pieceName}`);
+      const lMatName: FabricName = lfab.material ?? lining.material;
+      return lfab.material || lfab.materialOverrides
+        ? resolveClothMaterial(fabricMaterial(lMatName, fabrics), lfab.materialOverrides)
+        : liningMat!;
+    };
     const seamPaths = shell.seams.map((sm) => sm.path);
     // Fullness sewn into its seams: ease flattened into a piece, gathers and pleats spread into it.
     const sides = fullSides(shell, settings.fullness, material);
@@ -1116,7 +1138,6 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     // As pieces: each panel its own particles, laid flat a little off its
     // place on the form, in the plane it faces; a shell point two panels
     // share becomes a stitch between their copies, closed when the scene plays.
-    const asPieces = spec.layout === 'pieces';
     laidOut = asPieces;
     if (asPieces) { x0 = []; mass = []; }
     const copies = new Map<number, number[]>(), copyWedge = new Map<number, number[]>();
@@ -1342,7 +1363,9 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       // A panel in a fabric of its own (pieceFabrics): its stretch, bending and weight that fabric's, against the garment's.
       const fab = fabricOf(panel.name), fusedTo = interfacingOf(interfacing, panel.name);
       const own = fab.material || fab.materialOverrides ? resolveClothMaterial(fabricMaterial(fab.material ?? materialName, fabrics), { ...spec.materialOverrides, ...fab.materialOverrides }) : material;
-      const pm = fusedTo ? fused(own, fusedTo) : own;
+      const pm0 = fusedTo ? fused(own, fusedTo) : own;
+      const lMat = liningMatFor(panel.name);
+      const pm = lMat ? lined(pm0, lMat) : pm0;
       if (pm.damping !== material.damping) {
         for (let i = 0; i < piece.uv.length; i++) dampByParticle.set(particleOf(i), pm.damping);
       }
@@ -1714,13 +1737,6 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     // moves the shell's points has (a button stand raises the lapping front's
     // edge after they are cut).
     let reseatHeld = () => {};
-    const lining = liningSettings(spec.garment) ?? (quilting ? {
-      ...LINING_DEFAULTS,
-      facing: 0,
-      turnUp: 0,
-      jump: 0,
-      rgba: [colour[0] * LINING_SHADE, colour[1] * LINING_SHADE, colour[2] * LINING_SHADE, colour[3] ?? 1],
-    } : null);
     if (lining) {
       const lineNames = [...shell.edges, ...shell.seams].map((l) => l.name);
       for (const f of lining.faced ?? []) if (!lineNames.some((l) => linePicks(l, f))) warnings.push(`lining.faced '${f}' names no line of this garment (its lines: ${[...new Set(lineNames)].sort().join(', ')}).`);
@@ -1737,166 +1753,169 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
         facing: lining.facing, faced: lining.faced, turnUp: lining.turnUp, jump: lining.jump,
         ease: lining.ease ?? (quilting ? 0 : 2 * Math.PI * liningDepth),
       }, mirroredOf);
-      // The shell's triangles, by panel, as particles: what each point is held to.
-      const hostTris = hostPanels.map((hp) => hp.tris.map((l) => hp.particles[l]));
-      const normalOfParticle = new Map<number, number[]>();
-      hostPanels.forEach((hp) => hp.particles.forEach((p, l) => { if (!normalOfParticle.has(p)) normalOfParticle.set(p, hp.normal(l)); }));
-      const normalOf = (p: number) => normalOfParticle.get(p) ?? [0, 0, 1];
-      const nWorld = new THREE.Vector3();
-      const particleOfKey = new Map<string, number>(), heldAt = new Map<number, ClothTack>();
-      const liningGroupStart = groups.length;
-      const copiesOfKey = new Map<string, number[]>();
-      const frames = new Map<number, ReturnType<typeof flatPanelFrame>>();
-      const frameOf = (k: number) => frames.get(k) ?? frames.set(k, flatPanelFrame(k, panelExtraStandOff[k])).get(k)!;
-      // Laid out as pieces: each panel's copies of a shell point (two on a seam it is sewn to itself along), and where on it as laid a point cut from between two lies.
-      const shellCopies = asPieces ? hostPanels.map((_, k) => {
-        const out = new Map<number, number[]>();
-        wornPanels[k].particles.forEach((g, l) => { if (g >= 0) (out.get(g) ?? out.set(g, []).get(g)!).push(l); });
-        return out;
-      }) : [];
-      /** Flat with panel `k` as laid out, at `uv` of its piece, `depth` inside it. */
-      const flatAt = (k: number, [u, v]: [number, number], depth: number) => {
-        const f = frameOf(k);
-        return toWorld([f.ox - f.n[0] * depth + f.right[0] * u, f.oy - f.n[1] * depth + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]);
-      };
-      /**
-       * On panel `k` as laid out, between its copies of shell points a and b,
-       * and the particle nearer: those nearest `uv` on its flat piece (a seam
-       * it is sewn to itself along has two, its width apart).
-       */
-      const laidAt = (k: number, [ga, gb, tt]: [number, number, number], [u, v]: [number, number]): { at: number[]; by: number } | undefined => {
-        const hp = hostPanels[k];
-        let best: { at: number[]; by: number } | undefined, bd = Infinity;
-        for (const la of shellCopies[k].get(ga) ?? []) for (const lb of shellCopies[k].get(gb) ?? []) {
-          const A = hp.uv[la], B = hp.uv[lb], mu = A[0] + (B[0] - A[0]) * tt, mv = A[1] + (B[1] - A[1]) * tt;
-          const d = (A[0] - B[0]) ** 2 + (A[1] - B[1]) ** 2 + (mu - u) ** 2 + (mv - v) ** 2;
-          if (d >= bd) continue;
-          const a = hp.particles[la], b = hp.particles[lb];
-          bd = d; best = { at: [0, 1, 2].map((c) => x0[a][c] + (x0[b][c] - x0[a][c]) * tt), by: tt < 0.5 ? a : b };
+      if (compositeLining) {
+        // Composite two-sided shell: emit pattern-only lining & facing groups (100% 2D pattern & BOM parity, zero colliding duplicate mesh).
+        for (const piece of cut.pieces) {
+          const panelName = shell.panels[piece.panel].name;
+          const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
+          const matName: FabricName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
+          const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, piece.name) ? settings.pieceGrains[piece.name] : grainOf(panelName);
+          const own = fab.rgba;
+          groups.push({
+            name: `${name}__${piece.name}`, role: piece.role,
+            rgba: own ?? (piece.role === 'lining' ? lining.rgba : shade(colour, 1)), ...(own || piece.role === 'lining' ? {} : { tint: 1 }),
+            material: matName, particles: [], tris: [],
+            flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, ids: piece.ids.slice(), edges: piece.edges.map((e) => ({ ...e })), ...(piece.mirror ? { mirror: piece.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
+            ...(piece.role === 'lining' && lining.pattern ? { pattern: lining.pattern } : {}),
+            trims: [],
+          });
         }
-        return best;
-      };
-      for (const piece of cut.pieces) {
-        const panelName = shell.panels[piece.panel].name;
-        const isQuiltedLining = !asPieces && piece.role === 'lining' && !!quilting && quilting.puff > 0 && panelQuilted(panelName, quilting);
-        const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
-        const matName: FabricName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
-        const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
-        const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, piece.name) ? settings.pieceGrains[piece.name] : grainOf(panelName);
-        const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
-        const particles = piece.keys.map((key0, l) => {
-          // Laid out as pieces, each point of each piece its own particle: a
-          // key twice in one piece (a sleeve's two sides of its underarm seam)
-          // is two points apart on the flat piece, sewn together as it closes.
-          const key = asPieces ? `${piece.name}|${l}` : key0;
-          const have = particleOfKey.get(key);
-          if (have !== undefined) return have;
-          const p = x0.length;
-          particleOfKey.set(key, p);
-          // Each key's copies, sewn to each other.
-          if (asPieces) (copiesOfKey.get(key0) ?? copiesOfKey.set(key0, []).get(key0)!).push(p);
-          const at = toWorld(piece.at[l]);
-          nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
-          // Laid out as pieces, where it is cut from on its panel as laid out.
-          const flat = asPieces ? flatAt(piece.panel, piece.uv[l], liningDepth) : undefined;
-          const laid = flat && laidAt(piece.panel, piece.src[l], piece.uv[l]);
-          if (laid && piece.tacked[l]) {
-            // Held there, a sheet's gap inside it.
-            const { tack, at: held } = nearestTack([laid.at[0], laid.at[1], laid.at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
-            heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
-            x0.push(held);
-          } else if (laid) {
-            // Else as far inside it as it starts inside the shell worn.
-            const n = normalOf(laid.by), q = laid.at;
-            x0.push([q[0] - n[0] * liningDepth, q[1] - n[1] * liningDepth, q[2] - n[2] * liningDepth]);
-          } else if (flat) {
-            // Not on its panel as laid out (a point a gathered panel's spread left out): flat with it.
-            x0.push(flat);
-          } else if (isQuiltedLining) {
-            // Quilted chamber: tack stitch lines tightly at -t and chamber peaks
-            // (where the dome normal is flat/un-tilted) at -(t + hShell) so
-            // quilted volume is held in XPBD without lateral flank distortion.
-            const prof = quiltProfile(piece.uv[l][0], piece.uv[l][1], quilting!.pattern, quilting!.spacing);
-            if (piece.tacked[l] || prof <= 0.25 || prof >= 0.75) {
-              const probe = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, 0, false, 0);
-              const hShell = piece.tacked[l] ? 0 : probe.tack.tri.reduce((acc, q, j) => acc + probe.tack.bary[j] * (puffByParticle.get(q) ?? 0), 0);
-              const qOff = -(t + hShell);
-              const n = [0, 1, 2].map((c) => probe.tack.tri.reduce((acc, q, j) => acc + probe.tack.bary[j] * normalOf(q)[c], 0));
-              const nl = Math.hypot(n[0], n[1], n[2]) || 1;
-              const held = [0, 1, 2].map((c) => probe.at[c] + (n[c] / nl) * qOff);
-              heldAt.set(p, { particle: p, tri: probe.tack.tri, bary: probe.tack.bary, offset: qOff });
-              x0.push(held);
-            } else {
-              const dep = liningDepth * piece.inset[l];
-              x0.push([at[0] - nWorld.x * dep, at[1] - nWorld.y * dep, at[2] - nWorld.z * dep]);
-            }
-          } else if (piece.tacked[l]) {
-            // Held inside the shell where it lies: the sheets' gap in from it.
-            const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
-            heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
-            x0.push(held);
-          } else { const dep = liningDepth * piece.inset[l]; x0.push([at[0] - nWorld.x * dep, at[1] - nWorld.y * dep, at[2] - nWorld.z * dep]); }
-          mass.push(0);
-          shellNormals.push(nWorld.toArray());
-          return p;
-        });
-        const particleOf = (l: number) => particles[l];
-        if (pm.damping !== material.damping) {
-          for (const p of particles) dampByParticle.set(p, pm.damping);
-        }
-        for (let q = 0; q < piece.tris.length; q += 3) {
-          const [i, j, l] = [piece.tris[q], piece.tris[q + 1], piece.tris[q + 2]];
-          tris.push(particleOf(i), particleOf(j), particleOf(l));
-          panelOf.push(piece.panel);
-          for (const [a, b] of [[i, j], [j, l], [l, i]]) {
-            const du = piece.uv[a][0] - piece.uv[b][0], dv = piece.uv[a][1] - piece.uv[b][1];
-            edges.add(particleOf(a), particleOf(b), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+      } else {
+        // The shell's triangles, by panel, as particles: what each point is held to.
+        const hostTris = hostPanels.map((hp) => hp.tris.map((l) => hp.particles[l]));
+        const normalOfParticle = new Map<number, number[]>();
+        hostPanels.forEach((hp) => hp.particles.forEach((p, l) => { if (!normalOfParticle.has(p)) normalOfParticle.set(p, hp.normal(l)); }));
+        const normalOf = (p: number) => normalOfParticle.get(p) ?? [0, 0, 1];
+        const nWorld = new THREE.Vector3();
+        const particleOfKey = new Map<string, number>(), heldAt = new Map<number, ClothTack>();
+        const liningGroupStart = groups.length;
+        const copiesOfKey = new Map<string, number[]>();
+        const frames = new Map<number, ReturnType<typeof flatPanelFrame>>();
+        const frameOf = (k: number) => frames.get(k) ?? frames.set(k, flatPanelFrame(k, panelExtraStandOff[k])).get(k)!;
+        // Laid out as pieces: each panel's copies of a shell point (two on a seam it is sewn to itself along), and where on it as laid a point cut from between two lies.
+        const shellCopies = asPieces ? hostPanels.map((_, k) => {
+          const out = new Map<number, number[]>();
+          wornPanels[k].particles.forEach((g, l) => { if (g >= 0) (out.get(g) ?? out.set(g, []).get(g)!).push(l); });
+          return out;
+        }) : [];
+        /** Flat with panel `k` as laid out, at `uv` of its piece, `depth` inside it. */
+        const flatAt = (k: number, [u, v]: [number, number], depth: number) => {
+          const f = frameOf(k);
+          return toWorld([f.ox - f.n[0] * depth + f.right[0] * u, f.oy - f.n[1] * depth + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]);
+        };
+        /**
+         * On panel `k` as laid out, between its copies of shell points a and b,
+         * and the particle nearer: those nearest `uv` on its flat piece (a seam
+         * it is sewn to itself along has two, its width apart).
+         */
+        const laidAt = (k: number, [ga, gb, tt]: [number, number, number], [u, v]: [number, number]): { at: number[]; by: number } | undefined => {
+          const hp = hostPanels[k];
+          let best: { at: number[]; by: number } | undefined, bd = Infinity;
+          for (const la of shellCopies[k].get(ga) ?? []) for (const lb of shellCopies[k].get(gb) ?? []) {
+            const A = hp.uv[la], B = hp.uv[lb], mu = A[0] + (B[0] - A[0]) * tt, mv = A[1] + (B[1] - A[1]) * tt;
+            const d = (A[0] - B[0]) ** 2 + (A[1] - B[1]) ** 2 + (mu - u) ** 2 + (mv - v) ** 2;
+            if (d >= bd) continue;
+            const a = hp.particles[la], b = hp.particles[lb];
+            bd = d; best = { at: [0, 1, 2].map((c) => x0[a][c] + (x0[b][c] - x0[a][c]) * tt), by: tt < 0.5 ? a : b };
           }
-          addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(piece.uv[i], piece.uv[j], piece.uv[l]), pm.arealDensity);
+          return best;
+        };
+        for (const piece of cut.pieces) {
+          const panelName = shell.panels[piece.panel].name;
+          const isQuiltedLining = !asPieces && piece.role === 'lining' && !!quilting && quilting.puff > 0 && panelQuilted(panelName, quilting);
+          const fab = { ...(piece.role === 'facing' ? fabricOf(panelName) : {}), ...fabricOf(piece.name) };
+          const matName: FabricName = fab.material ?? (piece.role === 'lining' ? lining.material : (fabricOf(panelName).material ?? materialName));
+          const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), { ...(piece.role === 'facing' ? spec.materialOverrides : {}), ...fab.materialOverrides });
+          const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, piece.name) ? settings.pieceGrains[piece.name] : grainOf(panelName);
+          const stretch = (pm.young * pm.thickness) / (material.young * material.thickness), bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
+          const particles = piece.keys.map((key0, l) => {
+            // Laid out as pieces, each point of each piece its own particle: a
+            // key twice in one piece (a sleeve's two sides of its underarm seam)
+            // is two points apart on the flat piece, sewn together as it closes.
+            const key = asPieces ? `${piece.name}|${l}` : key0;
+            const have = particleOfKey.get(key);
+            if (have !== undefined) return have;
+            const p = x0.length;
+            particleOfKey.set(key, p);
+            // Each key's copies, sewn to each other.
+            if (asPieces) (copiesOfKey.get(key0) ?? copiesOfKey.set(key0, []).get(key0)!).push(p);
+            const at = toWorld(piece.at[l]);
+            nWorld.set(piece.normal[l][0], piece.normal[l][1], piece.normal[l][2]).transformDirection(world);
+            // Laid out as pieces, where it is cut from on its panel as laid out.
+            const flat = asPieces ? flatAt(piece.panel, piece.uv[l], liningDepth) : undefined;
+            const laid = flat && laidAt(piece.panel, piece.src[l], piece.uv[l]);
+            if (laid && piece.tacked[l]) {
+              // Held there, a sheet's gap inside it.
+              const { tack, at: held } = nearestTack([laid.at[0], laid.at[1], laid.at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
+              heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
+              x0.push(held);
+            } else if (laid) {
+              // Else as far inside it as it starts inside the shell worn.
+              const n = normalOf(laid.by), q = laid.at;
+              x0.push([q[0] - n[0] * liningDepth, q[1] - n[1] * liningDepth, q[2] - n[2] * liningDepth]);
+            } else if (flat) {
+              // Not on its panel as laid out (a point a gathered panel's spread left out): flat with it.
+              x0.push(flat);
+            } else if (isQuiltedLining) {
+              // Quilted chamber: tack stitch lines tightly at -t and chamber peaks
+              // (where the dome normal is flat/un-tilted) at -(t + hShell) so
+              // quilted volume is held in XPBD without lateral flank distortion.
+              const prof = quiltProfile(piece.uv[l][0], piece.uv[l][1], quilting!.pattern, quilting!.spacing);
+              if (piece.tacked[l] || prof <= 0.25 || prof >= 0.75) {
+                const probe = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, 0, false, 0);
+                const hShell = piece.tacked[l] ? 0 : probe.tack.tri.reduce((acc, q, j) => acc + probe.tack.bary[j] * (puffByParticle.get(q) ?? 0), 0);
+                const qOff = -(t + hShell);
+                const n = [0, 1, 2].map((c) => probe.tack.tri.reduce((acc, q, j) => acc + probe.tack.bary[j] * normalOf(q)[c], 0));
+                const nl = Math.hypot(n[0], n[1], n[2]) || 1;
+                const held = [0, 1, 2].map((c) => probe.at[c] + (n[c] / nl) * qOff);
+                heldAt.set(p, { particle: p, tri: probe.tack.tri, bary: probe.tack.bary, offset: qOff });
+                x0.push(held);
+              } else {
+                const dep = liningDepth * piece.inset[l];
+                x0.push([at[0] - nWorld.x * dep, at[1] - nWorld.y * dep, at[2] - nWorld.z * dep]);
+              }
+            } else if (piece.tacked[l]) {
+              // Held inside the shell where it lies: the sheets' gap in from it.
+              const { tack, at: held } = nearestTack([at[0], at[1], at[2]], hostTris[piece.panel], x0, normalOf, -t, false, 0);
+              heldAt.set(p, { particle: p, tri: tack.tri, bary: tack.bary, offset: tack.offset });
+              x0.push(held);
+            } else { const dep = liningDepth * piece.inset[l]; x0.push([at[0] - nWorld.x * dep, at[1] - nWorld.y * dep, at[2] - nWorld.z * dep]); }
+            mass.push(0);
+            shellNormals.push(nWorld.toArray());
+            return p;
+          });
+          const particleOf = (l: number) => particles[l];
+          if (pm.damping !== material.damping) {
+            for (const p of particles) dampByParticle.set(p, pm.damping);
+          }
+          for (let q = 0; q < piece.tris.length; q += 3) {
+            const [i, j, l] = [piece.tris[q], piece.tris[q + 1], piece.tris[q + 2]];
+            tris.push(particleOf(i), particleOf(j), particleOf(l));
+            panelOf.push(piece.panel);
+            for (const [a, b] of [[i, j], [j, l], [l, i]]) {
+              const du = piece.uv[a][0] - piece.uv[b][0], dv = piece.uv[a][1] - piece.uv[b][1];
+              edges.add(particleOf(a), particleOf(b), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+            }
+            addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(piece.uv[i], piece.uv[j], piece.uv[l]), pm.arealDensity);
+          }
+          if (material.bending) addBends(piece.tris, piece.uv, particleOf, bends, bendScale);
+          addLimits(piece.tris, piece.uv, particleOf, limits, pm, grainDeg);
+          const own = fab.rgba;
+          groups.push({
+            name: `${name}__${piece.name}`, role: piece.role,
+            rgba: own ?? (piece.role === 'lining' ? lining.rgba : shade(colour, 1)), ...(own || piece.role === 'lining' ? {} : { tint: 1 }),
+            material: matName, particles, tris: piece.tris.slice(),
+            flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, ids: piece.ids.slice(), edges: piece.edges.map((e) => ({ ...e })), ...(piece.mirror ? { mirror: piece.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
+            ...(piece.role === 'lining' && lining.pattern ? { pattern: lining.pattern } : {}),
+            trims: [],
+          });
         }
-        if (material.bending) addBends(piece.tris, piece.uv, particleOf, bends, bendScale);
-        addLimits(piece.tris, piece.uv, particleOf, limits, pm, grainDeg);
-        const own = fab.rgba;
-        groups.push({
-          name: `${name}__${piece.name}`, role: piece.role,
-          rgba: own ?? (piece.role === 'lining' ? lining.rgba : shade(colour, 1)), ...(own || piece.role === 'lining' ? {} : { tint: 1 }),
-          material: matName, particles, tris: piece.tris.slice(),
-          flat: { uv: piece.uv.map(([u, v]) => [u, v]), outline: piece.outline.slice(), strain95: piece.strain95, ids: piece.ids.slice(), edges: piece.edges.map((e) => ({ ...e })), ...(piece.mirror ? { mirror: piece.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
-          ...(piece.role === 'lining' && lining.pattern ? { pattern: lining.pattern } : {}),
-          trims: [],
-        });
-      }
-      tacks.push(...heldAt.values());
-      reseatHeld = () => {
-        for (const h of heldAt.values()) {
-          const n = [0, 1, 2].map((c) => h.tri.reduce((acc, q, j) => acc + h.bary[j] * normalOf(q)[c], 0)), nl = Math.hypot(n[0], n[1], n[2]) || 1;
-          for (let c = 0; c < 3; c++) x0[h.particle][c] = h.tri.reduce((acc, q, j) => acc + h.bary[j] * x0[q][c], 0) + (n[c] / nl) * h.offset;
+        tacks.push(...heldAt.values());
+        reseatHeld = () => {
+          for (const h of heldAt.values()) {
+            const n = [0, 1, 2].map((c) => h.tri.reduce((acc, q, j) => acc + h.bary[j] * normalOf(q)[c], 0)), nl = Math.hypot(n[0], n[1], n[2]) || 1;
+            for (let c = 0; c < 3; c++) x0[h.particle][c] = h.tri.reduce((acc, q, j) => acc + h.bary[j] * x0[q][c], 0) + (n[c] / nl) * h.offset;
+          }
+        };
+        if (asPieces) for (const list of copiesOfKey.values()) for (let q = 1; q < list.length; q++) addStitch(list[q - 1], list[q], sewTime);
+        if (!asPieces) {
+          const atFastened = new Map<number, number[]>();
+          cut.pieces.forEach((piece, pi) => {
+            if (piece.role !== 'facing') return;
+            piece.src.forEach(([ga, gb], l) => { if (ga === gb && openPoints.has(ga) && fastenAt.has(ga)) (atFastened.get(ga) ?? atFastened.set(ga, []).get(ga)!).push(groups[liningGroupStart + pi].particles[l]); });
+          });
+          for (const list of atFastened.values()) { const u = [...new Set(list)]; for (let q = 1; q < u.length; q++) addStitch(u[q - 1], u[q], 0); }
         }
-      };
-      // Laid out as pieces, each lining and facing piece is laid flat with
-      // its panel, held to it as it is worn (a facing all over, the lining
-      // along its edges, a sheet's gap inside) and the lining as far inside
-      // as it starts worn, so each closes round the form inside its panel:
-      // each of its points its own particle, sewn to the other copies of its
-      // key (on its neighbours, and on itself where a seam is sewn to
-      // itself), as the shell's are. A key's points in one piece made one
-      // particle, a sleeve's lining was laid out folded on itself across its
-      // underarm seam (275 crossings as built), and its sewing jammed half a
-      // metre open; sewn to its panel's points along its edges instead of
-      // held inside it, a lining lay on the shell there, as much outside it
-      // as in (a lined skirt's hem).
-      if (asPieces) for (const list of copiesOfKey.values()) for (let q = 1; q < list.length; q++) addStitch(list[q - 1], list[q], sewTime);
-      // Where an opening is done up (a button through its hole), its two
-      // fronts are sewn shut edge to edge: their facings' edges there too,
-      // each held at the same place inside its own front, and else edge
-      // through edge.
-      if (!asPieces) {
-        const atFastened = new Map<number, number[]>();
-        cut.pieces.forEach((piece, pi) => {
-          if (piece.role !== 'facing') return;
-          piece.src.forEach(([ga, gb], l) => { if (ga === gb && openPoints.has(ga) && fastenAt.has(ga)) (atFastened.get(ga) ?? atFastened.set(ga, []).get(ga)!).push(groups[liningGroupStart + pi].particles[l]); });
-        });
-        for (const list of atFastened.values()) { const u = [...new Set(list)]; for (let q = 1; q < u.length; q++) addStitch(u[q - 1], u[q], 0); }
       }
       // The shell's edges the lining and facings are sewn to: along a faced line by its points, at a turn-up the whole line on that panel.
       for (const j of cut.joins) {
@@ -1911,7 +1930,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
         });
       }
       // Its seams bend as modelled, as the garment's do.
-      if (material.bending && !asPieces) addSeamBends(x0, tris, bends, bends);
+      if (!compositeLining && material.bending && !asPieces) addSeamBends(x0, tris, bends, bends);
     }
     // Elastic in its casings along the garment's lines (mapped onto each panel's contiguous edge particles when laid out as pieces).
     const copiesOnPanel = asPieces ? hostPanels.map((hp, k) => {
@@ -2708,7 +2727,10 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       if (fab.rgba) { piece.rgba = fab.rgba; delete piece.tint; }
       const pieceFused = interfacingOf(interfacing, piece.name);
       const pieceOwn = resolveClothMaterial(fabricMaterial(piece.material ?? materialName, fabrics), piece.materialOverrides);
-      const pm = pieceFused ? fused(pieceOwn, pieceFused) : pieceOwn;
+      const pm0 = pieceFused ? fused(pieceOwn, pieceFused) : pieceOwn;
+      const isLinedAttached = compositeLining && !!piece.source?.startsWith('attached.') && !piece.noPattern && clothBendRigidity(pieceOwn) < BOARD_STIFFNESS;
+      const lMat = isLinedAttached ? liningMatFor(piece.name) : null;
+      const pm = lMat ? lined(pm0, lMat) : pm0;
       if (pm.damping !== material.damping) {
         piece.uv.forEach((_, i) => dampByParticle.set(particleOf(i), pm.damping));
       }
@@ -2904,140 +2926,157 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
           ...(r.piece.sewnLine ? { sewnLine: r.piece.sewnLine } : {}),
         });
       }
-      // Keep attached linings strictly between their host attached piece and the outer garment shell below it.
-      // Exclude shell lining & facing groups so a point poking inside the outer shell is never misread as outside lining_back.
-      const shellTrisForLining = groups.slice(0, panelGroups).filter((g) => !g.role).flatMap((g) => g.tris.map((l) => g.particles[l]));
-      const cell = 0.03;
-      const cellKey = (i: number, j: number, k: number) => `${i},${j},${k}`;
-      const shellBuckets = new Map<string, number[]>();
-      if (attachedHosts.length) {
-        for (let t = 0; t < shellTrisForLining.length; t += 3) {
-          const a = x0[shellTrisForLining[t]], b = x0[shellTrisForLining[t + 1]], c = x0[shellTrisForLining[t + 2]];
-          const lo0 = Math.floor(Math.min(a[0], b[0], c[0]) / cell), hi0 = Math.floor(Math.max(a[0], b[0], c[0]) / cell);
-          const lo1 = Math.floor(Math.min(a[1], b[1], c[1]) / cell), hi1 = Math.floor(Math.max(a[1], b[1], c[1]) / cell);
-          const lo2 = Math.floor(Math.min(a[2], b[2], c[2]) / cell), hi2 = Math.floor(Math.max(a[2], b[2], c[2]) / cell);
-          for (let i = lo0; i <= hi0; i++) for (let j = lo1; j <= hi1; j++) for (let k = lo2; k <= hi2; k++) {
-            const kk = cellKey(i, j, k);
-            (shellBuckets.get(kk) ?? shellBuckets.set(kk, []).get(kk)!).push(t);
-          }
+      if (compositeLining) {
+        const attachedLinings = attachedLiningPieces(attachedHosts, { turnUp: lining.turnUp, jump: lining.jump, patternOnly: true });
+        for (const lp of attachedLinings) {
+          const fab = fabricOf(lp.name);
+          const matName: FabricName = fab.material ?? lining.material;
+          const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, lp.name) ? settings.pieceGrains[lp.name] : (lp.grain ?? 0);
+          groups.push({
+            name: `${name}__${lp.name}`, role: 'lining',
+            rgba: fab.rgba ?? lining.rgba,
+            material: matName, particles: [], tris: [],
+            flat: { uv: lp.uv.map(([u, v]) => [u, v]), outline: lp.outline.slice(), strain95: 0, edges: lp.edges.map((e) => ({ ...e })), ...(lp.mirror ? { mirror: lp.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
+            ...(lining.pattern ? { pattern: lining.pattern } : {}),
+            trims: [],
+          });
         }
-      }
-      const maxDepthAt = (at: number[], nrm: number[], want: number, minDep: number): number => {
-        const ci = Math.floor(at[0] / cell), cj = Math.floor(at[1] / cell), ck = Math.floor(at[2] / cell);
-        let bestGap = Infinity;
-        for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
-          for (const t of shellBuckets.get(cellKey(ci + di, cj + dj, ck + dk)) ?? []) {
+      } else {
+        // Keep attached linings strictly between their host attached piece and the outer garment shell below it.
+        // Exclude shell lining & facing groups so a point poking inside the outer shell is never misread as outside lining_back.
+        const shellTrisForLining = groups.slice(0, panelGroups).filter((g) => !g.role).flatMap((g) => g.tris.map((l) => g.particles[l]));
+        const cell = 0.03;
+        const cellKey = (i: number, j: number, k: number) => `${i},${j},${k}`;
+        const shellBuckets = new Map<string, number[]>();
+        if (attachedHosts.length) {
+          for (let t = 0; t < shellTrisForLining.length; t += 3) {
             const a = x0[shellTrisForLining[t]], b = x0[shellTrisForLining[t + 1]], c = x0[shellTrisForLining[t + 2]];
-            const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], ap = [at[0] - a[0], at[1] - a[1], at[2] - a[2]];
-            const d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2], d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
-            const d3 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], d4 = ab[0] * ac[0] + ab[1] * ac[1] + ab[2] * ac[2], d5 = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
-            const den = d3 * d5 - d4 * d4;
-            let u = den > 1e-14 ? (d5 * d1 - d4 * d2) / den : 0, v = den > 1e-14 ? (d3 * d2 - d4 * d1) / den : 0;
-            u = Math.max(0, Math.min(1, u)); v = Math.max(0, Math.min(1 - u, v));
-            const px = a[0] + ab[0] * u + ac[0] * v, py = a[1] + ab[1] * u + ac[1] * v, pz = a[2] + ab[2] * u + ac[2] * v;
-            const rx = at[0] - px, ry = at[1] - py, rz = at[2] - pz;
-            const d = Math.hypot(rx, ry, rz);
-            if (d > 0.025) continue;
-            const along = rx * nrm[0] + ry * nrm[1] + rz * nrm[2];
-            const lat = Math.hypot(rx - nrm[0] * along, ry - nrm[1] * along, rz - nrm[2] * along);
-            if (along > 0 && lat < 0.005 && along < bestGap) bestGap = along;
-          }
-        }
-        if (bestGap < want * 1.6) return Math.min(want, Math.max(Math.min(minDep, bestGap * 0.5), bestGap * 0.55));
-        return want;
-      };
-      const keepClearOfShell = (q: number[]) => {
-        const ci = Math.floor(q[0] / cell), cj = Math.floor(q[1] / cell), ck = Math.floor(q[2] / cell);
-        let bestD = Infinity, bestP: number[] | null = null, bestN: number[] | null = null;
-        for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
-          for (const t of shellBuckets.get(cellKey(ci + di, cj + dj, ck + dk)) ?? []) {
-            const i0 = shellTrisForLining[t], i1 = shellTrisForLining[t + 1], i2 = shellTrisForLining[t + 2];
-            const a = x0[i0], b = x0[i1], c = x0[i2];
-            const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], ap = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
-            const d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2], d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
-            const d3 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], d4 = ab[0] * ac[0] + ab[1] * ac[1] + ab[2] * ac[2], d5 = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
-            const den = d3 * d5 - d4 * d4;
-            let u = den > 1e-14 ? (d5 * d1 - d4 * d2) / den : 0, v = den > 1e-14 ? (d3 * d2 - d4 * d1) / den : 0;
-            u = Math.max(0, Math.min(1, u)); v = Math.max(0, Math.min(1 - u, v));
-            const px = a[0] + ab[0] * u + ac[0] * v, py = a[1] + ab[1] * u + ac[1] * v, pz = a[2] + ab[2] * u + ac[2] * v;
-            const d = Math.hypot(q[0] - px, q[1] - py, q[2] - pz);
-            if (d < bestD) {
-              bestD = d;
-              bestP = [px, py, pz];
-              const fn = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
-              const fl = Math.hypot(fn[0], fn[1], fn[2]) || 1;
-              bestN = [fn[0] / fl, fn[1] / fl, fn[2] / fl];
+            const lo0 = Math.floor(Math.min(a[0], b[0], c[0]) / cell), hi0 = Math.floor(Math.max(a[0], b[0], c[0]) / cell);
+            const lo1 = Math.floor(Math.min(a[1], b[1], c[1]) / cell), hi1 = Math.floor(Math.max(a[1], b[1], c[1]) / cell);
+            const lo2 = Math.floor(Math.min(a[2], b[2], c[2]) / cell), hi2 = Math.floor(Math.max(a[2], b[2], c[2]) / cell);
+            for (let i = lo0; i <= hi0; i++) for (let j = lo1; j <= hi1; j++) for (let k = lo2; k <= hi2; k++) {
+              const kk = cellKey(i, j, k);
+              (shellBuckets.get(kk) ?? shellBuckets.set(kk, []).get(kk)!).push(t);
             }
           }
         }
-        if (bestP && bestN && bestD < 0.012) {
-          const rx = q[0] - bestP[0], ry = q[1] - bestP[1], rz = q[2] - bestP[2];
-          const h = rx * bestN[0] + ry * bestN[1] + rz * bestN[2];
-          const lat = Math.hypot(rx - bestN[0] * h, ry - bestN[1] * h, rz - bestN[2] * h);
-          const minClear = 0.0008;
-          if (h < minClear && lat < 0.008) {
-            q[0] = bestP[0] + bestN[0] * minClear;
-            q[1] = bestP[1] + bestN[1] * minClear;
-            q[2] = bestP[2] + bestN[2] * minClear;
+        const maxDepthAt = (at: number[], nrm: number[], want: number, minDep: number): number => {
+          const ci = Math.floor(at[0] / cell), cj = Math.floor(at[1] / cell), ck = Math.floor(at[2] / cell);
+          let bestGap = Infinity;
+          for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+            for (const t of shellBuckets.get(cellKey(ci + di, cj + dj, ck + dk)) ?? []) {
+              const a = x0[shellTrisForLining[t]], b = x0[shellTrisForLining[t + 1]], c = x0[shellTrisForLining[t + 2]];
+              const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], ap = [at[0] - a[0], at[1] - a[1], at[2] - a[2]];
+              const d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2], d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+              const d3 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], d4 = ab[0] * ac[0] + ab[1] * ac[1] + ab[2] * ac[2], d5 = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
+              const den = d3 * d5 - d4 * d4;
+              let u = den > 1e-14 ? (d5 * d1 - d4 * d2) / den : 0, v = den > 1e-14 ? (d3 * d2 - d4 * d1) / den : 0;
+              u = Math.max(0, Math.min(1, u)); v = Math.max(0, Math.min(1 - u, v));
+              const px = a[0] + ab[0] * u + ac[0] * v, py = a[1] + ab[1] * u + ac[1] * v, pz = a[2] + ab[2] * u + ac[2] * v;
+              const rx = at[0] - px, ry = at[1] - py, rz = at[2] - pz;
+              const d = Math.hypot(rx, ry, rz);
+              if (d > 0.025) continue;
+              const along = rx * nrm[0] + ry * nrm[1] + rz * nrm[2];
+              const lat = Math.hypot(rx - nrm[0] * along, ry - nrm[1] * along, rz - nrm[2] * along);
+              if (along > 0 && lat < 0.005 && along < bestGap) bestGap = along;
+            }
           }
-        }
-      };
-      const shellHost = shellTrisForLining.length ? {
-        x: x0,
-        tris: shellTrisForLining,
-        normalOf: (p: number) => shellNormals[p] ?? [0, 0, 1],
-      } : undefined;
-      const attachedLinings = attachedLiningPieces(attachedHosts, { turnUp: lining.turnUp, jump: lining.jump, maxDepthAt, keepClearOfShell, shellHost });
-      const placedLining = new Map<string, (local: number) => number>();
-      for (const lp of attachedLinings) {
-        const fab = fabricOf(lp.name);
-        const matName: FabricName = fab.material ?? lining.material;
-        const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), fab.materialOverrides);
-        const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, lp.name) ? settings.pieceGrains[lp.name] : (lp.grain ?? 0);
-        const stretch = (pm.young * pm.thickness) / (material.young * material.thickness);
-        const bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
-        const base = x0.length;
-        const particleOf = (local: number) => base + local;
-        placedLining.set(lp.name, particleOf);
-        const particles: number[] = [];
-        for (let i = 0; i < lp.start.length; i++) {
-          x0.push(lp.start[i]);
-          mass.push(0);
-          particles.push(base + i);
-          if (pm.damping !== material.damping) dampByParticle.set(base + i, pm.damping);
-        }
-        for (let q = 0; q < lp.tris.length; q += 3) {
-          const [i, j, l] = [lp.tris[q], lp.tris[q + 1], lp.tris[q + 2]];
-          tris.push(particleOf(i), particleOf(j), particleOf(l));
-          for (const [a, b] of [[i, j], [j, l], [l, i]]) {
-            const du = lp.uv[a][0] - lp.uv[b][0], dv = lp.uv[a][1] - lp.uv[b][1];
-            edges.add(particleOf(a), particleOf(b), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+          if (bestGap < want * 1.6) return Math.min(want, Math.max(Math.min(minDep, bestGap * 0.5), bestGap * 0.55));
+          return want;
+        };
+        const keepClearOfShell = (q: number[]) => {
+          const ci = Math.floor(q[0] / cell), cj = Math.floor(q[1] / cell), ck = Math.floor(q[2] / cell);
+          let bestD = Infinity, bestP: number[] | null = null, bestN: number[] | null = null;
+          for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+            for (const t of shellBuckets.get(cellKey(ci + di, cj + dj, ck + dk)) ?? []) {
+              const i0 = shellTrisForLining[t], i1 = shellTrisForLining[t + 1], i2 = shellTrisForLining[t + 2];
+              const a = x0[i0], b = x0[i1], c = x0[i2];
+              const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], ap = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+              const d1 = ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2], d2 = ac[0] * ap[0] + ac[1] * ap[1] + ac[2] * ap[2];
+              const d3 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], d4 = ab[0] * ac[0] + ab[1] * ac[1] + ab[2] * ac[2], d5 = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
+              const den = d3 * d5 - d4 * d4;
+              let u = den > 1e-14 ? (d5 * d1 - d4 * d2) / den : 0, v = den > 1e-14 ? (d3 * d2 - d4 * d1) / den : 0;
+              u = Math.max(0, Math.min(1, u)); v = Math.max(0, Math.min(1 - u, v));
+              const px = a[0] + ab[0] * u + ac[0] * v, py = a[1] + ab[1] * u + ac[1] * v, pz = a[2] + ab[2] * u + ac[2] * v;
+              const d = Math.hypot(q[0] - px, q[1] - py, q[2] - pz);
+              if (d < bestD) {
+                bestD = d;
+                bestP = [px, py, pz];
+                const fn = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
+                const fl = Math.hypot(fn[0], fn[1], fn[2]) || 1;
+                bestN = [fn[0] / fl, fn[1] / fl, fn[2] / fl];
+              }
+            }
           }
-          addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(lp.uv[i], lp.uv[j], lp.uv[l]), pm.arealDensity);
+          if (bestP && bestN && bestD < 0.012) {
+            const rx = q[0] - bestP[0], ry = q[1] - bestP[1], rz = q[2] - bestP[2];
+            const h = rx * bestN[0] + ry * bestN[1] + rz * bestN[2];
+            const lat = Math.hypot(rx - bestN[0] * h, ry - bestN[1] * h, rz - bestN[2] * h);
+            const minClear = 0.0008;
+            if (h < minClear && lat < 0.008) {
+              q[0] = bestP[0] + bestN[0] * minClear;
+              q[1] = bestP[1] + bestN[1] * minClear;
+              q[2] = bestP[2] + bestN[2] * minClear;
+            }
+          }
+        };
+        const shellHost = shellTrisForLining.length ? {
+          x: x0,
+          tris: shellTrisForLining,
+          normalOf: (p: number) => shellNormals[p] ?? [0, 0, 1],
+        } : undefined;
+        const attachedLinings = attachedLiningPieces(attachedHosts, { turnUp: lining.turnUp, jump: lining.jump, maxDepthAt, keepClearOfShell, shellHost });
+        const placedLining = new Map<string, (local: number) => number>();
+        for (const lp of attachedLinings) {
+          const fab = fabricOf(lp.name);
+          const matName: FabricName = fab.material ?? lining.material;
+          const pm = resolveClothMaterial(fabricMaterial(matName, fabrics), fab.materialOverrides);
+          const grainDeg = settings.pieceGrains && Object.hasOwn(settings.pieceGrains, lp.name) ? settings.pieceGrains[lp.name] : (lp.grain ?? 0);
+          const stretch = (pm.young * pm.thickness) / (material.young * material.thickness);
+          const bendScale = clothBendRigidity(pm) / Math.max(1e-12, clothBendRigidity(material));
+          const base = x0.length;
+          const particleOf = (local: number) => base + local;
+          placedLining.set(lp.name, particleOf);
+          const particles: number[] = [];
+          for (let i = 0; i < lp.start.length; i++) {
+            x0.push(lp.start[i]);
+            mass.push(0);
+            particles.push(base + i);
+            if (pm.damping !== material.damping) dampByParticle.set(base + i, pm.damping);
+          }
+          for (let q = 0; q < lp.tris.length; q += 3) {
+            const [i, j, l] = [lp.tris[q], lp.tris[q + 1], lp.tris[q + 2]];
+            tris.push(particleOf(i), particleOf(j), particleOf(l));
+            for (const [a, b] of [[i, j], [j, l], [l, i]]) {
+              const du = lp.uv[a][0] - lp.uv[b][0], dv = lp.uv[a][1] - lp.uv[b][1];
+              edges.add(particleOf(a), particleOf(b), Math.hypot(du, dv), stretch * anisotropicEdgeScale(pm, du, dv, grainDeg));
+            }
+            addMass(particleOf(i), particleOf(j), particleOf(l), flatArea(lp.uv[i], lp.uv[j], lp.uv[l]), pm.arealDensity);
+          }
+          if (material.bending) addBends(lp.tris, lp.uv, particleOf, bends, bendScale);
+          addLimits(lp.tris, lp.uv, particleOf, limits, pm, grainDeg);
+          for (const tk of lp.tacks) tacks.push({ particle: particleOf(tk.local), tri: tk.tri, bary: tk.bary, offset: tk.offset });
+          for (const [a, b] of lp.selfStitches) {
+            const pa = particleOf(a), pb = particleOf(b);
+            const gap = Math.hypot(x0[pa][0] - x0[pb][0], x0[pa][1] - x0[pb][1], x0[pa][2] - x0[pb][2]);
+            addStitch(pa, pb, gap > 0.01 ? sewTime : 0);
+          }
+          groups.push({
+            name: `${name}__${lp.name}`, role: 'lining',
+            rgba: fab.rgba ?? lining.rgba,
+            material: matName, particles, tris: lp.tris.slice(),
+            flat: { uv: lp.uv.map(([u, v]) => [u, v]), outline: lp.outline.slice(), strain95: 0, edges: lp.edges.map((e) => ({ ...e })), ...(lp.mirror ? { mirror: lp.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
+            ...(lining.pattern ? { pattern: lining.pattern } : {}),
+            trims: [],
+          });
         }
-        if (material.bending) addBends(lp.tris, lp.uv, particleOf, bends, bendScale);
-        addLimits(lp.tris, lp.uv, particleOf, limits, pm, grainDeg);
-        for (const tk of lp.tacks) tacks.push({ particle: particleOf(tk.local), tri: tk.tri, bary: tk.bary, offset: tk.offset });
-        for (const [a, b] of lp.selfStitches) {
-          const pa = particleOf(a), pb = particleOf(b);
-          const gap = Math.hypot(x0[pa][0] - x0[pb][0], x0[pa][1] - x0[pb][1], x0[pa][2] - x0[pb][2]);
-          addStitch(pa, pb, gap > 0.01 ? sewTime : 0);
-        }
-        groups.push({
-          name: `${name}__${lp.name}`, role: 'lining',
-          rgba: fab.rgba ?? lining.rgba,
-          material: matName, particles, tris: lp.tris.slice(),
-          flat: { uv: lp.uv.map(([u, v]) => [u, v]), outline: lp.outline.slice(), strain95: 0, edges: lp.edges.map((e) => ({ ...e })), ...(lp.mirror ? { mirror: lp.mirror } : {}), ...(grainDeg ? { grain: grainDeg } : {}) },
-          ...(lining.pattern ? { pattern: lining.pattern } : {}),
-          trims: [],
-        });
-      }
-      for (const lp of attachedLinings) for (const j of lp.joinTo) {
-        const a = placedLining.get(lp.name), b = placedLining.get(j.piece);
-        if (a && b) {
-          const pa = a(j.local), pb = b(j.at);
-          const gap = Math.hypot(x0[pa][0] - x0[pb][0], x0[pa][1] - x0[pb][1], x0[pa][2] - x0[pb][2]);
-          addStitch(pa, pb, gap > 0.025 ? sewTime : 0);
+        for (const lp of attachedLinings) for (const j of lp.joinTo) {
+          const a = placedLining.get(lp.name), b = placedLining.get(j.piece);
+          if (a && b) {
+            const pa = a(j.local), pb = b(j.at);
+            const gap = Math.hypot(x0[pa][0] - x0[pb][0], x0[pa][1] - x0[pb][1], x0[pa][2] - x0[pb][2]);
+            addStitch(pa, pb, gap > 0.025 ? sewTime : 0);
+          }
         }
       }
     }
