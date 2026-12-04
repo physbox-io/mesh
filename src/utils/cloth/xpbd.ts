@@ -1062,11 +1062,12 @@ export class ClothSim {
   /** Poses articulated arm colliders at `DRAFT_ELBOW` (and deactivates monolithic posed arms) with zero initial velocity. */
   private prepareKinematicBend() {
     if (!this.kinematicBend || this.kinematicBendDone || !this.posedBy) return;
-    const [bodyWorld] = this.posedBy;
+    const [bodyWorld, geomWorld] = this.posedBy;
     this.kinematicBend.applyAngle(
       this.kinematicBend.startDeg,
       bodyWorld,
       (ci, mat, active) => this.setColliderPose(ci, mat, active),
+      geomWorld,
     );
     for (let ci = 0; ci < this.colliders.length; ci++) {
       if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
@@ -1091,9 +1092,9 @@ export class ClothSim {
   private runKinematicBendCpu(holdApart: () => void) {
     const plan = this.kinematicBend;
     if (!plan || this.kinematicBendDone || !this.posedBy) return;
-    const [bodyWorld] = this.posedBy;
+    const [bodyWorld, geomWorld] = this.posedBy;
     const setPose = (ci: number, mat: THREE.Matrix4 | null, active: boolean) => this.setColliderPose(ci, mat, active);
-    const K = Math.max(24, Math.min(60, Math.ceil(plan.maxDeltaDeg / 2)));
+    const K = Math.max(32, Math.min(90, Math.ceil(plan.maxDeltaDeg / 1.0)));
     const env: ClothEnv = { gravity: [0, 0, -9.81], wind: [0, 0, 0], airDensity: 1.2 };
     this.externalForces(env);
     const prevMoveScale = this.substepMoveScale;
@@ -1104,9 +1105,8 @@ export class ClothSim {
     const started = performance.now();
     for (let k = 1; k <= K; k++) {
       if (performance.now() - started > SETTLE_BUDGET_MS) break;
-      const t = k / K;
-      const u = t * t * (3 - 2 * t);
-      plan.applyProgress(u, bodyWorld, setPose);
+      const u = k / K;
+      plan.applyProgress(u, bodyWorld, setPose, geomWorld);
       this.substep(PRESEW_STEP, env, true);
       if (this.mirrored) {
         holdMirrored(this.mirrored, this.x, this.prev);
@@ -1136,7 +1136,7 @@ export class ClothSim {
         holdMirroredVel(this.mirrored, this.v);
       }
     }
-    plan.finishToMonolithic(bodyWorld, setPose);
+    plan.finishToMonolithic(bodyWorld, setPose, geomWorld);
     for (let ci = 0; ci < this.colliders.length; ci++) {
       if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
     }
@@ -1802,7 +1802,7 @@ export class ClothSim {
           }
           postMirPairs = u;
         }
-        const r2 = this.getGpuRunner([0, 0, 0], postMirPairs);
+        const r2 = this.getGpuRunner([0, 0, -9.81], postMirPairs);
         if (r2) {
           bendRunner = r2;
           bendMirror = postMir;
@@ -1817,23 +1817,24 @@ export class ClothSim {
       }
       if (bendRunner) {
         const plan = this.kinematicBend;
-        const [bodyWorld] = this.posedBy;
+        const [bodyWorld, geomWorld] = this.posedBy;
         const setPose = (ci: number, mat: THREE.Matrix4 | null, active: boolean) => this.setColliderPose(ci, mat, active);
-        const K = Math.max(24, Math.min(60, Math.ceil(plan.maxDeltaDeg / 2)));
-        const subPerFrame = Math.max(1, Math.round(PRESEW_STEP / CLOTH_SUBSTEP));
+        // Step linearly at <= 0.4° per single-substep pose update so the palm/fingers
+        // move <= 2 mm per substep (well below palm half-thickness, preventing slicing
+        // through the sleeve wall) and inner-crook folds move < 0.5 mm per substep.
+        const K = Math.max(40, Math.min(220, Math.ceil(plan.maxDeltaDeg / 0.4)));
         const frames: { poses: Float32Array; steps: number; mirror: boolean }[] = [];
         const doMirror = bendMirror !== null;
         for (let k = 1; k <= K; k++) {
-          const t = k / K;
-          const u = t * t * (3 - 2 * t);
-          plan.applyProgress(u, bodyWorld, setPose);
-          frames.push({ poses: this.packCurrentPoses(1 / subPerFrame), steps: subPerFrame, mirror: doMirror });
+          const u = k / K;
+          plan.applyProgress(u, bodyWorld, setPose, geomWorld);
+          frames.push({ poses: this.packCurrentPoses(1), steps: 1, mirror: doMirror });
         }
-        plan.finishToMonolithic(bodyWorld, setPose);
+        plan.finishToMonolithic(bodyWorld, setPose, geomWorld);
         for (let ci = 0; ci < this.colliders.length; ci++) {
           if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
         }
-        frames.push({ poses: this.packCurrentPoses(1), steps: Math.round(0.08 / CLOTH_SUBSTEP), mirror: doMirror });
+        frames.push({ poses: this.packCurrentPoses(1), steps: Math.round(0.10 / CLOTH_SUBSTEP), mirror: doMirror });
         const bendOk = await bendRunner.kinematicBendAsync(frames, bendGpuState, this.x, this.prev, this.v);
         if (bendOk) {
           this.kinematicBendDone = true;
@@ -3852,7 +3853,7 @@ export class ClothSim {
     if (this.kinematicBend && !this.kinematicBendDone) {
       this.kinematicBendDone = true;
       if (this.posedBy) {
-        this.kinematicBend.finishToMonolithic(this.posedBy[0], (ci, mat, active) => this.setColliderPose(ci, mat, active));
+        this.kinematicBend.finishToMonolithic(this.posedBy[0], (ci, mat, active) => this.setColliderPose(ci, mat, active), this.posedBy[1]);
         for (let ci = 0; ci < this.colliders.length; ci++) {
           if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
         }
