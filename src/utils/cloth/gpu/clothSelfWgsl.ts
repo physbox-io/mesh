@@ -356,8 +356,10 @@ fn sagittaExtra(@builtin(global_invocation_id) id: vec3u) {
   var best: f32 = 0.0;
   for (var e = s0; e < s1; e++) {
     let j = sagTopo[P.veOff + e];
+    let nj = normals[j].xyz;
+    if (dot(ni, nj) <= 0.1) { continue; }
     let d = pi - pos[j].xyz;
-    let dn = ni - normals[j].xyz;
+    let dn = ni - nj;
     let s = 0.125 * sqrt(dot(d, d) * dot(dn, dn));
     best = max(best, s);
   }

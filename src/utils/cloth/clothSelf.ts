@@ -237,9 +237,13 @@ export class SelfContacts {
       if (l > 0) { const inv = 1 / l; N[k] = nx * inv; N[k + 1] = ny * inv; N[k + 2] = nz * inv; }
     }
     // Largest sagitta over each point's unique undirected triangle edges.
+    // Skip sharp fold hinges (dot(N_i, N_j) <= 0.1, >84 deg): a sharp crease is
+    // not a smooth circular arc, and inflating `extra` across a 180 deg fold
+    // fights the fold and buckles alternating vertices into sawteeth.
     const SE = g.sagittaEdges;
     for (let e = 0; e < SE.length; e += 2) {
       const i = SE[e], j = SE[e + 1], a = 3 * i, b = 3 * j;
+      if (N[a] * N[b] + N[a + 1] * N[b + 1] + N[a + 2] * N[b + 2] <= 0.1) continue;
       const dx = x[a] - x[b], dy = x[a + 1] - x[b + 1], dz = x[a + 2] - x[b + 2];
       const dnx = N[a] - N[b], dny = N[a + 1] - N[b + 1], dnz = N[a + 2] - N[b + 2];
       const s = 0.125 * Math.sqrt((dx * dx + dy * dy + dz * dz) * (dnx * dnx + dny * dny + dnz * dnz));

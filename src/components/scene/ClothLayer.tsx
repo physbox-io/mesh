@@ -103,7 +103,7 @@ export function syncClothSlabGeometry(
   flex: FlexInfo,
   src: ArrayLike<number>,
   sewn: [number, number[]][],
-  scratch: { p: Float32Array; n: Float32Array; maxH?: Float32Array },
+  scratch: { p: Float32Array; n: Float32Array; maxH?: Float32Array; areaSum?: Float32Array },
   halfThickness = clothPieceHalfThickness(flex),
 ): boolean {
   const N = flex.vertnum;
@@ -112,7 +112,9 @@ export function syncClothSlabGeometry(
   const arr = pos.array as Float32Array;
   const { p, n } = scratch;
   if (scratch.maxH?.length !== N) scratch.maxH = new Float32Array(N);
+  if (scratch.areaSum?.length !== N) scratch.areaSum = new Float32Array(N);
   const maxH = scratch.maxH;
+  const areaSum = scratch.areaSum;
   const o = 3 * flex.vertadr;
   for (let i = 0; i < 3 * N; i++) p[i] = src[o + i];
   // A stitched vertex is drawn where it and its partners meet, once they
@@ -140,26 +142,32 @@ export function syncClothSlabGeometry(
   // Area-weighted normals of the middle surface; the two faces half the thickness along them.
   const prevNormal = g.attributes.normal as THREE.BufferAttribute | undefined;
   n.fill(0);
+  areaSum.fill(0);
   const elems = flex.elems, nElems = elems.length;
   for (let t = 0; t < nElems; t += 3) {
-    const a = 3 * elems[t], b = 3 * elems[t + 1], c = 3 * elems[t + 2];
+    const ia = elems[t], ib = elems[t + 1], ic = elems[t + 2];
+    const a = 3 * ia, b = 3 * ib, c = 3 * ic;
     const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
     const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
     const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const area = Math.sqrt(nx * nx + ny * ny + nz * nz);
     n[a] += nx; n[a + 1] += ny; n[a + 2] += nz;
     n[b] += nx; n[b + 1] += ny; n[b + 2] += nz;
     n[c] += nx; n[c + 1] += ny; n[c + 2] += nz;
+    areaSum[ia] += area; areaSum[ib] += area; areaSum[ic] += area;
   }
-  // Normalize middle-surface vertex normals in place and clamp `h_i` across curved folds so
-  // `(p_j - p_i + (h_j n_j - h_i n_i)) · n_face` never lets the bottom slab face cross the top face.
+  // Normalize middle-surface vertex normals in place and clamp `h_i` across curved/sharp folds so
+  // opposite-facing 180-degree creases (low normal coherence) never extrude sideways spikes.
   for (let i = 0; i < N; i++) {
     const i3 = 3 * i, nx = n[i3], ny = n[i3 + 1], nz = n[i3 + 2];
-    const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
-    const invL = 1 / l;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    const invL = l > 0 ? 1 / l : 1;
     n[i3] = nx * invL;
     n[i3 + 1] = ny * invL;
     n[i3 + 2] = nz * invL;
-    maxH[i] = halfThickness;
+    const aSum = areaSum[i];
+    const coh = aSum > 1e-12 ? Math.min(1, l / aSum) : 1;
+    maxH[i] = coh < 0.5 ? halfThickness * Math.max(0.04, 4 * coh * coh) : halfThickness;
   }
   for (let t = 0; t < nElems; t += 3) {
     const ia = elems[t], ib = elems[t + 1], ic = elems[t + 2];

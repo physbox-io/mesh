@@ -126,6 +126,7 @@ fn layerForwardPush(@builtin(global_invocation_id) id: vec3u) {
     if (dot(prv[i].xyz - bq + dt, n) < 0.0) { n = -n; }
   }
   let pp = pos[i];
+  if (pp.w <= 0.0) { return; }
   let sd = dot(pp.xyz - bq, n);
   let sepTarget = select(P.thick, P.minSep, P.outward != 0u);
   if (sd >= sepTarget || sd < -P.maxDepth) { return; }
@@ -255,9 +256,11 @@ fn layerRecipApply(@builtin(global_invocation_id) id: vec3u) {
   let cn = vec4f(f32(atomicLoad(&delta[o + 4u])), f32(atomicLoad(&delta[o + 5u])), f32(atomicLoad(&delta[o + 6u])), f32(atomicLoad(&delta[o + 7u]))) * INV_SCALE;
   let cd = vec4f(f32(atomicLoad(&delta[o + 8u])), f32(atomicLoad(&delta[o + 9u])), f32(atomicLoad(&delta[o + 10u])), f32(atomicLoad(&delta[o + 11u]))) * INV_SCALE;
   let p = pos[i];
-  pos[i] = vec4f(p.xyz + dp, p.w);
-  contactN[i] += cn;
-  contactDisp[i] += cd;
+  if (p.w > 0.0) {
+    pos[i] = vec4f(p.xyz + dp, p.w);
+    contactN[i] += cn;
+    contactDisp[i] += cd;
+  }
   for (var k = 0u; k < 12u; k++) { atomicStore(&delta[o + k], 0); }
 }
 `;
