@@ -8,8 +8,8 @@
  * does, and the last colours of each kind hold a handful of constraints.
  *
  * Record (RECORD_WORDS 32-bit words, matching `Rec` in clothPassWgsl):
- *   p: 4 particle indices (unused = 0)  k: 4 floats (bend weights; boning's tracked direction)
- *   rest, alt (distances: the slack band's floor; elastics: the flat length), alpha, sign (bends)
+ *   p: 4 particle indices (unused = 0)  k: 4 floats (boning's tracked direction; tack barycentrics + offset)
+ *   rest (bends: signed rest dihedral angle in rad), alt (distances: slack floor; elastics: flat length), alpha, sign
  *
  * Pure data, no WebGPU: built and tested anywhere.
  */

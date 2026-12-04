@@ -71,39 +71,143 @@ function roundLimb(m: BodyFormMeasurements, limb: 'armL' | 'armR', along: number
 }
 
 /**
- * A puffer's quilting: seams round the body at `zs`, and round each sleeve
- * at fractions along it; channels sculpted out between them by `puff`.
+ * A point round the body at height `z`, `out` off its hanging envelope (for an
+ * unfitted garment hanging straight down from the chest over the narrower waist).
  */
-function quilting(m: BodyFormMeasurements, zs: number[], sleeveRings: number[], out: number, puff: number, sleeve = 0.6): { curves: GarmentCurve[]; sculpt: GarmentSculpt[] } {
+function roundHung(m: BodyFormMeasurements, z: number, a: number, out: number): [number, number, number] {
+  const L = bodyLandmarks(m);
+  const sampleAt = (zh: number) => {
+    const q = bodyFormSection(m, zh), n = q.radii.length;
+    const k = ((a / (2 * Math.PI)) * n + n) % n, k0 = Math.floor(k), u = k - k0;
+    return { r: q.radii[k0 % n] * (1 - u) + q.radii[(k0 + 1) % n] * u, cy: q.centreY };
+  };
+  const here = sampleAt(z);
+  let r = here.r;
+  // Below the chest, an unfitted jacket hangs down from the widest point above it.
+  if (z < L.bustZ) {
+    for (let k = 1; k <= 6; k++) {
+      const zh = z + ((L.bustZ - z) * k) / 6;
+      r = Math.max(r, sampleAt(zh).r);
+    }
+  }
+  return [r4(Math.cos(a) * (r + out)), r4(here.cy + Math.sin(a) * (r + out)), r4(z)];
+}
+
+/**
+ * A puffer's quilting: seams round the body at `zs`, and round each sleeve
+ * at fractions along it; each channel sculpted plumply out between seams
+ * (non-overlapping so dabs fall to 0 before the seams) and pinched sharply
+ * inward along each stitched seam, placed on the garment's hanging envelope.
+ */
+function quilting(
+  m: BodyFormMeasurements,
+  zs: number[],
+  sleeveRings: number[],
+  out: number,
+  puff: number,
+  pinch: number,
+  sleeve = 0.49,
+  cuff = 0.2,
+  hemZ?: number,
+): { curves: GarmentCurve[]; sculpt: GarmentSculpt[] } {
   const curves: GarmentCurve[] = [], sculpt: GarmentSculpt[] = [];
   const ring = (f: (a: number) => [number, number, number], n = 40) => Array.from({ length: n }, (_, k) => f((2 * Math.PI * k) / n));
-  zs.forEach((z, i) => curves.push({ name: `quilt${i + 1}`, kind: 'seam', closed: true, points: ring((a) => round(m, z, a, out)) }));
+  zs.forEach((z, i) => curves.push({ name: `quilt${i + 1}`, kind: 'seam', closed: true, points: ring((a) => roundHung(m, z, a, out)) }));
   const arm = formLimbs(m).armL, sleeveLen = Math.min(arm.path.length, sleeve);
-  sleeveRings.forEach((f, i) => curves.push({ name: `sleeveQuilt${i + 1}`, kind: 'seam', closed: true, mirror: true, points: ring((a) => roundLimb(m, 'armL', f * sleeveLen, a, out), 24) }));
-  // Each channel's middle pushed out: dabs round it, on the left half (mirrored).
-  for (let i = 0; i + 1 < zs.length; i++) {
-    const z = (zs[i] + zs[i + 1]) / 2, half = (zs[i + 1] - zs[i]) / 2;
-    for (let a = -Math.PI / 2; a <= Math.PI / 2 + 1e-9; a += Math.PI / 14) sculpt.push({ at: round(m, z, a, out), radius: r4(1.6 * half), amount: puff });
+  const wrist = arm.section(sleeveLen);
+  const cuffOff = Math.max(0.008, cuff / (2 * Math.PI) - (wrist.w + wrist.h) / 2);
+  const sleeveOutAt = (s: number) => out + (cuffOff - out) * Math.min(1, s / Math.max(1e-3, sleeveLen));
+  sleeveRings.forEach((f, i) => {
+    const s = f * sleeveLen;
+    curves.push({ name: `sleeveQuilt${i + 1}`, kind: 'seam', closed: true, mirror: true, points: ring((a) => roundLimb(m, 'armL', s, a, sleeveOutAt(s)), 24) });
+  });
+
+  // Normalize a ring of overlapping dabs so the ridge height equals `amp` uniformly around the circumference
+  // (for kernel (1 - (d/r)^2)^2, integral along a line is (16/15)*r, so dabs `ds` apart sum to (16*r)/(15*ds)).
+  const addRingDabs = (
+    pts: [number, number, number][],
+    radius: number,
+    amp: number,
+    mirror: boolean,
+    weights?: number[],
+  ) => {
+    if (pts.length < 2 || radius <= 0 || !amp) return;
+    let perim = 0;
+    for (let k = 0; k < pts.length; k++) {
+      const a = pts[k], b = pts[(k + 1) % pts.length];
+      perim += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    }
+    const ds = perim / pts.length;
+    const scale = Math.min(1, (15 * ds) / (16 * radius));
+    for (let k = 0; k < pts.length; k++) {
+      const w = weights ? weights[k] : 1;
+      if (w <= 0.15) continue;
+      // For mirrored rings, only emit the +x half (including the x=0 symmetry plane once).
+      if (mirror && pts[k][0] < -1e-4) continue;
+      sculpt.push({ at: pts[k], radius: r4(radius), amount: r4(amp * scale * w), ...(mirror ? {} : { mirror: false }) });
+    }
+  };
+
+  // Torso channels (including the bottom hem channel when `hemZ` is given): plump pillow bulge in each channel's middle.
+  // Fade smoothly to 0 along the front zipper placket (|x| < 4.5 cm) and armhole sides so the zipper lies straight and seams never flap.
+  const L = bodyLandmarks(m);
+  const torsoFade = (p: [number, number, number]) => {
+    let w = 1;
+    if (p[1] < 0) {
+      const zipW = Math.min(1, Math.max(0, (Math.abs(p[0]) - 0.018) / 0.032));
+      w *= zipW;
+    }
+    if (p[2] > L.bustZ + 0.01) {
+      const armW = Math.min(1, Math.max(0, (0.19 - Math.abs(p[0])) / 0.06));
+      w *= armW;
+    }
+    return w;
+  };
+  const zBounds = hemZ !== undefined && hemZ < zs[0] - 0.03 ? [hemZ, ...zs] : zs;
+  for (let i = 0; i + 1 < zBounds.length; i++) {
+    const z = (zBounds[i] + zBounds[i + 1]) / 2, half = (zBounds[i + 1] - zBounds[i]) / 2;
+    const rad = 0.9 * half;
+    const pts = ring((a) => roundHung(m, z, a, out + 0.5 * puff), 48);
+    addRingDabs(pts, rad, puff, true, pts.map(torsoFade));
   }
+  // Torso quilt seams: crisp inward pinch right along each stitched seam ring.
+  const torsoHalf = zs.length > 1 ? (zs[1] - zs[0]) / 2 : 0.04;
+  for (let i = 0; i < zs.length; i++) {
+    const pts = ring((a) => roundHung(m, zs[i], a, Math.max(0.012, out - 0.35 * pinch)), 56);
+    addRingDabs(pts, 0.5 * torsoHalf, -pinch, true, pts.map(torsoFade));
+  }
+
+  // Sleeve channels & seams (on armL, mirrored to armR), fading inside the elbow crook so bent elbows drape cleanly.
   const jAt = arm.path.jointAt;
   const tIn = arm.path.tangent(Math.max(0, jAt - 0.08)), tOut = arm.path.tangent(Math.min(sleeveLen, jAt + 0.08));
   const bendIn = [tOut[0] - tIn[0], tOut[1] - tIn[1], tOut[2] - tIn[2]];
   const bendMag = Math.hypot(bendIn[0], bendIn[1], bendIn[2]);
-  for (let i = 0; i + 1 < sleeveRings.length; i++) {
-    const s = ((sleeveRings[i] + sleeveRings[i + 1]) / 2) * sleeveLen, half = ((sleeveRings[i + 1] - sleeveRings[i]) * sleeveLen) / 2;
+  const crookFade = (s: number, at: [number, number, number]) => {
     const nearJoint = Math.max(0, 1 - Math.abs(s - jAt) / 0.12);
+    if (nearJoint <= 0 || bendMag <= 0.2) return 1;
     const sec = arm.section(s);
-    for (let a = 0; a < 2 * Math.PI - 1e-9; a += Math.PI / 5) {
-      const at = roundLimb(m, 'armL', s, a, out);
-      let fade = 1;
-      if (nearJoint > 0 && bendMag > 0.2) {
-        const rx = at[0] - sec.c[0], ry = at[1] - sec.c[1], rz = at[2] - sec.c[2];
-        const rl = Math.hypot(rx, ry, rz) || 1;
-        const intoCrook = Math.max(0, (rx * bendIn[0] + ry * bendIn[1] + rz * bendIn[2]) / (rl * bendMag));
-        fade = 1 - nearJoint * intoCrook;
-      }
-      if (fade > 0.15) sculpt.push({ at, radius: r4(1.4 * half), amount: r4(puff * 0.45 * fade) });
-    }
+    const rx = at[0] - sec.c[0], ry = at[1] - sec.c[1], rz = at[2] - sec.c[2];
+    const rl = Math.hypot(rx, ry, rz) || 1;
+    const intoCrook = Math.max(0, (rx * bendIn[0] + ry * bendIn[1] + rz * bendIn[2]) / (rl * bendMag));
+    return 1 - nearJoint * intoCrook;
+  };
+  for (let i = 0; i + 1 < sleeveRings.length; i++) {
+    const s = ((sleeveRings[i] + sleeveRings[i + 1]) / 2) * sleeveLen;
+    const half = ((sleeveRings[i + 1] - sleeveRings[i]) * sleeveLen) / 2;
+    const sPuff = puff * 0.72;
+    const sOut = sleeveOutAt(s);
+    const pts = ring((a) => roundLimb(m, 'armL', s, a, sOut + 0.5 * sPuff), 24);
+    const weights = pts.map((p) => crookFade(s, p));
+    addRingDabs(pts, 0.92 * half, sPuff, true, weights);
+  }
+  const sleeveHalf = sleeveRings.length > 1 ? ((sleeveRings[1] - sleeveRings[0]) * sleeveLen) / 2 : 0.04;
+  for (let i = 0; i < sleeveRings.length; i++) {
+    const s = sleeveRings[i] * sleeveLen;
+    const sPinch = pinch * 0.72;
+    const sOut = sleeveOutAt(s);
+    const pts = ring((a) => roundLimb(m, 'armL', s, a, Math.max(0.01, sOut - 0.35 * sPinch)), 28);
+    const weights = pts.map((p) => crookFade(s, p));
+    addRingDabs(pts, 0.52 * sleeveHalf, -sPinch, true, weights);
   }
   return { curves, sculpt };
 }
@@ -112,7 +216,17 @@ function quilting(m: BodyFormMeasurements, zs: number[], sleeveRings: number[], 
 function pufferLook(x: number): SceneNode[] {
   const form = bodyFormNode('formA', 'formA', { figure: 'male' }, [x, 0, 0]);
   const m = form.bodyForm!, L = bodyLandmarks(m);
-  const quilt = quilting(m, [L.waistZ - 0.1, L.waistZ - 0.01, L.waistZ + 0.08, L.waistZ + 0.17, L.waistZ + 0.26, L.waistZ + 0.35], [0.3, 0.45, 0.6, 0.75, 0.9], 0.04, 0.02);
+  const quilt = quilting(
+    m,
+    [L.waistZ - 0.06, L.waistZ + 0.02, L.waistZ + 0.1, L.waistZ + 0.18, L.waistZ + 0.26, L.waistZ + 0.34],
+    [0.2, 0.36, 0.52, 0.68, 0.84],
+    0.046,
+    0.022,
+    0.008,
+    0.49,
+    0.18,
+    L.waistZ - 0.14,
+  );
   const shorts = wearing('shorts', {
     // Ease 5 cm round the thigh: at 10 the two legs hung pressed together to near the hem, and slid 4 cm down on Run.
     garment: 'trousers', material: 'canvas', length: 0.4, flare: 1.12, ease: 0.05, rgba: [0.3, 0.33, 0.19, 1],
@@ -121,10 +235,10 @@ function pufferLook(x: number): SceneNode[] {
     belt: { width: 0.032, material: 'leather', rgba: [0.13, 0.08, 0.05, 1] },
   }, form, 0);
   const puffer = wearing('puffer', {
-    garment: 'jacket', material: 'taffeta', rgba: [0.93, 0.4, 0.08, 1],
-    ease: 0.24, length: 0.14, sleeve: 0.6, cuff: 0.2, neckline: 0.08, darts: false,
+    garment: 'jacket', material: 'taffeta', pressed: true, rgba: [0.93, 0.4, 0.08, 1],
+    ease: 0.24, length: 0.14, sleeve: 0.49, cuff: 0.18, neckline: 0.08, darts: false,
     // Padded and interfaced, as a puffer's is: it stands round the neck on its own, done up or not.
-    collar: { stand: 0.06, standFront: 0.035, fall: 0, materialOverrides: { thickness: 0.003, young: 2e7 } },
+    collar: { stand: 0.048, standFront: 0.026, fall: 0, materialOverrides: { thickness: 0.003, young: 2e7 } },
     elastics: [{ along: 'cuff', ratio: 0.72 }, { along: 'hem', ratio: 0.88 }],
     curves: quilt.curves, sculpt: quilt.sculpt,
     // Its channels stitched through, and its hem bound in a double row.
@@ -135,6 +249,8 @@ function pufferLook(x: number): SceneNode[] {
       { kind: 'stitch', along: 'hem', offset: [0.008, 0.016], rgba: [0.62, 0.24, 0.04, 1] },
     ],
   }, form, 1);
+  // Down-filled ripstop puffer: smooth taffeta shell with quilted-level flexural loft at light down weight.
+  puffer.cloth!.materialOverrides = { thickness: 0.0022, young: 1.5e7, arealDensity: 0.18 };
   // A baseball cap: a close crown of six panels, its peak a stiffened crescent sewn on round the front of its band, stood out.
   // Its band round the forehead a couple of centimetres above the brow and under the back of the skull.
   const FROM = 0.678, CAP_PEAK = 0.18, CAP_BACK = 0.04, CAP_CURVE = 0.16, headL = formLimbs(m).head, bandSec = headL.section(FROM * headL.length);
@@ -485,7 +601,7 @@ export function handbag(id: string, fm: BodyFormMeasurements, x: number, layer: 
   const CLASP = 0.06, F = 2 * gap + CLASP + 0.014;
   const cutoutPts: UV[] = Array.from({ length: 12 }, (_, k) => {
     const th = (2 * Math.PI * k) / 12;
-    return [r4(0.022 * Math.cos(th)), r4(-0.055 + 0.014 * Math.sin(th))] as UV;
+    return [r4(0.018 * Math.cos(th)), r4(-0.078 + 0.012 * Math.sin(th))] as UV;
   });
   const flap: ClothPiece = {
     name: 'flap', rgba: leather,

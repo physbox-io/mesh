@@ -724,23 +724,45 @@ export function buildRefinedClothTracedGeometry(
 ): THREE.BufferGeometry | null {
   const posAttr = slabGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
   const idxAttr = slabGeo.getIndex();
-  if (!posAttr || !idxAttr || N <= 0 || triCount <= 0) return null;
-  if (posAttr.count < 2 * N || idxAttr.count < 3 * triCount) return null;
+  const slabMeta = slabGeo.userData?.clothSlab as { elems?: ArrayLike<number> } | undefined;
+  if (!posAttr || N <= 0 || triCount <= 0) return null;
+  const idxArr: ArrayLike<number> | null = idxAttr ? idxAttr.array : (slabMeta?.elems ?? null);
+  if (!idxArr || idxArr.length < 3 * triCount) return null;
+  const isIndexed = !!idxAttr;
+  if (isIndexed ? posAttr.count < 2 * N : posAttr.count < 6 * triCount) return null;
 
   const posArr = posAttr.array as ArrayLike<number>;
-  const idxArr = idxAttr.array as ArrayLike<number>;
   const uvAttr = slabGeo.getAttribute('uv') as THREE.BufferAttribute | undefined;
   const uv1Attr = slabGeo.getAttribute('uv1') as THREE.BufferAttribute | undefined;
 
   // 1. Recover exact middle-surface positions `midP` and area-weighted smooth normals `midN`.
   const midP = new Float32Array(3 * N);
   const midN = new Float32Array(3 * N);
-  for (let i = 0; i < N; i++) {
-    const oTop = 3 * i;
-    const oBot = 3 * (i + N);
-    midP[oTop] = 0.5 * (posArr[oTop] + posArr[oBot]);
-    midP[oTop + 1] = 0.5 * (posArr[oTop + 1] + posArr[oBot + 1]);
-    midP[oTop + 2] = 0.5 * (posArr[oTop + 2] + posArr[oBot + 2]);
+  const cornerOfVert = isIndexed ? null : new Int32Array(N).fill(-1);
+  if (isIndexed) {
+    for (let i = 0; i < N; i++) {
+      const oTop = 3 * i;
+      const oBot = 3 * (i + N);
+      midP[oTop] = 0.5 * (posArr[oTop] + posArr[oBot]);
+      midP[oTop + 1] = 0.5 * (posArr[oTop + 1] + posArr[oBot + 1]);
+      midP[oTop + 2] = 0.5 * (posArr[oTop + 2] + posArr[oBot + 2]);
+    }
+  } else {
+    const nt = 3 * triCount;
+    for (let t = 0; t < triCount; t++) {
+      const t3 = 3 * t;
+      for (let k = 0; k < 3; k++) {
+        const v = idxArr[t3 + k];
+        if (cornerOfVert![v] !== -1) continue;
+        const topC = t3 + k;
+        const botC = nt + t3 + (k === 0 ? 0 : 3 - k);
+        cornerOfVert![v] = topC;
+        const oTop = 3 * topC, oBot = 3 * botC, oOut = 3 * v;
+        midP[oOut] = 0.5 * (posArr[oTop] + posArr[oBot]);
+        midP[oOut + 1] = 0.5 * (posArr[oTop + 1] + posArr[oBot + 1]);
+        midP[oOut + 2] = 0.5 * (posArr[oTop + 2] + posArr[oBot + 2]);
+      }
+    }
   }
   for (let t = 0; t < triCount; t++) {
     const ia = idxArr[3 * t], ib = idxArr[3 * t + 1], ic = idxArr[3 * t + 2];
@@ -784,14 +806,18 @@ export function buildRefinedClothTracedGeometry(
   outPos.set(midP);
   if (outUv && uvAttr) {
     for (let i = 0; i < N; i++) {
-      outUv[2 * i] = uvAttr.getX(i);
-      outUv[2 * i + 1] = uvAttr.getY(i);
+      const ci = cornerOfVert ? cornerOfVert[i] : i;
+      if (ci < 0) continue;
+      outUv[2 * i] = uvAttr.getX(ci);
+      outUv[2 * i + 1] = uvAttr.getY(ci);
     }
   }
   if (outUv1 && uv1Attr) {
     for (let i = 0; i < N; i++) {
-      outUv1[2 * i] = uv1Attr.getX(i);
-      outUv1[2 * i + 1] = uv1Attr.getY(i);
+      const ci = cornerOfVert ? cornerOfVert[i] : i;
+      if (ci < 0) continue;
+      outUv1[2 * i] = uv1Attr.getX(ci);
+      outUv1[2 * i + 1] = uv1Attr.getY(ci);
     }
   }
 

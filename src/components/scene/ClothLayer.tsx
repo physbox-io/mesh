@@ -21,10 +21,39 @@ import { garmentPieceInside, garmentPieceRgba, garmentSettings, liningSettings, 
 import { useClothSculpt } from './useClothSculpt';
 import { useClothGrab } from './useClothGrab';
 import { useClothTrims } from './clothTrims';
-import { fillFaceUv, useClothFaceMaterial } from './clothFaceMaterial';
+import { fillFaceUv, fillSlabFaceUv, useClothFaceMaterial } from './clothFaceMaterial';
 
 /** Stitched points further apart than this are still being sewn, and drawn where they are. */
 const MEET = 0.03;
+/** Dihedral cosine threshold below which adjacent triangles split shading normals (~105°), keeping 60°–100° elbow wrinkles smooth while sharpening folded-back creases. */
+const CREASE_COS = -0.258819;
+/** Conservative per-corner threshold against vertex average normal: cos(52.5°) guarantees pairwise angle <= 105°. */
+const CREASE_FAST_COS = 0.6087614;
+
+/** Precomputed topology metadata attached to a per-corner cloth slab geometry (`g.userData.clothSlab`). */
+export interface ClothSlabMeta {
+  vertCount: number;
+  triCount: number;
+  elems: number[];
+  boundary: Int32Array;
+  vTriOff: Int32Array;
+  vTris: Int32Array;
+  cornerVert: Int32Array;
+}
+
+/** Reusable per-piece scratch buffers for zero-GC `syncClothSlabGeometry` updates. */
+export interface ClothSlabScratch {
+  p: Float32Array;
+  n: Float32Array;
+  maxH?: Float32Array;
+  areaSum?: Float32Array;
+  topP?: Float32Array;
+  botP?: Float32Array;
+  triN?: Float32Array;
+  triUnitN?: Float32Array;
+  isCreaseVert?: Uint8Array;
+  lastGeom?: THREE.BufferGeometry;
+}
 
 interface Props {
   model: ModelMirror | null;
@@ -103,7 +132,7 @@ export function syncClothSlabGeometry(
   flex: FlexInfo,
   src: ArrayLike<number>,
   sewn: [number, number[]][],
-  scratch: { p: Float32Array; n: Float32Array; maxH?: Float32Array; areaSum?: Float32Array },
+  scratch: ClothSlabScratch,
   halfThickness = clothPieceHalfThickness(flex),
 ): boolean {
   const N = flex.vertnum;
@@ -115,6 +144,15 @@ export function syncClothSlabGeometry(
   if (scratch.areaSum?.length !== N) scratch.areaSum = new Float32Array(N);
   const maxH = scratch.maxH;
   const areaSum = scratch.areaSum;
+  const meta = g.userData?.clothSlab as ClothSlabMeta | undefined;
+  const elems = flex.elems, nElems = elems.length, T = nElems / 3;
+  if (meta) {
+    if (scratch.topP?.length !== 3 * N) scratch.topP = new Float32Array(3 * N);
+    if (scratch.botP?.length !== 3 * N) scratch.botP = new Float32Array(3 * N);
+    if (scratch.triN?.length !== 3 * T) scratch.triN = new Float32Array(3 * T);
+    if (scratch.triUnitN?.length !== 3 * T) scratch.triUnitN = new Float32Array(3 * T);
+    if (scratch.isCreaseVert?.length !== N) scratch.isCreaseVert = new Uint8Array(N);
+  }
   const o = 3 * flex.vertadr;
   for (let i = 0; i < 3 * N; i++) p[i] = src[o + i];
   // A stitched vertex is drawn where it and its partners meet, once they
@@ -143,7 +181,8 @@ export function syncClothSlabGeometry(
   const prevNormal = g.attributes.normal as THREE.BufferAttribute | undefined;
   n.fill(0);
   areaSum.fill(0);
-  const elems = flex.elems, nElems = elems.length;
+  const triN = meta ? scratch.triN! : null;
+  const triUnitN = meta ? scratch.triUnitN! : null;
   for (let t = 0; t < nElems; t += 3) {
     const ia = elems[t], ib = elems[t + 1], ic = elems[t + 2];
     const a = 3 * ia, b = 3 * ib, c = 3 * ic;
@@ -155,6 +194,11 @@ export function syncClothSlabGeometry(
     n[b] += nx; n[b + 1] += ny; n[b + 2] += nz;
     n[c] += nx; n[c + 1] += ny; n[c + 2] += nz;
     areaSum[ia] += area; areaSum[ib] += area; areaSum[ic] += area;
+    if (triN && triUnitN) {
+      triN[t] = nx; triN[t + 1] = ny; triN[t + 2] = nz;
+      const invA = area > 1e-12 ? 1 / area : 0;
+      triUnitN[t] = nx * invA; triUnitN[t + 1] = ny * invA; triUnitN[t + 2] = nz * invA;
+    }
   }
   // Normalize middle-surface vertex normals in place and clamp `h_i` across curved/sharp folds so
   // opposite-facing 180-degree creases (low normal coherence) never extrude sideways spikes.
@@ -212,30 +256,161 @@ export function syncClothSlabGeometry(
       }
     }
   }
-  let moved = !prevNormal;
   const N3 = 3 * N;
+  if (!meta) {
+    // Legacy 2*N indexed slab path (used by standalone unit tests constructing a 2*N indexed BufferGeometry).
+    let moved = !prevNormal;
+    for (let i = 0; i < N; i++) {
+      const hi = maxH[i], i3 = 3 * i, b3 = i3 + N3;
+      const dx = n[i3] * hi, dy = n[i3 + 1] * hi, dz = n[i3 + 2] * hi;
+      const tx = Math.fround(p[i3] + dx), ty = Math.fround(p[i3 + 1] + dy), tz = Math.fround(p[i3 + 2] + dz);
+      const bx = Math.fround(p[i3] - dx), by = Math.fround(p[i3 + 1] - dy), bz = Math.fround(p[i3 + 2] - dz);
+      if (arr[i3] !== tx || arr[i3 + 1] !== ty || arr[i3 + 2] !== tz || arr[b3] !== bx || arr[b3 + 1] !== by || arr[b3 + 2] !== bz) moved = true;
+      arr[i3] = tx; arr[i3 + 1] = ty; arr[i3 + 2] = tz;
+      arr[b3] = bx; arr[b3 + 1] = by; arr[b3 + 2] = bz;
+    }
+    if (!moved) return false;
+    pos.needsUpdate = true;
+    let normal = prevNormal;
+    if (!normal || normal.count !== 2 * N) {
+      normal = new THREE.BufferAttribute(new Float32Array(6 * N), 3);
+      g.setAttribute('normal', normal);
+    }
+    const na = normal.array as Float32Array;
+    for (let i = 0; i < N3; i++) { na[i] = n[i]; na[i + N3] = -n[i]; }
+    normal.needsUpdate = true;
+    g.boundingSphere = null;
+    g.boundingBox = null;
+    return true;
+  }
+
+  // Per-corner crease-split slab path: O(N) unchanged-frame fast path, zero GC per frame.
+  const topP = scratch.topP!;
+  const botP = scratch.botP!;
+  let moved = !prevNormal || scratch.lastGeom !== g;
   for (let i = 0; i < N; i++) {
-    const hi = maxH[i], i3 = 3 * i, b3 = i3 + N3;
+    const hi = maxH[i], i3 = 3 * i;
     const dx = n[i3] * hi, dy = n[i3 + 1] * hi, dz = n[i3 + 2] * hi;
     const tx = Math.fround(p[i3] + dx), ty = Math.fround(p[i3 + 1] + dy), tz = Math.fround(p[i3 + 2] + dz);
     const bx = Math.fround(p[i3] - dx), by = Math.fround(p[i3 + 1] - dy), bz = Math.fround(p[i3 + 2] - dz);
-    if (arr[i3] !== tx || arr[i3 + 1] !== ty || arr[i3 + 2] !== tz || arr[b3] !== bx || arr[b3 + 1] !== by || arr[b3 + 2] !== bz) moved = true;
-    arr[i3] = tx; arr[i3 + 1] = ty; arr[i3 + 2] = tz;
-    arr[b3] = bx; arr[b3 + 1] = by; arr[b3 + 2] = bz;
+    if (
+      topP[i3] !== tx || topP[i3 + 1] !== ty || topP[i3 + 2] !== tz ||
+      botP[i3] !== bx || botP[i3 + 1] !== by || botP[i3 + 2] !== bz
+    ) {
+      moved = true;
+    }
+    topP[i3] = tx; topP[i3 + 1] = ty; topP[i3 + 2] = tz;
+    botP[i3] = bx; botP[i3 + 1] = by; botP[i3 + 2] = bz;
   }
   if (!moved) return false;
+  scratch.lastGeom = g;
+
+  // Scatter extruded top, bottom (reversed winding), and boundary wall positions.
+  for (let c = 0; c < nElems; c++) {
+    const v3 = 3 * elems[c], dst = 3 * c;
+    arr[dst] = topP[v3]; arr[dst + 1] = topP[v3 + 1]; arr[dst + 2] = topP[v3 + 2];
+  }
+  const botBase = 3 * nElems;
+  for (let t = 0; t < nElems; t += 3) {
+    const a3 = 3 * elems[t], c3 = 3 * elems[t + 2], b3 = 3 * elems[t + 1];
+    const dst = botBase + 3 * t;
+    arr[dst] = botP[a3]; arr[dst + 1] = botP[a3 + 1]; arr[dst + 2] = botP[a3 + 2];
+    arr[dst + 3] = botP[c3]; arr[dst + 4] = botP[c3 + 1]; arr[dst + 5] = botP[c3 + 2];
+    arr[dst + 6] = botP[b3]; arr[dst + 7] = botP[b3 + 1]; arr[dst + 8] = botP[b3 + 2];
+  }
+  const wallBase = 6 * nElems;
+  const boundary = meta.boundary;
+  const B = boundary.length >> 1;
+  for (let e = 0; e < B; e++) {
+    const a3 = 3 * boundary[2 * e], b3 = 3 * boundary[2 * e + 1];
+    const w = wallBase + 18 * e;
+    // (a_top, b_bot, b_top, a_top, a_bot, b_bot)
+    arr[w] = topP[a3]; arr[w + 1] = topP[a3 + 1]; arr[w + 2] = topP[a3 + 2];
+    arr[w + 3] = botP[b3]; arr[w + 4] = botP[b3 + 1]; arr[w + 5] = botP[b3 + 2];
+    arr[w + 6] = topP[b3]; arr[w + 7] = topP[b3 + 1]; arr[w + 8] = topP[b3 + 2];
+    arr[w + 9] = topP[a3]; arr[w + 10] = topP[a3 + 1]; arr[w + 11] = topP[a3 + 2];
+    arr[w + 12] = botP[a3]; arr[w + 13] = botP[a3 + 1]; arr[w + 14] = botP[a3 + 2];
+    arr[w + 15] = botP[b3]; arr[w + 16] = botP[b3 + 1]; arr[w + 17] = botP[b3 + 2];
+  }
   pos.needsUpdate = true;
-  // The faces' normals are the middle surface's, already in hand: the top
-  // face n, the bottom -n (its walls are a thickness tall, too thin to turn
-  // them). Three's computeVertexNormals over the whole slab redid that work,
-  // the largest share of a cloth frame on the main thread.
+
+  const V = pos.count;
   let normal = prevNormal;
-  if (!normal || normal.count !== 2 * N) {
-    normal = new THREE.BufferAttribute(new Float32Array(6 * N), 3);
+  if (!normal || normal.count !== V) {
+    normal = new THREE.BufferAttribute(new Float32Array(3 * V), 3);
     g.setAttribute('normal', normal);
   }
   const na = normal.array as Float32Array;
-  for (let i = 0; i < N3; i++) { na[i] = n[i]; na[i + N3] = -n[i]; }
+  // Flag vertices touching any triangle deviating > 30° from the vertex smooth normal.
+  // Smooth vertices copy `n[v]` directly in O(1); crease vertices accumulate only incident
+  // triangles within 60° (`dot >= 0.5`), producing crisp shading across any sharp fold.
+  const isCreaseVert = scratch.isCreaseVert!;
+  isCreaseVert.fill(0);
+  const tUnit = triUnitN!;
+  const tAreaN = triN!;
+  for (let t = 0; t < T; t++) {
+    const t3 = 3 * t;
+    const ux = tUnit[t3], uy = tUnit[t3 + 1], uz = tUnit[t3 + 2];
+    const ia = elems[t3], ib = elems[t3 + 1], ic = elems[t3 + 2];
+    if (ux * n[3 * ia] + uy * n[3 * ia + 1] + uz * n[3 * ia + 2] < CREASE_FAST_COS) isCreaseVert[ia] = 1;
+    if (ux * n[3 * ib] + uy * n[3 * ib + 1] + uz * n[3 * ib + 2] < CREASE_FAST_COS) isCreaseVert[ib] = 1;
+    if (ux * n[3 * ic] + uy * n[3 * ic + 1] + uz * n[3 * ic + 2] < CREASE_FAST_COS) isCreaseVert[ic] = 1;
+  }
+  const { vTriOff, vTris } = meta;
+  for (let t = 0; t < T; t++) {
+    const t3 = 3 * t;
+    const ux = tUnit[t3], uy = tUnit[t3 + 1], uz = tUnit[t3 + 2];
+    for (let k = 0; k < 3; k++) {
+      const v = elems[t3 + k];
+      let nx: number, ny: number, nz: number;
+      if (!isCreaseVert[v]) {
+        const v3 = 3 * v;
+        nx = n[v3]; ny = n[v3 + 1]; nz = n[v3 + 2];
+      } else {
+        let sx = 0, sy = 0, sz = 0;
+        const start = vTriOff[v], end = vTriOff[v + 1];
+        for (let m = start; m < end; m++) {
+          const t2_3 = 3 * vTris[m];
+          if (ux * tUnit[t2_3] + uy * tUnit[t2_3 + 1] + uz * tUnit[t2_3 + 2] >= CREASE_COS) {
+            sx += tAreaN[t2_3];
+            sy += tAreaN[t2_3 + 1];
+            sz += tAreaN[t2_3 + 2];
+          }
+        }
+        const sl = Math.sqrt(sx * sx + sy * sy + sz * sz);
+        if (sl > 1e-12) {
+          const invSl = 1 / sl;
+          nx = sx * invSl; ny = sy * invSl; nz = sz * invSl;
+        } else {
+          const v3 = 3 * v;
+          nx = n[v3]; ny = n[v3 + 1]; nz = n[v3 + 2];
+        }
+      }
+      const topO = 3 * (t3 + k);
+      na[topO] = nx; na[topO + 1] = ny; na[topO + 2] = nz;
+      const botK = k === 0 ? 0 : 3 - k;
+      const botO = botBase + 3 * (t3 + botK);
+      na[botO] = -nx; na[botO + 1] = -ny; na[botO + 2] = -nz;
+    }
+  }
+  // Outward normals on boundary side walls: normalize((p[b] - p[a]) x (n[a] + n[b])).
+  for (let e = 0; e < B; e++) {
+    const a3 = 3 * boundary[2 * e], b3 = 3 * boundary[2 * e + 1];
+    const ex = p[b3] - p[a3], ey = p[b3 + 1] - p[a3 + 1], ez = p[b3 + 2] - p[a3 + 2];
+    const mx = n[a3] + n[b3], my = n[a3 + 1] + n[b3 + 1], mz = n[a3 + 2] + n[b3 + 2];
+    let wx = ey * mz - ez * my, wy = ez * mx - ex * mz, wz = ex * my - ey * mx;
+    const wl = Math.sqrt(wx * wx + wy * wy + wz * wz);
+    if (wl > 1e-12) {
+      const invWl = 1 / wl;
+      wx *= invWl; wy *= invWl; wz *= invWl;
+    } else {
+      wx = n[a3]; wy = n[a3 + 1]; wz = n[a3 + 2];
+    }
+    const w = wallBase + 18 * e;
+    for (let k = 0; k < 18; k += 3) {
+      na[w + k] = wx; na[w + k + 1] = wy; na[w + k + 2] = wz;
+    }
+  }
   normal.needsUpdate = true;
   // Its bounds only when asked (a raycast computes a missing sphere); the
   // mesh is not frustum culled, so drawing never needs them.
@@ -246,39 +421,79 @@ export function syncClothSlabGeometry(
 
 /**
  * A piece's slab as drawn: both faces and the walls of its open edges, its
- * flat pattern as texture coordinates on each face. Drawn in three groups:
- * the outside (material 0), the face toward the body (1), the walls (0).
+ * flat pattern as texture coordinates on each face. Non-indexed per-corner
+ * layout allows zero-GC dynamic crease-split shading normals at sharp folds
+ * (`dot < 0.5`). Drawn in three groups: the outside (material 0), the face
+ * toward the body (1), the walls (0).
  */
 // eslint-disable-next-line react-refresh/only-export-components
 export function clothSlabGeometry(flex: FlexInfo): THREE.BufferGeometry {
   const N = flex.vertnum;
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6 * N), 3));
-  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(4 * N), 2));
-  // The flat pattern in metres, both faces: where the fabric's weave lies (clothWeaveTexture).
-  const metres = new Float32Array(4 * N);
-  const flatUv = flex.flat?.uv;
-  if (flatUv && flatUv.length === N) for (let i = 0; i < N; i++) { metres[2 * i] = metres[2 * (i + N)] = flatUv[i][0]; metres[2 * i + 1] = metres[2 * (i + N) + 1] = flatUv[i][1]; }
-  g.setAttribute('uv1', new THREE.BufferAttribute(metres, 2));
-  const seen = new Map<number, number>();
   const elems = flex.elems;
-  for (let t = 0; t < elems.length; t += 3) for (let e = 0; e < 3; e++) {
+  const nt = elems.length;
+  const T = nt / 3;
+  const seen = new Map<number, number>();
+  for (let t = 0; t < nt; t += 3) for (let e = 0; e < 3; e++) {
     const a = elems[t + e], b = elems[t + ((e + 1) % 3)], k = a < b ? a * N + b : b * N + a;
     seen.set(k, (seen.get(k) ?? 0) + 1);
   }
-  const index: number[] = [...elems];
-  for (let t = 0; t < elems.length; t += 3) index.push(elems[t] + N, elems[t + 2] + N, elems[t + 1] + N);
-  for (let t = 0; t < elems.length; t += 3) for (let e = 0; e < 3; e++) {
+  const boundaryList: number[] = [];
+  for (let t = 0; t < nt; t += 3) for (let e = 0; e < 3; e++) {
     const a = elems[t + e], b = elems[t + ((e + 1) % 3)];
-    if ((seen.get(a < b ? a * N + b : b * N + a) ?? 0) !== 1) continue;
-    index.push(a, b + N, b, a, a + N, b + N);
+    if ((seen.get(a < b ? a * N + b : b * N + a) ?? 0) === 1) boundaryList.push(a, b);
   }
-  g.setIndex(index);
+  const boundary = Int32Array.from(boundaryList);
+  const B = boundary.length >> 1;
+  const V = 2 * nt + 6 * B;
+
+  // Vertex -> incident triangles CSR table for fast O(degree) crease-split normal lookup.
+  const vTriOff = new Int32Array(N + 1);
+  for (let c = 0; c < nt; c++) vTriOff[elems[c] + 1]++;
+  for (let i = 0; i < N; i++) vTriOff[i + 1] += vTriOff[i];
+  const vTris = new Int32Array(nt);
+  const cursor = vTriOff.slice(0, N);
+  for (let t = 0; t < T; t++) {
+    const t3 = 3 * t;
+    vTris[cursor[elems[t3]]++] = t;
+    vTris[cursor[elems[t3 + 1]]++] = t;
+    vTris[cursor[elems[t3 + 2]]++] = t;
+  }
+
+  // Corner -> local particle vertex index map (for interactive grab/sculpt raycast hits).
+  const cornerVert = new Int32Array(V);
+  for (let c = 0; c < nt; c++) cornerVert[c] = elems[c];
+  for (let t = 0; t < nt; t += 3) {
+    cornerVert[nt + t] = elems[t];
+    cornerVert[nt + t + 1] = elems[t + 2];
+    cornerVert[nt + t + 2] = elems[t + 1];
+  }
+  const wallBase = 2 * nt;
+  for (let e = 0; e < B; e++) {
+    const a = boundary[2 * e], b = boundary[2 * e + 1];
+    const w = wallBase + 6 * e;
+    cornerVert[w] = a; cornerVert[w + 1] = b; cornerVert[w + 2] = b;
+    cornerVert[w + 3] = a; cornerVert[w + 4] = a; cornerVert[w + 5] = b;
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * V), 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(2 * V), 2));
+  // The flat pattern in metres, both faces + walls: where the fabric's weave lies (clothWeaveTexture).
+  const metres = new Float32Array(2 * V);
+  const flatUv = flex.flat?.uv;
+  if (flatUv && flatUv.length === N) {
+    for (let c = 0; c < V; c++) {
+      const u = flatUv[cornerVert[c]];
+      metres[2 * c] = u[0];
+      metres[2 * c + 1] = u[1];
+    }
+  }
+  g.setAttribute('uv1', new THREE.BufferAttribute(metres, 2));
   // Outside, the face toward the body, the walls: drawn with the outside's material, the inside's, and the outside's.
-  const nt = elems.length;
   g.addGroup(0, nt, 0);
   g.addGroup(nt, nt, 1);
-  g.addGroup(2 * nt, index.length - 2 * nt, 0);
+  g.addGroup(2 * nt, 6 * B, 0);
+  g.userData.clothSlab = { vertCount: N, triCount: T, elems, boundary, vTriOff, vTris, cornerVert } satisfies ClothSlabMeta;
   return g;
 }
 
@@ -305,7 +520,7 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
   const invalidate = useThree((s) => s.invalidate);
   // Mutable work buffers and the mesh as drawn, reached through refs: what
   // useMemo returns is not to be written to after render.
-  const scratch = useRef<{ p: Float32Array; n: Float32Array } | null>(null);
+  const scratch = useRef<ClothSlabScratch | null>(null);
   const meshRef = useRef<THREE.Mesh>(null);
   useLayoutEffect(() => {
     const flatUv = flex.flat?.uv;
@@ -314,7 +529,13 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
     const uvBuf = g.attributes.uv as THREE.BufferAttribute | undefined;
     if (!uvBuf) return;
     const uvAttr = uvBuf.array as Float32Array;
-    const a = fillFaceUv(uvAttr, flatUv, 0, pattern), b = fillFaceUv(uvAttr, flatUv, 1, insidePattern);
+    const meta = g.userData?.clothSlab as ClothSlabMeta | undefined;
+    const a = meta
+      ? fillSlabFaceUv(uvAttr, flatUv, meta.elems, meta.boundary, 0, pattern)
+      : fillFaceUv(uvAttr, flatUv, 0, pattern);
+    const b = meta
+      ? fillSlabFaceUv(uvAttr, flatUv, meta.elems, meta.boundary, 1, insidePattern)
+      : fillFaceUv(uvAttr, flatUv, 1, insidePattern);
     if (a || b) {
       uvBuf.needsUpdate = true;
       invalidate();

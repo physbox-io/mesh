@@ -46,13 +46,15 @@ describe('two-sided fabric', () => {
     // A garment with none: one material both sides.
     const plain = garmentNode('p', 'p', { garment: 'jacket' }, form);
     expect(clothPieceLook(plain, front, 'frontL').inside).toBeUndefined();
-    // The inner group is the slab's bottom face: the triangles wound back, on the second copy of the points.
-    const g = clothSlabGeometry(front), nt = front.elems.length, idx = g.getIndex()!.array;
+    // The inner group is the slab's bottom face: reversed-winding triangles on the per-corner slab.
+    const g = clothSlabGeometry(front), nt = front.elems.length;
+    const cornerVert = g.userData.clothSlab.cornerVert as Int32Array;
     expect(g.groups.map((q) => q.materialIndex)).toEqual([0, 1, 0]);
     expect(g.groups[1]).toMatchObject({ start: nt, count: nt });
     for (let t = 0; t < nt; t += 3) {
-      expect(idx[nt + t]).toBe(front.elems[t] + front.vertnum);
-      expect(idx[nt + t + 1]).toBe(front.elems[t + 2] + front.vertnum);
+      expect(cornerVert[nt + t]).toBe(front.elems[t]);
+      expect(cornerVert[nt + t + 1]).toBe(front.elems[t + 2]);
+      expect(cornerVert[nt + t + 2]).toBe(front.elems[t + 1]);
     }
     g.dispose();
   });
@@ -90,5 +92,32 @@ describe('two-sided fabric', () => {
     expect(clothPieceHalfThickness(front, linedNode)).toBeCloseTo((CLOTH_MATERIALS.woven.thickness + CLOTH_MATERIALS.taffeta.thickness) * 0.5, 6);
     const quiltedNode = garmentNode('q', 'q', quilted, form);
     expect(clothPieceHalfThickness(front, quiltedNode)).toBeCloseTo(CLOTH_MATERIALS.woven.thickness * 0.5, 6);
+  });
+
+  it('keeps self-fabric lapel facing on lined jackets with lapels while still lining back and sleeves', () => {
+    const lapelLined: GarmentDraft = {
+      garment: 'jacket',
+      material: 'woven',
+      lining: { material: 'satin', rgba: RED },
+      lapels: { break: 0.24, width: 0.075, peak: 0.01 },
+      collar: { stand: 0.03, fall: 0.045, separateStand: true },
+    };
+    // Fronts with lapels folded back use self-fabric facing (not shiny satin lining).
+    expect(garmentPieceInside(lapelLined, 'frontL')).toBeUndefined();
+    expect(garmentPieceInside(lapelLined, 'frontR')).toBeUndefined();
+    // Unlined add-ons (collar, collarStand, pockets) also stay self-fabric.
+    expect(garmentPieceInside(lapelLined, 'collar')).toBeUndefined();
+    expect(garmentPieceInside(lapelLined, 'collarStand')).toBeUndefined();
+    expect(garmentPieceInside(lapelLined, 'pocket_frontL')).toBeUndefined();
+    // Body back and sleeves still render the satin lining on their inside face.
+    expect(garmentPieceInside(lapelLined, 'back')).toEqual({ rgba: RED, material: 'satin' });
+    expect(garmentPieceInside(lapelLined, 'sleeveL')).toEqual({ rgba: RED, material: 'satin' });
+    expect(garmentPieceInside(lapelLined, 'sleeveR')).toEqual({ rgba: RED, material: 'satin' });
+    // Explicit pieceFabrics inside override still applies if requested.
+    const explicitFront: GarmentDraft = {
+      ...lapelLined,
+      pieceFabrics: [{ piece: 'front', inside: { rgba: GOLD } }],
+    };
+    expect(garmentPieceInside(explicitFront, 'frontL')).toEqual({ rgba: GOLD });
   });
 });

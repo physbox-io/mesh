@@ -141,18 +141,28 @@ export function quiltingSettings(draft: GarmentDraft): QuiltingSettings | null {
 /** What a garment's piece is beyond its panels and add-ons: one of its lining's pieces, or a facing. */
 export type GarmentPieceRole = 'lining' | 'facing';
 
+/** Pieces that never inherit the body lining on their inside face (collars, lapels, pockets, belts, straps, button stands). */
+const UNLINED_ADDON_PIECES = ['collar', 'collarStand', 'lapel', 'pocket', 'belt', 'beltLoop', 'strap', 'buttonStand'] as const;
+
 /**
  * How a piece's face toward the body is drawn where it is not as its
  * outside: its pieceFabrics entries' `inside` merged in order over the
  * garment's. A lining's piece and a facing are drawn the same both sides (a
  * facing's right side is the one toward the body), unless their own entry
- * says otherwise. Undefined: the same both sides.
+ * says otherwise. Fronts on a lined garment with lapels use a self-fabric
+ * lapel facing (and unlined add-ons like collars/pockets stay self-fabric)
+ * unless an explicit `inside` or `pieceFabrics[].inside` overrides them.
+ * Undefined: the same both sides.
  */
 export function garmentPieceInside(draft: GarmentDraft, piece: string, role?: GarmentPieceRole): GarmentFace | undefined {
   const own = (draft.pieceFabrics ?? []).filter((f) => f.inside && pieceNamePicks(piece, f.piece)).map((f) => f.inside!);
   const q = quiltingSettings(draft);
   const hasQuiltPuff = !!q && q.puff > 0;
-  const lin = !role && !hasQuiltPuff ? liningSettings(draft) : null;
+  const hasLapelFacing =
+    Boolean(draft.lapels && garmentSettings(draft).opening) &&
+    (pieceNamePicks(piece, 'front') || /^front[LR]_/.test(piece));
+  const isUnlinedAddon = UNLINED_ADDON_PIECES.some((p) => pieceNamePicks(piece, p));
+  const lin = !role && !hasQuiltPuff && !hasLapelFacing && !isUnlinedAddon ? liningSettings(draft) : null;
   const linFace: GarmentFace | undefined = lin
     ? { rgba: lin.rgba, material: lin.material, ...(lin.pattern ? { pattern: lin.pattern } : {}) }
     : undefined;

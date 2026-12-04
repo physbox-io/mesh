@@ -177,68 +177,72 @@ export function solveRodBendsRange(S: ConstraintArrays, k0: number, k1: number, 
 }
 
 /**
- * Isometric bending s0..s1: each stencil's curvature, sum K_i x_i, driven to
- * the size (and dihedral sign, when non-zero) it rests at.
+ * XPBD dihedral-angle bending s0..s1 (Bridson 2003 / Müller XPBD): each stencil's
+ * signed dihedral angle `theta` between triangles (p0,p1,p2) and (p0,p3,p1) driven
+ * toward its signed rest angle `bendRest[s]` with purely normal gradients `q2 || n1`,
+ * `q3 || n2`, constant angular sensitivity through 180 deg, and smooth shortest-arc
+ * wrapping across `theta = +-pi`.
  */
 export function solveBendsRange(S: ConstraintArrays, s0: number, s1: number, h2: number) {
-  const x = S.x, w = S.w, Q = S.bends, K = S.bendWeights, A = S.bendAlpha, Sg = S.bendSign;
+  const x = S.x, w = S.w, Q = S.bends, A = S.bendAlpha;
   const BR = S.bendRest, BL = S.bendLambda, BC = S.bendCurC;
   const invH2 = 1 / h2;
+  const PI = Math.PI, TWO_PI = 2 * Math.PI;
   for (let s = s0; s < s1; s++) {
     const s4 = 4 * s;
-    const q0 = Q[s4], q1 = Q[s4 + 1], q2 = Q[s4 + 2], q3 = Q[s4 + 3];
-    const k0 = K[s4], k1 = K[s4 + 1], k2 = K[s4 + 2], k3 = K[s4 + 3];
-    const w0 = w[q0], w1 = w[q1], w2 = w[q2], w3 = w[q3];
-    const den = w0 * k0 * k0 + w1 * k1 * k1 + w2 * k2 * k2 + w3 * k3 * k3;
-    if (den <= 0) continue;
-    const i0 = 3 * q0, i1 = 3 * q1, i2 = 3 * q2, i3 = 3 * q3;
-    const vx = k0 * x[i0] + k1 * x[i1] + k2 * x[i2] + k3 * x[i3];
-    const vy = k0 * x[i0 + 1] + k1 * x[i1 + 1] + k2 * x[i2 + 1] + k3 * x[i3 + 1];
-    const vz = k0 * x[i0 + 2] + k1 * x[i1 + 2] + k2 * x[i2 + 2] + k3 * x[i3 + 2];
-    const cMag = Math.sqrt(vx * vx + vy * vy + vz * vz);
-    const sgn = Sg[s];
-    let nx: number, ny: number, nz: number, cVal: number;
-    if (sgn !== 0) {
-      // Intrinsic hinge normal from current triangle pair (0,1,2) and (0,3,1): h = e0 x (e1 - e2).
-      const e0x = x[i1] - x[i0], e0y = x[i1 + 1] - x[i0 + 1], e0z = x[i1 + 2] - x[i0 + 2];
-      const d12x = x[i2] - x[i3], d12y = x[i2 + 1] - x[i3 + 1], d12z = x[i2 + 2] - x[i3 + 2];
-      let hx = (e0y * d12z - e0z * d12y) * sgn;
-      let hy = (e0z * d12x - e0x * d12z) * sgn;
-      let hz = (e0x * d12y - e0y * d12x) * sgn;
-      const hl = Math.sqrt(hx * hx + hy * hy + hz * hz);
-      if (hl > 1e-12) {
-        const invHl = 1 / hl;
-        hx *= invHl; hy *= invHl; hz *= invHl;
-        const dot = vx * hx + vy * hy + vz * hz;
-        if (cMag > 1e-9 && dot >= 0) {
-          const invC = 1 / cMag;
-          nx = vx * invC; ny = vy * invC; nz = vz * invC;
-          cVal = cMag;
-        } else {
-          // Hinge flattened or snapped inside-out (-theta_0): restore along +h so it unfolds back through flat!
-          nx = hx; ny = hy; nz = hz;
-          cVal = dot;
-        }
-      } else {
-        if (cMag < 1e-12) continue;
-        const invC = 1 / cMag;
-        nx = vx * invC; ny = vy * invC; nz = vz * invC;
-        cVal = cMag;
-      }
-    } else {
-      if (cMag < 1e-12) continue;
-      const invC = 1 / cMag;
-      nx = vx * invC; ny = vy * invC; nz = vz * invC;
-      cVal = cMag;
-    }
-    const at = A[s] * invH2, dl = (-(cVal - BR[s]) - at * BL[s]) / (den + at);
-    BC[s] = cVal;
+    const p0 = Q[s4], p1 = Q[s4 + 1], p2 = Q[s4 + 2], p3 = Q[s4 + 3];
+    const w0 = w[p0], w1 = w[p1], w2 = w[p2], w3 = w[p3];
+    if (w0 + w1 + w2 + w3 <= 0) continue;
+    const i0 = 3 * p0, i1 = 3 * p1, i2 = 3 * p2, i3 = 3 * p3;
+    const x0x = x[i0], x0y = x[i0 + 1], x0z = x[i0 + 2];
+    const ex = x[i1] - x0x, ey = x[i1 + 1] - x0y, ez = x[i1 + 2] - x0z;
+    const l2 = ex * ex + ey * ey + ez * ez;
+    if (l2 < 1e-16) continue;
+    const e1x = x[i2] - x0x, e1y = x[i2 + 1] - x0y, e1z = x[i2 + 2] - x0z;
+    const e2x = x[i3] - x0x, e2y = x[i3 + 1] - x0y, e2z = x[i3 + 2] - x0z;
+    // Triangle normals: n1 = e x e1 (tri 0,1,2), n2 = e2 x e (tri 0,3,1)
+    const n1x = ey * e1z - ez * e1y, n1y = ez * e1x - ex * e1z, n1z = ex * e1y - ey * e1x;
+    const n2x = e2y * ez - e2z * ey, n2y = e2z * ex - e2x * ez, n2z = e2x * ey - e2y * ex;
+    const n12 = n1x * n1x + n1y * n1y + n1z * n1z;
+    const n22 = n2x * n2x + n2y * n2y + n2z * n2z;
+    if (n12 < 1e-20 || n22 < 1e-20) continue;
+    const invN1 = 1 / Math.sqrt(n12), invN2 = 1 / Math.sqrt(n22);
+    const l = Math.sqrt(l2);
+    const u1x = n1x * invN1, u1y = n1y * invN1, u1z = n1z * invN1;
+    const u2x = n2x * invN2, u2y = n2y * invN2, u2z = n2z * invN2;
+    const cosT = u1x * u2x + u1y * u2y + u1z * u2z;
+    const cx = u2y * u1z - u2z * u1y, cy = u2z * u1x - u2x * u1z, cz = u2x * u1y - u2y * u1x;
+    const sinT = (cx * ex + cy * ey + cz * ez) / l;
+    const theta = Math.atan2(sinT, cosT);
+    BC[s] = theta;
+    let C = theta - BR[s];
+    if (C > PI) C -= TWO_PI;
+    else if (C < -PI) C += TWO_PI;
+    const s2 = l * invN1, s3 = l * invN2;
+    const q2x = u1x * s2, q2y = u1y * s2, q2z = u1z * s2;
+    const q3x = u2x * s3, q3y = u2y * s3, q3z = u2z * s3;
+    const invL2 = 1 / l2;
+    const t1 = (e1x * ex + e1y * ey + e1z * ez) * invL2;
+    const t2 = (e2x * ex + e2y * ey + e2z * ez) * invL2;
+    const q1x = -t1 * q2x - t2 * q3x;
+    const q1y = -t1 * q2y - t2 * q3y;
+    const q1z = -t1 * q2z - t2 * q3z;
+    const q0x = -q1x - q2x - q3x;
+    const q0y = -q1y - q2y - q3y;
+    const q0z = -q1z - q2z - q3z;
+    const den = w0 * (q0x * q0x + q0y * q0y + q0z * q0z)
+      + w1 * (q1x * q1x + q1y * q1y + q1z * q1z)
+      + w2 * (q2x * q2x + q2y * q2y + q2z * q2z)
+      + w3 * (q3x * q3x + q3y * q3y + q3z * q3z);
+    if (den <= 1e-20) continue;
+    const at = A[s] * invH2;
+    const dl = (-C - at * BL[s]) / (den + at);
     BL[s] += dl;
-    const f0 = w0 * k0 * dl, f1 = w1 * k1 * dl, f2 = w2 * k2 * dl, f3 = w3 * k3 * dl;
-    x[i0] += f0 * nx; x[i0 + 1] += f0 * ny; x[i0 + 2] += f0 * nz;
-    x[i1] += f1 * nx; x[i1 + 1] += f1 * ny; x[i1 + 2] += f1 * nz;
-    x[i2] += f2 * nx; x[i2 + 1] += f2 * ny; x[i2 + 2] += f2 * nz;
-    x[i3] += f3 * nx; x[i3 + 1] += f3 * ny; x[i3 + 2] += f3 * nz;
+    const d0 = w0 * dl, d1 = w1 * dl, d2 = w2 * dl, d3 = w3 * dl;
+    x[i0] += d0 * q0x; x[i0 + 1] += d0 * q0y; x[i0 + 2] += d0 * q0z;
+    x[i1] += d1 * q1x; x[i1 + 1] += d1 * q1y; x[i1 + 2] += d1 * q1z;
+    x[i2] += d2 * q2x; x[i2 + 1] += d2 * q2y; x[i2 + 2] += d2 * q2z;
+    x[i3] += d3 * q3x; x[i3 + 1] += d3 * q3y; x[i3 + 2] += d3 * q3z;
   }
 }
 

@@ -148,6 +148,7 @@ export class GpuSubstep {
 
   /** One substep, in xpbd's order (optionally holding L/R mirror symmetry). */
   encodeSubstep(enc: GPUCommandEncoder, mirror = false) {
+    this.layers?.setMode(false);
     this.pass.encodeResetLambdas(enc);
     this.contact.encodeClear(enc);
     this.layerTick = (this.layerTick + 1) % 2;
@@ -189,6 +190,7 @@ export class GpuSubstep {
 
   /** Relaxes initial 3D-vs-2D mismatches and contact penetrations in place (xpbd's settle). */
   encodeSettle(enc: GPUCommandEncoder, passes = 15) {
+    this.layers?.setMode(true);
     const own = (cp: GPUComputePassEncoder) => { cp.setBindGroup(0, this.g0); cp.setBindGroup(1, this.g1); };
     for (let pass = 0; pass < passes; pass++) {
       enc.copyBufferToBuffer(this.pos, 0, this.prev, 0, 16 * this.n);
@@ -202,11 +204,9 @@ export class GpuSubstep {
         this.contact.encodeCollide(cp);
       }
       this.contact.encodeCollide(cp);
-      if (this.layers) this.layers.encodeCollide(cp, pass === 0, true);
+      if (this.layers) this.layers.encodeCollide(cp, pass % 4 === 0, true);
       if (this.self) this.self.encodeCollide(cp, pass === 0);
       this.pass.encodeTacks(cp);
-      this.contact.encodeCollide(cp);
-      this.pass.encodeClampTacks(cp);
       if (this.mirrorCount) {
         own(cp);
         cp.setPipeline(this.holdMirroredPipe);

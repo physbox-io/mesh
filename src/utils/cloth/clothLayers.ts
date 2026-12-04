@@ -163,7 +163,11 @@ export class LayerContacts {
           const tris: number[] = [], outward: number[] = [];
           for (let k = t0; k < t1; k++) tris.push(base + model.tris[k]);
           const nt = (t1 - t0) / 3;
-          for (let t = 0; t < nt; t++) outward.push(model.outward ? 1 : 0);
+          // Base shell ([0, split]) faces strictly outward; folded overlays ([split, end], e.g.
+          // collars, lapels, pockets) fold 180° back onto themselves and must stay side-preserving
+          // (`outward = 0`) during settle so inverted roll-crest normals never pull outer cloth inside.
+          const isOutward = t0 === 0 && model.outward ? 1 : 0;
+          for (let t = 0; t < nt; t++) outward.push(isOutward);
           const buckets = nextPow2(Math.max(1024, 2 * nt));
           this.groups.push(this.shared({ tris: Int32Array.from(tris), outward: Uint8Array.from(outward), particles: Int32Array.from(particles), mu: Float64Array.from(mu), buckets, mask: buckets - 1, start: new Int32Array(buckets + 1), fill: new Int32Array(buckets), range: new Int32Array(nt * 6), entries: new Int32Array(0), box: new Float64Array(nt * 6), ...lists(particles.length, tris) }));
         }

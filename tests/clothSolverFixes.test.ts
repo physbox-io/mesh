@@ -320,12 +320,9 @@ describe('XPBD solver, collision, and worker carry fixes', () => {
       -L, L / 2, 0,
       L * Math.cos(ang), L / 2, L * Math.sin(ang),
     );
-    // Isometric bend weights for (q0, q1, q2, q3): simple symmetric stencil [k0, k1, k2, k3] = [-1, -1, 1, 1] / L
-    const kw = [-1 / L, -1 / L, 1 / L, 1 / L];
-    const vx0 = kw[0] * x0[0] + kw[1] * x0[3] + kw[2] * x0[6] + kw[3] * x0[9];
-    const vy0 = kw[0] * x0[1] + kw[1] * x0[4] + kw[2] * x0[7] + kw[3] * x0[10];
-    const vz0 = kw[0] * x0[2] + kw[1] * x0[5] + kw[2] * x0[8] + kw[3] * x0[11];
-    const cRest = Math.hypot(vx0, vy0, vz0);
+    // Dihedral rest angle for (q0, q1, q2, q3): +ang (+60 deg)
+    const kw = [0, 0, 0, 0];
+    const cRest = ang;
 
     const rods: RodConstraints = { links: [], linkRest: [], bends: [], bendRest: [], bendAlpha: [] };
     const rodPts = [[x0[6], x0[7], x0[8]], [0, L / 2, 0], [x0[9], x0[10], x0[11]]];

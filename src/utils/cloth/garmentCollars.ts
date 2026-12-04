@@ -56,8 +56,8 @@ const TAPER = 1;
  * the collar's end cut 5.6% off flat; each its own, they met and crossed.
  */
 const GORGE_WAY = 0.5;
-/** What is left of the stand along a gorge: tall enough (12 mm) to avoid 2 mm sliver rows that buckle into sawteeth under layer/tack forces. */
-const MIN_STAND = 0.012;
+/** What is left of the stand along a gorge: a low 3 mm crease so the collar fall rolls cleanly onto the lapel without a standing ribbon Z-fighting at the gorge. */
+const MIN_STAND = 0.003;
 /** At most this many passes putting right a collar modelled through itself. */
 const UNTANGLE_PASSES = 60;
 

@@ -333,15 +333,19 @@ fn sagittaNormals(@builtin(global_invocation_id) id: vec3u) {
   let s0 = sagTopo[P.vtStartOff + q];
   let s1 = sagTopo[P.vtStartOff + q + 1u];
   var n = vec3f(0.0);
+  var areaSum: f32 = 0.0;
   for (var e = s0; e < s1; e++) {
     let t = sagTopo[P.vtOff + e];
     let a = pos[topo[3u * t]].xyz;
     let b = pos[topo[3u * t + 1u]].xyz;
     let c = pos[topo[3u * t + 2u]].xyz;
-    n += cross(b - a, c - a);
+    let fn_t = cross(b - a, c - a);
+    n += fn_t;
+    areaSum += length(fn_t);
   }
   let l = length(n);
-  normals[i] = vec4f(select(vec3f(0.0), n / l, l > 0.0), 0.0);
+  let coh = select(1.0, l / areaSum, areaSum > 1e-12);
+  normals[i] = vec4f(select(vec3f(0.0), n / l, l > 0.0), coh);
 }
 
 @compute @workgroup_size(${SELF_WORKGROUP})
@@ -349,17 +353,22 @@ fn sagittaExtra(@builtin(global_invocation_id) id: vec3u) {
   let q = id.x;
   if (q >= P.nAll) { return; }
   let i = sagTopo[P.allOff + q];
+  let ni4 = normals[i];
+  if (ni4.w < 0.7) {
+    extra[i] = 0.0;
+    return;
+  }
   let pi = pos[i].xyz;
-  let ni = normals[i].xyz;
+  let ni = ni4.xyz;
   let s0 = sagTopo[P.veStartOff + q];
   let s1 = sagTopo[P.veStartOff + q + 1u];
   var best: f32 = 0.0;
   for (var e = s0; e < s1; e++) {
     let j = sagTopo[P.veOff + e];
-    let nj = normals[j].xyz;
-    if (dot(ni, nj) <= 0.1) { continue; }
+    let nj4 = normals[j];
+    if (nj4.w < 0.7 || dot(ni, nj4.xyz) <= 0.1) { continue; }
     let d = pi - pos[j].xyz;
-    let dn = ni - nj;
+    let dn = ni - nj4.xyz;
     let s = 0.125 * sqrt(dot(d, d) * dot(dn, dn));
     best = max(best, s);
   }

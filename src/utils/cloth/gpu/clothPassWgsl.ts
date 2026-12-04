@@ -124,37 +124,46 @@ fn sRodBend(r: u32, h2: f32) {
 fn sBend(r: u32, h2: f32) {
   let c = recs[r];
   let p0 = pos[c.p.x]; let p1 = pos[c.p.y]; let p2 = pos[c.p.z]; let p3 = pos[c.p.w];
-  let K = c.k;
-  let den = p0.w * K.x * K.x + p1.w * K.y * K.y + p2.w * K.z * K.z + p3.w * K.w * K.w;
-  if (den <= 0.0) { return; }
-  let v = K.x * p0.xyz + K.y * p1.xyz + K.z * p2.xyz + K.w * p3.xyz;
-  let cm = length(v);
-  var n: vec3f; var cv: f32;
-  var plain = true;
-  if (c.sgn != 0.0) {
-    // The hinge's own normal, from its two triangles (0,1,2) and (0,3,1).
-    var h = cross(p1.xyz - p0.xyz, p2.xyz - p3.xyz) * c.sgn;
-    let hl = length(h);
-    if (hl > 1e-12) {
-      plain = false;
-      h = h / hl;
-      let dt = dot(v, h);
-      // Flat or folded the wrong way: unfold along +h, back through flat.
-      if (cm > 1e-9 && dt >= 0.0) { n = v / cm; cv = cm; } else { n = h; cv = dt; }
-    }
-  }
-  if (plain) {
-    if (cm < 1e-12) { return; }
-    n = v / cm; cv = cm;
-  }
-  let at = c.alpha / h2; let l0 = lam[r];
-  let dl = (-(cv - c.rest) - at * l0) / (den + at);
-  curC[r] = cv;
+  if (p0.w + p1.w + p2.w + p3.w <= 0.0) { return; }
+  let e = p1.xyz - p0.xyz;
+  let l2 = dot(e, e);
+  if (l2 < 1e-16) { return; }
+  let e1 = p2.xyz - p0.xyz;
+  let e2 = p3.xyz - p0.xyz;
+  let n1 = cross(e, e1);
+  let n2 = cross(e2, e);
+  let n12 = dot(n1, n1);
+  let n22 = dot(n2, n2);
+  if (n12 < 1e-20 || n22 < 1e-20) { return; }
+  let invN1 = inverseSqrt(n12);
+  let invN2 = inverseSqrt(n22);
+  let l = sqrt(l2);
+  let u1 = n1 * invN1;
+  let u2 = n2 * invN2;
+  let cosT = dot(u1, u2);
+  let sinT = dot(cross(u2, u1), e) / l;
+  let theta = atan2(sinT, cosT);
+  curC[r] = theta;
+  var C = theta - c.rest;
+  if (C > 3.14159265) { C = C - 6.28318531; }
+  else if (C < -3.14159265) { C = C + 6.28318531; }
+  let q2 = u1 * (l * invN1);
+  let q3 = u2 * (l * invN2);
+  let invL2 = 1.0 / l2;
+  let t1 = dot(e1, e) * invL2;
+  let t2 = dot(e2, e) * invL2;
+  let q1 = -t1 * q2 - t2 * q3;
+  let q0 = -q1 - q2 - q3;
+  let den = p0.w * dot(q0, q0) + p1.w * dot(q1, q1) + p2.w * dot(q2, q2) + p3.w * dot(q3, q3);
+  if (den <= 1e-20) { return; }
+  let at = c.alpha / h2;
+  let l0 = lam[r];
+  let dl = (-C - at * l0) / (den + at);
   lam[r] = l0 + dl;
-  pos[c.p.x] = vec4f(p0.xyz + p0.w * K.x * dl * n, p0.w);
-  pos[c.p.y] = vec4f(p1.xyz + p1.w * K.y * dl * n, p1.w);
-  pos[c.p.z] = vec4f(p2.xyz + p2.w * K.z * dl * n, p2.w);
-  pos[c.p.w] = vec4f(p3.xyz + p3.w * K.w * dl * n, p3.w);
+  pos[c.p.x] = vec4f(p0.xyz + (p0.w * dl) * q0, p0.w);
+  pos[c.p.y] = vec4f(p1.xyz + (p1.w * dl) * q1, p1.w);
+  pos[c.p.z] = vec4f(p2.xyz + (p2.w * dl) * q2, p2.w);
+  pos[c.p.w] = vec4f(p3.xyz + (p3.w * dl) * q3, p3.w);
 }
 
 // A stitch closing from its starting gap to nothing over its sew time (a zip's pair from where its slider ran it together).

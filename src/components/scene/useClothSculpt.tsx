@@ -211,10 +211,13 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
       e.stopPropagation();
       if (hand) {
         // Grabbed by the nearest corner of the triangle under the pointer (either face of the slab).
-        const at = local(e), N = flex.vertnum, pos = (e.object as THREE.Mesh).geometry.attributes.position as THREE.BufferAttribute;
+        const at = local(e), N = flex.vertnum;
+        const geo = (e.object as THREE.Mesh).geometry;
+        const pos = geo.attributes.position as THREE.BufferAttribute;
+        const cornerVert = geo.userData?.clothSlab?.cornerVert as Int32Array | undefined;
         const corners = e.face ? [e.face.a, e.face.b, e.face.c] : [];
         let best = -1, bd = Infinity;
-        for (const c of corners) { const d = at.distanceToSquared(_cornerScratch.set(pos.getX(c), pos.getY(c), pos.getZ(c))); if (d < bd) { bd = d; best = c % N; } }
+        for (const c of corners) { const d = at.distanceToSquared(_cornerScratch.set(pos.getX(c), pos.getY(c), pos.getZ(c))); if (d < bd) { bd = d; best = cornerVert ? cornerVert[c] : c % N; } }
         const uv = best >= 0 ? flex.flat?.uv?.[best] : undefined;
         if (!uv) return;
         holdingOrbit.current = true;

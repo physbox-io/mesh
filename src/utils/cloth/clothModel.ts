@@ -492,17 +492,19 @@ export interface ClothModel {
   elasticFlat?: number[];
   elasticAlpha?: number[];
   /**
-   * Bending, as isometric (quadratic) bending stencils: per interior edge its
-   * two ends and the two points opposite, four particles; the four weights
-   * that give the curvature there from them; and the two triangles' area.
-   * From the flat cloth, so it bends back toward flat.
+   * Bending, as XPBD dihedral-angle stencils: per interior edge its two ends
+   * and the two points opposite, four particles; the two triangles' combined
+   * area; the shared edge's rest length; and the signed rest dihedral angle
+   * (radians, in (-pi, pi], 0 when flat).
    */
   bends: number[];
   bendWeights: number[];
   bendArea: number[];
-  /** The curvature each stencil rests at: none within a piece; across a seam, as modelled. */
+  /** Rest length of each bend stencil's shared edge (m), for exact dihedral compliance A / (3 B L^2). */
+  bendEdgeLen?: number[];
+  /** Signed rest dihedral angle (rad) each stencil rests at: 0 within a flat piece; across a seam or pressed fold, as modelled. */
   bendRest: number[];
-  /** Dihedral sign (-1, 0, or 1) of each non-zero rest curvature stencil in rest space. */
+  /** Sign (-1, 0, or 1) of each non-zero rest dihedral angle. */
   bendSign?: number[];
   /** Each stencil's bending stiffness over the material's. */
   bendStiffness?: number[];
@@ -618,7 +620,7 @@ function addLimits(tris: number[], uv: number[][], particleOf: (local: number) =
 
 /** Bending stencils, one per edge two triangles of the same flat layout share. */
 class BendSet {
-  quads: number[] = []; weights: number[] = []; area: number[] = []; rest: number[] = []; sign: number[] = [];
+  quads: number[] = []; weights: number[] = []; area: number[] = []; edgeLen: number[] = []; rest: number[] = []; sign: number[] = [];
   /** Each stencil's stiffness over the material's. */
   scale: number[] = [];
 }
@@ -639,30 +641,39 @@ function addBends(tris: number[], uv: number[][], particleOf: (local: number) =>
 }
 
 /**
- * One stencil, its weights from `rest` (four points, 3D): Bergou et al., "A
- * quadratic bending model for inextensible surfaces". Rests at the
- * curvature `rest` has, which is none if it is flat.
+ * One dihedral-angle bending stencil from `rest` (four points, 3D): shared edge
+ * `(x0, x1)` and opposite vertices `x2` (tri 0,1,2) and `x3` (tri 0,3,1).
+ * Stores the combined triangle area `A = A1 + A2`, rest edge length `L = |x1 - x0|`,
+ * and signed rest dihedral angle `theta0 = atan2((n2_hat x n1_hat) . e_hat, n1_hat . n2_hat)`
+ * in `(-pi, pi]` (exact `0` when flat).
  */
 function addStencil(ids: number[], rest: number[][], out: BendSet, scale = 1) {
-  const sub = (p: number[], q: number[]) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-  const cross = (u: number[], v: number[]) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-  const crossLen = (u: number[], v: number[]) => Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]);
-  const cot = (u: number[], v: number[]) => (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / Math.max(1e-12, crossLen(u, v));
   const [x0, x1, x2, x3] = rest;
-  const e0 = sub(x1, x0), e1 = sub(x2, x0), e2 = sub(x3, x0), e3 = sub(x2, x1), e4 = sub(x3, x1), ne0 = [-e0[0], -e0[1], -e0[2]];
-  const area = (crossLen(e0, e1) + crossLen(e0, e2)) / 2;
-  if (area < 1e-10) return;
-  const c01 = cot(e0, e1), c02 = cot(e0, e2), c03 = cot(ne0, e3), c04 = cot(ne0, e4);
-  const K = [c03 + c04, c01 + c02, -c01 - c03, -c02 - c04];
-  const v = [0, 1, 2].map((k) => K.reduce((sum, w, j) => sum + w * rest[j][k], 0));
-  const mag = Math.hypot(v[0], v[1], v[2]);
-  const h = cross(e0, sub(e1, e2));
-  const dot = v[0] * h[0] + v[1] * h[1] + v[2] * h[2];
+  const ex = x1[0] - x0[0], ey = x1[1] - x0[1], ez = x1[2] - x0[2];
+  const l2 = ex * ex + ey * ey + ez * ez;
+  if (l2 < 1e-16) return;
+  const e1x = x2[0] - x0[0], e1y = x2[1] - x0[1], e1z = x2[2] - x0[2];
+  const e2x = x3[0] - x0[0], e2y = x3[1] - x0[1], e2z = x3[2] - x0[2];
+  const n1x = ey * e1z - ez * e1y, n1y = ez * e1x - ex * e1z, n1z = ex * e1y - ey * e1x;
+  const n2x = e2y * ez - e2z * ey, n2y = e2z * ex - e2x * ez, n2z = e2x * ey - e2y * ex;
+  const n1Len = Math.hypot(n1x, n1y, n1z), n2Len = Math.hypot(n2x, n2y, n2z);
+  const area = (n1Len + n2Len) * 0.5;
+  if (area < 1e-10 || n1Len < 1e-12 || n2Len < 1e-12) return;
+  const l = Math.sqrt(l2);
+  const invN1 = 1 / n1Len, invN2 = 1 / n2Len;
+  const u1x = n1x * invN1, u1y = n1y * invN1, u1z = n1z * invN1;
+  const u2x = n2x * invN2, u2y = n2y * invN2, u2z = n2z * invN2;
+  const cosT = u1x * u2x + u1y * u2y + u1z * u2z;
+  const cx = u2y * u1z - u2z * u1y, cy = u2z * u1x - u2x * u1z, cz = u2x * u1y - u2y * u1x;
+  const sinT = (cx * ex + cy * ey + cz * ez) / l;
+  const theta = Math.atan2(sinT, cosT);
+  const restTheta = Math.abs(theta) < 1e-9 ? 0 : theta;
   out.quads.push(...ids);
-  out.weights.push(...K);
+  out.weights.push(0, 0, 0, 0);
   out.area.push(area);
-  out.rest.push(mag);
-  out.sign.push(mag > 1e-9 && Math.abs(dot) > 1e-18 ? (dot >= 0 ? 1 : -1) : 0);
+  out.edgeLen.push(l);
+  out.rest.push(restTheta);
+  out.sign.push(restTheta === 0 ? 0 : restTheta > 0 ? 1 : -1);
   out.scale.push(scale);
 }
 
@@ -671,7 +682,7 @@ function addStencil(ids: number[], rest: number[][], out: BendSet, scale = 1) {
  * pieces share, resting at the angle the pieces were modelled meeting at. A
  * seam is no hinge: without them a shoulder seam folded sharp.
  */
-function addSeamBends(points: number[][], tris: number[], interiorBends: BendSet, out: BendSet) {
+function addSeamBends(points: number[][], tris: number[], interiorBends: BendSet, out: BendSet, scale = 1) {
   const done = new Set<string>();
   for (let q = 0; q < interiorBends.quads.length; q += 4) {
     const a = interiorBends.quads[q], b = interiorBends.quads[q + 1];
@@ -687,7 +698,7 @@ function addSeamBends(points: number[][], tris: number[], interiorBends: BendSet
   }
   for (const { a, b, o } of opposite.values()) {
     if (o.length !== 2) continue;
-    addStencil([a, b, o[0], o[1]], [points[a], points[b], points[o[0]], points[o[1]]], out);
+    addStencil([a, b, o[0], o[1]], [points[a], points[b], points[o[0]], points[o[1]]], out, scale);
   }
 }
 
@@ -1654,7 +1665,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
         });
       }
     } else if (material.bending) {
-      addSeamBends(x0, tris, bends, bends);
+      addSeamBends(x0, tris, bends, bends, settings.pressed ? 2 : 1);
     }
     {
       const lineParticle = (g: number) => (asPieces ? copies.get(g)?.[0] : g);
@@ -3640,7 +3651,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     ...(particleDamping ? { particleDamping } : {}),
     tris, overlayTrisStart, edges: edgePairs, edgeRest, edgeMin, edgeStiffness: edges.scales(),
     elastics, elasticRest, elasticFlat, elasticAlpha,
-    bends: bends.quads, bendWeights: bends.weights, bendArea: bends.area, bendRest: bends.rest, bendSign: bends.sign, bendStiffness: bends.scale,
+    bends: bends.quads, bendWeights: bends.weights, bendArea: bends.area, bendEdgeLen: bends.edgeLen, bendRest: bends.rest, bendSign: bends.sign, bendStiffness: bends.scale,
     limits: limitPairs, limitRest,
     stitches, stitchSew, ...(zips.length ? { zips } : {}), tacks, ties, groups, ...(boards.length ? { boards } : {}),
     ...(rods.links.length ? { rods } : {}),

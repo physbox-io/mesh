@@ -29,7 +29,8 @@ export function useClothGrab(nodeId: string | undefined, flex: FlexInfo) {
       const d = v.distanceToSquared(e.point);
       if (d < bd) { bd = d; best = c; }
     }
-    const local = best % flex.vertnum;
+    const cornerVert = (e.object as THREE.Mesh).geometry.userData?.clothSlab?.cornerVert as Int32Array | undefined;
+    const local = cornerVert ? cornerVert[best] : best % flex.vertnum;
     // Where it was pressed too: on a zip's slider or its pull, the worker takes
     // the slider instead, and the drag moves it along the zip.
     getPhysicsWorkerClient().setClothGrab(flex.vertadr + local, [e.point.x, -e.point.z, e.point.y]);

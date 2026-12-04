@@ -220,3 +220,63 @@ export function fillFaceUv(uv: Float32Array, flatUv: [number, number][], half: 0
   }
   return changed;
 }
+
+/**
+ * Populate per-corner `uv` coordinates on a non-indexed cloth slab (`half` 0
+ * writes the outside face + boundary side walls; `half` 1 writes the reversed-
+ * winding inside face). Returns `true` if any UV coordinate changed.
+ */
+export function fillSlabFaceUv(
+  uv: Float32Array,
+  flatUv: [number, number][],
+  elems: ArrayLike<number>,
+  boundary: ArrayLike<number>,
+  half: 0 | 1,
+  pattern: ClothPatternPrint | undefined,
+): boolean {
+  const N = flatUv.length;
+  const tile = pattern?.tile !== false;
+  const scale = Math.max(0.01, pattern?.scale ?? (tile ? 0.25 : 1));
+  const ang = ((pattern?.angle ?? 0) * Math.PI) / 180;
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  for (let i = 0; i < N; i++) {
+    const u = flatUv[i][0], v = flatUv[i][1];
+    if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+  }
+  const span = Math.max(1e-4, u1 - u0, v1 - v0) * scale;
+  const uMid = 0.5 * (u0 + u1), vMid = 0.5 * (v0 + v1);
+  const invDiv = tile ? 1 / scale : 1 / span;
+  const nt = elems.length;
+  let changed = false;
+  const writeCorner = (corner: number, vert: number) => {
+    const du = flatUv[vert][0] - uMid, dv = flatUv[vert][1] - vMid;
+    const tu = Math.fround((ca * du - sa * dv) * invDiv + 0.5);
+    const tv = Math.fround((sa * du + ca * dv) * invDiv + 0.5);
+    const o = 2 * corner;
+    if (uv[o] !== tu || uv[o + 1] !== tv) changed = true;
+    uv[o] = tu; uv[o + 1] = tv;
+  };
+  if (half === 0) {
+    for (let c = 0; c < nt; c++) writeCorner(c, elems[c]);
+    const wallBase = 2 * nt;
+    const B = boundary.length >> 1;
+    for (let e = 0; e < B; e++) {
+      const a = boundary[2 * e], b = boundary[2 * e + 1];
+      const w = wallBase + 6 * e;
+      writeCorner(w, a);
+      writeCorner(w + 1, b);
+      writeCorner(w + 2, b);
+      writeCorner(w + 3, a);
+      writeCorner(w + 4, a);
+      writeCorner(w + 5, b);
+    }
+  } else {
+    for (let t = 0; t < nt; t += 3) {
+      writeCorner(nt + t, elems[t]);
+      writeCorner(nt + t + 1, elems[t + 2]);
+      writeCorner(nt + t + 2, elems[t + 1]);
+    }
+  }
+  return changed;
+}

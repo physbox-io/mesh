@@ -77,6 +77,7 @@ interface LayerGroupGpu {
 export class GpuLayers {
   readonly groups: LayerGroupGpu[];
   private nParticles: number;
+  private thickness: number;
   private delta: GPUBuffer | null;
   private searchPipe: GPUComputePipeline;
   private forwardPipe: GPUComputePipeline;
@@ -96,6 +97,7 @@ export class GpuLayers {
     groups: GpuLayerGroupData[];
   }) {
     this.nParticles = o.nParticles;
+    this.thickness = o.thickness;
     const S = USAGE.STORAGE | USAGE.COPY_DST | USAGE.COPY_SRC;
     const buf = (size: number, usage = S) => device.createBuffer({ size: Math.max(16, size), usage });
     const upload = (arr: ArrayBufferView) => {
@@ -166,11 +168,23 @@ export class GpuLayers {
 
   resetCadence() { this.tick = LAYER_REBUILD; }
 
+  /** Updates hash box margins for settle (`80 mm` deep reach) vs live (`~5 mm` reach) before encoding. */
+  setMode(settle: boolean) {
+    if (settle === this.settling) return;
+    this.settling = settle;
+    this.tick = LAYER_REBUILD;
+    for (const g of this.groups) {
+      const deep = settle && !g.data.pushTris && g.data.outward;
+      const reach = deep ? LAYER_SETTLE_DEPTH : (g.data.pushTris || g.data.outward) ? this.thickness * 2.5 : this.thickness * 2;
+      g.hash.setParams(reach + 1.5 * LAYER_MOVE_MARGIN, LAYER_INV_CELL);
+    }
+  }
+
   /** Runs all layer groups in order inside an active compute pass. */
   encodeCollide(cp: GPUComputePassEncoder, step = true, settle = false) {
     if (!this.groups.length) return;
     const switched = settle !== this.settling;
-    this.settling = settle;
+    if (switched) this.setMode(settle);
     const rebuild = switched || (step && ++this.tick >= LAYER_REBUILD);
     if (rebuild) this.tick = 0;
 

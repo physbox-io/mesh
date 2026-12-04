@@ -163,6 +163,8 @@ export class SelfContacts {
    */
   readonly extra: Float64Array;
   private normal: Float64Array;
+  private areaSum: Float64Array;
+  private coherence: Float64Array;
   /** Per global particle: how far it has moved since its group's last rebuild. */
   private moved: Float64Array;
 
@@ -184,6 +186,8 @@ export class SelfContacts {
     this.sharing = share(new Int32Array(1)).buffer instanceof SharedArrayBuffer;
     this.extra = new Float64Array(w.length);
     this.normal = new Float64Array(3 * w.length);
+    this.areaSum = new Float64Array(w.length);
+    this.coherence = new Float64Array(w.length);
     this.moved = share(new Float64Array(w.length));
     const mine = pieces.filter((p) => p.model.selfCollide !== false);
     const g = buildGroup(mine, w, links);
@@ -217,32 +221,37 @@ export class SelfContacts {
 
   /** Each particle's extra gap: its half thickness plus the sagitta of its edges, up to MAX_HALF. */
   private sagitta(g: Group, x: Float64Array) {
-    const T = g.tris, N = this.normal, E = this.extra, all = g.all, allHalf = g.allHalf;
+    const T = g.tris, N = this.normal, A = this.areaSum, C = this.coherence, E = this.extra, all = g.all, allHalf = g.allHalf;
     for (let q = 0; q < all.length; q++) {
       const i = all[q], k = 3 * i;
-      N[k] = 0; N[k + 1] = 0; N[k + 2] = 0; E[i] = 0;
+      N[k] = 0; N[k + 1] = 0; N[k + 2] = 0; A[i] = 0; C[i] = 1; E[i] = 0;
     }
     for (let t = 0; t < T.length; t += 3) {
-      const a = 3 * T[t], b = 3 * T[t + 1], c = 3 * T[t + 2];
+      const ia = T[t], ib = T[t + 1], ic = T[t + 2];
+      const a = 3 * ia, b = 3 * ib, c = 3 * ic;
       const ux = x[b] - x[a], uy = x[b + 1] - x[a + 1], uz = x[b + 2] - x[a + 2];
       const vx = x[c] - x[a], vy = x[c + 1] - x[a + 1], vz = x[c + 2] - x[a + 2];
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const area = Math.sqrt(nx * nx + ny * ny + nz * nz);
       N[a] += nx; N[a + 1] += ny; N[a + 2] += nz;
       N[b] += nx; N[b + 1] += ny; N[b + 2] += nz;
       N[c] += nx; N[c + 1] += ny; N[c + 2] += nz;
+      A[ia] += area; A[ib] += area; A[ic] += area;
     }
     for (let q = 0; q < all.length; q++) {
-      const k = 3 * all[q], nx = N[k], ny = N[k + 1], nz = N[k + 2];
+      const i = all[q], k = 3 * i, nx = N[k], ny = N[k + 1], nz = N[k + 2];
       const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
       if (l > 0) { const inv = 1 / l; N[k] = nx * inv; N[k + 1] = ny * inv; N[k + 2] = nz * inv; }
+      C[i] = A[i] > 1e-12 ? l / A[i] : 1;
     }
     // Largest sagitta over each point's unique undirected triangle edges.
-    // Skip sharp fold hinges (dot(N_i, N_j) <= 0.1, >84 deg): a sharp crease is
-    // not a smooth circular arc, and inflating `extra` across a 180 deg fold
-    // fights the fold and buckles alternating vertices into sawteeth.
+    // Skip sharp fold hinges (low vertex normal coherence < 0.7, or dot(N_i, N_j) <= 0.1):
+    // opposite-facing crease normals cancel unpredictably and would otherwise inflate `extra`
+    // non-uniformly along a 180 deg fold, buckling alternating vertices into sawteeth.
     const SE = g.sagittaEdges;
     for (let e = 0; e < SE.length; e += 2) {
       const i = SE[e], j = SE[e + 1], a = 3 * i, b = 3 * j;
+      if (C[i] < 0.7 || C[j] < 0.7) continue;
       if (N[a] * N[b] + N[a + 1] * N[b + 1] + N[a + 2] * N[b + 2] <= 0.1) continue;
       const dx = x[a] - x[b], dy = x[a + 1] - x[b + 1], dz = x[a + 2] - x[b + 2];
       const dnx = N[a] - N[b], dny = N[a + 1] - N[b + 1], dnz = N[a + 2] - N[b + 2];
