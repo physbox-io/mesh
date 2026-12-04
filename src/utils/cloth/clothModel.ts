@@ -1404,7 +1404,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
           const p = particleOf(i);
           if (puffByParticle.has(p)) continue;
           puffByParticle.set(p, h);
-          const n = shellNormals[piece.points[i]];
+          const n = shellNormals[p] ?? shellNormals[piece.points[i]] ?? [0, 0, 1];
           x0[p] = [x0[p][0] + n[0] * h, x0[p][1] + n[1] * h, x0[p][2] + n[2] * h];
         }
       }

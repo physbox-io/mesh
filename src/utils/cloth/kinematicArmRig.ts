@@ -144,11 +144,14 @@ export function articulatedArmShapes(m: BodyFormMeasurements, side: 1 | -1): Cac
   for (let i = 0; i <= nUpper; i++) {
     const s = (jointAt * i) / nUpper;
     const sec = limb.section(s);
-    const p = sharp.at(s);
+    // Keep actual muscle-relieved centre `sec.c` on the upper arm (matching visual `armL/R`)
+    // and add a tiny 3 mm envelope margin so swapping back to monolithic `armL/R` never pokes
+    // through the deltoid/shoulder cap.
+    const p = s < jointAt - 0.04 ? sec.c : sharp.at(s);
     const sd = limb.path.carry(sec.side, s, 0);
-    upperSecs.push({ p, w: sec.w, h: sec.h, side: sd, ...(sec.shape ? { shape: sec.shape } : {}) });
+    upperSecs.push({ p, w: sec.w + 0.005, h: sec.h + 0.005, side: sd, ...(sec.shape ? { shape: sec.shape } : {}) });
   }
-  const upperLoft = limbLoft(upperSecs, [0, 1, 0], { end: rElbow, capRings: 6 });
+  const upperLoft = limbLoft(upperSecs, [0, 1, 0], { end: rElbow + 0.005, capRings: 6 });
 
   const forearmSpan = Math.max(1e-4, palmLen - jointAt);
   const nForearm = Math.max(2, Math.ceil(forearmSpan / step));
@@ -158,9 +161,9 @@ export function articulatedArmShapes(m: BodyFormMeasurements, side: 1 | -1): Cac
     const sec = limb.section(s);
     const p = s > A ? sec.c : sharp.at(s);
     const sd = limb.path.carry(sec.side, s, A);
-    forearmSecs.push({ p, w: sec.w, h: sec.h, side: sd, ...(sec.shape ? { shape: sec.shape } : {}) });
+    forearmSecs.push({ p, w: sec.w + 0.004, h: sec.h + 0.004, side: sd, ...(sec.shape ? { shape: sec.shape } : {}) });
   }
-  const forearmLoft = limbLoft(forearmSecs, [0, 1, 0], { start: rElbow, end: 0.011 * S, capRings: 6 });
+  const forearmLoft = limbLoft(forearmSecs, [0, 1, 0], { start: rElbow + 0.004, end: 0.013 * S, capRings: 6 });
 
   const built: CachedArmShapes = {
     upper: meshShape(upperLoft.vertices, upperLoft.faces, true),

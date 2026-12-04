@@ -1764,7 +1764,7 @@ export class ClothSim {
       this.settleNow();
       return;
     }
-    // If a kinematic bend is pending and no sewing/dropping must run at 15° first,
+    // If a kinematic bend is pending, run any 15° collar/sew-on sewing first, then
     // run the entire smoothstep bend + fine settle on WebGPU with a single readback.
     if (this.kinematicBend && !this.kinematicBendDone && this.posedBy) {
       let hasSewingOrDrop = false;
@@ -1777,14 +1777,52 @@ export class ClothSim {
       if (!hasSewingOrDrop) {
         for (const pc of this.pieces) if (pc.model.drop?.length) { hasSewingOrDrop = true; break; }
       }
-      if (!hasSewingOrDrop) {
+      let bendRunner = runner;
+      let bendGpuState = gpuState;
+      let bendMirror = mir;
+      if (hasSewingOrDrop) {
+        // Sew collars / add-ons at 15° on CPU (only moving pieces simulate), then
+        // rebuild the GPU runner with the closed stitches for fast WebGPU bending.
+        const nc0 = this.colliders.length;
+        for (let ci = 0; ci < nc0; ci++) {
+          if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
+        }
+        this.aim();
+        this.settleNow(built, true);
+        this.disposeGpu();
+        this.gpuTried = false;
+        const postMir = this.mirrored;
+        let postMirPairs: Uint32Array | null = null;
+        if (postMir) {
+          const buf = new ArrayBuffer(12 * postMir.list.length);
+          const u = new Uint32Array(buf), f = new Float32Array(buf);
+          for (let k = 0; k < postMir.list.length; k++) {
+            const i = postMir.list[k];
+            u[3 * k] = i; u[3 * k + 1] = postMir.mirror[i]; f[3 * k + 2] = postMir.centreX[k];
+          }
+          postMirPairs = u;
+        }
+        const r2 = this.getGpuRunner([0, 0, 0], postMirPairs);
+        if (r2) {
+          bendRunner = r2;
+          bendMirror = postMir;
+          bendGpuState = {
+            x: this.x, prev: this.prev, v: this.v, w: this.w,
+            floatUntil: this.floatUntil, extra: this.self.extra, time: 0,
+            dampRate: this.dampRate, tangled: this.ccdOf().tangledPoint,
+          };
+        } else {
+          bendRunner = null as unknown as typeof runner;
+        }
+      }
+      if (bendRunner) {
         const plan = this.kinematicBend;
         const [bodyWorld] = this.posedBy;
         const setPose = (ci: number, mat: THREE.Matrix4 | null, active: boolean) => this.setColliderPose(ci, mat, active);
         const K = Math.max(24, Math.min(60, Math.ceil(plan.maxDeltaDeg / 2)));
         const subPerFrame = Math.max(1, Math.round(PRESEW_STEP / CLOTH_SUBSTEP));
         const frames: { poses: Float32Array; steps: number; mirror: boolean }[] = [];
-        const doMirror = mir !== null;
+        const doMirror = bendMirror !== null;
         for (let k = 1; k <= K; k++) {
           const t = k / K;
           const u = t * t * (3 - 2 * t);
@@ -1795,10 +1833,12 @@ export class ClothSim {
         for (let ci = 0; ci < this.colliders.length; ci++) {
           if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
         }
-        frames.push({ poses: this.packCurrentPoses(1), steps: Math.round(0.12 / CLOTH_SUBSTEP), mirror: doMirror });
-        const bendOk = await runner.kinematicBendAsync(frames, gpuState, this.x, this.prev, this.v);
+        frames.push({ poses: this.packCurrentPoses(1), steps: Math.round(0.08 / CLOTH_SUBSTEP), mirror: doMirror });
+        const bendOk = await bendRunner.kinematicBendAsync(frames, bendGpuState, this.x, this.prev, this.v);
         if (bendOk) {
           this.kinematicBendDone = true;
+          this.v.fill(0);
+          this.prev.set(this.x);
         } else {
           // Restore drafted start and fall back cleanly to CPU settleNow().
           this.x.set(built);
@@ -1817,7 +1857,10 @@ export class ClothSim {
       if (this.worldInit[ci]) this.prevWorld[ci].copy(this.world[ci]);
     }
     this.aim();
-    this.settleNow(built);
+    // When GPU kinematic bending already moved sleeves from 15° -> target pose,
+    // pass the post-bend `this.x` as `preRelaxedBuilt` so `settleNow`'s initial
+    // CCD resolve doesn't sweep 15° -> 80° in one step and snap sleeves back to 15°!
+    this.settleNow(this.kinematicBendDone ? Float64Array.from(this.x) : built);
     // Destroy the pre-settle runner so Play rebuilds packed stitches/tacks/ties/self/ccd from post-settle state.
     this.disposeGpu();
     this.gpuTried = false;
@@ -1828,7 +1871,7 @@ export class ClothSim {
    * where it rests rather than where it was modelled (a bow's tails started
    * inside the gown and were drawn there until it played).
    */
-  settleNow(preRelaxedBuilt?: Float64Array) {
+  settleNow(preRelaxedBuilt?: Float64Array, skipKinematicBend = false) {
     if (this.settled) return;
     if (this.time !== 0) {
       this.settled = true;
@@ -2226,6 +2269,7 @@ export class ClothSim {
       this.v.fill(0); this.prev.set(this.x);
     }
     // Articulated-bone kinematic pose draping (after 15° relaxation & sewing, before arrange pulls).
+    if (skipKinematicBend) return;
     if (this.kinematicBend && !this.kinematicBendDone) {
       this.runKinematicBendCpu(holdApart);
     }

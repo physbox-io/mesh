@@ -16,8 +16,8 @@ import type { FlatPiece } from './garmentFlatten';
 
 type V2 = [number, number];
 
-/** Default target interior edge length for sleeve remeshing, metres (11 mm). */
-export const DEFAULT_SLEEVE_REMESH_STEP = 0.011;
+/** Default target interior edge length for sleeve remeshing, metres (14 mm). */
+export const DEFAULT_SLEEVE_REMESH_STEP = 0.014;
 
 /** Clearance from boundary / constrained edges as a fraction of `step`. */
 const BOUNDARY_CLEARANCE = 0.52;
