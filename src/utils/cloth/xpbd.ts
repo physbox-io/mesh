@@ -1887,14 +1887,6 @@ export class ClothSim {
     return { piece, nPieces };
   }
 
-  private buildTackLinks(): Int32Array | undefined {
-    const nt = this.tackP.length;
-    if (!nt) return undefined;
-    const links = new Int32Array(2 * nt);
-    for (let i = 0; i < nt; i++) { links[2 * i] = this.tackP[i]; links[2 * i + 1] = this.tackA[i]; }
-    return links;
-  }
-
   private packMirrorPairs(mir: MirrorCloth | null): Uint32Array | null {
     if (!mir) return null;
     const buf = new ArrayBuffer(12 * mir.list.length);
@@ -1941,7 +1933,7 @@ export class ClothSim {
       this.ccdOf().setFreePieces(null, []);
       this.self.setFreePieces(null, []);
     }
-    const mir = mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches, this.buildTackLinks());
+    const mir = mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches);
     const mirrorPairs = this.packMirrorPairs(mir);
     const runner = this.getGpuRunner([0, 0, -9.81], mirrorPairs, true);
     if (!runner) {
@@ -2102,7 +2094,7 @@ export class ClothSim {
     const carriedV = carryHeld ? this.v.slice() : null;
     if (carryHeld) for (let i = 0; i < this.n; i++) if (carryHeld[i]) this.w[i] = 0;
     // Cloth that starts the same either side settles the same either side (clothMirrorSim).
-    this.mirrored = carryHeld ? null : mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches, this.buildTackLinks());
+    this.mirrored = carryHeld ? null : mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches);
     // Untangling (clothUntangle) is not run yet: on garments the tacks, which
     // hold layers a fabric's thickness apart, pull back what it parts, and the
     // crossings grew (gathers and pleats 129 -> 711 over 300 steps; with tacks

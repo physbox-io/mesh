@@ -39,7 +39,7 @@ export function GarmentDartsPanel({ draft, setDraft, planDarts = [], onDetach, p
       <Heading>Darts</Heading>
       <Check label="Shape bust, cap & elbow"
         tip={own.length ? 'Controlled by the custom darts listed below; remove custom darts to toggle automatic darts.' : 'Automatic bust, sleeve cap and elbow darts where fit and fabric need them; off, none unless custom darts are listed below.'}
-        checked={draft.darts !== false} disabled={own.length > 0} onChange={(v) => { if (!own.length) setDraft({ ...draft, darts: v ? undefined : false }); }} />
+        checked={draft.darts !== false} onChange={(v) => { if (!own.length) setDraft({ ...draft, darts: v ? undefined : false }); }} />
       {own.map((d, i) => <DartRow key={i} dart={d} onPatch={(p, settle) => patch(i, p, settle)} onRemove={() => setOwn(own.filter((_, j) => j !== i))} />)}
       <div className="flex flex-wrap gap-1.5">
         <button type="button" className={smallButtonCls} onClick={addWaist} title="Add a bodice/waist dart pair">Add dart</button>
