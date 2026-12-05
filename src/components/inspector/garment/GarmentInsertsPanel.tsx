@@ -29,8 +29,9 @@ export function GarmentInsertsPanel({ draft, setDraft, planInserts = [], onDetac
   return (
     <div className="flex flex-col gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
       <Heading>Inserts</Heading>
-      <Check label="Gussets where needed" tip="The garment's own inserts where its cut and fabric need them (a woven cut-on sleeve's underarm gusset); off, none. Kept alongside inserts of your own."
-        checked={draft.inserts !== false} onChange={(v) => { if (!own.length) setDraft({ ...draft, inserts: v ? undefined : false }); }} />
+      <Check label="Gussets where needed"
+        tip={own.length ? 'Controlled by the custom inserts listed below; remove custom inserts to toggle automatic gussets.' : "The garment's own inserts where its cut and fabric need them (a woven cut-on sleeve's underarm gusset); off, none. Kept alongside inserts of your own."}
+        checked={draft.inserts !== false} disabled={own.length > 0} onChange={(v) => { if (!own.length) setDraft({ ...draft, inserts: v ? undefined : false }); }} />
       {own.map((ins, i) => (
         <InsertRow key={i} ins={ins} fallbackRgba={draft.rgba ?? [0.5, 0.5, 0.5, 1]}
           onPatch={(p, settle) => patch(i, p, settle)} onRemove={() => setOwn(own.filter((_, j) => j !== i))} />

@@ -9,14 +9,15 @@
 
 import { type GpuAirData, type GpuWakeCylinder } from './clothGpuAir';
 import { type GpuCcdData } from './clothGpuCcd';
+import { GPU_MAP_READ, GPU_USAGE } from './clothGpuConstants';
 import { type GpuColliders } from './clothGpuColliders';
 import { type GpuLayerGroupData } from './clothGpuLayers';
 import { type GpuPack } from './clothGpuPack';
 import { type GpuSelfData } from './clothGpuSelf';
 import { GpuSubstep, TIE_WORDS, type GpuTie, type SubstepState } from './clothGpuSubstep';
 
-const USAGE = { MAP_READ: 0x1, COPY_DST: 0x8 } as const;
-const MAP_READ = 0x1;
+const USAGE = GPU_USAGE;
+const MAP_READ = GPU_MAP_READ;
 
 export interface GpuBatchInput {
   steps: number;
@@ -24,6 +25,7 @@ export interface GpuBatchInput {
   poses: Float32Array;
   ties: GpuTie[];
   wind: readonly [number, number, number];
+  gravity?: readonly number[];
   airDensity: number;
   settled: boolean;
   wakes: readonly GpuWakeCylinder[];
@@ -157,16 +159,37 @@ export class ClothGpuRunner {
         g.writeState(state);
         this.synced = true;
       }
-      for (const frame of frames) {
-        g.contact.setPoses(frame.poses);
+      // Pack all frame poses into one staging buffer so the entire kinematic bend
+      // submits as a single GPUCommandEncoder instead of 200+ separate submissions.
+      let allPosesBuf: GPUBuffer | null = null;
+      try {
         const enc = this.device.createCommandEncoder();
-        for (let s = 0; s < frame.steps; s++) g.encodeSubstep(enc, frame.mirror);
+        if (frames.length > 0) {
+          const poseLen = frames[0].poses.length;
+          const poseBytes = frames[0].poses.byteLength;
+          if (poseBytes > 0) {
+            const packed = new Float32Array(frames.length * poseLen);
+            for (let f = 0; f < frames.length; f++) packed.set(frames[f].poses, f * poseLen);
+            allPosesBuf = this.device.createBuffer({
+              size: Math.max(16, packed.byteLength),
+              usage: USAGE.COPY_SRC | USAGE.COPY_DST,
+            });
+            this.device.queue.writeBuffer(allPosesBuf, 0, packed);
+          }
+          for (let f = 0; f < frames.length; f++) {
+            const frame = frames[f];
+            if (allPosesBuf && poseBytes > 0) {
+              enc.copyBufferToBuffer(allPosesBuf, f * poseBytes, g.contact.poses, 0, poseBytes);
+            }
+            for (let s = 0; s < frame.steps; s++) g.encodeSubstep(enc, frame.mirror);
+          }
+        }
+        enc.copyBufferToBuffer(g.pos, 0, this.posRead, 0, 16 * this.n);
         this.device.queue.submit([enc.finish()]);
+        await this.posRead.mapAsync(MAP_READ);
+      } finally {
+        allPosesBuf?.destroy();
       }
-      const enc = this.device.createCommandEncoder();
-      enc.copyBufferToBuffer(g.pos, 0, this.posRead, 0, 16 * this.n);
-      this.device.queue.submit([enc.finish()]);
-      await this.posRead.mapAsync(MAP_READ);
       if (this.destroyed) { this.posRead.unmap(); return false; }
       const p4 = new Float32Array(this.posRead.getMappedRange());
       for (let i = 0; i < this.n; i++) {
@@ -176,6 +199,8 @@ export class ClothGpuRunner {
       }
       vOut.fill(0);
       this.posRead.unmap();
+      // CPU velocity was zeroed without clearing GPU vel/prev; force re-sync if runner is reused.
+      this.synced = false;
       this.needCcdSnapshot = true;
       return true;
     } catch (err) {
@@ -199,7 +224,7 @@ export class ClothGpuRunner {
     }
     g.contact.setPoses(input.poses);
     g.setTies(input.ties);
-    g.setAirEnv(input.wind, input.airDensity, input.settled, input.wakes);
+    g.setAirEnv(input.wind, input.airDensity, input.settled, input.wakes, input.gravity);
 
     const enc = this.device.createCommandEncoder();
     const doCcd = input.doCcd && g.ccd !== null;

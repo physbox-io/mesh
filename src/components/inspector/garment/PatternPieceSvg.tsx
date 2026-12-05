@@ -17,11 +17,12 @@ export function PatternPieceSvg({ outline, handles, sewn, onMove, onAdd, onRemov
 }) {
   const svg = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<{ h: number; p: V2 } | null>(null);
-  const all = [...outline, ...handles];
+  const shown = handles.map((q, i) => (drag?.h === i ? drag.p : q));
+  const all = [...outline, ...shown];
   if (all.length < 3) return null;
   const u0 = Math.min(...all.map((q) => q[0])), u1 = Math.max(...all.map((q) => q[0]));
   const v0 = Math.min(...all.map((q) => q[1])), v1 = Math.max(...all.map((q) => q[1]));
-  const span = Math.max(u1 - u0, v1 - v0, 0.02), pad = span * 0.12;
+  const span = Math.max(u1 - u0, v1 - v0, 0.02), pad = span * 0.16;
   const W = 260, k = W / (span + 2 * pad), H = Math.max(120, Math.min(340, (v1 - v0 + 2 * pad) * k));
   const X = (u: number) => (u - u0 + pad) * k, Y = (v: number) => H - (v - v0 + pad) * k;
   const toFlat = (e: { clientX: number; clientY: number }): V2 | null => {
@@ -30,14 +31,13 @@ export function PatternPieceSvg({ outline, handles, sewn, onMove, onAdd, onRemov
     const sx = ((e.clientX - r.left) / r.width) * W, sy = ((e.clientY - r.top) / r.height) * H;
     return [sx / k + u0 - pad, (H - sy) / k + v0 - pad];
   };
-  const shown = handles.map((q, i) => (drag?.h === i ? drag.p : q));
   const path = (pts: V2[]) => pts.map((q, i) => `${i ? 'L' : 'M'}${X(q[0]).toFixed(1)},${Y(q[1]).toFixed(1)}`).join(' ') + ' Z';
   const run = (a: number, b: number) => { const out: V2[] = []; for (let i = a; ; i = (i + 1) % shown.length) { out.push(shown[i]); if (i === b || out.length > shown.length) break; } return out; };
   return (
     <svg ref={svg} viewBox={`0 0 ${W} ${H.toFixed(0)}`} className="w-full rounded-md bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 touch-none select-none"
       onPointerMove={(e) => { if (!drag) return; const p = toFlat(e); if (p) setDrag({ h: drag.h, p }); }}
       onPointerUp={() => { if (drag) { onMove(drag.h, drag.p); setDrag(null); } }}
-      onPointerLeave={() => { if (drag) { onMove(drag.h, drag.p); setDrag(null); } }}
+      onPointerCancel={() => { if (drag) { onMove(drag.h, drag.p); setDrag(null); } }}
       onDoubleClick={(e) => { const p = toFlat(e); if (p) onAdd(p); }}>
       <title>Drag a point to move the outline; double-click on it to add a point; right-click a point to take it away.</title>
       <path d={path(outline)} className="fill-purple-100/70 dark:fill-purple-900/30 stroke-slate-400 dark:stroke-slate-500" strokeWidth={1} />

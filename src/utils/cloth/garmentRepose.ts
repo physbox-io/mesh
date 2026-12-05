@@ -92,10 +92,10 @@ export function reposeDraft(draft: GarmentDraft, from: BodyFormMeasurements, to:
   const plane = <T extends GarmentPlane>(pl: T): T => {
     const plPt = formPlace(pl.point, from).point;
     const onList = pl.on === undefined ? [] : (Array.isArray(pl.on) ? pl.on : [pl.on]);
-    const isArmOnly = onList.length > 0 && onList.every((part) => part === 'armL' || part === 'armR' || part === 'sleeveL' || part === 'sleeveR' || part === 'sleeve');
+    const isArticulatedOnly = onList.length > 0 && onList.every((part) => part === 'armL' || part === 'armR' || part === 'sleeveL' || part === 'sleeveR' || part === 'sleeve' || part === 'head');
     let z = pl.z;
     if (z) {
-      if (isArmOnly && typeof z[0] === 'number' && typeof z[1] === 'number') {
+      if (isArticulatedOnly && typeof z[0] === 'number' && typeof z[1] === 'number') {
         const z0 = Rs.point([plPt[0], plPt[1], z[0]])[2];
         const z1 = Rs.point([plPt[0], plPt[1], z[1]])[2];
         z = [r6(Math.min(z0, z1)), r6(Math.max(z0, z1))];

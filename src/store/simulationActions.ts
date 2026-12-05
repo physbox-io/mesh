@@ -264,29 +264,58 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
       // presets never settle cloth against an empty form, pose sliders never
       // settle a squatting dress against standing legs, and the new form mesh
       // lands atomically on the exact same animation frame as the re-draped cloth.
-      if (anyNode(sceneGraph.nodes, needsBodyFormBuild)) {
-        const { resolveBodyFormsForBuild } = await import('../hooks/useCsgCompile');
-        sceneGraph = await resolveBodyFormsForBuild(sceneGraph);
+      //
+      // Cloth modelling (`modelClothsForBuild`) only reads `bodyForm` parameter
+      // specs (it strips mesh data via `withoutMeshData`), so it runs concurrently
+      // with body-form mesh generation when both are needed.
+      const needForms = anyNode(sceneGraph.nodes, needsBodyFormBuild);
+      const needCloth = sceneHasCloth(sceneGraph);
+      if (needForms && needCloth) {
+        const [{ resolveBodyFormsForBuild }, { modelClothsForBuild }] = await Promise.all([
+          import('../hooks/useCsgCompile'),
+          import('../utils/cloth/clothModelClient'),
+        ]);
+        fabricBuildStarted();
+        try {
+          const [resolvedGraph] = await Promise.all([
+            resolveBodyFormsForBuild(sceneGraph),
+            modelClothsForBuild(withoutMeshData(sceneGraph)),
+          ]);
+          sceneGraph = resolvedGraph;
+        } finally {
+          fabricBuildEnded();
+        }
         if (token !== recompileToken) {
           if (forceReset) pendingForceReset = true;
           done();
           await whenBuildsLand();
           return;
         }
-      }
-      // The cloth's models, side by side on the modelling pool
-      // (clothModelClient), handed to the worker with the build: modelled
-      // there, one garment after another, a preset's load held the worker for
-      // up to 40 s. What fails here the worker models itself.
-      if (sceneHasCloth(sceneGraph)) {
-        const { modelClothsForBuild } = await import('../utils/cloth/clothModelClient');
-        fabricBuildStarted();
-        try { await modelClothsForBuild(withoutMeshData(sceneGraph)); } finally { fabricBuildEnded(); }
-        if (token !== recompileToken) {
-          if (forceReset) pendingForceReset = true;
-          done();
-          await whenBuildsLand();
-          return;
+      } else {
+        if (needForms) {
+          const { resolveBodyFormsForBuild } = await import('../hooks/useCsgCompile');
+          sceneGraph = await resolveBodyFormsForBuild(sceneGraph);
+          if (token !== recompileToken) {
+            if (forceReset) pendingForceReset = true;
+            done();
+            await whenBuildsLand();
+            return;
+          }
+        }
+        // The cloth's models, side by side on the modelling pool
+        // (clothModelClient), handed to the worker with the build: modelled
+        // there, one garment after another, a preset's load held the worker for
+        // up to 40 s. What fails here the worker models itself.
+        if (needCloth) {
+          const { modelClothsForBuild } = await import('../utils/cloth/clothModelClient');
+          fabricBuildStarted();
+          try { await modelClothsForBuild(withoutMeshData(sceneGraph)); } finally { fabricBuildEnded(); }
+          if (token !== recompileToken) {
+            if (forceReset) pendingForceReset = true;
+            done();
+            await whenBuildsLand();
+            return;
+          }
         }
       }
       // Set once the worker is holding the model this build made; released when

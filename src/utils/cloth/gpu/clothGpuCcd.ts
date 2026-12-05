@@ -9,11 +9,39 @@
  */
 
 import { CCD_ETA, CCD_WORKGROUP, ccdEdgeEdgeWgsl, ccdPointTriWgsl } from './clothCcdWgsl';
+import { GPU_COMPUTE, GPU_MAP_READ, GPU_USAGE } from './clothGpuConstants';
 import { GpuBoxHash } from './clothGpuHash';
 
-const USAGE = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
-const COMPUTE = 0x4, MAP_READ = 0x1;
+const USAGE = GPU_USAGE;
+const COMPUTE = GPU_COMPUTE, MAP_READ = GPU_MAP_READ;
 export const CCD_CELL = 0.012;
+
+interface CcdPipelines {
+  l0: GPUBindGroupLayout;
+  lParam: GPUBindGroupLayout;
+  ptPipe: GPUComputePipeline;
+  eePipe: GPUComputePipeline;
+}
+
+const CCD_PIPE_CACHE = new WeakMap<GPUDevice, CcdPipelines>();
+
+function getCcdPipelines(device: GPUDevice): CcdPipelines {
+  const cached = CCD_PIPE_CACHE.get(device);
+  if (cached) return cached;
+  const l0 = device.createBindGroupLayout({
+    entries: (['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage'] as GPUBufferBindingType[])
+      .map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })),
+  });
+  const lParam = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
+  const pl = device.createPipelineLayout({ bindGroupLayouts: [l0, lParam] });
+  const p: CcdPipelines = {
+    l0, lParam,
+    ptPipe: device.createComputePipeline({ layout: pl, compute: { module: device.createShaderModule({ code: ccdPointTriWgsl() }), entryPoint: 'ccdPointTri' } }),
+    eePipe: device.createComputePipeline({ layout: pl, compute: { module: device.createShaderModule({ code: ccdEdgeEdgeWgsl() }), entryPoint: 'ccdEdgeEdge' } }),
+  };
+  CCD_PIPE_CACHE.set(device, p);
+  return p;
+}
 
 export interface GpuCcdData {
   n: number;
@@ -110,21 +138,16 @@ export class GpuCcd {
     this.ptParams = mkParam(data.n, this.triHash);
     this.eeParams = mkParam(data.ne, this.edgeHash);
 
-    const l0 = device.createBindGroupLayout({
-      entries: (['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage'] as GPUBufferBindingType[])
-        .map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })),
-    });
-    const lParam = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
-    const pl = device.createPipelineLayout({ bindGroupLayouts: [l0, lParam] });
-    this.ptPipe = device.createComputePipeline({ layout: pl, compute: { module: device.createShaderModule({ code: ccdPointTriWgsl() }), entryPoint: 'ccdPointTri' } });
-    this.eePipe = device.createComputePipeline({ layout: pl, compute: { module: device.createShaderModule({ code: ccdEdgeEdgeWgsl() }), entryPoint: 'ccdEdgeEdge' } });
+    const pipes = getCcdPipelines(device);
+    this.ptPipe = pipes.ptPipe;
+    this.eePipe = pipes.eePipe;
 
     const bg = (layout: GPUBindGroupLayout, bufs: GPUBuffer[]) =>
       device.createBindGroup({ layout, entries: bufs.map((buffer, binding) => ({ binding, resource: { buffer } })) });
-    this.gPt = bg(l0, [this.pos0, pos, this.pInfo, this.tris, this.triHash.boxes, this.triHash.start, this.triHash.entries, this.hitCount]);
-    this.gEe = bg(l0, [this.pos0, pos, this.pInfo, this.edges, this.edgeHash.boxes, this.edgeHash.start, this.edgeHash.entries, this.hitCount]);
-    this.gPtParam = bg(lParam, [this.ptParams]);
-    this.gEeParam = bg(lParam, [this.eeParams]);
+    this.gPt = bg(pipes.l0, [this.pos0, pos, this.pInfo, this.tris, this.triHash.boxes, this.triHash.start, this.triHash.entries, this.hitCount]);
+    this.gEe = bg(pipes.l0, [this.pos0, pos, this.pInfo, this.edges, this.edgeHash.boxes, this.edgeHash.start, this.edgeHash.entries, this.hitCount]);
+    this.gPtParam = bg(pipes.lParam, [this.ptParams]);
+    this.gEeParam = bg(pipes.lParam, [this.eeParams]);
   }
 
   /** Updates per-particle tangled exemption flags (bit 30 of `pInfo`). */

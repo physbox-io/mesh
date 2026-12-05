@@ -15,7 +15,7 @@ import { useGarmentSculpt } from '../../store/garmentSculptStore';
 import { useOrbitEnable } from './useOrbitEnable';
 import { walkBodiesWorld } from '../../utils/bodyWorld';
 import { clothFrame } from '../../utils/cloth/clothFrame';
-import { STROKE_SPACING, strokeDabs } from '../../utils/cloth/garmentSculpt';
+import { STROKE_SPACING, mergeSculptDabs, strokeDabs } from '../../utils/cloth/garmentSculpt';
 import { PEN_STEP, penCurve } from '../../utils/cloth/garmentCurves';
 import type { SceneNode } from '../../types/scene';
 import type { ClothPull } from '../../types/cloth';
@@ -31,7 +31,16 @@ const PEN_RING = 0.008;
 const RING_GEOM = new THREE.RingGeometry(0.9, 1, 48);
 const RING_MAT = new THREE.MeshBasicMaterial({ color: 0xa855f7, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.85 });
 const MARK_GEOM = new THREE.SphereGeometry(1, 8, 6);
-const MARK_MAT = new THREE.MeshBasicMaterial({ color: 0xa855f7 });
+const MARK_MAT = new THREE.MeshBasicMaterial({ color: 0xa855f7, depthTest: false, transparent: true, opacity: 0.9 });
+
+/** Shared per-garment active stroke so dragging across panel seams never drops points. */
+interface SharedStroke {
+  owner: string;
+  points: THREE.Vector3[];
+  pull: boolean;
+  onUpdate: (pts: THREE.Vector3[]) => void;
+}
+const activeStrokes = new Map<string, SharedStroke>();
 
 /** The frame the garment is modelled in (its form's, when fitted to one), from the graph as it is now. */
 function worldOf(id: string): THREE.Matrix4 | null {
@@ -68,7 +77,10 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
   const radius = pen ? PEN_RING : brushRadius;
   const spacing = pen ? PEN_STEP : STROKE_SPACING * brushRadius;
   const ring = useRef<THREE.Mesh>(null);
-  const stroke = useRef<{ points: THREE.Vector3[]; pull: boolean } | null>(null);
+  const ownerId = flex.name;
+  // Live stroke / arrange preview points while dragging.
+  const [livePts, setLivePts] = useState<THREE.Vector3[]>([]);
+  const shownLivePts = active ? livePts : [];
   // Where the strokes went, drawn until the garment is cut again with them.
   const [marksFor, setMarksFor] = useState<{ build: unknown; marks: THREE.Vector3[] }>({ build: rebuiltWith, marks: [] });
   const marks = marksFor.build === rebuiltWith ? marksFor.marks : [];
@@ -76,19 +88,20 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
   useEffect(() => {
     if (!active) {
       grab.current = null;
-      stroke.current = null;
+      if (node && activeStrokes.get(node.id)?.owner === ownerId) activeStrokes.delete(node.id);
       if (holdingOrbit.current) {
         holdingOrbit.current = false;
         setOrbitEnabled(true);
       }
     }
-  }, [active, setOrbitEnabled]);
+  }, [active, node, ownerId, setOrbitEnabled]);
   useEffect(() => () => {
+    if (node && activeStrokes.get(node.id)?.owner === ownerId) activeStrokes.delete(node.id);
     if (holdingOrbit.current) {
       holdingOrbit.current = false;
       setOrbitEnabled(true);
     }
-  }, [setOrbitEnabled]);
+  }, [node, ownerId, setOrbitEnabled]);
 
   const local = (e: ThreeEvent<PointerEvent>) => e.object.worldToLocal(e.point.clone());
   const place = (e: ThreeEvent<PointerEvent>, at: THREE.Vector3) => {
@@ -139,10 +152,13 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
     const move = (ev: PointerEvent) => {
       const g = grab.current, p = handHandlersRef.current.onPlane(ev);
       if (!g || !p) return;
-      if (p.distanceTo(g.path[g.path.length - 1]) > 0.01) g.path.push(p);
+      if (p.distanceTo(g.path[g.path.length - 1]) > 0.01) {
+        g.path.push(p);
+        setLivePts(g.path.slice());
+      }
     };
-    const up = () => handHandlersRef.current.commitPull();
-    const cancel = () => { grab.current = null; handHandlersRef.current.releaseOrbit(); };
+    const up = () => { setLivePts([]); handHandlersRef.current.commitPull(); };
+    const cancel = () => { grab.current = null; setLivePts([]); handHandlersRef.current.releaseOrbit(); };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', cancel);
@@ -156,11 +172,13 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
   }, [active, hand]);
 
   const commit = () => {
-    if (hand) return;
-    const s = stroke.current;
-    stroke.current = null;
+    if (hand || !node) return;
+    const s = activeStrokes.get(node.id);
+    if (!s || s.owner !== ownerId) return;
+    activeStrokes.delete(node.id);
+    setLivePts([]);
     releaseOrbit();
-    if (!s || !node?.cloth?.garment || !s.points.length) return;
+    if (!node.cloth?.garment || !s.points.length) return;
     const fresh = useStore.getState().sceneGraph?.nodes;
     let cur: SceneNode | undefined;
     walkBodiesWorld(fresh, (n) => { if (n.id === node.id) cur = n; });
@@ -179,7 +197,8 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
       if (!curve) return;
       next = { ...draft, curves: [...(draft.curves ?? []), curve] };
     } else {
-      next = { ...draft, sculpt: [...(draft.sculpt ?? []), ...strokeDabs(pts, radius, s.pull ? -strength : strength, mirror)] };
+      const merged = mergeSculptDabs(draft.sculpt ?? [], strokeDabs(pts, radius, s.pull ? -strength : strength, mirror));
+      next = { ...draft, sculpt: merged.length ? merged : undefined };
     }
     // The mirrored marks too, so both sides show what is coming.
     const shown = mirror ? [...s.points, ...pts.map((p) => new THREE.Vector3(-p[0], p[1], p[2]).applyMatrix4(world))] : s.points;
@@ -194,7 +213,11 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
   useEffect(() => {
     if (!active) return;
     const up = () => strokeHandlersRef.current.commit();
-    const cancel = () => { stroke.current = null; strokeHandlersRef.current.releaseOrbit(); };
+    const cancel = () => {
+      if (node && activeStrokes.get(node.id)?.owner === ownerId) activeStrokes.delete(node.id);
+      setLivePts([]);
+      strokeHandlersRef.current.releaseOrbit();
+    };
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', cancel);
     window.addEventListener('blur', cancel);
@@ -203,7 +226,7 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
       window.removeEventListener('pointercancel', cancel);
       window.removeEventListener('blur', cancel);
     };
-  }, [active]);
+  }, [active, node, ownerId]);
 
   const handlers = active ? {
     onPointerDown: (e: ThreeEvent<PointerEvent>) => {
@@ -226,31 +249,43 @@ export function useClothSculpt(node: SceneNode | undefined, flex: FlexInfo) {
         const sep = flex.name.lastIndexOf('__');
         const piece = sep >= 0 ? flex.name.slice(sep + 2) : flex.name;
         grab.current = { piece, at: [uv[0], uv[1]], plane: new THREE.Plane().setFromNormalAndCoplanarPoint(facing, e.point.clone()), obj: e.object, path: [at] };
+        setLivePts([at]);
         return;
       }
+      if (!node) return;
       holdingOrbit.current = true;
       setOrbitEnabled(false);
       const at = local(e);
-      stroke.current = { points: [at], pull: useGarmentSculpt.getState().pull !== e.shiftKey };
+      const shared: SharedStroke = {
+        owner: ownerId,
+        points: [at],
+        pull: useGarmentSculpt.getState().pull !== e.shiftKey,
+        onUpdate: (pts) => setLivePts(pts),
+      };
+      activeStrokes.set(node.id, shared);
+      setLivePts([at]);
       place(e, at);
     },
     onPointerMove: (e: ThreeEvent<PointerEvent>) => {
       e.stopPropagation();
       const at = local(e);
-      place(e, at);
-      const s = stroke.current;
+      if (!hand) place(e, at);
+      const s = node ? activeStrokes.get(node.id) : undefined;
       if (!s) return;
       const step = spacing, last = s.points[s.points.length - 1], d = last.distanceTo(at);
       // Evenly spaced along the drag, however fast it went.
-      for (let k = 1; k * step <= d; k++) s.points.push(last.clone().lerp(at, (k * step) / d));
+      let added = false;
+      for (let k = 1; k * step <= d; k++) { s.points.push(last.clone().lerp(at, (k * step) / d)); added = true; }
+      if (added) s.onUpdate(s.points.slice());
     },
     onPointerOut: () => { if (ring.current) ring.current.visible = false; },
   } : {};
 
-  const overlay = active || marks.length ? (
+  const overlay = active || marks.length || shownLivePts.length ? (
     <>
-      {active && <mesh ref={ring} geometry={RING_GEOM} material={RING_MAT} scale={radius} visible={false} renderOrder={10} />}
-      {marks.map((p, i) => <mesh key={i} geometry={MARK_GEOM} material={MARK_MAT} position={p} scale={0.004} />)}
+      {active && !hand && <mesh ref={ring} geometry={RING_GEOM} material={RING_MAT} scale={radius} visible={false} renderOrder={10} />}
+      {shownLivePts.map((p, i) => <mesh key={`l${i}`} geometry={MARK_GEOM} material={MARK_MAT} position={p} scale={0.0045} renderOrder={11} />)}
+      {marks.map((p, i) => <mesh key={i} geometry={MARK_GEOM} material={MARK_MAT} position={p} scale={0.004} renderOrder={11} />)}
     </>
   ) : null;
   return { handlers, overlay };

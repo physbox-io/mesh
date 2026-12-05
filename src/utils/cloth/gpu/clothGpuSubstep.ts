@@ -11,6 +11,7 @@
 
 import { GpuAir, type GpuAirData, type GpuWakeCylinder } from './clothGpuAir';
 import { GpuCcd, type GpuCcdData } from './clothGpuCcd';
+import { GPU_COMPUTE, GPU_MAP_READ, GPU_USAGE } from './clothGpuConstants';
 import { GpuContact } from './clothGpuContact';
 import { type GpuColliders } from './clothGpuColliders';
 import { GpuLayers, type GpuLayerGroupData } from './clothGpuLayers';
@@ -19,9 +20,42 @@ import { GpuPass, gpuPassOptions, type GpuPassOptions } from './clothGpuPass';
 import { GpuSelf, type GpuSelfData } from './clothGpuSelf';
 import { SUBSTEP_WORKGROUP, substepWgsl } from './clothSubstepWgsl';
 
-const USAGE = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
-const COMPUTE = 0x4, MAP_READ = 0x1;
+const USAGE = GPU_USAGE;
+const COMPUTE = GPU_COMPUTE, MAP_READ = GPU_MAP_READ;
 export const TIE_WORDS = 12;
+
+interface SubstepPipelines {
+  l0: GPUBindGroupLayout;
+  l1: GPUBindGroupLayout;
+  tick: GPUComputePipeline;
+  predict: GPUComputePipeline;
+  tiesIn: GPUComputePipeline;
+  velocity: GPUComputePipeline;
+  holdMirroredPipe: GPUComputePipeline;
+}
+
+const SUBSTEP_PIPE_CACHE = new WeakMap<GPUDevice, SubstepPipelines>();
+
+function getSubstepPipelines(device: GPUDevice): SubstepPipelines {
+  const cached = SUBSTEP_PIPE_CACHE.get(device);
+  if (cached) return cached;
+  const module = device.createShaderModule({ code: substepWgsl() });
+  const types: GPUBufferBindingType[] = ['storage', 'storage', 'storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage'];
+  const l0 = device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
+  const l1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [l0, l1] });
+  const pipe = (entryPoint: string) => device.createComputePipeline({ layout, compute: { module, entryPoint } });
+  const p: SubstepPipelines = {
+    l0, l1,
+    tick: pipe('tick'),
+    predict: pipe('predict'),
+    tiesIn: pipe('tiesIn'),
+    velocity: pipe('velocity'),
+    holdMirroredPipe: pipe('holdMirrored'),
+  };
+  SUBSTEP_PIPE_CACHE.set(device, p);
+  return p;
+}
 
 /** A tie as ClothSim holds it: its particle, where it starts, its anchor in the world this step (null: none), and its sew time. */
 export interface GpuTie { p: number; from: number[]; anchorWorld: number[] | null; sew: number }
@@ -84,15 +118,10 @@ export class GpuSubstep {
     this.params = buf(48, USAGE.UNIFORM | USAGE.COPY_DST);
     this.writeParams(o.windSpeed);
 
-    const module = device.createShaderModule({ code: substepWgsl() });
-    const types: GPUBufferBindingType[] = ['storage', 'storage', 'storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage'];
-    const l0 = device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
-    const l1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [l0, l1] });
-    const pipe = (entryPoint: string) => device.createComputePipeline({ layout, compute: { module, entryPoint } });
-    this.tick = pipe('tick'); this.predict = pipe('predict'); this.tiesIn = pipe('tiesIn'); this.velocity = pipe('velocity'); this.holdMirroredPipe = pipe('holdMirrored');
-    this.g0 = device.createBindGroup({ layout: l0, entries: [this.pos, this.prev, this.vel, this.ext, this.floatUntil, this.clock, this.ties, this.mirrorPairs].map((buffer, binding) => ({ binding, resource: { buffer } })) });
-    this.g1 = device.createBindGroup({ layout: l1, entries: [{ binding: 0, resource: { buffer: this.params } }] });
+    const pipes = getSubstepPipelines(device);
+    this.tick = pipes.tick; this.predict = pipes.predict; this.tiesIn = pipes.tiesIn; this.velocity = pipes.velocity; this.holdMirroredPipe = pipes.holdMirroredPipe;
+    this.g0 = device.createBindGroup({ layout: pipes.l0, entries: [this.pos, this.prev, this.vel, this.ext, this.floatUntil, this.clock, this.ties, this.mirrorPairs].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+    this.g1 = device.createBindGroup({ layout: pipes.l1, entries: [{ binding: 0, resource: { buffer: this.params } }] });
   }
 
   private writeParams(windSpeed: number) {
@@ -103,8 +132,9 @@ export class GpuSubstep {
     this.device.queue.writeBuffer(this.params, 0, pa);
   }
 
-  /** Updates aerodynamic wind/density/wakes and velocity wind-cap. */
-  setAirEnv(wind: readonly [number, number, number], airDensity: number, settled = true, wakes: readonly GpuWakeCylinder[] = []) {
+  /** Updates aerodynamic wind/density/wakes, gravity, and velocity wind-cap. */
+  setAirEnv(wind: readonly [number, number, number], airDensity: number, settled = true, wakes: readonly GpuWakeCylinder[] = [], gravity?: readonly number[]) {
+    if (gravity) { this.gravity[0] = gravity[0]; this.gravity[1] = gravity[1]; this.gravity[2] = gravity[2]; }
     this.writeParams(Math.hypot(wind[0], wind[1], wind[2]));
     this.air?.setEnv(wind, airDensity, settled, wakes);
   }

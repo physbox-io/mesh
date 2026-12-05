@@ -51,7 +51,6 @@ let wantedIterations = 1;
  * further, as a GPU can afford).
  */
 export function setClothBackend(kind: ClothBackendKind, iterations = 1): void { wanted = kind; wantedIterations = Math.max(1, Math.floor(iterations)); }
-export function clothBackendWanted(): ClothBackendKind { return wanted; }
 
 /** The backend for a cloth with these arrays. */
 export function clothBackend(

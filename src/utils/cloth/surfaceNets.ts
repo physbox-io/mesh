@@ -9,7 +9,7 @@
  */
 
 import { sampleGridXYZ, type Grid } from './formSdf';
-import { undoCrossingMoves } from './clothUntangle';
+import { undoCrossingMoves, untangleMesh } from './clothUntangle';
 
 export function surfaceNet(g: Grid, f: Float32Array, relax = 4): { points: number[][]; tris: number[] } {
   const [nx, ny, nz] = g.dims, h = g.h;
@@ -120,6 +120,8 @@ export function surfaceNet(g: Grid, f: Float32Array, relax = 4): { points: numbe
   }
   const project = ontoField(g, f);
   const e = g.h * 0.5, inv2e = 1 / (2 * e);
+  const uMesh = relax > 0 ? untangleMesh(points.length, Int32Array.from(tris), []) : undefined;
+  const uBuf = relax > 0 ? new Float64Array(3 * points.length) : undefined;
   for (let it = 0; it < relax; it++) {
     const next: number[][] = new Array(points.length);
     for (let i = 0; i < points.length; i++) {
@@ -144,7 +146,7 @@ export function surfaceNet(g: Grid, f: Float32Array, relax = 4): { points: numbe
     const was = points.slice();
     for (let i = 0; i < points.length; i++) points[i] = next[i];
     // Never through itself: off the grid it is not, and a step that took it there is undone where it did.
-    undoCrossingMoves(points, was, tris);
+    undoCrossingMoves(points, was, tris, uMesh, uBuf);
   }
   return { points, tris };
 }

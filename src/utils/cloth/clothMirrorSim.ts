@@ -90,8 +90,8 @@ export function mirrorCloth(
     c.sumW += w[i];
   }
 
-  const pairKey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
-  const edgeRest = new Map<string, number>();
+  const pairKey = (a: number, b: number) => (a < b ? a * n + b : b * n + a);
+  const edgeRest = new Map<number, number>();
   const compEdges = new Map<number, number[]>();
   for (let k = 0; k < ne; k++) {
     const a = edges[2 * k], b = edges[2 * k + 1];
@@ -101,7 +101,7 @@ export function mirrorCloth(
     if (!arr) { arr = []; compEdges.set(r, arr); }
     arr.push(k);
   }
-  const stitched = new Set<string>();
+  const stitched = new Set<number>();
   const compStitches = new Map<number, number[]>();
   for (let k = 0; k < Math.floor(stitches.length / 2); k++) {
     const a = stitches[2 * k], b = stitches[2 * k + 1];
@@ -138,15 +138,17 @@ export function mirrorCloth(
   const mirror = new Int32Array(n).fill(-1);
   const particleCx = new Float64Array(n);
 
+  const cellHash = (ix: number, iy: number, iz: number) => ((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) | 0;
+
   /** Attempts to mirror `srcPts` onto `dstPts` (which may be identical for self-mirroring) across `x = cx`. */
   const tryMatchGroup = (ptsAll: number[], compIds: number[], cxRaw: number, crossOnly: boolean): boolean => {
     const cx = Math.abs(cxRaw) < 1e-14 ? 0 : cxRaw;
-    const buckets = new Map<string, number[]>();
+    const buckets = new Map<number, number[]>();
     for (const j of ptsAll) {
       const ix = Math.round(x[3 * j] * 1e5);
       const iy = Math.round(x[3 * j + 1] * 1e5);
       const iz = Math.round(x[3 * j + 2] * 1e5);
-      const key = `${ix},${iy},${iz}`;
+      const key = cellHash(ix, iy, iz);
       let b = buckets.get(key);
       if (!b) { b = []; buckets.set(key, b); }
       b.push(j);
@@ -160,7 +162,7 @@ export function mirrorCloth(
       for (let dx = -1; dx <= 1; dx++) {
         for (let dy = -1; dy <= 1; dy++) {
           for (let dz = -1; dz <= 1; dz++) {
-            const cell = buckets.get(`${bx + dx},${by + dy},${bz + dz}`);
+            const cell = buckets.get(cellHash(bx + dx, by + dy, bz + dz));
             if (!cell) continue;
             for (const j of cell) {
               if (crossOnly && find(j) === ri) continue;

@@ -921,7 +921,7 @@ export function clothModel(node: SceneNode, world: THREE.Matrix4, scene: SceneNo
  * `clothModelWorker` can fan their ARAP flattens out across idle worker slots.
  * Returns null when the node is not a garment or has fewer than 2 independent panels.
  */
-export function prepareGarmentFlattenTasks(node: SceneNode, scene: SceneNode[]): { panelIndices: number[]; tasks: FlattenTask[] } | null {
+export function prepareGarmentFlattenTasks(node: SceneNode, scene: SceneNode[]): { panelIndices: number[]; tasks: FlattenTask[]; shell: GarmentShell } | null {
   const spec = node.cloth;
   if (!spec?.garment) return null;
   const name = node.name || node.id;
@@ -972,7 +972,7 @@ export function prepareGarmentFlattenTasks(node: SceneNode, scene: SceneNode[]):
   });
   if (tasks.length < 2) return null;
   if (!name) return null;
-  return { panelIndices, tasks };
+  return { panelIndices, tasks, shell };
 }
 
 /**
@@ -994,14 +994,14 @@ export async function clothModelAsync(
       if (results && results.length === prep.tasks.length) {
         const preFlattened = new Map<number, FlatPiece>();
         for (let i = 0; i < prep.panelIndices.length; i++) preFlattened.set(prep.panelIndices[i], results[i]);
-        return clothMemoised('clothModel', [node, Array.from(world.elements), scene], () => modelCloth(node, world, scene, preFlattened));
+        return clothMemoised('clothModel', [node, Array.from(world.elements), scene], () => modelCloth(node, world, scene, preFlattened, prep.shell));
       }
     }
   }
   return clothModel(node, world, scene);
 }
 
-function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], preFlattened?: Map<number, FlatPiece>): ClothModel {
+function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], preFlattened?: Map<number, FlatPiece>, preShell?: GarmentShell): ClothModel {
   const spec = node.cloth!;
   // A kind or fabric that is not one stops here in words: read off undefined, it hung the worker.
   assertClothSpec(spec, node.name || node.id);
@@ -1108,7 +1108,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     const quilting = quiltingSettings(spec.garment);
     const hasQuiltPuff = !asPieces && !!quilting && quilting.puff > 0;
     const standLayer = (spec.layer ?? 0) + (hasQuiltPuff ? liningRoom(material.thickness) / LAYER_GAP : 0);
-    const shell = paintlessShell({ ...spec.garment, material: materialName }, form.bodyForm, standLayer, material, Object.keys(fabrics ?? {}));
+    const shell = preShell ?? paintlessShell({ ...spec.garment, material: materialName }, form.bodyForm, standLayer, material, Object.keys(fabrics ?? {}));
     if (shell.warnings?.length) warnings.push(...shell.warnings);
     if (shell.part?.length) garmentParts = [...new Set(shell.part)];
     if (shell.draftedAtElbow) draftedAtElbow = true;

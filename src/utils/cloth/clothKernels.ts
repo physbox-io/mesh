@@ -179,6 +179,28 @@ export function solveRodBendsRange(S: ConstraintArrays, k0: number, k1: number, 
 /** Stiffness-proportional Rayleigh bending damping relaxation time (s): gamma = BEND_DAMP_TAU / h. */
 export const BEND_DAMP_TAU = 0.0005;
 
+/** Recomputes `bendCurC[s]` from current positions `x` so Rayleigh bending damping starts with zero spurious impulse after teleports/restores. */
+export function syncBendCurC(S: Pick<ConstraintArrays, 'x' | 'bends' | 'bendCurC'>) {
+  const x = S.x, Q = S.bends, BC = S.bendCurC;
+  const count = BC.length;
+  for (let s = 0; s < count; s++) {
+    const s4 = 4 * s;
+    const i0 = 3 * Q[s4], i1 = 3 * Q[s4 + 1], i2 = 3 * Q[s4 + 2], i3 = 3 * Q[s4 + 3];
+    const x0x = x[i0], x0y = x[i0 + 1], x0z = x[i0 + 2];
+    const ex = x[i1] - x0x, ey = x[i1 + 1] - x0y, ez = x[i1 + 2] - x0z;
+    const l2 = ex * ex + ey * ey + ez * ez;
+    if (l2 < 1e-16) continue;
+    const e1x = x[i2] - x0x, e1y = x[i2 + 1] - x0y, e1z = x[i2 + 2] - x0z;
+    const e2x = x[i3] - x0x, e2y = x[i3 + 1] - x0y, e2z = x[i3 + 2] - x0z;
+    const n1x = ey * e1z - ez * e1y, n1y = ez * e1x - ex * e1z, n1z = ex * e1y - ey * e1x;
+    const n2x = e2y * ez - e2z * ey, n2y = e2z * ex - e2x * ez, n2z = e2x * ey - e2y * ex;
+    if (n1x * n1x + n1y * n1y + n1z * n1z < 1e-20 || n2x * n2x + n2y * n2y + n2z * n2z < 1e-20) continue;
+    const dotN = n1x * n2x + n1y * n2y + n1z * n2z;
+    const sinScaled = (n1x * e2x + n1y * e2y + n1z * e2z) * Math.sqrt(l2);
+    BC[s] = Math.atan2(sinScaled, dotN);
+  }
+}
+
 /**
  * XPBD dihedral-angle bending s0..s1 (Bridson 2003 / Müller XPBD) with
  * unconditionally stable implicit Rayleigh damping (Macklin et al. 2016):
@@ -515,7 +537,7 @@ export function collideRange(S: ContactArrays, a0: number, a1: number, margin: n
     const d4 = (we[o16 + 4] - pe[o16 + 4]) * ms, d5 = (we[o16 + 5] - pe[o16 + 5]) * ms, d6 = (we[o16 + 6] - pe[o16 + 6]) * ms;
     const d8 = (we[o16 + 8] - pe[o16 + 8]) * ms, d9 = (we[o16 + 9] - pe[o16 + 9]) * ms, d10 = (we[o16 + 10] - pe[o16 + 10]) * ms;
     const d12 = (we[o16 + 12] - pe[o16 + 12]) * ms, d13 = (we[o16 + 13] - pe[o16 + 13]) * ms, d14 = (we[o16 + 14] - pe[o16 + 14]) * ms;
-    const moved = Math.abs(d12) + Math.abs(d13) + Math.abs(d14) + Math.abs(d0) + Math.abs(d5) + Math.abs(d10) > 1e-12;
+    const moved = Math.abs(d12) + Math.abs(d13) + Math.abs(d14) + Math.abs(d0) + Math.abs(d5) + Math.abs(d10) + Math.abs(d1) + Math.abs(d2) + Math.abs(d6) > 1e-12;
     const e0 = e[o16], e1 = e[o16 + 1], e2 = e[o16 + 2], e4 = e[o16 + 4], e5 = e[o16 + 5], e6 = e[o16 + 6];
     const e8 = e[o16 + 8], e9 = e[o16 + 9], e10 = e[o16 + 10], e12 = e[o16 + 12], e13 = e[o16 + 13], e14 = e[o16 + 14];
     const w0 = we[o16], w1 = we[o16 + 1], w2 = we[o16 + 2], w4 = we[o16 + 4], w5 = we[o16 + 5], w6 = we[o16 + 6];

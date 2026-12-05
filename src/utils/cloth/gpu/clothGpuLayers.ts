@@ -5,18 +5,57 @@
  * writing into GpuContact's contactN / contactDisp buffers for Coulomb friction.
  */
 
+import { GPU_COMPUTE, GPU_USAGE } from './clothGpuConstants';
 import { GpuBoxHash } from './clothGpuHash';
 import { LAYER_WORKGROUP, layerForwardWgsl, layerRecipApplyWgsl, layerRecipWgsl, layerSearchWgsl } from './clothLayerWgsl';
 
-const USAGE = { COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
-const COMPUTE = 0x4;
+const USAGE = GPU_USAGE;
+const COMPUTE = GPU_COMPUTE;
 
 export const LAYER_CELL = 0.04;
 export const LAYER_INV_CELL = 1 / LAYER_CELL;
+/** Coarser cell size during deep 80 mm settle so each triangle spans <= 27 cells instead of 125-216 (prevents hash overflow). */
+export const LAYER_SETTLE_CELL = 0.12;
+export const LAYER_SETTLE_INV_CELL = 1 / LAYER_SETTLE_CELL;
 export const LAYER_REBUILD = 4;
 export const LAYER_MOVE_MARGIN = 0.008;
 export const LAYER_MAX_DEPTH = 0.03;
 export const LAYER_SETTLE_DEPTH = 0.08;
+
+interface LayerPipelines {
+  lParam: GPUBindGroupLayout;
+  lSearch: GPUBindGroupLayout;
+  lForward: GPUBindGroupLayout;
+  lRecip: GPUBindGroupLayout;
+  lApply: GPUBindGroupLayout;
+  searchPipe: GPUComputePipeline;
+  forwardPipe: GPUComputePipeline;
+  recipPipe: GPUComputePipeline;
+  recipApplyPipe: GPUComputePipeline;
+}
+
+const LAYER_PIPE_CACHE = new WeakMap<GPUDevice, LayerPipelines>();
+
+function getLayerPipelines(device: GPUDevice): LayerPipelines {
+  const cached = LAYER_PIPE_CACHE.get(device);
+  if (cached) return cached;
+  const lParam = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
+  const mkLayout = (types: GPUBufferBindingType[]) =>
+    device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
+  const lSearch = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+  const lForward = mkLayout(['storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage', 'read-only-storage', 'read-only-storage']);
+  const lRecip = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+  const lApply = mkLayout(['storage', 'storage', 'storage', 'storage']);
+  const p: LayerPipelines = {
+    lParam, lSearch, lForward, lRecip, lApply,
+    searchPipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lSearch, lParam] }), compute: { module: device.createShaderModule({ code: layerSearchWgsl() }), entryPoint: 'layerSearch' } }),
+    forwardPipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lForward, lParam] }), compute: { module: device.createShaderModule({ code: layerForwardWgsl() }), entryPoint: 'layerForwardPush' } }),
+    recipPipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lRecip, lParam] }), compute: { module: device.createShaderModule({ code: layerRecipWgsl() }), entryPoint: 'layerRecipPush' } }),
+    recipApplyPipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lApply, lParam] }), compute: { module: device.createShaderModule({ code: layerRecipApplyWgsl() }), entryPoint: 'layerRecipApply' } }),
+  };
+  LAYER_PIPE_CACHE.set(device, p);
+  return p;
+}
 
 export interface GpuLayerGroupData {
   np: number;
@@ -109,19 +148,12 @@ export class GpuLayers {
     const hasRecip = o.groups.some((g) => g.pushTris);
     this.delta = hasRecip ? buf(48 * Math.max(1, o.nParticles)) : null;
 
-    const lParam = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
-    const mkLayout = (types: GPUBufferBindingType[]) =>
-      device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
-
-    const lSearch = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
-    const lForward = mkLayout(['storage', 'read-only-storage', 'storage', 'storage', 'read-only-storage', 'read-only-storage', 'read-only-storage']);
-    const lRecip = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
-    const lApply = mkLayout(['storage', 'storage', 'storage', 'storage']);
-
-    this.searchPipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lSearch, lParam] }), compute: { module: device.createShaderModule({ code: layerSearchWgsl() }), entryPoint: 'layerSearch' } });
-    this.forwardPipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lForward, lParam] }), compute: { module: device.createShaderModule({ code: layerForwardWgsl() }), entryPoint: 'layerForwardPush' } });
-    this.recipPipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lRecip, lParam] }), compute: { module: device.createShaderModule({ code: layerRecipWgsl() }), entryPoint: 'layerRecipPush' } });
-    this.recipApplyPipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lApply, lParam] }), compute: { module: device.createShaderModule({ code: layerRecipApplyWgsl() }), entryPoint: 'layerRecipApply' } });
+    const pipes = getLayerPipelines(device);
+    const { lParam, lSearch, lForward, lRecip, lApply } = pipes;
+    this.searchPipe = pipes.searchPipe;
+    this.forwardPipe = pipes.forwardPipe;
+    this.recipPipe = pipes.recipPipe;
+    this.recipApplyPipe = pipes.recipApplyPipe;
 
     const bg = (layout: GPUBindGroupLayout, bufs: GPUBuffer[]) =>
       device.createBindGroup({ layout, entries: bufs.map((buffer, binding) => ({ binding, resource: { buffer } })) });
@@ -132,9 +164,10 @@ export class GpuLayers {
       const deep = settle && !g.pushTris && g.outward;
       const reach = deep ? LAYER_SETTLE_DEPTH : (g.pushTris || g.outward) ? o.thickness * 2.5 : o.thickness * 2;
       const maxDepth = deep ? LAYER_SETTLE_DEPTH : LAYER_MAX_DEPTH;
+      const invCell = deep ? LAYER_SETTLE_INV_CELL : LAYER_INV_CELL;
       const ab = new ArrayBuffer(64), u = new Uint32Array(ab), f = new Float32Array(ab);
       u.set([g.np, g.nt, o.nParticles, hash.mask, hash.maxEntries, g.outward ? 1 : 0, settled ? 1 : 0, 0]);
-      f[8] = LAYER_INV_CELL; f[9] = reach * reach; f[10] = maxDepth; f[11] = o.thickness; f[12] = o.thickness * 1.2;
+      f[8] = invCell; f[9] = reach * reach; f[10] = maxDepth; f[11] = o.thickness; f[12] = o.thickness * 1.2;
       const b = buf(64, USAGE.UNIFORM | USAGE.COPY_DST);
       device.queue.writeBuffer(b, 0, ab);
       return b;
@@ -152,6 +185,7 @@ export class GpuLayers {
         vertsPer: 3,
         margin: liveReach + 1.5 * LAYER_MOVE_MARGIN,
         invCell: LAYER_INV_CELL,
+        maxEntries: Math.max(8192, 32 * g.nt),
       });
       const paramsLive = makeParamBuf(g, hash, false, true);
       const paramsSettle = makeParamBuf(g, hash, true, false);
@@ -176,7 +210,7 @@ export class GpuLayers {
     for (const g of this.groups) {
       const deep = settle && !g.data.pushTris && g.data.outward;
       const reach = deep ? LAYER_SETTLE_DEPTH : (g.data.pushTris || g.data.outward) ? this.thickness * 2.5 : this.thickness * 2;
-      g.hash.setParams(reach + 1.5 * LAYER_MOVE_MARGIN, LAYER_INV_CELL);
+      g.hash.setParams(reach + 1.5 * LAYER_MOVE_MARGIN, deep ? LAYER_SETTLE_INV_CELL : LAYER_INV_CELL);
     }
   }
 

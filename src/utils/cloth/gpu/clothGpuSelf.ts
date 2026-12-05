@@ -4,11 +4,54 @@
  * hash and sagitta rebuild every REBUILD = 4 substeps on the GPU.
  */
 
+import { GPU_COMPUTE, GPU_USAGE } from './clothGpuConstants';
 import { GpuBoxHash } from './clothGpuHash';
 import { SELF_WORKGROUP, sagittaWgsl, selfApplyWgsl, selfPushWgsl, selfSearchWgsl } from './clothSelfWgsl';
 
-const USAGE = { COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
-const COMPUTE = 0x4;
+const USAGE = GPU_USAGE;
+const COMPUTE = GPU_COMPUTE;
+
+interface SelfPipelines {
+  lParam: GPUBindGroupLayout;
+  lSearch: GPUBindGroupLayout;
+  lPush: GPUBindGroupLayout;
+  lApply: GPUBindGroupLayout;
+  lSag: GPUBindGroupLayout;
+  searchPipe: GPUComputePipeline;
+  pushPipe: GPUComputePipeline;
+  applyPipe: GPUComputePipeline;
+  sagNormPipe: GPUComputePipeline;
+  sagExtraPipe: GPUComputePipeline;
+}
+
+const SELF_PIPE_CACHE = new WeakMap<GPUDevice, SelfPipelines>();
+
+function getSelfPipelines(device: GPUDevice): SelfPipelines {
+  const cached = SELF_PIPE_CACHE.get(device);
+  if (cached) return cached;
+  const lParam = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
+  const mkLayout = (types: GPUBufferBindingType[]) =>
+    device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
+  const lSearch = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+  const lPush = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+  const lApply = mkLayout(['storage', 'storage']);
+  const lSag = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
+  const searchMod = device.createShaderModule({ code: selfSearchWgsl() });
+  const pushMod = device.createShaderModule({ code: selfPushWgsl() });
+  const applyMod = device.createShaderModule({ code: selfApplyWgsl() });
+  const sagMod = device.createShaderModule({ code: sagittaWgsl() });
+  const sagPL = device.createPipelineLayout({ bindGroupLayouts: [lSag, lParam] });
+  const p: SelfPipelines = {
+    lParam, lSearch, lPush, lApply, lSag,
+    searchPipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lSearch, lParam] }), compute: { module: searchMod, entryPoint: 'selfSearch' } }),
+    pushPipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lPush, lParam] }), compute: { module: pushMod, entryPoint: 'selfPush' } }),
+    applyPipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lApply, lParam] }), compute: { module: applyMod, entryPoint: 'selfApply' } }),
+    sagNormPipe: device.createComputePipeline({ layout: sagPL, compute: { module: sagMod, entryPoint: 'sagittaNormals' } }),
+    sagExtraPipe: device.createComputePipeline({ layout: sagPL, compute: { module: sagMod, entryPoint: 'sagittaExtra' } }),
+  };
+  SELF_PIPE_CACHE.set(device, p);
+  return p;
+}
 
 export const SELF_CELL = 0.03;
 export const SELF_INV_CELL = 1 / SELF_CELL;
@@ -233,35 +276,21 @@ export class GpuSelf {
     this.sagParams = buf(48, USAGE.UNIFORM | USAGE.COPY_DST);
     device.queue.writeBuffer(this.sagParams, 0, gp);
 
-    const lParam = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
-    const mkLayout = (types: GPUBufferBindingType[]) =>
-      device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
-
-    const lSearch = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
-    const lPush = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
-    const lApply = mkLayout(['storage', 'storage']);
-    const lSag = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage', 'storage']);
-
-    const searchMod = device.createShaderModule({ code: selfSearchWgsl() });
-    const pushMod = device.createShaderModule({ code: selfPushWgsl() });
-    const applyMod = device.createShaderModule({ code: selfApplyWgsl() });
-    const sagMod = device.createShaderModule({ code: sagittaWgsl() });
-
-    this.searchPipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lSearch, lParam] }), compute: { module: searchMod, entryPoint: 'selfSearch' } });
-    this.pushPipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lPush, lParam] }), compute: { module: pushMod, entryPoint: 'selfPush' } });
-    this.applyPipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lApply, lParam] }), compute: { module: applyMod, entryPoint: 'selfApply' } });
-    const sagPL = device.createPipelineLayout({ bindGroupLayouts: [lSag, lParam] });
-    this.sagNormPipe = device.createComputePipeline({ layout: sagPL, compute: { module: sagMod, entryPoint: 'sagittaNormals' } });
-    this.sagExtraPipe = device.createComputePipeline({ layout: sagPL, compute: { module: sagMod, entryPoint: 'sagittaExtra' } });
+    const pipes = getSelfPipelines(device);
+    this.searchPipe = pipes.searchPipe;
+    this.pushPipe = pipes.pushPipe;
+    this.applyPipe = pipes.applyPipe;
+    this.sagNormPipe = pipes.sagNormPipe;
+    this.sagExtraPipe = pipes.sagExtraPipe;
 
     const bg = (layout: GPUBindGroupLayout, bufs: GPUBuffer[]) =>
       device.createBindGroup({ layout, entries: bufs.map((buffer, binding) => ({ binding, resource: { buffer } })) });
-    this.gSearch = bg(lSearch, [o.pos, this.meta, this.topo, this.hash.boxes, this.hash.start, this.hash.entries, this.found]);
-    this.gPush = bg(lPush, [o.pos, o.prev, o.extra, this.meta, this.topo, this.found, this.delta]);
-    this.gApply = bg(lApply, [o.pos, this.delta]);
-    this.gSag = bg(lSag, [o.pos, this.topo, this.sagTopo, this.allHalf, this.normals, o.extra]);
-    this.gSelfParam = bg(lParam, [this.selfParams]);
-    this.gSagParam = bg(lParam, [this.sagParams]);
+    this.gSearch = bg(pipes.lSearch, [o.pos, this.meta, this.topo, this.hash.boxes, this.hash.start, this.hash.entries, this.found]);
+    this.gPush = bg(pipes.lPush, [o.pos, o.prev, o.extra, this.meta, this.topo, this.found, this.delta]);
+    this.gApply = bg(pipes.lApply, [o.pos, this.delta]);
+    this.gSag = bg(pipes.lSag, [o.pos, this.topo, this.sagTopo, this.allHalf, this.normals, o.extra]);
+    this.gSelfParam = bg(pipes.lParam, [this.selfParams]);
+    this.gSagParam = bg(pipes.lParam, [this.sagParams]);
   }
 
   /** Reset rebuild cadence (e.g. after uploading a fresh state). */

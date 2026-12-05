@@ -22,6 +22,7 @@
 import type { BodyFormMeasurements, GarmentCollar, GarmentLapels, GarmentPlane } from '../../types/cloth';
 import type { BodyLandmarks } from './bodyForm';
 import { bodyFormSection } from './bodyForm';
+import { closestOnTri } from './clothColliders';
 import { meshOutline } from './clothMesh';
 import { flattenPanel } from './garmentFlatten';
 import { flatTack, nearestTack, type AddOnPiece, type AddOnTack, type HostPanel } from './garmentAddOns';
@@ -136,8 +137,10 @@ export function lapelPieces(lapels: GarmentLapels, runs: number[][], hostPanels:
       if (!tri.some((i) => onRun.has(i))) continue;
       for (const i of tri) { inner[0] += worn.uv[i][0]; inner[1] += worn.uv[i][1]; nIn++; }
     }
+    if (nIn === 0) continue;
     inner[0] /= nIn; inner[1] /= nIn;
     const q0 = q[0], qe = q[q.length - 1], A = Math.hypot(qe[0] - q0[0], qe[1] - q0[1]);
+    if (A < 1e-12) continue;
     const ea = [(qe[0] - q0[0]) / A, (qe[1] - q0[1]) / A];
     let ew = [-ea[1], ea[0]];
     const mid = [(q0[0] + qe[0]) / 2, (q0[1] + qe[1]) / 2];
@@ -399,16 +402,18 @@ function surfaceOf(points: number[][], tris: number[], normals: number[][]) {
   const margin = maxR + cell * Math.SQRT2;
   return (p: V3): { p: V3; n: V3 } => {
     let best = { d: Infinity, p, n: [0, 0, 1] };
+    const qTmp = [0, 0, 0];
     const test = (t: number) => {
       const a = points[tris[t]], b = points[tris[t + 1]], c = points[tris[t + 2]];
-      const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
-      const d1 = dot(ab, ap), d2 = dot(ac, ap), d3 = dot(ab, ab), d4 = dot(ab, ac), d5 = dot(ac, ac), den = d3 * d5 - d4 * d4;
-      let v = den > 1e-14 ? (d5 * d1 - d4 * d2) / den : 0, w = den > 1e-14 ? (d3 * d2 - d4 * d1) / den : 0;
-      v = Math.max(0, Math.min(1, v)); w = Math.max(0, Math.min(1 - v, w));
-      const q = add(add(a, ab, v), ac, w), d = len(sub(q, p));
+      closestOnTri(p[0], p[1], p[2], a, b, c, qTmp);
+      const d = Math.hypot(qTmp[0] - p[0], qTmp[1] - p[1], qTmp[2] - p[2]);
       if (d < best.d) {
+        const ab = sub(b, a), ac = sub(c, a), aq = sub(qTmp, a);
+        const d1 = dot(ab, aq), d2 = dot(ac, aq), d3 = dot(ab, ab), d4 = dot(ab, ac), d5 = dot(ac, ac), den = d3 * d5 - d4 * d4;
+        const v = den > 1e-14 ? Math.max(0, Math.min(1, (d5 * d1 - d4 * d2) / den)) : 0;
+        const w = den > 1e-14 ? Math.max(0, Math.min(1 - v, (d3 * d2 - d4 * d1) / den)) : 0;
         const na = normals[tris[t]], nb = normals[tris[t + 1]], nc = normals[tris[t + 2]];
-        best = { d, p: q, n: unit([0, 1, 2].map((k) => na[k] * (1 - v - w) + nb[k] * v + nc[k] * w)) };
+        best = { d, p: [qTmp[0], qTmp[1], qTmp[2]], n: unit([0, 1, 2].map((k) => na[k] * (1 - v - w) + nb[k] * v + nc[k] * w)) };
       }
     };
     const ci = p.map((v) => Math.floor(v / cell));
@@ -473,6 +478,7 @@ interface NeckPoint { pos: V3; ref: NeckRef; shell?: number; lapel?: LapelBuilt 
 
 /** Least-squares rigid fit of 2D points `a` onto `b` (mirrored first, if `mirror`), as a map. */
 function fit2(a: number[][], b: number[][], mirror: boolean): (p: number[]) => number[] {
+  if (!a.length || !b.length) return (p) => p.slice();
   const ca = [0, 1].map((k) => a.reduce((s, p) => s + p[k], 0) / a.length), cb = [0, 1].map((k) => b.reduce((s, p) => s + p[k], 0) / b.length);
   const best = [mirror ? -1 : 1].map((m) => {
     let sc = 0, ss = 0;
@@ -685,7 +691,8 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
     // The stand from the centre back's height to the fronts'; a shawl's
     // whole collar narrowing along each gorge to two fifths at the lapel's
     // point, its corner rounded off there; along a gorge, the stand a crease.
-    const toFront = Math.min(1, Math.abs(arc[i] - cbArc) / (arc[i] < cbArc ? cbArc : total - cbArc)), ease = toFront * toFront * (3 - 2 * toFront);
+    const spanDen = Math.max(1e-12, arc[i] < cbArc ? cbArc : total - cbArc);
+    const toFront = Math.min(1, Math.abs(arc[i] - cbArc) / spanDen), ease = toFront * toFront * (3 - 2 * toFront);
     const narrow = shawl ? 1 - 0.6 * gorgeFrac[i] : 1;
     const hFull = (hBack + (hFront - hBack) * ease) * narrow;
     const h = hFull <= 0 ? hFull : Math.max(Math.min(hFull, MIN_STAND), hFull * standOnGorge(i)), Fi = F * narrow;
@@ -1002,13 +1009,16 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
           return pn;
         };
         const pairs = onFront.map((i) => [half.uv[half.loc(i, 0)], frontUv(i)] as const).filter((pr): pr is readonly [number[], number[]] => !!pr[1]);
-        const c = Math.floor((i0 + i1) / 2), ta = half.start[half.loc(c, 0)], tb = half.start[half.loc(c + 1, 0)], tc = half.start[half.loc(c + 1, 1)];
-        const wound = cross(sub(tb, ta), sub(tc, ta)), radial = ctx.fromWorld(ta);
-        const inward = dot(wound, [radial[0], radial[1] - neck.centreY(radial[2]), 0]) < 0;
-        const place = fit2(pairs.map((pr) => pr[0]), pairs.map((pr) => pr[1]), inward);
-        half.uv = half.uv.map(place);
-        half.joinPanel = lapel.piece.joinPanel;
-        half.joinPath = path;
+        if (pairs.length > 0 && i1 > i0) {
+          const c = Math.min(i1 - 1, Math.floor((i0 + i1) / 2));
+          const ta = half.start[half.loc(c, 0)], tb = half.start[half.loc(c + 1, 0)], tc = half.start[half.loc(c + 1, 1)];
+          const wound = cross(sub(tb, ta), sub(tc, ta)), radial = ctx.fromWorld(ta);
+          const inward = dot(wound, [radial[0], radial[1] - neck.centreY(radial[2]), 0]) < 0;
+          const place = fit2(pairs.map((pr) => pr[0]), pairs.map((pr) => pr[1]), inward);
+          half.uv = half.uv.map(place);
+          half.joinPanel = lapel.piece.joinPanel;
+          half.joinPath = path;
+        }
       }
       halves.push(half);
     }

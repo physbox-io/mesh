@@ -30,8 +30,6 @@ export function gridOver(lo: number[], hi: number[], h: number): Grid {
   return { min, h, dims };
 }
 
-export const gridPoint = (g: Grid, i: number, j: number, k: number) => [g.min[0] + i * g.h, g.min[1] + j * g.h, g.min[2] + k * g.h];
-
 /** Signed distance on the grid (negative inside), for one closed mesh. */
 export function meshSdf(g: Grid, points: number[][], tris: ArrayLike<number>, band = 0, near?: Int32Array, unsignedOnly = false): Float32Array {
   const dims = g.dims, nx = dims[0], ny = dims[1], nz = dims[2], h = g.h, invH = 1 / h, N = nx * ny * nz, nyNx = nx * ny;

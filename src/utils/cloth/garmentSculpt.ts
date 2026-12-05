@@ -92,3 +92,35 @@ export function strokeDabs(points: number[][], radius: number, strength: number,
   const round = (v: number) => Math.round(v * 1e4) / 1e4;
   return points.map((p) => ({ at: [round(p[0]), round(p[1]), round(p[2])], radius: round(radius), amount: round(strength * scale), ...(mirror ? {} : { mirror: false }) }));
 }
+
+/**
+ * Appends `added` dabs to `existing`, coalescing any dab within `0.25 * radius`
+ * of an existing dab with matching `mirror` and similar `radius` (within 25%)
+ * and pruning cancelled near-zero dabs (`|amount| < 0.5 mm`). Prevents unbounded
+ * dab growth across repeated strokes.
+ */
+export function mergeSculptDabs(existing: readonly GarmentSculpt[], added: readonly GarmentSculpt[]): GarmentSculpt[] {
+  const round = (v: number) => Math.round(v * 1e4) / 1e4;
+  const out: GarmentSculpt[] = existing.map((d) => ({ ...d, at: Array.isArray(d.at) ? [d.at[0], d.at[1], d.at[2]] : d.at }));
+  for (const d of added) {
+    const dMir = d.mirror !== false;
+    let merged = false;
+    if (Array.isArray(d.at)) {
+      for (let i = out.length - 1; i >= 0; i--) {
+        const e = out[i];
+        if (!Array.isArray(e.at)) continue;
+        if ((e.mirror !== false) !== dMir) continue;
+        if (Math.abs(e.radius - d.radius) > 0.25 * Math.max(e.radius, d.radius)) continue;
+        const dist = Math.hypot(e.at[0] - d.at[0], e.at[1] - d.at[1], e.at[2] - d.at[2]);
+        if (dist <= 0.25 * Math.min(e.radius, d.radius)) {
+          e.amount = round(e.amount + d.amount);
+          e.radius = round(0.5 * (e.radius + d.radius));
+          merged = true;
+          break;
+        }
+      }
+    }
+    if (!merged) out.push({ ...d, at: Array.isArray(d.at) ? [d.at[0], d.at[1], d.at[2]] : d.at });
+  }
+  return out.filter((d) => Math.abs(d.amount) >= 0.0005);
+}

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import type { GarmentDraft } from '../../types/cloth';
 import { useGarmentSculpt } from '../../store/garmentSculptStore';
+import { useStore } from '../../store/useStore';
 import { RangeInput } from '../RangeInput';
 import { SliderValue } from '../SliderValue';
 
@@ -14,6 +15,7 @@ const label = 'text-xs text-slate-500 dark:text-slate-400 font-medium';
  */
 export function GarmentSculptPanel({ nodeId, draft, setDraft }: { nodeId: string; draft: GarmentDraft; setDraft: (d: GarmentDraft, settle?: boolean) => void }) {
   const brush = useGarmentSculpt();
+  const isPlaying = useStore((s) => s.isPlaying);
   const on = brush.target === nodeId && brush.tool === 'sculpt';
   // Off when the garment is no longer the one shown.
   useEffect(() => () => { if (useGarmentSculpt.getState().target === nodeId) useGarmentSculpt.getState().set({ target: null }); }, [nodeId]);
@@ -22,10 +24,10 @@ export function GarmentSculptPanel({ nodeId, draft, setDraft }: { nodeId: string
   return (
     <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
       <label className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Silhouette</label>
-      <button onClick={() => brush.set({ target: on ? null : nodeId, tool: 'sculpt' })}
+      <button onClick={() => { if (!on && isPlaying) useStore.getState().togglePlay(); brush.set({ target: on ? null : nodeId, tool: 'sculpt' }); }}
         title="Drag on the garment with the left mouse button to sculpt its shape; Shift draws in. Each stroke cuts the garment again."
         className={`w-full text-xs font-semibold py-1.5 rounded-md border transition-colors cursor-pointer ${on ? 'bg-purple-600 border-purple-600 text-white' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-        {on ? 'Sculpting: drag on the garment' : 'Sculpt on the garment'}
+        {on ? (isPlaying ? 'Sculpt paused (simulation running)' : 'Sculpting: drag on the garment') : 'Sculpt on the garment'}
       </button>
       {on && (
         <>

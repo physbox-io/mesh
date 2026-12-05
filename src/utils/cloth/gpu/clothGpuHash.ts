@@ -5,10 +5,11 @@
  * share compiled shader modules.
  */
 
+import { GPU_COMPUTE, GPU_USAGE } from './clothGpuConstants';
 import { HASH_WORKGROUP, SCAN_BLOCK, hashBuildWgsl, hashScanWgsl } from './clothHashWgsl';
 
-const USAGE = { COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
-const COMPUTE = 0x4;
+const USAGE = GPU_USAGE;
+const COMPUTE = GPU_COMPUTE;
 
 export function nextHashBuckets(nPrims: number): number {
   let p = 1024;

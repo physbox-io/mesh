@@ -8,6 +8,7 @@
  */
 
 import { BEND } from '../clothKernels';
+import { GPU_COMPUTE, GPU_MAP_READ, GPU_USAGE } from './clothGpuConstants';
 import { BATCH_SEGMENTS, BEND_SAVE, PASS_KINDS, RECORD_WORDS, SETTLE_KINDS, STITCH, STITCH_SETTLE, TACK, TACK_CLAMP, passGroups, type DispatchGroup, type GpuPack } from './clothGpuPack';
 import { WIDE_WORKGROUP, passWgsl } from './clothPassWgsl';
 
@@ -31,9 +32,37 @@ export function gpuPassOptions(device: GPUDevice): GpuPassOptions {
   return { ...GPU_PASS_DEFAULTS, batchWorkgroup: wg };
 }
 
-/** WebGPU's flag values (the spec's; TypeScript's DOM types lack the namespaces). */
-const USAGE = { MAP_READ: 0x1, COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
-const COMPUTE = 0x4, MAP_READ = 0x1;
+const USAGE = GPU_USAGE;
+const COMPUTE = GPU_COMPUTE, MAP_READ = GPU_MAP_READ;
+
+interface PassPipelines {
+  l0: GPUBindGroupLayout;
+  lWide: GPUBindGroupLayout;
+  lBatch: GPUBindGroupLayout;
+  wide: GPUComputePipeline;
+  batched: GPUComputePipeline;
+}
+
+const PASS_PIPE_CACHE = new WeakMap<GPUDevice, Map<number, PassPipelines>>();
+
+function getPassPipelines(device: GPUDevice, batchWorkgroup: number): PassPipelines {
+  let byWg = PASS_PIPE_CACHE.get(device);
+  if (!byWg) { byWg = new Map(); PASS_PIPE_CACHE.set(device, byWg); }
+  const cached = byWg.get(batchWorkgroup);
+  if (cached) return cached;
+  const module = device.createShaderModule({ code: passWgsl(batchWorkgroup) });
+  const storage = (type: GPUBufferBindingType) => ({ visibility: COMPUTE, buffer: { type } });
+  const l0 = device.createBindGroupLayout({ entries: [0, 1, 2, 3].map((binding) => ({ binding, ...storage('storage') })).concat([4, 5].map((binding) => ({ binding, ...storage('read-only-storage') }))) });
+  const uni = (binding: number) => device.createBindGroupLayout({ entries: [{ binding, visibility: COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } }] });
+  const lWide = uni(0), lBatch = uni(1);
+  const p: PassPipelines = {
+    l0, lWide, lBatch,
+    wide: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [l0, lWide] }), compute: { module, entryPoint: 'wide' } }),
+    batched: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [l0, lBatch] }), compute: { module, entryPoint: 'batched' } }),
+  };
+  byWg.set(batchWorkgroup, p);
+  return p;
+}
 
 const SLOT = 256;
 const BATCH_BYTES = 16 + 16 * BATCH_SEGMENTS;
@@ -87,13 +116,10 @@ export class GpuPass {
     this.extra = buf(4 * n);
     this.scratch = new Float32Array(4 * n);
 
-    const module = device.createShaderModule({ code: passWgsl(opts.batchWorkgroup) });
-    const storage = (type: GPUBufferBindingType) => ({ visibility: COMPUTE, buffer: { type } });
-    const l0 = device.createBindGroupLayout({ entries: [0, 1, 2, 3].map((binding) => ({ binding, ...storage('storage') })).concat([4, 5].map((binding) => ({ binding, ...storage('read-only-storage') }))) });
-    const uni = (binding: number) => device.createBindGroupLayout({ entries: [{ binding, visibility: COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } }] });
-    const lWide = uni(0), lBatch = uni(1);
-    this.wide = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [l0, lWide] }), compute: { module, entryPoint: 'wide' } });
-    this.batched = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [l0, lBatch] }), compute: { module, entryPoint: 'batched' } });
+    const pipes = getPassPipelines(device, opts.batchWorkgroup);
+    const { l0, lWide, lBatch } = pipes;
+    this.wide = pipes.wide;
+    this.batched = pipes.batched;
     this.g0 = device.createBindGroup({ layout: l0, entries: [this.pos, this.recs, this.lam, this.curC, this.clock, this.extra].map((buffer, binding) => ({ binding, resource: { buffer } })) });
 
     // Every dispatch's uniform, a slot each.

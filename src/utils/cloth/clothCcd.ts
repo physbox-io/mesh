@@ -702,7 +702,10 @@ export class ClothCcd {
       + h.c2 * (x1[i2] * nx + x1[i2 + 1] * ny + x1[i2 + 2] * nz)
       + h.c3 * (x1[i3] * nx + x1[i3 + 1] * ny + x1[i3 + 2] * nz);
     const w0 = w[h.v0], w1 = w[h.v1], w2 = w[h.v2], w3 = w[h.v3];
-    const den = h.c0 * h.c0 * w0 + h.c1 * h.c1 * w1 + h.c2 * h.c2 * w2 + h.c3 * h.c3 * w3;
+    const rawDen = h.c0 * h.c0 * w0 + h.c1 * h.c1 * w1 + h.c2 * h.c2 * w2 + h.c3 * h.c3 * w3;
+    // Cap barycentric leverage when a lone free vertex has tiny |c_k| (matches clothSelf/clothLayers).
+    const maxWeight = Math.max(Math.abs(h.c0) * w0, Math.abs(h.c1) * w1, Math.abs(h.c2) * w2, Math.abs(h.c3) * w3);
+    const den = Math.max(rawDen, 0.25 * maxWeight);
     // To twice the gap the look takes for meeting: to it exactly, rounding found the pair again every round.
     if (g >= 2 * ETA || den <= 0) return;
     const lam = (2 * ETA - g) / den;

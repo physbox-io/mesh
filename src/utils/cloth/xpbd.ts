@@ -29,7 +29,7 @@ import { ClothCcd, edgeCount, edgeFill, triCount, triFill, type CcdFillSplit, ty
 import { colliderLipschitz, type Collider, type ContactOut, type SdfGrid } from './clothColliders';
 import { type KinematicBendPlan } from './kinematicArmRig';
 import {
-  airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans,
+  airPlan, airRange, boxHashCount, boxHashFill, collideRange, islandPlans, syncBendCurC,
   wholePlan, type AirArrays, type BoxHash, type BoxHashSplit, type AirLook, type ConstraintArrays, type ContactArrays, type PassPlan,
 } from './clothKernels';
 import {
@@ -1365,10 +1365,10 @@ export class ClothSim {
     this.gpuExtraUploaded = false;
   }
 
-  private getGpuRunner(gravity: number[], mirrorPairs: Uint32Array | null = null): ClothGpuRunner | null {
+  private getGpuRunner(gravity: number[], mirrorPairs: Uint32Array | null = null, allowZips = false): ClothGpuRunner | null {
     if (this.gpuTried) return this.gpuRunner;
     this.gpuTried = true;
-    if (this.n === 0 || this.boards.active || this.zips.length > 0) return null;
+    if (this.n === 0 || this.boards.active || (!allowZips && this.zips.length > 0)) return null;
     const dev = getClothGpuDevice();
     if (!dev) return null;
     try {
@@ -1439,9 +1439,10 @@ export class ClothSim {
           diam: w.diam, active: !!this.worldInit[w.ci],
         }));
         const doCcd = this.ccdSince + steps >= CCD_EVERY;
-        const ok = runner.startBatch({
+        const hasTangled = doCcd && this.ccdOf().tangledPoint.some((v) => v !== 0);
+        const ok = hasTangled ? false : runner.startBatch({
           steps, doCcd, poses, ties,
-          wind: env.wind, airDensity: env.airDensity, settled: this.settled, wakes,
+          wind: env.wind, gravity: env.gravity, airDensity: env.airDensity, settled: this.settled, wakes,
           stateIfUnsynced: () => {
             const firstUpload = !this.gpuExtraUploaded;
             this.gpuExtraUploaded = true;
@@ -1471,6 +1472,8 @@ export class ClothSim {
                 for (let c = 0; c < 3; c++) v[k + c] = 0.5 * ((this.x[k + c] - x0[k + c]) / span);
               }
               x0.set(this.x);
+              this.skip.fill(0);
+              this.clearBudget.fill(0);
               this.collide(CLOTH_THICKNESS, false);
               const again = this.ccdOf().resolve(x0, this.x, this.w);
               this.ccdTotals.met += again.met;
@@ -1508,8 +1511,12 @@ export class ClothSim {
         this.time += this.gpuStepsPending * CLOTH_SUBSTEP;
         this.accumulator -= this.gpuStepsPending * CLOTH_SUBSTEP;
         this.prev.set(this.x);
-        if (this.gpuCcdPending) this.ccdSince = 0;
-        else this.ccdSince += this.gpuStepsPending;
+        if (this.gpuCcdPending) {
+          this.ccdSince = 0;
+          if (this.ccdFrom) this.ccdFrom.set(this.x);
+        } else {
+          this.ccdSince += this.gpuStepsPending;
+        }
         this.gpuStepsPending = 0;
         this.gpuCcdPending = false;
         this.owedEnv = null;
@@ -1871,6 +1878,36 @@ export class ClothSim {
   readonly warnings: string[] = [];
   /** Set when the settle before the first frame ran out of time (SETTLE_BUDGET_MS): why, for the cloth's warnings. */
   settleCut: string | null = null;
+  private buildPieceIds(): { piece: Int32Array; nPieces: number } {
+    const piece = new Int32Array(this.n);
+    let nPieces = 0;
+    for (const pc of this.pieces) {
+      for (const g of pc.model.groups) { for (const i of g.particles) piece[pc.base + i] = nPieces; nPieces++; }
+    }
+    return { piece, nPieces };
+  }
+
+  private buildTackLinks(): Int32Array | undefined {
+    const nt = this.tackP.length;
+    if (!nt) return undefined;
+    const links = new Int32Array(2 * nt);
+    for (let i = 0; i < nt; i++) { links[2 * i] = this.tackP[i]; links[2 * i + 1] = this.tackA[i]; }
+    return links;
+  }
+
+  private packMirrorPairs(mir: MirrorCloth | null): Uint32Array | null {
+    if (!mir) return null;
+    const buf = new ArrayBuffer(12 * mir.list.length);
+    const u = new Uint32Array(buf), f = new Float32Array(buf);
+    for (let k = 0; k < mir.list.length; k++) {
+      const i = mir.list[k];
+      u[3 * k] = i;
+      u[3 * k + 1] = mir.mirror[i];
+      f[3 * k + 2] = mir.centreX[k];
+    }
+    return u;
+  }
+
   /**
    * Async settle for interactive scene load: runs the 15-pass initial relaxation
    * on WebGPU when available, then finishes crossing/sewing checks via `settleNow`.
@@ -1882,7 +1919,6 @@ export class ClothSim {
       this.carryHeld ||
       this.carryInvolved ||
       this.boards.active ||
-      this.zips.length > 0 ||
       this.activeTackMask !== null ||
       !getClothGpuDevice()
     ) {
@@ -1895,29 +1931,19 @@ export class ClothSim {
     const tangle = (this.tangleMesh ??= untangleMesh(this.n, this.tris, this.stitches));
     const builtCrossed = findCrossings(built, tangle);
     if (builtCrossed.length > 0) {
-      const piece = new Int32Array(this.n);
-      let nPieces = 0;
-      for (const pc of this.pieces) {
-        for (const g of pc.model.groups) { for (const i of g.particles) piece[pc.base + i] = nPieces; nPieces++; }
-      }
+      const { piece } = this.buildPieceIds();
       const freePairs = builtCrossed.map((c) => [piece[c.a], piece[this.tris[3 * c.t]]] as [number, number]).filter(([a, b]) => a !== b);
-      this.ccdOf().setFreePieces(freePairs.length ? piece : null, freePairs);
-      this.self.setFreePieces(freePairs.length ? piece : null, freePairs);
-    }
-    const mir = mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches);
-    let mirrorPairs: Uint32Array | null = null;
-    if (mir) {
-      const buf = new ArrayBuffer(12 * mir.list.length);
-      const u = new Uint32Array(buf), f = new Float32Array(buf);
-      for (let k = 0; k < mir.list.length; k++) {
-        const i = mir.list[k];
-        u[3 * k] = i;
-        u[3 * k + 1] = mir.mirror[i];
-        f[3 * k + 2] = mir.centreX[k];
+      // GpuSelf does not support per-pair freePairs exemptions during settle; fall back to CPU settle.
+      if (freePairs.length > 0) {
+        this.settleNow();
+        return;
       }
-      mirrorPairs = u;
+      this.ccdOf().setFreePieces(null, []);
+      this.self.setFreePieces(null, []);
     }
-    const runner = this.getGpuRunner([0, 0, -9.81], mirrorPairs);
+    const mir = mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches, this.buildTackLinks());
+    const mirrorPairs = this.packMirrorPairs(mir);
+    const runner = this.getGpuRunner([0, 0, -9.81], mirrorPairs, true);
     if (!runner) {
       this.settleNow();
       return;
@@ -1971,7 +1997,7 @@ export class ClothSim {
           if (pc.model.drop?.length && !(stagedMask && stagedMask[pc.base])) { hasSewingOrDrop = true; break; }
         }
       }
-      let bendRunner = runner;
+      let bendRunner: ClothGpuRunner | null = runner;
       let bendGpuState = gpuState;
       let bendMirror = mir;
       if (hasSewingOrDrop) {
@@ -1986,17 +2012,7 @@ export class ClothSim {
         this.disposeGpu();
         this.gpuTried = false;
         const postMir = this.mirrored;
-        let postMirPairs: Uint32Array | null = null;
-        if (postMir) {
-          const buf = new ArrayBuffer(12 * postMir.list.length);
-          const u = new Uint32Array(buf), f = new Float32Array(buf);
-          for (let k = 0; k < postMir.list.length; k++) {
-            const i = postMir.list[k];
-            u[3 * k] = i; u[3 * k + 1] = postMir.mirror[i]; f[3 * k + 2] = postMir.centreX[k];
-          }
-          postMirPairs = u;
-        }
-        const r2 = this.getGpuRunner([0, 0, -9.81], postMirPairs);
+        const r2 = this.getGpuRunner([0, 0, -9.81], this.packMirrorPairs(postMir), true);
         if (r2) {
           bendRunner = r2;
           bendMirror = postMir;
@@ -2006,7 +2022,7 @@ export class ClothSim {
             dampRate: this.dampRate, tangled: this.ccdOf().tangledPoint,
           };
         } else {
-          bendRunner = null as unknown as typeof runner;
+          bendRunner = null;
         }
       }
       if (bendRunner) {
@@ -2036,6 +2052,7 @@ export class ClothSim {
           this.kinematicBendDone = true;
           this.v.fill(0);
           this.prev.set(this.x);
+          syncBendCurC(this.ks);
           this.restoreFinalPoseCloths();
         } else {
           // Restore drafted start and fall back cleanly to CPU settleNow().
@@ -2085,7 +2102,7 @@ export class ClothSim {
     const carriedV = carryHeld ? this.v.slice() : null;
     if (carryHeld) for (let i = 0; i < this.n; i++) if (carryHeld[i]) this.w[i] = 0;
     // Cloth that starts the same either side settles the same either side (clothMirrorSim).
-    this.mirrored = carryHeld ? null : mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches);
+    this.mirrored = carryHeld ? null : mirrorCloth(this.n, this.x, this.w, this.edges, this.edgeRest, this.stitches, this.buildTackLinks());
     // Untangling (clothUntangle) is not run yet: on garments the tacks, which
     // hold layers a fabric's thickness apart, pull back what it parts, and the
     // crossings grew (gathers and pleats 129 -> 711 over 300 steps; with tacks
@@ -2102,11 +2119,7 @@ export class ClothSim {
     // And while it is sewn into place, two pieces a builder made through each
     // other free of each other wholly: being sewn on is what carries a piece
     // out (a bow modelled through a gown's back).
-    const piece = new Int32Array(this.n);
-    let nPieces = 0;
-    for (const pc of this.pieces) {
-      for (const g of pc.model.groups) { for (const i of g.particles) piece[pc.base + i] = nPieces; nPieces++; }
-    }
+    const { piece, nPieces } = this.buildPieceIds();
     const setFree = (pairs: [number, number][]) => { this.ccdOf().setFreePieces(pairs.length ? piece : null, pairs); this.self.setFreePieces(pairs.length ? piece : null, pairs); };
     // Two pieces, not a piece and itself: a pleat folded through itself is held at its crossings, as running.
     let freePairs = builtCrossed.map((c) => [piece[c.a], piece[this.tris[3 * c.t]]] as [number, number]).filter(([a, b]) => a !== b);
@@ -2208,7 +2221,7 @@ export class ClothSim {
       for (const pl of activePulls) moving.add(find(pl.p));
       if (this.tackSewEnd && !carryHeld) {
         for (let i = 0; i < this.tackSewEnd.length; i++) {
-          if (this.tackSewEnd[i] > 0) {
+          if (this.tackSewEnd[i] > 0 && isStage1(this.tackP[i])) {
             if (!isCarried(this.tackP[i])) moving.add(find(this.tackP[i]));
             if (!isCarried(this.tackA[i])) moving.add(find(this.tackA[i]));
           }
@@ -2464,7 +2477,17 @@ export class ClothSim {
         for (let r = 0; r < 24; r++) this.substep(CLOTH_SUBSTEP, env, true);
         this.collideAlong(24 * CLOTH_SUBSTEP);
       }
-      this.activeTackMask = null; this.tackSewGap = null; this.tackSewEnd = null;
+      this.activeTackMask = null;
+      if (stagedMask && this.tackSewEnd) {
+        let anyLeft = false;
+        for (let i = 0; i < this.tackSewEnd.length; i++) {
+          if (isStage1(this.tackP[i])) this.tackSewEnd[i] = 0;
+          else if (this.tackSewEnd[i] > 0) anyLeft = true;
+        }
+        if (!anyLeft) { this.tackSewGap = null; this.tackSewEnd = null; }
+      } else {
+        this.tackSewGap = null; this.tackSewEnd = null;
+      }
       // Let go: what was held weighs again.
       this.w.set(held);
       this.time = 0; this.accumulator = 0;
@@ -3994,6 +4017,9 @@ export class ClothSim {
     this.ccdFrom = Float64Array.from(this.x); this.ccdSince = 0;
     // An advance left owed belonged to the state just replaced.
     this.owedEnv = null; this.ccdOwed = false; this.substepMoveScale = 1;
+    this.gpuRunner?.invalidate();
+    syncBendCurC(this.ks);
+    this.bendPrevC.set(this.bendCurC);
     this.syncAeroBaselines();
     return true;
   }

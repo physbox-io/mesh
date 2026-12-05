@@ -2754,8 +2754,8 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // lengths (with vertices above FLOOR pinned). Radial push alone stretches
   // circumferential edges by (r + push) / r (up to +75% on a long train),
   // which snaps back violently at t = 0 and crumples the pooled cloth;
-  // Jacobi XY relaxation is direction-agnostic, X-symmetric, and draws free
-  // train/hem edges smoothly to their true physical width at near-zero strain.
+  // alternating Gauss-Seidel XY relaxation is direction-agnostic and draws
+  // free train/hem edges smoothly to their true physical width at near-zero strain.
   if (points.some((p) => p[2] < FLOOR)) {
     const cy = centreY(L.hipZ), N_BIN = 72;
     const sumR = new Float64Array(N_BIN), cntR = new Int32Array(N_BIN);
@@ -2797,7 +2797,6 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // Collect unique edges touching at least one pooled vertex, with exact cut rest lengths.
     const seenE = new Set<number>();
     const eA: number[] = [], eB: number[] = [], eRest: number[] = [];
-    const deg = new Float64Array(nPts);
     for (let t = 0; t < tris.length; t += 3) {
       for (let k = 0; k < 3; k++) {
         let a = tris[t + k], b = tris[t + ((k + 1) % 3)];
@@ -2810,14 +2809,10 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         const rest = Math.hypot(ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]);
         if (rest < 1e-7) continue;
         eA.push(a); eB.push(b); eRest.push(rest);
-        if (pooled[a]) deg[a]++;
-        if (pooled[b]) deg[b]++;
       }
     }
     if (eA.length > 0) {
-      // Damped alternating forward/backward Gauss-Seidel XY edge-length projection:
-      // smooth, flip-free, direction-agnostic, and strictly X-symmetric (when
-      // sameSides is true, only the x <= 0 half is relaxed and mirrored afterward).
+      // Damped alternating forward/backward Gauss-Seidel XY edge-length projection.
       const ITERS = 400, OMEGA = 0.35;
       for (let it = 0; it < ITERS; it++) {
         let maxMove = 0;
@@ -3362,10 +3357,15 @@ export function fairFlips(P: number[][], T: number[], locked: Set<string>, onLin
       const navg = unit([n1[0] + n2[0], n1[1] + n2[1], n1[2] + n2[2]]);
       if (m1[0] * navg[0] + m1[1] * navg[1] + m1[2] * navg[2] < 0.5 || m2[0] * navg[0] + m2[1] * navg[1] + m2[2] * navg[2] < 0.5) continue;
       if (m1[0] * m2[0] + m1[1] * m2[1] + m1[2] * m2[2] < 0.5) continue;
-      const old1 = [T[t1], T[t1 + 1], T[t1 + 2]], old2 = [T[t2], T[t2 + 1], T[t2 + 2]];
+      const o10 = T[t1], o11 = T[t1 + 1], o12 = T[t1 + 2];
+      const o20 = T[t2], o21 = T[t2 + 1], o22 = T[t2 + 2];
       T[t1] = c; T[t1 + 1] = a; T[t1 + 2] = d;
       T[t2] = c; T[t2 + 1] = d; T[t2 + 2] = b;
-      if (Math.min(minAngle(P, T, t1), minAngle(P, T, t2)) <= before + 1e-9) { T.splice(t1, 3, ...old1); T.splice(t2, 3, ...old2); continue; }
+      if (Math.min(minAngle(P, T, t1), minAngle(P, T, t2)) <= before + 1e-9) {
+        T[t1] = o10; T[t1 + 1] = o11; T[t1 + 2] = o12;
+        T[t2] = o20; T[t2 + 1] = o21; T[t2 + 2] = o22;
+        continue;
+      }
       touched.add(t1); touched.add(t2);
       made.add(key(c, d));
       did++;
@@ -3384,17 +3384,27 @@ export function fairFlips(P: number[][], T: number[], locked: Set<string>, onLin
  * to where the cuts left them, a crotch the cuts crossed was crossed again.
  */
 function uncrossTo(points: number[][], tris: number[], safe: number[][], keep?: Set<number>): number {
-  const mesh = untangleMesh(points.length, Int32Array.from(tris), new Int32Array(0));
+  const nPts = points.length;
+  const mesh = untangleMesh(nPts, Int32Array.from(tris), new Int32Array(0));
+  const flatX = new Float64Array(3 * nPts);
+  for (let i = 0; i < nPts; i++) {
+    const p = points[i];
+    flatX[3 * i] = p[0]; flatX[3 * i + 1] = p[1]; flatX[3 * i + 2] = p[2];
+  }
   let triedKeepRevert = false;
   for (let round = 0; round < 32; round++) {
-    const crossed = findCrossings(Float64Array.from(points.flat()), mesh);
+    const crossed = findCrossings(flatX, mesh);
     if (!crossed.length) return 0;
     let back = 0;
     const revert = (allowKeep: boolean) => {
       for (const c of crossed) for (const q of [c.a, c.b, tris[3 * c.t], tris[3 * c.t + 1], tris[3 * c.t + 2]]) {
         if (!allowKeep && keep?.has(q)) continue;
         const o = safe[q], p = points[q];
-        if (o && (p[0] !== o[0] || p[1] !== o[1] || p[2] !== o[2])) { p[0] = o[0]; p[1] = o[1]; p[2] = o[2]; back++; }
+        if (o && (p[0] !== o[0] || p[1] !== o[1] || p[2] !== o[2])) {
+          p[0] = o[0]; p[1] = o[1]; p[2] = o[2];
+          flatX[3 * q] = o[0]; flatX[3 * q + 1] = o[1]; flatX[3 * q + 2] = o[2];
+          back++;
+        }
       }
     };
     if (keep?.size) revert(false);
@@ -3403,7 +3413,7 @@ function uncrossTo(points: number[][], tris: number[], safe: number[][], keep?: 
       // Crossings involving only settled line vertices (or already present in
       // `safe`): untangle locally first before snapping settled line vertices
       // back to `safe` (e.g. a coarse armpit chord 10 mm off the crease).
-      const n = points.length, X = Float64Array.from(points.flat()), w = new Float64Array(n).fill(1);
+      const n = nPts, X = flatX.slice(), w = new Float64Array(n).fill(1);
       if (keep?.size) for (const q of keep) if (q < n) w[q] = 0;
       const dx = new Float64Array(3 * n), count = new Float64Array(n);
       const modes = [contourStep, regionStep, edgeStep];
@@ -3460,5 +3470,5 @@ function uncrossTo(points: number[][], tris: number[], safe: number[][], keep?: 
       return bestC;
     }
   }
-  return findCrossings(Float64Array.from(points.flat()), mesh).length;
+  return findCrossings(flatX, mesh).length;
 }

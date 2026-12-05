@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import type { GarmentCurve, GarmentDraft } from '../../types/cloth';
 import { useGarmentSculpt } from '../../store/garmentSculptStore';
+import { useStore } from '../../store/useStore';
 
 const KINDS: { id: GarmentCurve['kind']; label: string; tip: string }[] = [
   { id: 'seam', label: 'Seam', tip: 'Cut and sewn back: the pieces part along it. Ended inside a piece, it is sewn shut, like a dart.' },
@@ -17,6 +18,7 @@ const KINDS: { id: GarmentCurve['kind']; label: string; tip: string }[] = [
  */
 export function GarmentCurvesPanel({ nodeId, draft, setDraft }: { nodeId: string; draft: GarmentDraft; setDraft: (d: GarmentDraft, settle?: boolean) => void }) {
   const tool = useGarmentSculpt();
+  const isPlaying = useStore((s) => s.isPlaying);
   const on = tool.target === nodeId && tool.tool === 'draw';
   useEffect(() => () => { const st = useGarmentSculpt.getState(); if (st.target === nodeId && st.tool === 'draw') st.set({ target: null }); }, [nodeId]);
   const curves = draft.curves ?? [];
@@ -26,10 +28,10 @@ export function GarmentCurvesPanel({ nodeId, draft, setDraft }: { nodeId: string
   return (
     <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
       <label className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Lines</label>
-      <button onClick={() => tool.set({ target: on ? null : nodeId, tool: 'draw' })}
+      <button onClick={() => { if (!on && isPlaying) useStore.getState().togglePlay(); tool.set({ target: on ? null : nodeId, tool: 'draw' }); }}
         title="Drag on the garment with the left mouse button to draw a line along it; end where you started to close it round. Each line cuts the garment again."
         className={`w-full text-xs font-semibold py-1.5 rounded-md border transition-colors cursor-pointer ${on ? 'bg-purple-600 border-purple-600 text-white' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-        {on ? 'Drawing: drag on the garment' : 'Draw on the garment'}
+        {on ? (isPlaying ? 'Drawing paused (simulation running)' : 'Drawing: drag on the garment') : 'Draw on the garment'}
       </button>
       {on && (
         <>

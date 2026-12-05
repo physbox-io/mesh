@@ -258,11 +258,17 @@ export function crossedPoints(points: number[][], tris: ArrayLike<number>): Set<
  * the surface it stands for, can take one across the gap: a surface net's
  * points, uncrossed off the grid, came out of its relaxing through each other.
  */
-export function undoCrossingMoves(points: number[][], was: number[][], tris: ArrayLike<number>): void {
+export function undoCrossingMoves(
+  points: number[][],
+  was: number[][],
+  tris: ArrayLike<number>,
+  preMesh?: UntangleMesh,
+  buf?: Float64Array,
+): void {
   const n = points.length;
-  const T = Int32Array.from(tris);
-  const m = untangleMesh(n, T, []);
-  const x = new Float64Array(3 * n);
+  const m = preMesh ?? untangleMesh(n, Int32Array.from(tris), []);
+  const T = m.tris;
+  const x = buf && buf.length === 3 * n ? buf : new Float64Array(3 * n);
   for (let i = 0; i < n; i++) { const p = points[i]; x[3 * i] = p[0]; x[3 * i + 1] = p[1]; x[3 * i + 2] = p[2]; }
   const crossed = new Set<number>();
   for (let round = 0; round < 16; round++) {
@@ -627,10 +633,12 @@ export function trianglesNear(x: ArrayLike<number>, m: UntangleMesh, crossings: 
     if (l) l.push(p); else grid.set(key, [p]);
   }
   for (let t = 0; t < nt; t++) {
-    const a = 3 * T[3 * t];
-    const ix = Math.floor(x[a] / reach), iy = Math.floor(x[a + 1] / reach), iz = Math.floor(x[a + 2] / reach);
     let hit = false;
-    for (let dx = -1; dx <= 1 && !hit; dx++) for (let dy = -1; dy <= 1 && !hit; dy++) for (let dz = -1; dz <= 1 && !hit; dz++) if (grid.has(cellKey(ix + dx, iy + dy, iz + dz))) hit = true;
+    for (let v = 0; v < 3 && !hit; v++) {
+      const a = 3 * T[3 * t + v];
+      const ix = Math.floor(x[a] / reach), iy = Math.floor(x[a + 1] / reach), iz = Math.floor(x[a + 2] / reach);
+      for (let dx = -1; dx <= 1 && !hit; dx++) for (let dy = -1; dy <= 1 && !hit; dy++) for (let dz = -1; dz <= 1 && !hit; dz++) if (grid.has(cellKey(ix + dx, iy + dy, iz + dz))) hit = true;
+    }
     if (hit) near.push(t);
   }
   return Int32Array.from(near);

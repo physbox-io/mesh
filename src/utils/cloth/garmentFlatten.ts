@@ -415,7 +415,9 @@ function arap(n: number, tris: number[], frames: { p: V2[]; area: number }[], in
         const s01 = w0 * ux0 * ey0 + w1 * ux1 * ey1 + w2 * ux2 * ey2;
         const s10 = w0 * uy0 * ex0 + w1 * uy1 * ex1 + w2 * uy2 * ex2;
         const s11 = w0 * uy0 * ey0 + w1 * uy1 * ey1 + w2 * uy2 * ey2;
-        const ang = Math.atan2(s10 - s01, s00 + s11), c = Math.cos(ang), s = Math.sin(ang);
+        const ra = s00 + s11, rb = s10 - s01;
+        const rlen = Math.hypot(ra, rb);
+        const c = rlen > 0 ? ra / rlen : 1, s = rlen > 0 ? rb / rlen : 0;
         const rx0 = w0 * (c * ex0 - s * ey0), ry0 = w0 * (s * ex0 + c * ey0);
         const rx1 = w1 * (c * ex1 - s * ey1), ry1 = w1 * (s * ex1 + c * ey1);
         const rx2 = w2 * (c * ex2 - s * ey2), ry2 = w2 * (s * ex2 + c * ey2);

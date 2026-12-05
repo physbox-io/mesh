@@ -5,9 +5,37 @@
  */
 
 import { AIR_WORKGROUP, airApplyWgsl, airComputeWgsl } from './clothAirWgsl';
+import { GPU_COMPUTE, GPU_USAGE } from './clothGpuConstants';
 
-const USAGE = { COPY_SRC: 0x4, COPY_DST: 0x8, UNIFORM: 0x40, STORAGE: 0x80 } as const;
-const COMPUTE = 0x4;
+const USAGE = GPU_USAGE;
+const COMPUTE = GPU_COMPUTE;
+
+interface AirPipelines {
+  lParam: GPUBindGroupLayout;
+  lCompute: GPUBindGroupLayout;
+  lApply: GPUBindGroupLayout;
+  computePipe: GPUComputePipeline;
+  applyPipe: GPUComputePipeline;
+}
+
+const AIR_PIPE_CACHE = new WeakMap<GPUDevice, AirPipelines>();
+
+function getAirPipelines(device: GPUDevice): AirPipelines {
+  const cached = AIR_PIPE_CACHE.get(device);
+  if (cached) return cached;
+  const lParam = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
+  const mkLayout = (types: GPUBufferBindingType[]) =>
+    device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
+  const lCompute = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
+  const lApply = mkLayout(['storage', 'storage']);
+  const p: AirPipelines = {
+    lParam, lCompute, lApply,
+    computePipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lCompute, lParam] }), compute: { module: device.createShaderModule({ code: airComputeWgsl() }), entryPoint: 'airCompute' } }),
+    applyPipe: device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lApply, lParam] }), compute: { module: device.createShaderModule({ code: airApplyWgsl() }), entryPoint: 'airApply' } }),
+  };
+  AIR_PIPE_CACHE.set(device, p);
+  return p;
+}
 
 export interface GpuAirData {
   nt: number;
@@ -88,21 +116,15 @@ export class GpuAir {
     this.extAccum = buf(12 * Math.max(1, o.nParticles));
     this.params = buf(48, USAGE.UNIFORM | USAGE.COPY_DST);
 
-    const lParam = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: COMPUTE, buffer: { type: 'uniform' } }] });
-    const mkLayout = (types: GPUBufferBindingType[]) =>
-      device.createBindGroupLayout({ entries: types.map((type, binding) => ({ binding, visibility: COMPUTE, buffer: { type } })) });
-
-    const lCompute = mkLayout(['read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'read-only-storage', 'storage']);
-    const lApply = mkLayout(['storage', 'storage']);
-
-    this.computePipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lCompute, lParam] }), compute: { module: device.createShaderModule({ code: airComputeWgsl() }), entryPoint: 'airCompute' } });
-    this.applyPipe = device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [lApply, lParam] }), compute: { module: device.createShaderModule({ code: airApplyWgsl() }), entryPoint: 'airApply' } });
+    const pipes = getAirPipelines(device);
+    this.computePipe = pipes.computePipe;
+    this.applyPipe = pipes.applyPipe;
 
     const bg = (layout: GPUBindGroupLayout, bufs: GPUBuffer[]) =>
       device.createBindGroup({ layout, entries: bufs.map((buffer, binding) => ({ binding, resource: { buffer } })) });
-    this.gCompute = bg(lCompute, [o.pos, o.vel, this.tris, this.triAir, this.wakes, o.clock, this.extAccum]);
-    this.gApply = bg(lApply, [o.ext, this.extAccum]);
-    this.gParam = bg(lParam, [this.params]);
+    this.gCompute = bg(pipes.lCompute, [o.pos, o.vel, this.tris, this.triAir, this.wakes, o.clock, this.extAccum]);
+    this.gApply = bg(pipes.lApply, [o.ext, this.extAccum]);
+    this.gParam = bg(pipes.lParam, [this.params]);
   }
 
   /** Sets wind, air density, settled flag, and wake cylinders for subsequent substeps. */
