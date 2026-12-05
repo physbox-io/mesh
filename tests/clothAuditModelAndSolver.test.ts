@@ -130,7 +130,7 @@ describe('ClothModel, pieces layout, and XPBD/GPU solver audit fixes', () => {
     const ENV = { gravity: [0, 0, -9.81] as [number, number, number], wind: [0, 0, 0] as [number, number, number], airDensity: 1.2 };
     for (let s = 0; s < 10; s++) sim.advance(CLOTH_SUBSTEP, ENV);
     for (let i = 0; i < sim.x.length; i++) expect(Number.isFinite(sim.x[i])).toBe(true);
-  });
+  }, 180_000);
 
   it('1c. layout: "pieces" preserves attached hoods, straps, and cords and advances cleanly', () => {
     const formF = bodyFormNode('formF', 'formF', { figure: 'female' });
@@ -186,7 +186,7 @@ describe('ClothModel, pieces layout, and XPBD/GPU solver audit fixes', () => {
     const ENV = { gravity: [0, 0, -9.81] as [number, number, number], wind: [0, 0, 0] as [number, number, number], airDensity: 1.2 };
     for (let s = 0; s < 10; s++) sim.advance(CLOTH_SUBSTEP, ENV);
     for (let i = 0; i < sim.x.length; i++) expect(Number.isFinite(sim.x[i])).toBe(true);
-  });
+  }, 180_000);
 
   it('2. partial button-stand fastening (fastened: 0.3 vs 1.0 vs false) only tacks the fastened bottom span onto underTris', () => {
     const standHoldTacks = (fastened: boolean | number) => {

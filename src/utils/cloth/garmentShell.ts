@@ -775,14 +775,10 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
    * where no triangle is known (far off).
    */
   const partDist = (ci: number, px: number, py: number, pz: number, dg: number): number => {
-    if (dg <= -H) return dg;
+    if (dg <= 0) return dg;
     const m = coverMesh[ci];
-    // Within one grid cell of the surface, trilinear grid interpolation can flip
-    // the sign of dg across concave/convex curvature; query exact signed distance
-    // so partDist is continuous across dg = 0 on both sides of x = 0.
-    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci], coverPacked[ci], bridge > 0 ? footScratch : undefined, dg < H);
+    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci], coverPacked[ci], bridge > 0 ? footScratch : undefined);
     if (de === null) return dg;
-    if (de <= 0) return de;
     // A flared leg's distance as its grid's is: at least its tube's.
     const onMesh = de;
     if (limbCapS.has(plan.covers[ci].part)) { pdQ[0] = px; pdQ[1] = py; pdQ[2] = pz; de = Math.max(de, flareTube(plan.covers[ci], pdQ)); }
@@ -2043,50 +2039,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
           for (let k = 0; k < 3; k++) p[k] = (points[r[0]][k] + points[r[1]][k]) / 2;
           settleOn(p, [name], mostAt(q), -1, undefined, fdStepAt(q));
         }
-        // Before reverting line vertices off the surface, try flipping non-line
-        // diagonals of flipped triangles (e.g. a coarse chord across a concave
-        // armpit crease) when both resulting triangles face outward.
-        if (it === 6) {
-          const lineEdge = new Set<string>();
-          for (const l of [...seams, ...edges]) { const [a, b] = l.path; lineEdge.add(a < b ? `${a},${b}` : `${b},${a}`); }
-          const ek = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
-          const edgeTris = new Map<string, number[]>();
-          for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
-            const k = ek(tris[t + e], tris[t + ((e + 1) % 3)]);
-            const list = edgeTris.get(k); if (list) list.push(t); else edgeTris.set(k, [t]);
-          }
-          const touched = new Set<number>();
-          let anyFlip = false;
-          for (const t of bad) {
-            if (touched.has(t)) continue;
-            for (let e = 0; e < 3; e++) {
-              const a = tris[t + e], b = tris[t + ((e + 1) % 3)], c = tris[t + ((e + 2) % 3)];
-              const k = ek(a, b);
-              if (lineEdge.has(k)) continue;
-              const pair = edgeTris.get(k);
-              if (!pair || pair.length !== 2) continue;
-              const t2 = pair[0] === t ? pair[1] : pair[0];
-              if (touched.has(t2)) continue;
-              let d = -1;
-              for (let q = 0; q < 3; q++) { const v = tris[t2 + q]; if (v !== a && v !== b) { d = v; break; } }
-              if (d < 0 || d === c || edgeTris.has(ek(c, d))) continue;
-              const s1 = [tris[t], tris[t + 1], tris[t + 2]], s2 = [tris[t2], tris[t2 + 1], tris[t2 + 2]];
-              tris[t] = a; tris[t + 1] = d; tris[t + 2] = c;
-              tris[t2] = d; tris[t2 + 1] = b; tris[t2 + 2] = c;
-              if (facesOut(t) && facesOut(t2)) {
-                n0.set(t, triNormal(t)); n0.set(t2, triNormal(t2));
-                touched.add(t); touched.add(t2); anyFlip = true;
-                break;
-              }
-              tris[t] = s1[0]; tris[t + 1] = s1[1]; tris[t + 2] = s1[2];
-              tris[t2] = s2[0]; tris[t2 + 1] = s2[1]; tris[t2 + 2] = s2[2];
-            }
-          }
-          if (anyFlip) continue;
-        }
         // Still over, with none of its own points free to even out (or past trying): its line points drawn back halfway, and in the end all the way.
         for (const t of bad) {
-          if (it < 6 && [0, 1, 2].some((e) => !on.has(tris[t + e]) || on.get(tris[t + e])!.size === 1)) continue;
+          if (it < 6 && [0, 1, 2].some((e) => !on.has(tris[t + e]))) continue;
           for (let e = 0; e < 3; e++) { const q = tris[t + e], w = was.get(q); if (!w) continue; const f = it >= 14 ? 1 : 0.5; for (let k = 0; k < 3; k++) points[q][k] += (w[k] - points[q][k]) * f; }
         }
       }
@@ -3448,6 +3403,7 @@ function uncrossTo(points: number[][], tris: number[], safe: number[][], keep?: 
       // `safe`): untangle locally first before snapping settled line vertices
       // back to `safe` (e.g. a coarse armpit chord 10 mm off the crease).
       const n = points.length, X = Float64Array.from(points.flat()), w = new Float64Array(n).fill(1);
+      if (keep?.size) for (const q of keep) if (q < n) w[q] = 0;
       const dx = new Float64Array(3 * n), count = new Float64Array(n);
       const modes = [contourStep, regionStep, edgeStep];
       let cx = crossed, bestC = cx.length;
@@ -3475,6 +3431,7 @@ function uncrossTo(points: number[][], tris: number[], safe: number[][], keep?: 
           for (const c of cx) for (const q of [c.a, c.b, tris[3 * c.t], tris[3 * c.t + 1], tris[3 * c.t + 2]]) verts.add(q);
           const next = new Map<number, [number, number, number]>();
           for (const q of verts) {
+            if (keep?.has(q)) continue;
             const ns = nbrs.get(q);
             if (!ns?.length) continue;
             let ax = 0, ay = 0, az = 0;

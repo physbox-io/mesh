@@ -339,8 +339,8 @@ function pufferLook(x: number): SceneNode[] {
   // Undone at the neck, the collar's ends folded back by the wearer (pulled,
   // then let go), the neckerchief showing between them.
   puffer.cloth!.arrange = [
-    { piece: 'collar', at: [-0.428, 0.099], to: [-0.08, -0.15, 1.41] },
-    { piece: 'collar', at: [0.425, 0.099], to: [0.08, -0.15, 1.41] },
+    { piece: 'collar', at: [-0.428, 0.099], to: [-0.075, -0.142, 1.4] },
+    { piece: 'collar', at: [0.425, 0.099], to: [0.075, -0.142, 1.4] },
   ];
   return [form, neckerchief(form), shorts, puffer, cap];
 }

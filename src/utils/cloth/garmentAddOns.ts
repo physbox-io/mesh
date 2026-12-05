@@ -673,7 +673,7 @@ export function pocketPieces(
           upHint,
           sewnEdges: new Set(['left', 'bottom', 'right']),
           tackInterior: false,
-          freeOff: SEWN_OFF + 0.0006,
+          freeOff: SEWN_OFF + 0.002,
           spacing,
           below: out,
         },

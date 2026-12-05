@@ -26,54 +26,22 @@ const area = (pts: number[][]) => { let s = 0; for (let i = 0; i < pts.length; i
 function flatUnder(worn: number[][], wornTris?: number[]): (q: number[]) => V2 | null {
   const uv = worn.map((s) => [s[0], s[1]] as V2);
   const tris = wornTris && wornTris.length >= 3 ? wornTris : delaunay(uv);
-  // Count edge occurrences so convex interior ridges/vertices are accepted while
-  // boundary edges/vertices still reject points off the piece's perimeter.
-  const edgeCount = new Map<string, number>();
-  const ek = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
-  for (let t = 0; t + 2 < tris.length; t += 3) {
-    const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
-    for (const [a, b] of [[i0, i1], [i1, i2], [i2, i0]]) edgeCount.set(ek(a, b), (edgeCount.get(ek(a, b)) ?? 0) + 1);
-  }
-  const bndVert = new Uint8Array(worn.length);
-  for (const [k, c] of edgeCount) if (c === 1) { const [a, b] = k.split(',').map(Number); bndVert[a] = 1; bndVert[b] = 1; }
   return (q) => {
-    let best: { d: number; uv: V2; onBoundary: boolean } | null = null;
+    let best: { d: number; uv: V2 } | null = null;
     for (let t = 0; t + 2 < tris.length; t += 3) {
-      const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
-      const A = worn[i0], B = worn[i1], C = worn[i2];
+      const A = worn[tris[t]], B = worn[tris[t + 1]], C = worn[tris[t + 2]];
       const a = [A[2], A[3], A[4]], ab = [B[2] - a[0], B[3] - a[1], B[4] - a[2]], ac = [C[2] - a[0], C[3] - a[1], C[4] - a[2]], ap = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
       const dot = (x: number[], y: number[]) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
       const d1 = dot(ab, ap), d2 = dot(ac, ap), d3 = dot(ab, ab), d4 = dot(ab, ac), d5 = dot(ac, ac), den = d3 * d5 - d4 * d4;
       if (Math.abs(den) < 1e-16) continue;
       // Over the triangle itself: off the piece's edge is not on it (clamped there, a line ran round its edge).
-      let v = (d5 * d1 - d4 * d2) / den, w = (d3 * d2 - d4 * d1) / den;
-      let onBoundary = false;
-      if (v < -1e-9 || w < -1e-9 || v + w > 1 + 1e-9) {
-        const seg = (p0: number[], p1: number[]) => {
-          const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2], l2 = dx * dx + dy * dy + dz * dz;
-          return l2 > 1e-16 ? Math.max(0, Math.min(1, ((q[0] - p0[0]) * dx + (q[1] - p0[1]) * dy + (q[2] - p0[2]) * dz) / l2)) : 0;
-        };
-        let cv = -1, cw = -1, cd = Infinity, cBnd = false;
-        const tryCand = (vv: number, ww: number, bnd: boolean) => {
-          const px = a[0] + ab[0] * vv + ac[0] * ww, py = a[1] + ab[1] * vv + ac[1] * ww, pz = a[2] + ab[2] * vv + ac[2] * ww;
-          const d = Math.hypot(px - q[0], py - q[1], pz - q[2]);
-          if (d < cd - 1e-12 || (Math.abs(d - cd) <= 1e-12 && cBnd && !bnd)) { cd = d; cv = vv; cw = ww; cBnd = bnd; }
-        };
-        const u01 = seg(a, [B[2], B[3], B[4]]);
-        tryCand(u01, 0, u01 <= 1e-9 ? !!bndVert[i0] : u01 >= 1 - 1e-9 ? !!bndVert[i1] : (edgeCount.get(ek(i0, i1)) ?? 0) === 1);
-        const u02 = seg(a, [C[2], C[3], C[4]]);
-        tryCand(0, u02, u02 <= 1e-9 ? !!bndVert[i0] : u02 >= 1 - 1e-9 ? !!bndVert[i2] : (edgeCount.get(ek(i0, i2)) ?? 0) === 1);
-        const u12 = seg([B[2], B[3], B[4]], [C[2], C[3], C[4]]);
-        tryCand(1 - u12, u12, u12 <= 1e-9 ? !!bndVert[i1] : u12 >= 1 - 1e-9 ? !!bndVert[i2] : (edgeCount.get(ek(i1, i2)) ?? 0) === 1);
-        v = cv; w = cw; onBoundary = cBnd;
-      }
+      const v = (d5 * d1 - d4 * d2) / den, w = (d3 * d2 - d4 * d1) / den;
+      if (v < -1e-9 || w < -1e-9 || v + w > 1 + 1e-9) continue;
       const p = [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w];
       const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
-      if (!best || d < best.d - 1e-12 || (Math.abs(d - best.d) <= 1e-12 && best.onBoundary && !onBoundary)) {
-        best = { d, uv: [A[0] * (1 - v - w) + B[0] * v + C[0] * w, A[1] * (1 - v - w) + B[1] * v + C[1] * w], onBoundary };
-      }
+      if (!best || d < best.d) best = { d, uv: [A[0] * (1 - v - w) + B[0] * v + C[0] * w, A[1] * (1 - v - w) + B[1] * v + C[1] * w] };
     }
-    return best && !best.onBoundary && best.d < ON_PIECE ? best.uv : null;
+    return best && best.d < ON_PIECE ? best.uv : null;
   };
 }
 
