@@ -2676,23 +2676,10 @@ export class ClothSim {
   untangle() {
     const m = (this.tangleMesh ??= untangleMesh(this.n, this.tris, this.stitches)), was = Float64Array.from(this.x);
     const before = findCrossings(this.x, m).length;
-    const maxEdgeStrain = (pos: Float64Array) => {
-      const E = this.edges, R = this.edgeRest;
-      let mx = 0;
-      for (let k = 0; k < R.length; k++) {
-        const rest = R[k];
-        if (rest <= 1e-9) continue;
-        const a = 3 * E[2 * k], b = 3 * E[2 * k + 1];
-        const s = Math.hypot(pos[a] - pos[b], pos[a + 1] - pos[b + 1], pos[a + 2] - pos[b + 2]) / rest - 1;
-        if (s > mx) mx = s;
-      }
-      return mx;
-    };
-    const strainBefore = maxEdgeStrain(was);
     const r = this.untangleFor(UNTANGLE_BUDGET);
-    const strainAfter = maxEdgeStrain(this.x);
-    // Kept only if it improves crossings without ripping tacked cloth to extreme strain.
-    if (r.left > before || (strainAfter > 1.5 && strainAfter > strainBefore + 1.0)) {
+    // Kept only if it is better: on a pleated skirt and a boned gown's
+    // spencer it left more than it found (56 to 70, 196 to 212).
+    if (r.left > before) {
       this.x.set(was);
       const back = findCrossings(this.x, m);
       this.ccdOf().setTangled(back);

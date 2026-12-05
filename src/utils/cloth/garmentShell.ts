@@ -2046,9 +2046,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         }
       }
     };
-    const armholeKeep = () => new Set([...lines()].filter(([, s]) => [...s].some((nm) => nm.startsWith('armhole') || nm.startsWith('underarm'))).map(([q]) => q));
+    const settledKeep = () => new Set([...lines()].filter(([, s]) => !s.has('centre')).map(([q]) => q));
     settleAll(lines());
-    uncross(origin, armholeKeep());
+    uncross(origin, settledKeep());
     if (stages) stages.push(assertShellStage('settleLines', points, tris));
     // Then each run of a line divided where it bends away from its chord, so
     // it is as long as the line it follows (a cuff, a neckline, an armhole
@@ -2113,7 +2113,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       fresh = new Set(later);
       for (const [k, c] of split) { const [a, b] = k.split(',').map(Number); fresh.add(a < c ? `${a},${c}` : `${c},${a}`); fresh.add(b < c ? `${b},${c}` : `${c},${b}`); }
       settleAll(lines());
-      uncross(before, armholeKeep());
+      uncross(before, settledKeep());
       halfway.clear();
     }
     const divided = points.map((p) => p.slice());
