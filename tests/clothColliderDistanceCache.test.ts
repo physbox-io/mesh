@@ -37,13 +37,15 @@ describe('collider distance cache', () => {
   });
 
   it('leaves the cloth bit-identical to asking every time', async () => {
+    // Run `a` before constructing `b` so `b` cannot steal the singleton clothPool from `a`.
     const a = await clothRun(scene());
-    const b = await clothRun(scene());
     expect(a.colliders.some((c) => c.shape.kind === 'sdf')).toBe(true);
+    a.run(0.6);
+    const b = await clothRun(scene());
     const off = b.sim as unknown as { colD: Float64Array | null };
     expect(off.colD).not.toBeNull();
     off.colD = null; // b asks every collider every time
-    a.run(0.6); b.run(0.6);
+    b.run(0.6);
     expect(Array.from(a.sim.x)).toEqual(Array.from(b.sim.x));
   }, 200_000);
 });

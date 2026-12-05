@@ -48,8 +48,10 @@ function withBuiltBodyForms(nodes: SceneNode[]): SceneNode[] {
 let mjPromise: Promise<any> | null = null;
 export const mujocoReady = () => (mjPromise ??= load_mujoco());
 
-// Shared Node worker_threads pool for Vitest drape tests (MESH_CLOTH_POOL=0 disables it).
-let harnessPoolEnabled = process.env.MESH_CLOTH_POOL !== '0';
+// Shared Node worker_threads pool for Vitest drape tests.
+// Disabled on CI (`process.env.CI`) where Vitest already saturates all vCPUs across parallel test
+// workers (spawning 3 helper threads per Vitest worker caused 16-thread oversubscription timeouts).
+let harnessPoolEnabled = process.env.MESH_CLOTH_POOL !== '0' && !process.env.CI;
 let harnessPoolPromise: Promise<ClothPool | null> | null = null;
 
 /** Enable or disable the harness's automatic Node ClothPool (tests comparing 1-thread vs pooled disable it). */
