@@ -2527,11 +2527,12 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
           const standShellOf = new Map<number, number>();
           for (const [g, at] of (wornDraft ? wornDraft.wWedgeParticle : wedgeParticle)) for (const p of at.values()) standShellOf.set(p, g);
           const standNormalOf = (i: number) => shellNormals[standShellOf.get(i) ?? i];
+          const standOff = Math.max(LAP_OFF, stackLayerOffset(material.thickness));
           const stand = standPiece(`stand_${standPanels[overK].name}`, run, standPanels[overK], standPanels[underK], wornPanels[overK].particles, wornPanels[underK].particles, standWidth(trim), buttons, { ...trim, size: trim.size ?? TRIM_DEFAULTS.button.size, rgba: trim.rgba ?? TRIM_DEFAULTS.button.rgba }, doneUp(trim), standX,
             (across) => warnings.push(`trims[${(settings.trims ?? []).indexOf(trim)}].stand ${standWidth(trim)} m laps past the edge of the front under it, which is about ${across.toFixed(2)} m across from the opening at its narrowest; a stand laps over that front only.`),
             joinedUnder,
             stopAtEnd,
-            Math.max(LAP_OFF, stackLayerOffset(material.thickness)),
+            standOff,
             allUnderTris,
             standNormalOf);
           if (stand) {
@@ -2543,6 +2544,30 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
               addOns.push(wornDraft.convertToFlatPiece(stand));
             } else {
               addOns.push(stand);
+              // Lift already-built collar fall vertices that overlap the button stand so they
+              // sit a full layer outside `standOff` instead of interleaving at the same offset.
+              const target = standOff + LAP_OFF;
+              const near2 = (1.5 * spacing) ** 2;
+              for (const pc of addOns) {
+                if (pc.source !== 'collar') continue;
+                for (const tk of pc.tacks) {
+                  if (tk.offset >= target) continue;
+                  const w = pc.start[tk.local];
+                  if (!stand.start.some((q) => (q[0] - w[0]) ** 2 + (q[1] - w[1]) ** 2 + (q[2] - w[2]) ** 2 < near2)) continue;
+                  const [a, b, c] = tk.tri;
+                  const dx = w[0] - (tk.bary[0] * x0[a][0] + tk.bary[1] * x0[b][0] + tk.bary[2] * x0[c][0]);
+                  const dy = w[1] - (tk.bary[0] * x0[a][1] + tk.bary[1] * x0[b][1] + tk.bary[2] * x0[c][1]);
+                  const dz = w[2] - (tk.bary[0] * x0[a][2] + tk.bary[1] * x0[b][2] + tk.bary[2] * x0[c][2]);
+                  const dl = Math.hypot(dx, dy, dz);
+                  if (dl > 1e-9) {
+                    const extra = target - tk.offset;
+                    w[0] += (dx / dl) * extra;
+                    w[1] += (dy / dl) * extra;
+                    w[2] += (dz / dl) * extra;
+                    tk.offset = target;
+                  }
+                }
+              }
             }
           }
         }

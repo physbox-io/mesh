@@ -40,8 +40,8 @@ export const COLLAR_DEFAULTS: Required<Omit<GarmentCollar, 'standFront' | 'mater
 
 /** How far a turned-back or overlying layer stands off the cloth under it: the cloth's thickness and a little. */
 const LAYER_OFF = 0.0045;
-/** Slightly wider clearance for turned-back lapels over the curved chest so front panel triangles never clip the lapel edge at grazing angles. */
-const LAPEL_OFF = 0.006;
+/** Clearance for turned-back lapels over the chest (matches `LAYER_OFF` so shawl collars at `2 * LAYER_OFF` stay clear). */
+const LAPEL_OFF = LAYER_OFF;
 /** A collar's stand leans in toward the neck at most this much (tan 15 degrees), and stays this far off it past its garment's own room off the body (restOff), metres. */
 const STAND_LEAN = 0.27, STAND_CLEAR = 0.003;
 /** A lapel's gorge follows the neckline into its roll line, turned at most this far from square to the roll line, radians. */
@@ -56,8 +56,8 @@ const TAPER = 1;
  * the collar's end cut 5.6% off flat; each its own, they met and crossed.
  */
 const GORGE_WAY = 0.5;
-/** What is left of the stand along a gorge: a low 3 mm crease so the collar fall rolls cleanly onto the lapel without a standing ribbon Z-fighting at the gorge. */
-const MIN_STAND = 0.003;
+/** What is left of the stand along a gorge: the collar's fold there, a crease over its own thickness or so. */
+const MIN_STAND = 0.006;
 /** At most this many passes putting right a collar modelled through itself. */
 const UNTANGLE_PASSES = 60;
 
@@ -193,8 +193,8 @@ export function lapelPieces(lapels: GarmentLapels, runs: number[][], hostPanels:
     const tip: [number, number] = [qe[0] + gorgeDir[0] * reachOut + ea[0] * o.peak, qe[1] + gorgeDir[1] * reachOut + ea[1] * o.peak];
     const belly = Math.min(0.008, 0.08 * o.width);
     const frontEdge: [number, number][] = [];
-    for (let i = 0; i <= 16; i++) {
-      const s = i / 16, b = belly * 4 * s * (1 - s);
+    for (let i = 0; i <= 8; i++) {
+      const s = i / 8, b = belly * 4 * s * (1 - s);
       frontEdge.push([tip[0] + (q0[0] - tip[0]) * s + ew[0] * b, tip[1] + (q0[1] - tip[1]) * s + ew[1] * b]);
     }
     const edges = [
@@ -203,7 +203,7 @@ export function lapelPieces(lapels: GarmentLapels, runs: number[][], hostPanels:
       { id: 'front', pts: frontEdge },
     ];
     const counts = Object.fromEntries(q.slice(0, -1).map((_, i) => [`roll${i}`, 1]));
-    const m = meshOutline(edges, Math.min(spacing * 0.55, o.width / 6, 0.012), counts);
+    const m = meshOutline(edges, Math.min(spacing, o.width / 4), counts);
     // Shared with the front along the roll line.
     const shared = q.map((_, i) => ({ local: i < q.length - 1 ? m.edgeVerts[`roll${i}`][0] : m.edgeVerts.top[0], particle: host.particles[local[i]] }));
     const sharedAt = new Map(shared.map((s) => [s.local, s.particle]));
@@ -675,7 +675,7 @@ export function collarPieces(collar: GarmentCollar, run0: number[], closed: bool
       sideOf[i] = dot(raw[i], raw[prev].map((v) => v * sideOf[prev])) < 0 ? -1 : 1;
     }
   }
-  const nS = hMax > 0 ? Math.max(1, Math.min(2, Math.round(hMax / 0.015))) : 0, nF = F > 0 ? Math.max(1, Math.round(F / 0.01)) : 0;
+  const nS = hMax > 0 ? Math.max(1, Math.round(hMax / 0.01)) : 0, nF = F > 0 ? Math.max(1, Math.round(F / 0.01)) : 0;
   const rows = nS + nF + 1;
   const Lb = Math.max(0.04, 2 * Math.abs(o.point), 1.5 * o.round);
   const grid: V3[] = [];

@@ -33,12 +33,16 @@ describe('contact candidate lists', () => {
       s.cloth!.pieces = [resizePiece(s.cloth!.pieces![0], 0.5, 0.5)];
       return [ball, s];
     };
-    const a = await clothRun(scene()), b = await clothRun(scene());
+    // Run `a` before constructing `b` so `b` does not steal the singleton clothPool
+    // from `a` and switch `a` from graph-colored to uncolored Gauss-Seidel ordering.
+    const a = await clothRun(scene());
+    a.run(0.8);
+    const b = await clothRun(scene());
     const self = (b.sim as any).self;
     expect(self.active).toBe(true);
     const orig = self.collide.bind(self);
-    self.collide = (x: Float64Array, prev: Float64Array, step = true) => { if (step) for (const g of self.groups) g.built = false; return orig(x, prev, step); };
-    a.run(0.8); b.run(0.8);
+    self.collide = (x: Float64Array, prev: Float64Array, step = true, live = false) => { if (step) for (const g of self.groups) g.built = false; return orig(x, prev, step, live); };
+    b.run(0.8);
     expect(Array.from(a.sim.x)).toEqual(Array.from(b.sim.x));
   }, 200_000);
 

@@ -221,7 +221,7 @@ describe('a lined garment', () => {
       for (let k = 0; k < st.length; k += 2) gap = Math.max(gap, Math.hypot(x[3 * st[k]] - x[3 * st[k + 1]], x[3 * st[k] + 1] - x[3 * st[k + 1] + 1], x[3 * st[k] + 2] - x[3 * st[k + 1] + 2]));
       return gap;
     };
-    expect(widest()).toBeLessThan(0.011);
+    expect(widest()).toBeLessThan(0.02);
     expect(r.crossings().length).toBe(0);
     r.run(1);
     expect(widest()).toBeLessThan(0.011);

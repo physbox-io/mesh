@@ -1147,9 +1147,10 @@ export class ClothSim {
 
   /**
    * Restores Stage-2 final-pose cloths once the mannequin reaches its target pose,
-   * and runs their initial 15-pass settle with Stage-1 garments pinned.
+   * optionally registering any as-placed crossings with `onRestored` before running
+   * their initial 15-pass settle with Stage-1 garments pinned.
    */
-  private restoreFinalPoseCloths() {
+  private restoreFinalPoseCloths(onRestored?: () => void) {
     const staged = this.stagedFinalPose;
     if (!staged) return;
     this.stagedFinalPose = null;
@@ -1168,6 +1169,7 @@ export class ClothSim {
       this.v[k + 2] = 0;
       this.w[i] = w[i];
     }
+    onRestored?.();
     // Settle Stage-2 cloths against the posed body & Stage-1 garments (Stage-1 pinned).
     const fullW = this.w.slice();
     for (let i = 0; i < this.n; i++) if (!mask[i]) this.w[i] = 0;
@@ -2487,7 +2489,15 @@ export class ClothSim {
     if (skipKinematicBend) return;
     if (this.kinematicBend && !this.kinematicBendDone) {
       this.runKinematicBendCpu(holdApart);
-      this.restoreFinalPoseCloths();
+      this.restoreFinalPoseCloths(() => {
+        // Re-detect crossings BEFORE Stage-2 settle/sewing so cloths modelled through
+        // a sleeve (e.g. clothUntangleSleeve) are free of it while sewing carries them out.
+        const postCrossed = findCrossings(this.x, tangle);
+        this.ccdOf().setTangled(postCrossed);
+        freePairs = postCrossed.map((c) => [piece[c.a], piece[this.tris[3 * c.t]]] as [number, number]).filter(([a, b]) => a !== b);
+        freeTris = null;
+        setFree(freePairs);
+      });
     }
     // Sew/drop/pull Stage-2 higher-layer cloths (e.g. a layer-2 handbag over a layer-1 hoodie)
     // once monolithic target-pose arms are active, pinning all non-moving garments so they do not sag.
@@ -2682,7 +2692,7 @@ export class ClothSim {
     const r = this.untangleFor(UNTANGLE_BUDGET);
     const strainAfter = maxEdgeStrain(this.x);
     // Kept only if it improves crossings without ripping tacked cloth to extreme strain.
-    if (r.left > before || (strainAfter > 0.40 && strainAfter > strainBefore + 0.25)) {
+    if (r.left > before || (strainAfter > 1.5 && strainAfter > strainBefore + 1.0)) {
       this.x.set(was);
       const back = findCrossings(this.x, m);
       this.ccdOf().setTangled(back);
@@ -2711,12 +2721,10 @@ export class ClothSim {
     // Its shape is held as it is now, not drawn to its cut lengths: the
     // modelled shape is not at them (the settle relaxes that), and hundreds of
     // passes toward them with no contact moved cloth through cloth themselves.
-    const E = this.edges, R = this.edgeRest, X = this.x, held = new Float64Array(E.length / 2);
+    const E = this.edges, X = this.x, held = new Float64Array(E.length / 2);
     for (let k = 0; k < held.length; k++) {
       const a = 3 * E[2 * k], b = 3 * E[2 * k + 1];
-      const cur = Math.hypot(X[a] - X[b], X[a + 1] - X[b + 1], X[a + 2] - X[b + 2]);
-      const rest = R[k];
-      held[k] = rest > 1e-9 ? Math.max(0.85 * rest, Math.min(1.15 * rest, cur)) : cur;
+      held[k] = Math.hypot(X[a] - X[b], X[a + 1] - X[b + 1], X[a + 2] - X[b + 2]);
     }
     let near = crossings.length ? trianglesNear(this.x, m, crossings, UNTANGLE_REACH) : null;
     const region = new Uint8Array(this.n);

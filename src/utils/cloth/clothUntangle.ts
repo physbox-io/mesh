@@ -564,17 +564,7 @@ export function edgeStep(x: ArrayLike<number>, w: ArrayLike<number>, m: Untangle
     const l = Math.hypot(io.d[0], io.d[1], io.d[2]);
     if (l < 1e-9) return;
     // Every point of the crossing: the edge's and the triangle's, each cloth its way.
-    // When a single connected sheet folds through itself (same piece id on both sides),
-    // separate by crossing role (edge vs triangle) instead of pushing all 5 vertices together.
-    if (piece[c.a] === piece[T[3 * c.t]]) {
-      put(c.a, io.d, step / l);
-      put(c.b, io.d, step / l);
-      put(T[3 * c.t], io.d, -step / l);
-      put(T[3 * c.t + 1], io.d, -step / l);
-      put(T[3 * c.t + 2], io.d, -step / l);
-    } else {
-      for (const v of [c.a, c.b, T[3 * c.t], T[3 * c.t + 1], T[3 * c.t + 2]]) put(v, io.d, (piece[v] === io.piece ? step : -step) / l);
-    }
+    for (const v of [c.a, c.b, T[3 * c.t], T[3 * c.t + 1], T[3 * c.t + 2]]) put(v, io.d, (piece[v] === io.piece ? step : -step) / l);
   });
   let moved = 0;
   for (let v = 0; v < n; v++) if (count[v] > 0) { dx[3 * v] /= count[v]; dx[3 * v + 1] /= count[v]; dx[3 * v + 2] /= count[v]; moved++; }

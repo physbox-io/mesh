@@ -206,21 +206,26 @@ export function solveBendsRange(S: ConstraintArrays, s0: number, s1: number, h2:
     const n12 = n1x * n1x + n1y * n1y + n1z * n1z;
     const n22 = n2x * n2x + n2y * n2y + n2z * n2z;
     if (n12 < 1e-20 || n22 < 1e-20) continue;
-    const invN1 = 1 / Math.sqrt(n12), invN2 = 1 / Math.sqrt(n22);
     const l = Math.sqrt(l2);
-    const u1x = n1x * invN1, u1y = n1y * invN1, u1z = n1z * invN1;
-    const u2x = n2x * invN2, u2y = n2y * invN2, u2z = n2z * invN2;
-    const cosT = u1x * u2x + u1y * u2y + u1z * u2z;
-    const cx = u2y * u1z - u2z * u1y, cy = u2z * u1x - u2x * u1z, cz = u2x * u1y - u2y * u1x;
-    const sinT = (cx * ex + cy * ey + cz * ez) / l;
-    const theta = Math.atan2(sinT, cosT);
+    // Exact triple-product identity: (n2 x n1) . e = |e|^2 (n1 . e2), so
+    // dotN = |n1||n2| cos(theta) and sinScaled = |n1||n2| sin(theta), eliminating 2 sqrts & 1 cross.
+    const dotN = n1x * n2x + n1y * n2y + n1z * n2z;
+    const sinScaled = (n1x * e2x + n1y * e2y + n1z * e2z) * l;
+    let theta: number;
+    if (dotN > 0 && sinScaled * sinScaled < 1e-4 * dotN * dotN) {
+      const r = sinScaled / dotN;
+      theta = r * (1 - r * r * (1 / 3));
+    } else {
+      theta = Math.atan2(sinScaled, dotN);
+    }
     BC[s] = theta;
     let C = theta - BR[s];
     if (C > PI) C -= TWO_PI;
     else if (C < -PI) C += TWO_PI;
-    const s2 = l * invN1, s3 = l * invN2;
-    const q2x = u1x * s2, q2y = u1y * s2, q2z = u1z * s2;
-    const q3x = u2x * s3, q3y = u2y * s3, q3z = u2z * s3;
+    if (C > -1e-9 && C < 1e-9 && BL[s] === 0) continue;
+    const s2 = l / n12, s3 = l / n22;
+    const q2x = n1x * s2, q2y = n1y * s2, q2z = n1z * s2;
+    const q3x = n2x * s3, q3y = n2y * s3, q3z = n2z * s3;
     const invL2 = 1 / l2;
     const t1 = (e1x * ex + e1y * ey + e1z * ez) * invL2;
     const t2 = (e2x * ex + e2y * ey + e2z * ez) * invL2;

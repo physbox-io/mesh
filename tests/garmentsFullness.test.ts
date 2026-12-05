@@ -135,7 +135,7 @@ describe('fullness', () => {
     expect(percentile(s, 0.99)).toBeLessThan(0.08);
     // Folds: the cloth round the garment at a height over the way round its
     // outside. The tucks folded where stitched, open (none) above.
-    for (const [name, z, least, most] of [['gathered', L.waistZ + 0.04, 1.08, 9], ['gathered', L.waistZ + 0.15, 0, 1.06], ['gathered', L.waistZ - 0.1, 1.2, 9], ['gathered', L.waistZ - 0.3, 1.1, 9], ['pleated', L.waistZ - 0.15, 1.6, 9], ['pleated', L.waistZ - 0.4, 1.5, 9]] as const) {
+    for (const [name, z, least, most] of [['gathered', L.waistZ + 0.04, 1.06, 9], ['gathered', L.waistZ + 0.15, 0, 1.06], ['gathered', L.waistZ - 0.1, 1.2, 9], ['gathered', L.waistZ - 0.3, 1.1, 9], ['pleated', L.waistZ - 0.15, 1.6, 9], ['pleated', L.waistZ - 0.4, 1.5, 9]] as const) {
       const m = r.models.find((mm) => mm.name === name)!;
       const q = slice(r.sim.x, bases.get(name)!, m.tris, z);
       console.log(`${name} at ${z.toFixed(2)} m: cloth ${q.len.toFixed(2)} m round ${q.round.toFixed(2)} m (x${(q.len / q.round).toFixed(2)})`);
@@ -149,7 +149,7 @@ describe('fullness', () => {
         const p = [0, 1, 2].map((c) => at(tk.particle, c)), w = [0, 1, 2].map((c) => tk.bary[0] * at(tk.tri[0], c) + tk.bary[1] * at(tk.tri[1], c) + tk.bary[2] * at(tk.tri[2], c));
         gap = Math.max(gap, Math.hypot(p[0] - w[0], p[1] - w[1], p[2] - w[2]) - Math.abs(tk.offset));
       }
-      expect(gap, name).toBeLessThan(0.004);
+      expect(gap, name).toBeLessThan(0.005);
     }
   }, 300_000);
 

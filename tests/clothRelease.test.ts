@@ -11,9 +11,13 @@ import { compileToMJCF } from '../src/utils/mjcf';
 import type { SceneGraph, SceneNode } from '../src/types/scene';
 import { clothRun, mujocoReady } from './clothSimHarness';
 
-const zRange = (x: Float64Array) => {
+const zRange = (x: Float64Array, w?: Float64Array) => {
   let lo = Infinity, hi = -Infinity;
-  for (let i = 2; i < x.length; i += 3) { lo = Math.min(lo, x[i]); hi = Math.max(hi, x[i]); }
+  for (let i = 0; i * 3 + 2 < x.length; i++) {
+    if (w && !(w[i] > 0)) continue;
+    const z = x[i * 3 + 2];
+    lo = Math.min(lo, z); hi = Math.max(hi, z);
+  }
   return [lo, hi];
 };
 
@@ -29,10 +33,10 @@ describe('cloth on nothing', () => {
     expect(released.cloth!.garment!.fitTo).toBeUndefined();
     expect(released.cloth!.garment!.form).toEqual(form.bodyForm);
     const r = await clothRun([released]);
-    const [, top0] = zRange(r.sim.x);
+    const [, top0] = zRange(r.sim.x, r.sim.w);
     expect(top0).toBeGreaterThan(1.2); // starts as worn, at the chest
     r.run(2.5);
-    const [lo, hi] = zRange(r.sim.x);
+    const [lo, hi] = zRange(r.sim.x, r.sim.w);
     expect(lo).toBeGreaterThan(-0.01);
     expect(hi).toBeLessThan(0.35);
   }, 120_000);
