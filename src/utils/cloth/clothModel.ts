@@ -1327,9 +1327,17 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       const right = [-n[1], n[0], 0];
       const stand = PIECE_STAND_OFF + extraStandOff;
       const along = centre[0] * n[0] + centre[1] * n[1] + stand;
-      const ox = keepForward ? centre[0] + n[0] * stand : n[0] * along;
+      let ox = keepForward ? centre[0] + n[0] * stand : n[0] * along;
       const oy = keepForward ? centre[1] + n[1] * stand : n[1] * along;
       const uv = (spreads[k] ?? remeshed[k]?.flat ?? flats[k]).uv;
+      if (keepForward) {
+        // Keep split left/right panels (e.g. trouser legs with a curved crotch extension)
+        // clear of the x = 0 midline so mirrored L/R panels never overlap each other.
+        const sx = Math.sign(centre[0]);
+        let minSide = Infinity;
+        for (const [u] of uv) minSide = Math.min(minSide, sx * (ox + right[0] * u));
+        if (minSide < 0.002) ox += sx * (0.002 - minSide);
+      }
       const zMean = uv.reduce((acc, q) => acc + q[1], 0) / uv.length;
       return { n, right, ox, oy, zc: centre[2], zMean };
     };

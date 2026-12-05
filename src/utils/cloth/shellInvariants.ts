@@ -47,6 +47,7 @@ export interface MirrorInvariantReport {
   maxError: number;
   missingMirroredTris: number;
   errors: string[];
+  skipReason?: string;
 }
 
 export interface TopologyInvariantReport {
@@ -468,10 +469,12 @@ export function verifyShellInvariants(
     surface?: SurfaceInvariantReport;
     lines?: LineInvariantReport;
     stages?: StageInvariantSnapshot[];
+    mirrorSkipReason?: string;
   },
 ): ShellInvariantsReport {
   const topology = checkShellTopology(shell);
   const mirror = checkShellMirror(shell);
+  if (!mirror.present && exact?.mirrorSkipReason) mirror.skipReason = exact.mirrorSkipReason;
   const crossings = checkShellCrossings(shell.points, shell.tris);
   const violations: string[] = [];
   for (const e of topology.errors) violations.push(`topology: ${e}`);

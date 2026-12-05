@@ -2606,10 +2606,10 @@ export class ClothSim {
       if (stillOpen()) {
         const env: ClothEnv = { gravity: [0, 0, -9.81], wind: [0, 0, 0], airDensity: 1.225 };
         const started = performance.now();
-        for (let s = 0; s < 15 && stillOpen() && performance.now() - started <= SETTLE_BUDGET_MS; s++) {
+        for (let s = 0; s < 30 && stillOpen() && performance.now() - started <= SETTLE_BUDGET_MS; s++) {
           this.advance(0.02, env);
+          this.collidePending();
         }
-        this.collidePending();
         this.time = 0; this.accumulator = 0;
         this.v.fill(0); this.prev.set(this.x);
         this.ccdFrom = Float64Array.from(this.x);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { garmentShell } from '../src/utils/cloth/garmentShell';
 import { clampBodyForm, bodyLandmarks } from '../src/utils/cloth/bodyForm';
-import { formLimbs } from '../src/utils/cloth/formLimbs';
+import { DRAFT_ELBOW, formLimbs } from '../src/utils/cloth/formLimbs';
 import { profileAt } from '../src/utils/cloth/edgeProfile';
 import type { GarmentDraft } from '../src/types/cloth';
 
@@ -51,7 +51,7 @@ describe('edge profiles', () => {
   it('draws a sleeve out to a point: its underside reaches past the rest of the cuff by the profile', () => {
     const point = { points: [[0, 0.2], [0.12, 0], [0.88, 0], [1, 0.2]] };
     const pts = edgePts({ garment: 'tshirt', sleeve: 0.35, cuff: 0.5, edges: [{ along: 'cuff', profile: point }] }, /^cuffL/);
-    const arm = formLimbs(form).armL;
+    const arm = formLimbs({ ...form, elbowBend: DRAFT_ELBOW }).armL;
     const along = pts.map((p) => arm.path.closest(p, arm.length + 0.2).s);
     const reach = Math.max(...along) - Math.min(...along);
     expect(reach).toBeGreaterThan(0.14);

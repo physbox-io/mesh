@@ -505,6 +505,39 @@ export function regionStep(x: ArrayLike<number>, w: ArrayLike<number>, m: Untang
     dir.set(small, d);
   }
   let moved = 0;
+  if (dir.size === 0 && crossings.length) {
+    // Fallback for single-edge pinches where removing the cut edges does not
+    // disconnect the endpoints (ra === rb): pull each shallowly-poked endpoint
+    // back across the crossed triangle along its normal.
+    const t0 = m.tris;
+    for (const c of crossings) {
+      triNormal(x, t0, c.t, nB);
+      const o = 3 * t0[3 * c.t];
+      const sa = (x[3 * c.a] - x[o]) * nB[0] + (x[3 * c.a + 1] - x[o + 1]) * nB[1] + (x[3 * c.a + 2] - x[o + 2]) * nB[2];
+      const sb = (x[3 * c.b] - x[o]) * nB[0] + (x[3 * c.b + 1] - x[o + 1]) * nB[1] + (x[3 * c.b + 2] - x[o + 2]) * nB[2];
+      const shallow = Math.abs(sa) <= Math.abs(sb) ? c.a : c.b;
+      const side = (shallow === c.a ? sb : sa) >= 0 ? 1 : -1;
+      if (w[shallow] > 0) {
+        dx[3 * shallow] += side * nB[0]; dx[3 * shallow + 1] += side * nB[1]; dx[3 * shallow + 2] += side * nB[2];
+        count[shallow] += 1;
+      } else {
+        for (let q = 0; q < 3; q++) {
+          const v = t0[3 * c.t + q];
+          if (!(w[v] > 0)) continue;
+          dx[3 * v] -= side * nB[0]; dx[3 * v + 1] -= side * nB[1]; dx[3 * v + 2] -= side * nB[2];
+          count[v] += 1;
+        }
+      }
+    }
+    for (let v = 0; v < n; v++) {
+      if (!count[v]) continue;
+      const l = Math.hypot(dx[3 * v], dx[3 * v + 1], dx[3 * v + 2]);
+      if (l < 1e-9) { dx[3 * v] = dx[3 * v + 1] = dx[3 * v + 2] = 0; count[v] = 0; continue; }
+      dx[3 * v] = (dx[3 * v] / l) * step; dx[3 * v + 1] = (dx[3 * v + 1] / l) * step; dx[3 * v + 2] = (dx[3 * v + 2] / l) * step;
+      moved++;
+    }
+    return moved;
+  }
   for (const [r, d] of dir) {
     const l = Math.hypot(d[0], d[1], d[2]);
     if (l < 1e-9) continue;

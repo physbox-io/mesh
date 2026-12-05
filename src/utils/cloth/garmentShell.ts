@@ -775,10 +775,14 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
    * where no triangle is known (far off).
    */
   const partDist = (ci: number, px: number, py: number, pz: number, dg: number): number => {
-    if (dg <= 0) return dg;
+    if (dg <= -H) return dg;
     const m = coverMesh[ci];
-    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci], coverPacked[ci], bridge > 0 ? footScratch : undefined);
+    // Within one grid cell of the surface, trilinear grid interpolation can flip
+    // the sign of dg across concave/convex curvature; query exact signed distance
+    // so partDist is continuous across dg = 0 on both sides of x = 0.
+    let de = exactMeshDistance(grid, coverNear[ci], m.points, m.tris, coverNbrs[ci], px, py, pz, coverHint[ci], coverPacked[ci], bridge > 0 ? footScratch : undefined, dg < H);
     if (de === null) return dg;
+    if (de <= 0) return de;
     // A flared leg's distance as its grid's is: at least its tube's.
     const onMesh = de;
     if (limbCapS.has(plan.covers[ci].part)) { pdQ[0] = px; pdQ[1] = py; pdQ[2] = pz; de = Math.max(de, flareTube(plan.covers[ci], pdQ)); }
@@ -1145,6 +1149,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // far it hangs, how it is sculpted and where it stands off the form, each
   // the same at a point's mirror image.
   let sameSides: boolean;
+  let mirrorSkipReason: string | undefined;
   {
     const d = garmentSettings(draft);
     const explicitAsym =
@@ -1153,9 +1158,11 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       sleeveCut(draft, 'armL') !== sleeveCut(draft, 'armR');
     if (explicitAsym) {
       sameSides = false;
+      mirrorSkipReason = 'explicitAsym';
     } else {
       const m = (p: number[]) => [-p[0], p[1], p[2]];
       let field = 0, drafted = 0;
+      let badP: number[] | undefined;
       for (const p of points) {
         const a = cutsAt(p), b = cutsAt(m(p));
         if (Math.min(Math.abs(a), Math.abs(b)) < 2 * H) drafted = Math.max(drafted, Math.abs(a - b));
@@ -1166,11 +1173,13 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         drafted = Math.max(drafted, Math.abs(sculpt.at(m(u)) - sculpt.at(u)));
         // As the surface is read (fieldPoint): off the grid, whose nodes need not lie the same either side, a shell the same both sides read up to a couple of millimetres apart.
         const mu = m(u);
-        field = Math.max(field, Math.abs(smp - sp), Math.abs(fieldPoint(mu[0], mu[1], mu[2]) - fieldPoint(u[0], u[1], u[2])));
+        const fDiff = Math.abs(fieldPoint(mu[0], mu[1], mu[2]) - fieldPoint(u[0], u[1], u[2]));
+        field = Math.max(field, Math.abs(smp - sp), fDiff);
         // Once either side differs past what is the same, it is not: the rest need not be read.
-        if (field > SAME_SURFACE || drafted > SAME_SIDES) break;
+        if (field > SAME_SURFACE || drafted > SAME_SIDES) { badP = p; break; }
       }
       sameSides = field <= SAME_SURFACE && drafted <= SAME_SIDES;
+      if (!sameSides) mirrorSkipReason = `preClip field=${(field * 1000).toFixed(3)}mm drafted=${(drafted * 1000).toFixed(3)}mm at ${badP?.map((v) => v.toFixed(4)).join(',')}`;
     }
   }
   const clipped = clipSurface(points, tris, cutsAt);
@@ -1763,12 +1772,13 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         g.t00 += dl * tx * tx; g.t11 += dl * ty * ty; g.t22 += dl * tz * tz;
         g.t01 += dl * tx * ty; g.t02 += dl * tx * tz; g.t12 += dl * ty * tz;
       };
+      const midEps = legsApart ? Math.min(0.5 * rest, 1e-3) : 0.25 * scale.globalMean;
       for (const { l, edge, open } of [...seams.map((s) => ({ l: s, edge: false, open: !!s.open })), ...edges.map((e) => ({ l: e, edge: true, open: false }))]) {
         if (onMiddle(l.name) || l.name === 'centre') continue;
         const pa = points[l.path[0]], pb = points[l.path[1]];
-        const localH = 0.5 * (scale.mean[l.path[0]] + scale.mean[l.path[1]]);
         // On the middle (a centre seam, cut a little off it where it met a locked point), not a side's.
-        if (Math.abs(pa[0] + pb[0]) * 0.5 < 0.25 * localH) continue;
+        // When legsApart is active, inner leg walls stand `rest` (~3 mm) off x = 0, so keep midEps strictly below rest.
+        if (Math.abs(pa[0] + pb[0]) * 0.5 < midEps) continue;
         const kind: 'S' | 'O' | 'E' = edge ? 'E' : open ? 'O' : 'S';
         if ((pa[0] > 0 && pb[0] < 0) || (pa[0] < 0 && pb[0] > 0)) {
           const u = pa[0] / (pa[0] - pb[0]);
@@ -1790,20 +1800,20 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         if (w === 0) {
           // Never ignore a named seam/dart/curve on one side; only allow sub-edge boundary/junction dust near x = 0.
           const dust = !g.edge ? 0.45 * scale.globalMean : g.name === 'edge' ? 2 * scale.globalMean : 0.45 * scale.globalMean;
-          if (v > dust) { sameSides = false; break; }
+          if (v > dust) { sameSides = false; mirrorSkipReason = `groupNoMate ${g.side}|${g.kind}|${g.name} v=${v.toFixed(4)} dust=${dust.toFixed(4)}`; break; }
           continue;
         }
         const minCheck = g.edge ? 2 * scale.globalMean : 0.5 * scale.globalMean;
         const ratioMin = v > 4 * scale.globalMean ? 0.65 : LINE_SAME;
         if (v > minCheck) {
-          if (w < ratioMin * v) { sameSides = false; break; }
+          if (w < ratioMin * v) { sameSides = false; mirrorSkipReason = `groupRatio ${g.side}|${g.kind}|${g.name} v=${v.toFixed(4)} w=${w.toFixed(4)}`; break; }
           const cDist = Math.hypot(g.cx / v - mate!.cx / w, g.cy / v - mate!.cy / w, g.cz / v - mate!.cz / w);
-          if (cDist > posTol) { sameSides = false; break; }
+          if (cDist > posTol) { sameSides = false; mirrorSkipReason = `groupCentroid ${g.side}|${g.kind}|${g.name} cDist=${cDist.toFixed(4)} tol=${posTol.toFixed(4)}`; break; }
           if (v > 4 * scale.globalMean && w > 4 * scale.globalMean) {
             const d00 = g.t00 / v - mate!.t00 / w, d11 = g.t11 / v - mate!.t11 / w, d22 = g.t22 / v - mate!.t22 / w;
             const d01 = g.t01 / v - mate!.t01 / w, d02 = g.t02 / v - mate!.t02 / w, d12 = g.t12 / v - mate!.t12 / w;
             const tDiff = Math.sqrt(d00 * d00 + d11 * d11 + d22 * d22 + 2 * (d01 * d01 + d02 * d02 + d12 * d12));
-            if (tDiff > 0.55) { sameSides = false; break; }
+            if (tDiff > 0.55) { sameSides = false; mirrorSkipReason = `groupTangent ${g.side}|${g.kind}|${g.name} tDiff=${tDiff.toFixed(4)}`; break; }
           }
         }
       }
@@ -1852,7 +1862,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   {
     // Where every point was before any of this, to fall back to (below).
     const origin = points.map((p) => p.slice());
-    const uncross = (safe: number[][]) => uncrossTo(points, tris, safe);
+    const uncross = (safe: number[][], keep?: Set<number>) => uncrossTo(points, tris, safe, keep);
     // Worked where a point was lifted from (the field's own place), its lines
     // read where it is lifted to (where they were cut): one reading of the
     // field gives both. On the surface of one part, the one nearest, smooth
@@ -2033,15 +2043,56 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
           for (let k = 0; k < 3; k++) p[k] = (points[r[0]][k] + points[r[1]][k]) / 2;
           settleOn(p, [name], mostAt(q), -1, undefined, fdStepAt(q));
         }
+        // Before reverting line vertices off the surface, try flipping non-line
+        // diagonals of flipped triangles (e.g. a coarse chord across a concave
+        // armpit crease) when both resulting triangles face outward.
+        if (it === 6) {
+          const lineEdge = new Set<string>();
+          for (const l of [...seams, ...edges]) { const [a, b] = l.path; lineEdge.add(a < b ? `${a},${b}` : `${b},${a}`); }
+          const ek = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+          const edgeTris = new Map<string, number[]>();
+          for (let t = 0; t < tris.length; t += 3) for (let e = 0; e < 3; e++) {
+            const k = ek(tris[t + e], tris[t + ((e + 1) % 3)]);
+            const list = edgeTris.get(k); if (list) list.push(t); else edgeTris.set(k, [t]);
+          }
+          const touched = new Set<number>();
+          let anyFlip = false;
+          for (const t of bad) {
+            if (touched.has(t)) continue;
+            for (let e = 0; e < 3; e++) {
+              const a = tris[t + e], b = tris[t + ((e + 1) % 3)], c = tris[t + ((e + 2) % 3)];
+              const k = ek(a, b);
+              if (lineEdge.has(k)) continue;
+              const pair = edgeTris.get(k);
+              if (!pair || pair.length !== 2) continue;
+              const t2 = pair[0] === t ? pair[1] : pair[0];
+              if (touched.has(t2)) continue;
+              let d = -1;
+              for (let q = 0; q < 3; q++) { const v = tris[t2 + q]; if (v !== a && v !== b) { d = v; break; } }
+              if (d < 0 || d === c || edgeTris.has(ek(c, d))) continue;
+              const s1 = [tris[t], tris[t + 1], tris[t + 2]], s2 = [tris[t2], tris[t2 + 1], tris[t2 + 2]];
+              tris[t] = a; tris[t + 1] = d; tris[t + 2] = c;
+              tris[t2] = d; tris[t2 + 1] = b; tris[t2 + 2] = c;
+              if (facesOut(t) && facesOut(t2)) {
+                n0.set(t, triNormal(t)); n0.set(t2, triNormal(t2));
+                touched.add(t); touched.add(t2); anyFlip = true;
+                break;
+              }
+              tris[t] = s1[0]; tris[t + 1] = s1[1]; tris[t + 2] = s1[2];
+              tris[t2] = s2[0]; tris[t2 + 1] = s2[1]; tris[t2 + 2] = s2[2];
+            }
+          }
+          if (anyFlip) continue;
+        }
         // Still over, with none of its own points free to even out (or past trying): its line points drawn back halfway, and in the end all the way.
         for (const t of bad) {
-          if (it < 6 && [0, 1, 2].some((e) => !on.has(tris[t + e]))) continue;
+          if (it < 6 && [0, 1, 2].some((e) => !on.has(tris[t + e]) || on.get(tris[t + e])!.size === 1)) continue;
           for (let e = 0; e < 3; e++) { const q = tris[t + e], w = was.get(q); if (!w) continue; const f = it >= 14 ? 1 : 0.5; for (let k = 0; k < 3; k++) points[q][k] += (w[k] - points[q][k]) * f; }
         }
       }
     };
     settleAll(lines());
-    uncross(origin);
+    uncross(origin, new Set(lines().keys()));
     if (stages) stages.push(assertShellStage('settleLines', points, tris));
     // Then each run of a line divided where it bends away from its chord, so
     // it is as long as the line it follows (a cuff, a neckline, an armhole
@@ -2106,7 +2157,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
       fresh = new Set(later);
       for (const [k, c] of split) { const [a, b] = k.split(',').map(Number); fresh.add(a < c ? `${a},${c}` : `${c},${a}`); fresh.add(b < c ? `${b},${c}` : `${c},${b}`); }
       settleAll(lines());
-      uncross(before);
+      uncross(before, new Set(lines().keys()));
       halfway.clear();
     }
     const divided = points.map((p) => p.slice());
@@ -2286,6 +2337,23 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
     // at the crotch, it was put on the other leg's wall) is put back on its
     // own side: the surface is the same either side, so its image is on it.
     for (const q of new Set(tris)) if (!axis.has(q) && points[q][0] < 0) points[q][0] = -points[q][0];
+    // Drop any degenerate flat-on-middle triangles (all 3 vertices on x = 0):
+    // mirroring them would produce back-to-back duplicate faces on the mirror plane.
+    {
+      const keptTris: number[] = [];
+      let dropped = false;
+      for (let t = 0; t < tris.length; t += 3) {
+        const a = tris[t], b = tris[t + 1], c = tris[t + 2];
+        if (axis.has(a) && axis.has(b) && axis.has(c)) { dropped = true; continue; }
+        keptTris.push(a, b, c);
+      }
+      if (dropped) {
+        tris = keptTris;
+        const inKept = new Set(tris);
+        seams = seams.filter((l) => l.path.every((q) => inKept.has(q)));
+        edges = edges.filter((l) => l.path.every((q) => inKept.has(q)));
+      }
+    }
     const twin = new Map<number, number>();
     for (const q of new Set(tris)) {
       if (axis.has(q)) { points[q][0] = 0; twin.set(q, q); continue; }
@@ -3045,7 +3113,9 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   // sides stay identical and downstream inserts/lining start on a clean host.
   uncrossTo(shell.points, shell.tris, shell.points);
   // The same either side, cut the same either side: its left half and that half's mirror image.
-  const outShell = sameSides ? mirrorShell(shell).shell : shell;
+  const mirrored = sameSides ? mirrorShell(shell) : null;
+  if (mirrored && !mirrored.shell.mirror && mirrored.report.kept) mirrorSkipReason = `mirrorShell: ${mirrored.report.kept}`;
+  const outShell = mirrored ? mirrored.shell : shell;
   if (options.checkInvariants) {
     // Evaluate exact surface residual on non-pooled, non-posed-cleared final points,
     // and exact line function residual on lifted coordinates of every seam and edge vertex.
@@ -3074,7 +3144,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         lineP95Residual: lineReport.p95Residual,
       });
     }
-    outShell.invariants = verifyShellInvariants(outShell, { surface, lines: lineReport, stages: stages ?? undefined });
+    outShell.invariants = verifyShellInvariants(outShell, { surface, lines: lineReport, stages: stages ?? undefined, mirrorSkipReason });
     if (stages?.length) stages[stages.length - 1].crossings = outShell.invariants.crossings.count;
   }
   return outShell;
@@ -3357,20 +3427,26 @@ export function fairFlips(P: number[][], T: number[], locked: Set<string>, onLin
  * settling puts back to where the stage before left it, uncrossed: put back
  * to where the cuts left them, a crotch the cuts crossed was crossed again.
  */
-function uncrossTo(points: number[][], tris: number[], safe: number[][]): number {
+function uncrossTo(points: number[][], tris: number[], safe: number[][], keep?: Set<number>): number {
   const mesh = untangleMesh(points.length, Int32Array.from(tris), new Int32Array(0));
+  let triedKeepRevert = false;
   for (let round = 0; round < 32; round++) {
     const crossed = findCrossings(Float64Array.from(points.flat()), mesh);
     if (!crossed.length) return 0;
     let back = 0;
-    for (const c of crossed) for (const q of [c.a, c.b, tris[3 * c.t], tris[3 * c.t + 1], tris[3 * c.t + 2]]) {
-      const o = safe[q], p = points[q];
-      if (o && (p[0] !== o[0] || p[1] !== o[1] || p[2] !== o[2])) { p[0] = o[0]; p[1] = o[1]; p[2] = o[2]; back++; }
-    }
+    const revert = (allowKeep: boolean) => {
+      for (const c of crossed) for (const q of [c.a, c.b, tris[3 * c.t], tris[3 * c.t + 1], tris[3 * c.t + 2]]) {
+        if (!allowKeep && keep?.has(q)) continue;
+        const o = safe[q], p = points[q];
+        if (o && (p[0] !== o[0] || p[1] !== o[1] || p[2] !== o[2])) { p[0] = o[0]; p[1] = o[1]; p[2] = o[2]; back++; }
+      }
+    };
+    if (keep?.size) revert(false);
+    else revert(true);
     if (!back) {
-      // Crossings already present in `safe` (e.g. a sharp insert slit lip on a
-      // concave underarm crease): untangle locally so the shell never hands
-      // downstream lining/inserts a self-crossing host mesh.
+      // Crossings involving only settled line vertices (or already present in
+      // `safe`): untangle locally first before snapping settled line vertices
+      // back to `safe` (e.g. a coarse armpit chord 10 mm off the crease).
       const n = points.length, X = Float64Array.from(points.flat()), w = new Float64Array(n).fill(1);
       const dx = new Float64Array(3 * n), count = new Float64Array(n);
       const modes = [contourStep, regionStep, edgeStep];
@@ -3410,6 +3486,15 @@ function uncrossTo(points: number[][], tris: number[], safe: number[][]): number
           cx = findCrossings(X, mesh);
           if (cx.length < bestC) { bestC = cx.length; bestX.set(X); }
         }
+      }
+      if (bestC === 0) {
+        for (let i = 0; i < n; i++) { points[i][0] = bestX[3 * i]; points[i][1] = bestX[3 * i + 1]; points[i][2] = bestX[3 * i + 2]; }
+        return 0;
+      }
+      if (keep?.size && !triedKeepRevert) {
+        triedKeepRevert = true;
+        revert(true);
+        if (back) continue;
       }
       if (bestC < crossed.length) {
         for (let i = 0; i < n; i++) { points[i][0] = bestX[3 * i]; points[i][1] = bestX[3 * i + 1]; points[i][2] = bestX[3 * i + 2]; }

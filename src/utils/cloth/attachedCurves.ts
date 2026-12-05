@@ -37,7 +37,7 @@ function flatUnder(worn: number[][], wornTris?: number[]): (q: number[]) => V2 |
   const bndVert = new Uint8Array(worn.length);
   for (const [k, c] of edgeCount) if (c === 1) { const [a, b] = k.split(',').map(Number); bndVert[a] = 1; bndVert[b] = 1; }
   return (q) => {
-    let best: { d: number; uv: V2 } | null = null;
+    let best: { d: number; uv: V2; onBoundary: boolean } | null = null;
     for (let t = 0; t + 2 < tris.length; t += 3) {
       const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
       const A = worn[i0], B = worn[i1], C = worn[i2];
@@ -47,32 +47,33 @@ function flatUnder(worn: number[][], wornTris?: number[]): (q: number[]) => V2 |
       if (Math.abs(den) < 1e-16) continue;
       // Over the triangle itself: off the piece's edge is not on it (clamped there, a line ran round its edge).
       let v = (d5 * d1 - d4 * d2) / den, w = (d3 * d2 - d4 * d1) / den;
+      let onBoundary = false;
       if (v < -1e-9 || w < -1e-9 || v + w > 1 + 1e-9) {
         const seg = (p0: number[], p1: number[]) => {
           const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2], l2 = dx * dx + dy * dy + dz * dz;
           return l2 > 1e-16 ? Math.max(0, Math.min(1, ((q[0] - p0[0]) * dx + (q[1] - p0[1]) * dy + (q[2] - p0[2]) * dz) / l2)) : 0;
         };
-        let cv = -1, cw = -1, cd = Infinity;
-        const tryCand = (vv: number, ww: number, ok: boolean) => {
-          if (!ok) return;
+        let cv = -1, cw = -1, cd = Infinity, cBnd = false;
+        const tryCand = (vv: number, ww: number, bnd: boolean) => {
           const px = a[0] + ab[0] * vv + ac[0] * ww, py = a[1] + ab[1] * vv + ac[1] * ww, pz = a[2] + ab[2] * vv + ac[2] * ww;
           const d = Math.hypot(px - q[0], py - q[1], pz - q[2]);
-          if (d < cd) { cd = d; cv = vv; cw = ww; }
+          if (d < cd - 1e-12 || (Math.abs(d - cd) <= 1e-12 && cBnd && !bnd)) { cd = d; cv = vv; cw = ww; cBnd = bnd; }
         };
         const u01 = seg(a, [B[2], B[3], B[4]]);
-        tryCand(u01, 0, u01 <= 1e-9 ? !bndVert[i0] : u01 >= 1 - 1e-9 ? !bndVert[i1] : (edgeCount.get(ek(i0, i1)) ?? 0) > 1);
+        tryCand(u01, 0, u01 <= 1e-9 ? !!bndVert[i0] : u01 >= 1 - 1e-9 ? !!bndVert[i1] : (edgeCount.get(ek(i0, i1)) ?? 0) === 1);
         const u02 = seg(a, [C[2], C[3], C[4]]);
-        tryCand(0, u02, u02 <= 1e-9 ? !bndVert[i0] : u02 >= 1 - 1e-9 ? !bndVert[i2] : (edgeCount.get(ek(i0, i2)) ?? 0) > 1);
+        tryCand(0, u02, u02 <= 1e-9 ? !!bndVert[i0] : u02 >= 1 - 1e-9 ? !!bndVert[i2] : (edgeCount.get(ek(i0, i2)) ?? 0) === 1);
         const u12 = seg([B[2], B[3], B[4]], [C[2], C[3], C[4]]);
-        tryCand(1 - u12, u12, u12 <= 1e-9 ? !bndVert[i1] : u12 >= 1 - 1e-9 ? !bndVert[i2] : (edgeCount.get(ek(i1, i2)) ?? 0) > 1);
-        if (cv < 0) continue;
-        v = cv; w = cw;
+        tryCand(1 - u12, u12, u12 <= 1e-9 ? !!bndVert[i1] : u12 >= 1 - 1e-9 ? !!bndVert[i2] : (edgeCount.get(ek(i1, i2)) ?? 0) === 1);
+        v = cv; w = cw; onBoundary = cBnd;
       }
       const p = [a[0] + ab[0] * v + ac[0] * w, a[1] + ab[1] * v + ac[1] * w, a[2] + ab[2] * v + ac[2] * w];
       const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
-      if (!best || d < best.d) best = { d, uv: [A[0] * (1 - v - w) + B[0] * v + C[0] * w, A[1] * (1 - v - w) + B[1] * v + C[1] * w] };
+      if (!best || d < best.d - 1e-12 || (Math.abs(d - best.d) <= 1e-12 && best.onBoundary && !onBoundary)) {
+        best = { d, uv: [A[0] * (1 - v - w) + B[0] * v + C[0] * w, A[1] * (1 - v - w) + B[1] * v + C[1] * w], onBoundary };
+      }
     }
-    return best && best.d < ON_PIECE ? best.uv : null;
+    return best && !best.onBoundary && best.d < ON_PIECE ? best.uv : null;
   };
 }
 

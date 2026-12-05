@@ -533,7 +533,7 @@ export function closestOnTriPacked(packed: Float64Array, t: number, px: number, 
 let walkSeen = new Int32Array(0);
 let walkStamp = 0;
 
-export function exactMeshDistance(g: Grid, near: Int32Array, points: number[][], tris: ArrayLike<number>, triNbrs: Int32Array[], px: number, py: number, pz: number, hint?: { tri: number; at: number[] }, packed?: Float64Array, footOut?: Float64Array): number | null {
+export function exactMeshDistance(g: Grid, near: Int32Array, points: number[][], tris: ArrayLike<number>, triNbrs: Int32Array[], px: number, py: number, pz: number, hint?: { tri: number; at: number[] }, packed?: Float64Array, footOut?: Float64Array, signed = false): number | null {
   const nT = triNbrs.length;
   if (walkSeen.length < nT) walkSeen = new Int32Array(nT);
   if (++walkStamp === 0x7fffffff) { walkSeen.fill(0); walkStamp = 1; }
@@ -555,27 +555,37 @@ export function exactMeshDistance(g: Grid, near: Int32Array, points: number[][],
   } else {
     const dims = g.dims, nx = dims[0], ny = dims[1], nz = dims[2], min = g.min, invH = 1 / g.h;
     let fx = (px - min[0]) * invH;
-    if (fx < 0) fx = 0; else if (fx > nx - 1.0001) fx = nx - 1.0001;
+    if (fx < 0) fx = 0; else if (fx > nx - 1) fx = nx - 1;
     let fy = (py - min[1]) * invH;
     if (fy < 0) fy = 0; else if (fy > ny - 1.0001) fy = ny - 1.0001;
     let fz = (pz - min[2]) * invH;
     if (fz < 0) fz = 0; else if (fz > nz - 1.0001) fz = nz - 1.0001;
-    const i = fx | 0, j = fy | 0, k = fz | 0;
-    const nyNx = ny * nx, base = k * nyNx + j * nx + i;
-    for (let c = 0; c < 8; c++) {
-      const t = near[base + (c & 1) + ((c & 2) ? nx : 0) + ((c & 4) ? nyNx : 0)];
-      if (t < 0 || walkSeen[t] === stamp) continue;
-      walkSeen[t] = stamp;
-      let d: number;
-      if (packed) {
-        d = triDistSqPacked(packed, t, px, py, pz);
-      } else {
-        const t3 = 3 * t;
-        closestOnTri(px, py, pz, points[tris[t3]], points[tris[t3 + 1]], points[tris[t3 + 2]], Q);
-        const dx = px - Q[0], dy = py - Q[1], dz = pz - Q[2];
-        d = dx * dx + dy * dy + dz * dz;
+    // On an X grid plane (notably x = 0 on an X-symmetric grid), include both
+    // adjacent cells [i - 1, i] and [i, i + 1] so mirror queries at +/-x read
+    // exact mirror corner stencils instead of both biasing toward +x.
+    const i0 = Math.max(0, Math.floor(fx - 1e-6)), i1 = Math.min(nx - 1, Math.ceil(fx + 1e-6));
+    const j = fy | 0, k = fz | 0;
+    const nyNx = ny * nx, jkBase = k * nyNx + j * nx;
+    for (let kz = 0; kz < 2; kz++) {
+      const kOff = jkBase + (kz ? nyNx : 0);
+      for (let jy = 0; jy < 2; jy++) {
+        const kjOff = kOff + (jy ? nx : 0);
+        for (let ix = i0; ix <= i1; ix++) {
+          const t = near[kjOff + ix];
+          if (t < 0 || walkSeen[t] === stamp) continue;
+          walkSeen[t] = stamp;
+          let d: number;
+          if (packed) {
+            d = triDistSqPacked(packed, t, px, py, pz);
+          } else {
+            const t3 = 3 * t;
+            closestOnTri(px, py, pz, points[tris[t3]], points[tris[t3 + 1]], points[tris[t3 + 2]], Q);
+            const dx = px - Q[0], dy = py - Q[1], dz = pz - Q[2];
+            d = dx * dx + dy * dy + dz * dz;
+          }
+          if (d < best) { best = d; bestT = t; }
+        }
       }
-      if (d < best) { best = d; bestT = t; }
     }
     if (bestT < 0) return null;
   }
@@ -624,9 +634,62 @@ export function exactMeshDistance(g: Grid, near: Int32Array, points: number[][],
       footOut[0] = Q[0]; footOut[1] = Q[1]; footOut[2] = Q[2];
     }
   }
-  return Math.sqrt(best);
+  const dist = Math.sqrt(best);
+  if (!signed) return dist;
+  // Exact inside/outside sign using the same tie-broken facing rule as meshSdf:
+  // across bestT and all vertex-adjacent neighbours at the same distance, the
+  // face whose normal aligns most squarely with (p - foot) decides the side.
+  let sign = 1, bestFacing = -1;
+  const tieTol = 1e-6 + 1e-4 * dist, invDist = 1 / (dist > 1e-12 ? dist : 1e-12);
+  const checkSign = (t: number, d2: number) => {
+    const dt = Math.sqrt(d2);
+    if (Math.abs(dt - dist) > tieTol) return;
+    let ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number;
+    if (packed) {
+      const o = t * 9;
+      ax = packed[o]; ay = packed[o + 1]; az = packed[o + 2];
+      bx = packed[o + 3]; by = packed[o + 4]; bz = packed[o + 5];
+      cx = packed[o + 6]; cy = packed[o + 7]; cz = packed[o + 8];
+      closestOnTriPacked(packed, t, px, py, pz, signFoot);
+    } else {
+      const t3 = 3 * t;
+      const a = points[tris[t3]], b = points[tris[t3 + 1]], c = points[tris[t3 + 2]];
+      ax = a[0]; ay = a[1]; az = a[2];
+      bx = b[0]; by = b[1]; bz = b[2];
+      cx = c[0]; cy = c[1]; cz = c[2];
+      closestOnTri(px, py, pz, a, b, c, Q);
+      signFoot[0] = Q[0]; signFoot[1] = Q[1]; signFoot[2] = Q[2];
+    }
+    const abx = bx - ax, aby = by - ay, abz = bz - az;
+    const acx = cx - ax, acy = cy - ay, acz = cz - az;
+    const n0 = aby * acz - abz * acy;
+    const n1 = abz * acx - abx * acz;
+    const n2 = abx * acy - aby * acx;
+    const nl = Math.sqrt(n0 * n0 + n1 * n1 + n2 * n2);
+    if (nl < 1e-12) return;
+    const side = (px - signFoot[0]) * n0 + (py - signFoot[1]) * n1 + (pz - signFoot[2]) * n2;
+    const facing = (side < 0 ? -side : side) / nl * invDist;
+    if (facing > bestFacing) { bestFacing = facing; sign = side < 0 ? -1 : 1; }
+  };
+  checkSign(bestT, best);
+  const signNbrs = triNbrs[bestT];
+  for (let ni = 0; ni < signNbrs.length; ni++) {
+    const n = signNbrs[ni];
+    let d2: number;
+    if (packed) {
+      d2 = triDistSqPacked(packed, n, px, py, pz);
+    } else {
+      const n3 = 3 * n;
+      closestOnTri(px, py, pz, points[tris[n3]], points[tris[n3 + 1]], points[tris[n3 + 2]], Q);
+      const dx = px - Q[0], dy = py - Q[1], dz = pz - Q[2];
+      d2 = dx * dx + dy * dy + dz * dz;
+    }
+    checkSign(n, d2);
+  }
+  return sign * dist;
 }
 const Q = [0, 0, 0];
+const signFoot = new Float64Array(3);
 
 /** The cell of sheetSeeds' grid, metres: fixed, so what it finds is the same whatever grid a garment is modelled on. */
 const SHEET_CELL = 0.02;
