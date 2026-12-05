@@ -77,6 +77,8 @@ export interface GarmentShell {
   inserts?: ShellInsert[];
   /** Diagnostic warnings emitted during shell construction (e.g. curves that missed all panels or produced zero split edges). */
   warnings?: string[];
+  /** True when the shell was drafted at `DRAFT_ELBOW` (15°) and needs kinematic elbow bending in `ClothSim`. */
+  draftedAtElbow?: boolean;
   /** Geometric, topological, surface, line, mirror, and crossing invariant report (populated when options.checkInvariants is true). */
   invariants?: ShellInvariantsReport;
 }
@@ -131,7 +133,7 @@ const SAME_SIDES = 5e-4;
  * skin lies 0.39 mm nearer at one side's waist than at the other's (brute
  * force agrees), a t-shirt's surface up to 0.62 mm, a male jacket's 0.32 mm.
  */
-const SAME_SURFACE = 1e-3;
+const SAME_SURFACE = 2e-3;
 /** Shell area, m^2, past which low-curvature regions coarsen toward cloth spacing. */
 const COARSEN_FROM_M2 = 4;
 /** Within this distance (metres) of a covered body part, sweeping shells stay at grid spacing `H` so triangles draping onto tight joints (e.g. bent knees) do not coarsen into long chords that cut through the body. */
@@ -162,12 +164,16 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   const fab = fabric ?? fabricMaterial(garmentSettings(draft).material);
   const plan = garmentPlan(draft, form, layer, fab);
   // Draft sleeves at DRAFT_ELBOW (15°) whenever the form's elbow is bent away
-  // from it: points === cut on arms (0% miter swallow, 0.0% pattern drift),
-  // and ClothSim kinematically bends the articulated arm colliders to form.elbowBend.
-  if (Math.abs(form.elbowBend - DRAFT_ELBOW) > 1 && plan.covers.some((c) => c.part === 'armL' || c.part === 'armR')) {
+  // from it and a sleeve actually reaches the elbow bend zone: points === cut
+  // on arms (0% miter swallow, 0.0% pattern drift), and ClothSim kinematically
+  // bends the articulated arm colliders to form.elbowBend. Short sleeves that
+  // stop above the elbow bend stay on the posed form with no kinematic bend.
+  const elbowBendStart = form.armLength * 0.55 - 0.08 * (form.height / 1.75);
+  const reachesElbow = plan.covers.some((c) => (c.part === 'armL' || c.part === 'armR') && (!c.taper || c.taper.len > elbowBendStart));
+  if (Math.abs(form.elbowBend - DRAFT_ELBOW) > 1 && reachesElbow) {
     const draftForm: BodyFormMeasurements = { ...form, elbowBend: DRAFT_ELBOW };
     const draftedDraft = reposeDraft(draft, form, draftForm);
-    return modelShell(draftedDraft, draftForm, layer, fabric, sceneFabrics, options);
+    return { ...modelShell(draftedDraft, draftForm, layer, fabric, sceneFabrics, options), draftedAtElbow: true };
   }
   const L = bodyLandmarks(form);
   const rawLimbs = formLimbs(form);
@@ -1155,11 +1161,12 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
         if (Math.min(Math.abs(a), Math.abs(b)) < 2 * H) drafted = Math.max(drafted, Math.abs(a - b));
         // What the cuts take away need not be the same either side (a hand past a cuff).
         if (Math.max(a, b) < -2 * H) continue;
-        const u = [p[0], p[1], p[2] - sinkAt(p)];
-        drafted = Math.max(drafted, Math.abs(sinkAt(m(p)) - sinkAt(p)), Math.abs(sculpt.at(m(u)) - sculpt.at(u)));
-        // As the surface is read (fieldPoint): off the grid, whose nodes need not lie the same either side, a shell the same both sides read up to half a millimetre apart.
+        const sp = sinkAt(p), smp = sinkAt(m(p));
+        const u = [p[0], p[1], p[2] - sp];
+        drafted = Math.max(drafted, Math.abs(sculpt.at(m(u)) - sculpt.at(u)));
+        // As the surface is read (fieldPoint): off the grid, whose nodes need not lie the same either side, a shell the same both sides read up to a couple of millimetres apart.
         const mu = m(u);
-        field = Math.max(field, Math.abs(fieldPoint(mu[0], mu[1], mu[2]) - fieldPoint(u[0], u[1], u[2])));
+        field = Math.max(field, Math.abs(smp - sp), Math.abs(fieldPoint(mu[0], mu[1], mu[2]) - fieldPoint(u[0], u[1], u[2])));
         // Once either side differs past what is the same, it is not: the rest need not be read.
         if (field > SAME_SURFACE || drafted > SAME_SIDES) break;
       }

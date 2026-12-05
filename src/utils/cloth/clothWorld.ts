@@ -285,7 +285,7 @@ export function buildClothWorld(
   for (let mi = 0; mi < kept.length; mi++) {
     const m = models[mi], formNode = cloths[kept[mi]].form;
     if (!formNode?.bodyForm || Math.abs(formNode.bodyForm.elbowBend - DRAFT_ELBOW) <= 1) continue;
-    if (!m.parts?.some((p) => p === 'armL' || p === 'armR')) continue;
+    if (!m.draftedAtElbow) continue;
     const fname = formNode.name || formNode.id;
     if (seenKinForms.has(fname)) continue;
     seenKinForms.add(fname);

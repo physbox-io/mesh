@@ -217,8 +217,10 @@ fn layerRecipPush(@builtin(global_invocation_id) id: vec3u) {
   }
   if (sd >= P.minSep || sd < -P.maxDepth) { return; }
   let depth = P.minSep - sd;
-  let sum = b0 * b0 * pa.w + b1 * b1 * pb.w + b2 * b2 * pc.w;
-  if (sum <= 0.0) { return; }
+  let w0 = b0 * pa.w; let w1 = b1 * pb.w; let w2 = b2 * pc.w;
+  let rawSum = b0 * w0 + b1 * w1 + b2 * w2;
+  if (rawSum <= 0.0) { return; }
+  let sum = max(rawSum, 0.25 * max(abs(w0), max(abs(w1), abs(w2))));
   let pd = pp.xyz - prP;
   let scale = depth / sum;
   let p0 = b0 * pa.w * scale;

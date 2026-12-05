@@ -235,8 +235,10 @@ fn selfPush(@builtin(global_invocation_id) id: vec3u) {
   if (best2 - sd * sd > sep * sep) { return; }
 
   let wp = pp.w; let wa = pa.w; let wb = pb.w; let wc = pc.w;
-  let den = wp + b0 * b0 * wa + bb1 * bb1 * wb + bb2 * bb2 * wc;
-  if (den <= 0.0) { return; }
+  let sa = b0 * wa; let sb = bb1 * wb; let sc = bb2 * wc;
+  let rawDen = wp + b0 * sa + bb1 * sb + bb2 * sc;
+  if (rawDen <= 0.0) { return; }
+  let den = max(rawDen, 0.25 * max(max(wp, abs(sa)), max(abs(sb), abs(sc))));
   let lam = (sep - sd) / den;
 
   let r = (pp.xyz - prP) - (b0 * (pa.xyz - prA) + bb1 * (pb.xyz - prB) + bb2 * (pc.xyz - prC));
@@ -247,7 +249,6 @@ fn selfPush(@builtin(global_invocation_id) id: vec3u) {
 
   let f = lam * n - t / den;
   if (wp > 0.0) { addDelta(i, wp * f); }
-  let sa = b0 * wa; let sb = bb1 * wb; let sc = bb2 * wc;
   if (sa > 0.0) { addDelta(ia, -sa * f); }
   if (sb > 0.0) { addDelta(ib, -sb * f); }
   if (sc > 0.0) { addDelta(ic, -sc * f); }

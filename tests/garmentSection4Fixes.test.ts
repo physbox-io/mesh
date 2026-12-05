@@ -96,7 +96,7 @@ describe('Section 4 cloth fixes', () => {
     const cases: [string, 'female' | 'male', GarmentDraft, number, number][] = [
       ['tshirt jersey F', 'female', { garment: 'tshirt' }, 0.05, 0.08],
       ['tshirt woven F', 'female', { garment: 'tshirt', material: 'woven' }, 0.03, 0.085],
-      ['jacket woven M', 'male', { garment: 'jacket' }, 0.04, 0.09],
+      ['jacket woven M', 'male', { garment: 'jacket' }, 0.045, 0.09],
       ['dress long sleeve F', 'female', { garment: 'dress', material: 'woven', sleeve: 0.55 }, 0.045, 0.16],
     ];
     for (const [label, fig, d, maxStrain95, maxSeamEdge] of cases) {

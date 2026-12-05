@@ -7,7 +7,8 @@
  * Browser and worker only (navigator.gpu); nothing here runs in Node.
  */
 
-import { BATCH_SEGMENTS, PASS_KINDS, RECORD_WORDS, SETTLE_KINDS, STITCH, STITCH_SETTLE, TACK, TACK_CLAMP, passGroups, type DispatchGroup, type GpuPack } from './clothGpuPack';
+import { BEND } from '../clothKernels';
+import { BATCH_SEGMENTS, BEND_SAVE, PASS_KINDS, RECORD_WORDS, SETTLE_KINDS, STITCH, STITCH_SETTLE, TACK, TACK_CLAMP, passGroups, type DispatchGroup, type GpuPack } from './clothGpuPack';
 import { WIDE_WORKGROUP, passWgsl } from './clothPassWgsl';
 
 export interface GpuPassOptions {
@@ -54,7 +55,9 @@ export class GpuPass {
   private g0: GPUBindGroup; private gWide: GPUBindGroup; private gBatch: GPUBindGroup;
   /** Each dispatch of a pass (and of a settle pass): its pipeline, uniform slot and workgroups. */
   private passList: { batch: boolean; offset: number; groups: number }[];
+  private passLastList: { batch: boolean; offset: number; groups: number }[];
   private settleList: { batch: boolean; offset: number; groups: number }[];
+  private settleLastList: { batch: boolean; offset: number; groups: number }[];
   private stitchList: { batch: boolean; offset: number; groups: number }[];
   private settleStitchList: { batch: boolean; offset: number; groups: number }[];
   private tackList: { batch: boolean; offset: number; groups: number }[];
@@ -71,6 +74,15 @@ export class GpuPass {
     device.queue.writeBuffer(this.recs, 0, pack.words);
     this.lam = buf(4 * pack.count);
     this.curC = buf(4 * pack.count);
+    // Initialize curC for every bend stencil to its rest dihedral angle so substep 0 starts with dTheta = 0.
+    const bendBase = pack.kindBase[BEND];
+    const bendCount = pack.order[BEND]?.length ?? 0;
+    if (bendCount > 0) {
+      const F = new Float32Array(pack.words);
+      const initC = new Float32Array(bendCount);
+      for (let i = 0; i < bendCount; i++) initC[i] = F[RECORD_WORDS * (bendBase + i) + 8];
+      device.queue.writeBuffer(this.curC, 4 * bendBase, initC);
+    }
     this.clock = shared.clock ?? buf(16);
     this.extra = buf(4 * n);
     this.scratch = new Float32Array(4 * n);
@@ -101,9 +113,16 @@ export class GpuPass {
     });
     const retag = (groups: DispatchGroup[], kind: number): DispatchGroup[] =>
       groups.map((g) => ('wide' in g ? { wide: { ...g.wide, kind } } : { batch: g.batch.map((s) => ({ ...s, kind })) }));
+    const retagKind = (groups: DispatchGroup[], fromKind: number, toKind: number): DispatchGroup[] =>
+      groups.map((g) => ('wide' in g
+        ? { wide: g.wide.kind === fromKind ? { ...g.wide, kind: toKind } : g.wide }
+        : { batch: g.batch.map((s) => (s.kind === fromKind ? { ...s, kind: toKind } : s)) }));
     const stitchGroups = passGroups(pack.segments, opts.batchMax, new Set([STITCH]));
     const tackGroups = passGroups(pack.segments, opts.batchMax, new Set([TACK]));
-    this.passList = list(pass); this.settleList = list(settle);
+    this.passList = list(pass);
+    this.passLastList = list(retagKind(pass, BEND, BEND_SAVE));
+    this.settleList = list(settle);
+    this.settleLastList = list(retagKind(settle, BEND, BEND_SAVE));
     this.stitchList = list(stitchGroups);
     this.settleStitchList = list(retag(stitchGroups, STITCH_SETTLE));
     this.tackList = list(tackGroups);
@@ -137,7 +156,11 @@ export class GpuPass {
   writeExtra(extra: ArrayLike<number>) { this.device.queue.writeBuffer(this.extra, 0, Float32Array.from(extra)); }
 
   /** One stretch pass (or a settle pass's constraints) into an open compute pass. */
-  encodePass(cp: GPUComputePassEncoder, settle = false) { this.encodeList(cp, settle ? this.settleList : this.passList); }
+  encodePass(cp: GPUComputePassEncoder, settle = false, saveBendCurC = true) {
+    this.encodeList(cp, settle
+      ? (saveBendCurC ? this.settleLastList : this.settleList)
+      : (saveBendCurC ? this.passLastList : this.passList));
+  }
 
   /** Every stitch (each closing over its sew time), or every tack, into an open compute pass. */
   encodeStitches(cp: GPUComputePassEncoder) { this.encodeList(cp, this.stitchList); }

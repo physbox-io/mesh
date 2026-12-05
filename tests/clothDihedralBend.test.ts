@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { solveBendsRange, type ConstraintArrays } from '../src/utils/cloth/clothKernels';
+import { BEND_DAMP_TAU, solveBendsRange, type ConstraintArrays } from '../src/utils/cloth/clothKernels';
 import { CLOTH_MATERIALS } from '../src/utils/cloth/clothMesh';
 import type { ClothModel } from '../src/utils/cloth/clothModel';
 import { ClothSim } from '../src/utils/cloth/xpbd';
 
-function makeSingleBendArrays(x: Float64Array, w: Float64Array, alpha: number, rest: number): ConstraintArrays {
+function makeSingleBendArrays(x: Float64Array, w: Float64Array, alpha: number, rest: number, prevTheta = dihedralAngle(x)): ConstraintArrays {
   const f0 = () => new Float64Array(0);
   const i0 = () => new Int32Array(0);
   return {
@@ -21,7 +21,7 @@ function makeSingleBendArrays(x: Float64Array, w: Float64Array, alpha: number, r
     bendRest: Float64Array.of(rest),
     bendSign: Int8Array.of(rest === 0 ? 0 : rest > 0 ? 1 : -1),
     bendLambda: new Float64Array(1),
-    bendCurC: new Float64Array(1),
+    bendCurC: Float64Array.of(prevTheta),
   };
 }
 
@@ -87,7 +87,8 @@ describe('XPBD dihedral-angle bending', () => {
     const cm = Math.hypot(vx, vy, vz);
     const denIso = w[0] * K[0] ** 2 + w[1] * K[1] ** 2 + w[2] * K[2] ** 2 + w[3] * K[3] ** 2;
     const atIso = (A / (3 * B)) / h2dt;
-    const dlIso = -cm / (denIso + atIso);
+    const gamma = BEND_DAMP_TAU / h;
+    const dlIso = -cm / ((1 + gamma) * denIso + atIso);
     const xIso = Float64Array.from(xBent);
     for (let i = 0; i < 4; i++) {
       const f = w[i] * K[i] * dlIso / cm;
@@ -241,5 +242,86 @@ describe('XPBD dihedral-angle bending', () => {
     expect(maxStrain).toBeLessThan(0.02);
     // Right edge (c = 4, r = 1) started at x ≈ -2L = -0.08 and should have unfolded well toward +x
     expect(sim.x[3 * id(4, 1)]).toBeGreaterThan(0);
+  });
+
+  it('damps stiff bent hinge oscillations cleanly via implicit Rayleigh bending damping without shifting equilibrium', () => {
+    // Stiff puffer-like hinge: thickness = 2.2 mm, E = 1.5e7 Pa, zero global velocity damping
+    // so all angular dissipation comes strictly from implicit XPBD Rayleigh bending damping.
+    const L = 0.04;
+    const restTheta = (60 * Math.PI) / 180;
+    const startTheta = restTheta + (45 * Math.PI) / 180; // 45 deg perturbation -> 105 deg
+    const xEq = Float64Array.of(
+      0, 0, 0,
+      0, L, 0,
+      -L, L / 2, 0,
+      L * Math.cos(restTheta), L / 2, L * Math.sin(restTheta),
+    );
+    const triArea = 0.5 * L * L;
+    const density = 0.35; // kg/m^2
+    const mFlap = (density * triArea) / 3;
+    const invMass = Float64Array.of(0, 0, 0, 1 / mFlap);
+    const tris = [0, 1, 2, 0, 3, 1];
+    const edgePairs: [number, number][] = [[0, 1], [1, 2], [2, 0], [0, 3], [3, 1]];
+    const edges: number[] = [], edgeRest: number[] = [], edgeMin: number[] = [], edgeStiffness: number[] = [];
+    for (const [a, b] of edgePairs) {
+      edges.push(a, b);
+      const len = Math.hypot(xEq[3 * a] - xEq[3 * b], xEq[3 * a + 1] - xEq[3 * b + 1], xEq[3 * a + 2] - xEq[3 * b + 2]);
+      edgeRest.push(len); edgeMin.push(len); edgeStiffness.push(1);
+    }
+    const stiffMat = {
+      ...CLOTH_MATERIALS.canvas,
+      young: 1.5e7,
+      thickness: 0.0022,
+      density,
+      damping: 0,
+    };
+    const model: ClothModel = {
+      name: 'stiffHinge',
+      material: stiffMat,
+      layer: 0, outward: false, selfCollide: false, sewTime: 0,
+      x0: Float64Array.from(xEq), invMass, tris, edges, edgeRest, edgeMin, edgeStiffness,
+      elastics: [], elasticRest: [], elasticFlat: [], elasticAlpha: [],
+      bends: [0, 1, 2, 3],
+      bendWeights: [0, 0, 0, 0],
+      bendArea: [2 * triArea],
+      bendEdgeLen: [L],
+      bendRest: [restTheta],
+      limits: [], limitRest: [], stitches: [], tacks: [], ties: [],
+      groups: [{ name: 'stiffHinge__g', rgba: [1, 1, 1, 1], material: 'canvas', particles: [0, 1, 2, 3], tris }],
+    };
+
+    // 1. Static equilibrium check: at theta === restTheta and dTheta === 0, damping exerts zero force.
+    const xEqCopy = Float64Array.from(xEq);
+    const sEq = makeSingleBendArrays(xEqCopy, invMass, 1e-4, restTheta, restTheta);
+    solveBendsRange(sEq, 0, 1, (1 / 600) ** 2);
+    for (let i = 0; i < xEq.length; i++) expect(xEqCopy[i]).toBe(xEq[i]);
+
+    // 2. Dynamic release in ClothSim: settle at restTheta first, then perturb flap by +45 deg
+    // and track envelope amplitude |theta - restTheta| over 0.4 s in 8 windows of 0.05 s.
+    const sim = new ClothSim([model], []);
+    const env = { gravity: [0, 0, 0] as [number, number, number], wind: [0, 0, 0] as [number, number, number], airDensity: 0 };
+    sim.advance(1 / 600, env); // completes initial settleNow() at restTheta
+    sim.x[9] = L * Math.cos(startTheta);
+    sim.x[10] = L / 2;
+    sim.x[11] = L * Math.sin(startTheta);
+
+    const windowMaxErr: number[] = [];
+    for (let wIdx = 0; wIdx < 8; wIdx++) {
+      let maxErr = 0;
+      for (let sub = 0; sub < 30; sub++) {
+        sim.advance(1 / 600, env);
+        const err = Math.abs(dihedralAngle(sim.x) - restTheta);
+        if (err > maxErr) maxErr = err;
+      }
+      windowMaxErr.push(maxErr);
+    }
+
+    // Envelope must decay monotonically across windows and settle cleanly to restTheta.
+    for (let i = 1; i < windowMaxErr.length; i++) {
+      expect(windowMaxErr[i]).toBeLessThanOrEqual(windowMaxErr[i - 1] + 1e-6);
+    }
+    expect(windowMaxErr[0]).toBeGreaterThan(0.1); // started at 45 deg perturbation
+    expect(windowMaxErr[windowMaxErr.length - 1]).toBeLessThan(0.01); // settled within 0.6 deg of restTheta
+    expect(Math.abs(dihedralAngle(sim.x) - restTheta)).toBeLessThan(0.005);
   });
 });

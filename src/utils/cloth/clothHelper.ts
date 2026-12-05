@@ -59,12 +59,12 @@ function serve(held: Held): boolean {
     seen = g;
     const cmd = Atomics.load(ctl, CTL_CMD);
     if (cmd === CMD_PASS) {
-      if (plan) solvePassPlan(S, plan, params[PAR_H2], params[PAR_TIME], ctl[CTL_I0] === 0);
+      if (plan) solvePassPlan(S, plan, params[PAR_H2], params[PAR_TIME], ctl[CTL_I0] === 0, ctl[CTL_I1] !== 0);
     } else if (cmd === CMD_COLOUR_SLICE && S.coloured) {
-      const kind = ctl[CTL_I0], c0 = ctl[CTL_I1], c1 = ctl[CTL_I2], parts = ctl[CTL_I3], part = index + 1;
+      const kind = ctl[CTL_I0], c0 = ctl[CTL_I1], c1 = ctl[CTL_I2], parts = ctl[CTL_I3], saveBendCurC = ctl[CTL_I4] !== 0, part = index + 1;
       const count = c1 - c0;
       const a = c0 + Math.floor((part * count) / parts), b = c0 + Math.floor(((part + 1) * count) / parts);
-      if (a < b) solveConstraintKindRange(S.coloured, kind, a, b, params[PAR_H2], params[PAR_TIME]);
+      if (a < b) solveConstraintKindRange(S.coloured, kind, a, b, params[PAR_H2], params[PAR_TIME], saveBendCurC);
     } else if (cmd === CMD_COLLIDE) {
       const nActive = ctl[CTL_I0], parts = ctl[CTL_I1], part = index + 1;
       const a0 = Math.floor((part * nActive) / parts), a1 = Math.floor(((part + 1) * nActive) / parts);

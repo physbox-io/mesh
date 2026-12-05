@@ -25,7 +25,11 @@ function coldCostEstimate(moduleId: string): number {
       if (Number.isFinite(ms) && ms >= 15_000) timeoutSum += ms;
     }
     score += timeoutSum * (hasLoop ? 1.0 : 0.35);
-    if (src.includes('clothSimHarness')) score += hasLoop ? 300_000 : 90_000;
+    if (src.includes('clothSimHarness')) {
+      const runCalls = (src.match(/\.run\(/g) ?? []).length;
+      score += (hasLoop ? 300_000 : 90_000) + runCalls * (hasLoop ? 250_000 : 120_000);
+      if (/\b(CLOTH_PRESETS|Object\.(entries|keys|values)\(PRESETS\))\b/.test(src)) score += 5_500_000;
+    }
     if (src.includes('reliefCarveExporter') || src.includes('solidMachining') || src.includes('cutSimulation')) score += 70_000;
     if (src.includes('moldLiner') || src.includes('slipCast') || src.includes('pourBox')) score += 60_000;
     if (src.includes('utils/cloth/garment')) score += 50_000;

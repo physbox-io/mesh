@@ -9,8 +9,8 @@
  * segments in turn, behind a barrier after each.
  */
 
-import { BATCH_SEGMENTS, STITCH, STITCH_SETTLE, TACK, TACK_CLAMP } from './clothGpuPack';
-import { BEND, DIST, ELASTIC, LIMIT, ROD_BEND, ROD_LINK } from '../clothKernels';
+import { BATCH_SEGMENTS, BEND_SAVE, STITCH, STITCH_SETTLE, TACK, TACK_CLAMP } from './clothGpuPack';
+import { BEND, BEND_DAMP_TAU, DIST, ELASTIC, LIMIT, ROD_BEND, ROD_LINK } from '../clothKernels';
 
 export const WIDE_WORKGROUP = 64;
 
@@ -121,7 +121,7 @@ fn sRodBend(r: u32, h2: f32) {
   pos[c.p.y] = vec4f(pb.xyz - 2.0 * pb.w * dl * n, pb.w);
 }
 
-fn sBend(r: u32, h2: f32) {
+fn sBend(r: u32, h2: f32, saveCurC: bool) {
   let c = recs[r];
   let p0 = pos[c.p.x]; let p1 = pos[c.p.y]; let p2 = pos[c.p.z]; let p3 = pos[c.p.w];
   if (p0.w + p1.w + p2.w + p3.w <= 0.0) { return; }
@@ -135,35 +135,55 @@ fn sBend(r: u32, h2: f32) {
   let n12 = dot(n1, n1);
   let n22 = dot(n2, n2);
   if (n12 < 1e-20 || n22 < 1e-20) { return; }
-  let invN1 = inverseSqrt(n12);
-  let invN2 = inverseSqrt(n22);
   let l = sqrt(l2);
-  let u1 = n1 * invN1;
-  let u2 = n2 * invN2;
-  let cosT = dot(u1, u2);
-  let sinT = dot(cross(u2, u1), e) / l;
-  let theta = atan2(sinT, cosT);
-  curC[r] = theta;
+  // Exact triple-product identity: (n2 x n1) . e = |e|^2 (n1 . e2), matching CPU solveBendsRange 1-to-1.
+  let dotN = dot(n1, n2);
+  let sinScaled = dot(n1, e2) * l;
+  var theta: f32;
+  if (dotN > 0.0 && sinScaled * sinScaled < 1e-4 * dotN * dotN) {
+    let ratio = sinScaled / dotN;
+    theta = ratio * (1.0 - ratio * ratio * (1.0 / 3.0));
+  } else {
+    theta = atan2(sinScaled, dotN);
+  }
+  let prevTheta = curC[r];
+  var dTheta = theta - prevTheta;
+  if (dTheta > 3.14159265) { dTheta = dTheta - 6.28318531; }
+  else if (dTheta < -3.14159265) { dTheta = dTheta + 6.28318531; }
   var C = theta - c.rest;
   if (C > 3.14159265) { C = C - 6.28318531; }
   else if (C < -3.14159265) { C = C + 6.28318531; }
-  let q2 = u1 * (l * invN1);
-  let q3 = u2 * (l * invN2);
+  let l0 = lam[r];
+  if (abs(C) < 1e-9 && abs(dTheta) < 1e-9 && l0 == 0.0) {
+    if (saveCurC) { curC[r] = theta; }
+    return;
+  }
+  let q2 = n1 * (l / n12);
+  let q3 = n2 * (l / n22);
   let invL2 = 1.0 / l2;
   let t1 = dot(e1, e) * invL2;
   let t2 = dot(e2, e) * invL2;
   let q1 = -t1 * q2 - t2 * q3;
   let q0 = -q1 - q2 - q3;
   let den = p0.w * dot(q0, q0) + p1.w * dot(q1, q1) + p2.w * dot(q2, q2) + p3.w * dot(q3, q3);
-  if (den <= 1e-20) { return; }
+  if (den <= 1e-20) {
+    if (saveCurC) { curC[r] = theta; }
+    return;
+  }
   let at = c.alpha / h2;
-  let l0 = lam[r];
-  let dl = (-C - at * l0) / (den + at);
+  let gamma = ${BEND_DAMP_TAU} / sqrt(h2);
+  let dl = (-C - at * l0 - gamma * dTheta) / ((1.0 + gamma) * den + at);
   lam[r] = l0 + dl;
   pos[c.p.x] = vec4f(p0.xyz + (p0.w * dl) * q0, p0.w);
   pos[c.p.y] = vec4f(p1.xyz + (p1.w * dl) * q1, p1.w);
   pos[c.p.z] = vec4f(p2.xyz + (p2.w * dl) * q2, p2.w);
   pos[c.p.w] = vec4f(p3.xyz + (p3.w * dl) * q3, p3.w);
+  if (saveCurC) {
+    var nextTheta = theta + den * dl;
+    if (nextTheta > 3.14159265) { nextTheta = nextTheta - 6.28318531; }
+    else if (nextTheta < -3.14159265) { nextTheta = nextTheta + 6.28318531; }
+    curC[r] = nextTheta;
+  }
 }
 
 // A stitch closing from its starting gap to nothing over its sew time (a zip's pair from where its slider ran it together).
@@ -244,7 +264,8 @@ fn solve(kind: u32, r: u32) {
     case ${LIMIT}u: { sLimit(r); }
     case ${ROD_LINK}u: { sRodLink(r); }
     case ${ROD_BEND}u: { sRodBend(r, h2); }
-    case ${BEND}u: { sBend(r, h2); }
+    case ${BEND}u: { sBend(r, h2, false); }
+    case ${BEND_SAVE}u: { sBend(r, h2, true); }
     case ${STITCH}u: { sStitch(r); }
     case ${TACK}u: { sTack(r); }
     case ${STITCH_SETTLE}u: { sStitchSettle(r); }

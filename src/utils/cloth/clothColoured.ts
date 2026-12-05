@@ -15,7 +15,7 @@ import {
   BEND, DIST, ELASTIC, LIMIT, ROD_BEND, ROD_LINK, solveConstraintKindRange, solveTacksRange,
   type ConstraintArrays, type TackArrays,
 } from './clothKernels';
-import { CMD_COLOUR_SLICE, CTL_I0, CTL_I1, CTL_I2, CTL_I3, PAR_H2, PAR_TIME, shareArray, type ClothPool } from './clothPool';
+import { CMD_COLOUR_SLICE, CTL_I0, CTL_I1, CTL_I2, CTL_I3, CTL_I4, PAR_H2, PAR_TIME, shareArray, type ClothPool } from './clothPool';
 import type { ClothSolveBackend } from './clothBackend';
 
 type Arr = Float64Array | Int32Array | Int8Array | Uint8Array;
@@ -58,7 +58,7 @@ export function buildColouredConstraints(S: ConstraintArrays, n: number, shared 
 }
 
 /** Solves one constraint kind colour-by-colour, splitting colours of at least `minSplit` constraints across `pool` when available. */
-export function solveColouredKind(C: ConstraintArrays, start: Int32Array, kind: number, h2: number, time: number, pool: ClothPool | null, minSplit: number) {
+export function solveColouredKind(C: ConstraintArrays, start: Int32Array, kind: number, h2: number, time: number, pool: ClothPool | null, minSplit: number, saveBendCurC = true) {
   const parts = pool ? pool.helpers + 1 : 1;
   for (let c = 0; c + 1 < start.length; c++) {
     const c0 = start[c], c1 = start[c + 1], count = c1 - c0;
@@ -67,14 +67,15 @@ export function solveColouredKind(C: ConstraintArrays, start: Int32Array, kind: 
       pool.ctl[CTL_I1] = c0;
       pool.ctl[CTL_I2] = c1;
       pool.ctl[CTL_I3] = parts;
+      pool.ctl[CTL_I4] = saveBendCurC ? 1 : 0;
       pool.params[PAR_H2] = h2;
       pool.params[PAR_TIME] = time;
       pool.start(CMD_COLOUR_SLICE);
       const a1 = c0 + Math.floor(count / parts);
-      if (c0 < a1) solveConstraintKindRange(C, kind, c0, a1, h2, time);
+      if (c0 < a1) solveConstraintKindRange(C, kind, c0, a1, h2, time, saveBendCurC);
       pool.join();
     } else if (count > 0) {
-      solveConstraintKindRange(C, kind, c0, c1, h2, time);
+      solveConstraintKindRange(C, kind, c0, c1, h2, time, saveBendCurC);
     }
   }
 }
@@ -92,14 +93,14 @@ export function resetColouredLambdas(C: ConstraintArrays) {
 }
 
 /** Runs one coloured stretch or settle pass across `pool` (or on this thread when `pool` is null). */
-export function solveColouredPass(S: ConstraintArrays, d: ColouredData, h2: number, time: number, withElastics: boolean, pool: ClothPool | null, minSplit: number) {
+export function solveColouredPass(S: ConstraintArrays, d: ColouredData, h2: number, time: number, withElastics: boolean, pool: ClothPool | null, minSplit: number, saveBendCurC = true) {
   const C = d.C;
   solveColouredKind(C, d.dist, DIST, h2, time, pool, minSplit);
   if (withElastics) solveColouredKind(C, d.elastic, ELASTIC, h2, time, pool, minSplit);
   solveColouredKind(C, d.limit, LIMIT, h2, time, pool, minSplit);
   solveColouredKind(C, d.rodLink, ROD_LINK, h2, time, pool, minSplit);
   solveColouredKind(C, d.rodBend, ROD_BEND, h2, time, pool, minSplit);
-  solveColouredKind(C, d.bend, BEND, h2, time, pool, minSplit);
+  solveColouredKind(C, d.bend, BEND, h2, time, pool, minSplit, saveBendCurC);
   writeBackColoured(S, d);
 }
 
@@ -145,18 +146,20 @@ export class ColouredBackend implements ClothSolveBackend {
     this.S.edgeLambda.fill(0); this.S.elasticLambda.fill(0); this.S.rodBendLambda.fill(0); this.S.bendLambda.fill(0);
   }
 
-  pass(h2: number, time: number) {
+  pass(h2: number, time: number, saveBendCurC = true) {
     const cp = this.colourPool?.() ?? null;
     for (let it = 0; it < this.iterations; it++) {
-      solveColouredPass(this.S, this.data, h2, time, true, cp?.pool ?? null, cp?.minSplit ?? 64);
+      const save = saveBendCurC && it === this.iterations - 1;
+      solveColouredPass(this.S, this.data, h2, time, true, cp?.pool ?? null, cp?.minSplit ?? 64, save);
       this.roundF32();
     }
   }
 
-  settlePass(h2: number) {
+  settlePass(h2: number, saveBendCurC = true) {
     const cp = this.colourPool?.() ?? null;
     for (let it = 0; it < this.iterations; it++) {
-      solveColouredPass(this.S, this.data, h2, 0, false, cp?.pool ?? null, cp?.minSplit ?? 64);
+      const save = saveBendCurC && it === this.iterations - 1;
+      solveColouredPass(this.S, this.data, h2, 0, false, cp?.pool ?? null, cp?.minSplit ?? 64, save);
       this.roundF32();
     }
   }

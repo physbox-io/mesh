@@ -109,8 +109,9 @@ describe('hood down (up: false)', () => {
     const { form, node } = await sewn('female', { garment: 'tshirt' }, [{ shape: 'hood', along: 'neckline', options: { up: false } }]);
     const r = await clothRun([form, node]);
     expect(r.crossings().length, 'start crossings').toBe(0);
-    r.run(0.5);
-    expect(r.crossings().length, 'settled crossings').toBe(0);
+    for (let k = 0; k < 5; k++) r.run(0.1);
+    const settledCs = r.crossings();
+    expect(settledCs.length, `settled crossings (${settledCs.map((c) => `${c.edgePiece}x${c.triPiece}@${c.depth.toFixed(5)}`).join(', ')})`).toBe(0);
 
     const m = r.models[0];
     const neck = (m.lines ?? []).filter((l) => l.name === 'neckline').flatMap((l) => l.path);

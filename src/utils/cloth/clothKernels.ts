@@ -176,17 +176,26 @@ export function solveRodBendsRange(S: ConstraintArrays, k0: number, k1: number, 
   }
 }
 
+/** Stiffness-proportional Rayleigh bending damping relaxation time (s): gamma = BEND_DAMP_TAU / h. */
+export const BEND_DAMP_TAU = 0.0005;
+
 /**
- * XPBD dihedral-angle bending s0..s1 (Bridson 2003 / Müller XPBD): each stencil's
- * signed dihedral angle `theta` between triangles (p0,p1,p2) and (p0,p3,p1) driven
- * toward its signed rest angle `bendRest[s]` with purely normal gradients `q2 || n1`,
- * `q3 || n2`, constant angular sensitivity through 180 deg, and smooth shortest-arc
- * wrapping across `theta = +-pi`.
+ * XPBD dihedral-angle bending s0..s1 (Bridson 2003 / Müller XPBD) with
+ * unconditionally stable implicit Rayleigh damping (Macklin et al. 2016):
+ * each stencil's signed dihedral angle `theta` between triangles (p0,p1,p2)
+ * and (p0,p3,p1) is driven toward its signed rest angle `bendRest[s]` with
+ * purely normal gradients `q2 || n1`, `q3 || n2`, constant angular sensitivity
+ * through 180 deg, and smooth shortest-arc wrapping across `theta = +-pi`.
+ * `saveCurC` updates `bendCurC[s]` to the post-solve angle (set true on the
+ * final pass of each substep so multi-pass Gauss-Seidel keeps `prevTheta` fixed
+ * at the substep's start angle).
  */
-export function solveBendsRange(S: ConstraintArrays, s0: number, s1: number, h2: number) {
+export function solveBendsRange(S: ConstraintArrays, s0: number, s1: number, h2: number, saveCurC = true) {
   const x = S.x, w = S.w, Q = S.bends, A = S.bendAlpha;
   const BR = S.bendRest, BL = S.bendLambda, BC = S.bendCurC;
   const invH2 = 1 / h2;
+  const gamma = BEND_DAMP_TAU / Math.sqrt(h2);
+  const onePlusGamma = 1 + gamma;
   const PI = Math.PI, TWO_PI = 2 * Math.PI;
   for (let s = s0; s < s1; s++) {
     const s4 = 4 * s;
@@ -218,11 +227,17 @@ export function solveBendsRange(S: ConstraintArrays, s0: number, s1: number, h2:
     } else {
       theta = Math.atan2(sinScaled, dotN);
     }
-    BC[s] = theta;
+    const prevTheta = BC[s];
+    let dTheta = theta - prevTheta;
+    if (dTheta > PI) dTheta -= TWO_PI;
+    else if (dTheta < -PI) dTheta += TWO_PI;
     let C = theta - BR[s];
     if (C > PI) C -= TWO_PI;
     else if (C < -PI) C += TWO_PI;
-    if (C > -1e-9 && C < 1e-9 && BL[s] === 0) continue;
+    if (C > -1e-9 && C < 1e-9 && dTheta > -1e-9 && dTheta < 1e-9 && BL[s] === 0) {
+      if (saveCurC) BC[s] = theta;
+      continue;
+    }
     const s2 = l / n12, s3 = l / n22;
     const q2x = n1x * s2, q2y = n1y * s2, q2z = n1z * s2;
     const q3x = n2x * s3, q3y = n2y * s3, q3z = n2z * s3;
@@ -239,15 +254,24 @@ export function solveBendsRange(S: ConstraintArrays, s0: number, s1: number, h2:
       + w1 * (q1x * q1x + q1y * q1y + q1z * q1z)
       + w2 * (q2x * q2x + q2y * q2y + q2z * q2z)
       + w3 * (q3x * q3x + q3y * q3y + q3z * q3z);
-    if (den <= 1e-20) continue;
+    if (den <= 1e-20) {
+      if (saveCurC) BC[s] = theta;
+      continue;
+    }
     const at = A[s] * invH2;
-    const dl = (-C - at * BL[s]) / (den + at);
+    const dl = (-C - at * BL[s] - gamma * dTheta) / (onePlusGamma * den + at);
     BL[s] += dl;
     const d0 = w0 * dl, d1 = w1 * dl, d2 = w2 * dl, d3 = w3 * dl;
     x[i0] += d0 * q0x; x[i0 + 1] += d0 * q0y; x[i0 + 2] += d0 * q0z;
     x[i1] += d1 * q1x; x[i1 + 1] += d1 * q1y; x[i1 + 2] += d1 * q1z;
     x[i2] += d2 * q2x; x[i2 + 1] += d2 * q2y; x[i2 + 2] += d2 * q2z;
     x[i3] += d3 * q3x; x[i3 + 1] += d3 * q3y; x[i3 + 2] += d3 * q3z;
+    if (saveCurC) {
+      let nextTheta = theta + den * dl;
+      if (nextTheta > PI) nextTheta -= TWO_PI;
+      else if (nextTheta < -PI) nextTheta += TWO_PI;
+      BC[s] = nextTheta;
+    }
   }
 }
 
@@ -314,25 +338,25 @@ export const CONSTRAINT_KINDS = 6;
 export type PassPlan = Int32Array;
 
 /** One constraint kind's range a..b: shared by solvePassPlan and graph-coloured parallel slices. */
-export function solveConstraintKindRange(S: ConstraintArrays, kind: number, a: number, b: number, h2: number, time: number) {
+export function solveConstraintKindRange(S: ConstraintArrays, kind: number, a: number, b: number, h2: number, time: number, saveBendCurC = true) {
   switch (kind) {
     case DIST: solveDistancesRange(S, a, b, h2); break;
     case ELASTIC: solveElasticsRange(S, a, b, h2, time); break;
     case LIMIT: solveLimitsRange(S, a, b); break;
     case ROD_LINK: solveRodLinksRange(S, a, b); break;
     case ROD_BEND: solveRodBendsRange(S, a, b, h2); break;
-    default: solveBendsRange(S, a, b, h2);
+    default: solveBendsRange(S, a, b, h2, saveBendCurC);
   }
 }
 
 /** A stretch pass's constraints over a plan's runs (all of them, for the plan of everything), kind by kind. */
-export function solvePassPlan(S: ConstraintArrays, plan: PassPlan, h2: number, time: number, withElastics = true) {
+export function solvePassPlan(S: ConstraintArrays, plan: PassPlan, h2: number, time: number, withElastics = true, saveBendCurC = true) {
   let o = 0;
   for (let kind = 0; kind < CONSTRAINT_KINDS; kind++) {
     const count = plan[o++];
     if (kind === ELASTIC && !withElastics) { o += 2 * count; continue; }
     for (let r = 0; r < count; r++, o += 2) {
-      solveConstraintKindRange(S, kind, plan[o], plan[o + 1], h2, time);
+      solveConstraintKindRange(S, kind, plan[o], plan[o + 1], h2, time, saveBendCurC);
     }
   }
 }

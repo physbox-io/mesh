@@ -2736,13 +2736,30 @@ export class ClothSim {
     // the strap's edges, which have no inside to shrink toward; then edges
     // drawn out of what they went into (edgeStep): a strap's edge pushed
     // through a sleeve's fold, at its crease.
+    // Non-lift tacks are pinned to their host surface by `solveTacks` every pass;
+    // mark them immovable during untangle displacement so `regionStep` moves the
+    // free side of a crossing out to the tacked seam side instead of fighting `solveTacks`.
+    const wUntangle = Float64Array.from(this.w);
+    for (let ti = 0; ti < this.tackP.length; ti++) {
+      if (!this.tackLift[ti]) wUntangle[this.tackP[ti]] = 0;
+    }
     const modes = [contourStep, regionStep, edgeStep];
     let mode = 0;
+    let cycleStartBest = best;
+    const nextMode = (): boolean => {
+      if (++mode < modes.length) return true;
+      if (best < cycleStartBest) {
+        cycleStartBest = best;
+        mode = 0;
+        return true;
+      }
+      return false;
+    };
     for (let it = 0; it < UNTANGLE_MAX && crossings.length && performance.now() < until; it++) {
       ccd.setTangled(crossings);
       x0.set(this.x);
-      if (!modes[mode](this.x, this.w, m, crossings, UNTANGLE_STEP, dx, count)) {
-        if (++mode >= modes.length) break;
+      if (!modes[mode](this.x, wUntangle, m, crossings, UNTANGLE_STEP, dx, count)) {
+        if (!nextMode()) break;
         sinceBest = 0;
         continue;
       }
@@ -2771,7 +2788,7 @@ export class ClothSim {
           sinceBest += UNTANGLE_CHECK;
           if (sinceBest >= UNTANGLE_STALL) {
             this.x.set(bestX);
-            if (++mode >= modes.length) break;
+            if (!nextMode()) break;
             sinceBest = 0;
             crossings = findCrossings(this.x, m);
             near = crossings.length ? trianglesNear(this.x, m, crossings, UNTANGLE_REACH) : null;
@@ -2809,7 +2826,7 @@ export class ClothSim {
       this.contactHeld.fill(0);
       for (let i = 0; i < this.n; i++) this.skip[i] = !this.w[i] ? 1 : 0;
       for (let sp = 0; sp < STRETCH_PASSES; sp++) {
-        this.backend.settlePass(h2);
+        this.backend.settlePass(h2, sp === STRETCH_PASSES - 1);
         this.boards.solve(this.x, this.w);
         for (let k = 0; k < this.stitchGap.length; k++) {
           if (this.stitchOn[k] && this.stitchSew[k] <= 0) this.project(this.stitches[2 * k], this.stitches[2 * k + 1], 0, 0);
@@ -2910,7 +2927,7 @@ export class ClothSim {
       // Distances, elastics, limits, boning, then bends. Bends every pass:
       // once a substep, a stiff piece (a board, heavy leather) bent however
       // stiff its material, held to what one pass could do.
-      this.backend.pass(h2, this.time);
+      this.backend.pass(h2, this.time, pass === STRETCH_PASSES - 1);
       // Boards held to their shape in their plane, once a substep (a few
       // passes of the rest hold a cloth, not a board; every pass cost a cap
       // a sixth of a second a simulated second and held it no better).

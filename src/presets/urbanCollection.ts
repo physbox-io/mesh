@@ -157,8 +157,9 @@ function quilting(
       const zipW = Math.min(1, Math.max(0, (Math.abs(p[0]) - 0.018) / 0.032));
       w *= zipW;
     }
-    if (p[2] > L.bustZ + 0.01) {
-      const armW = Math.min(1, Math.max(0, (0.19 - Math.abs(p[0])) / 0.06));
+    // Fade near the armhole and underarm side seam so torso pillows never jam into upper-sleeve pillows.
+    if (p[2] > L.waistZ + 0.12) {
+      const armW = Math.min(1, Math.max(0, (0.18 - Math.abs(p[0])) / 0.065));
       w *= armW;
     }
     return w;
@@ -183,13 +184,22 @@ function quilting(
   const bendIn = [tOut[0] - tIn[0], tOut[1] - tIn[1], tOut[2] - tIn[2]];
   const bendMag = Math.hypot(bendIn[0], bendIn[1], bendIn[2]);
   const crookFade = (s: number, at: [number, number, number]) => {
-    const nearJoint = Math.max(0, 1 - Math.abs(s - jAt) / 0.12);
-    if (nearJoint <= 0 || bendMag <= 0.2) return 1;
+    let w = 1;
     const sec = arm.section(s);
     const rx = at[0] - sec.c[0], ry = at[1] - sec.c[1], rz = at[2] - sec.c[2];
     const rl = Math.hypot(rx, ry, rz) || 1;
-    const intoCrook = Math.max(0, (rx * bendIn[0] + ry * bendIn[1] + rz * bendIn[2]) / (rl * bendMag));
-    return 1 - nearJoint * intoCrook;
+    // Fade the underside of the upper sleeve near the armpit so it never fights the torso side baffle.
+    const nearPit = Math.max(0, 1 - s / 0.22);
+    if (nearPit > 0) {
+      const downIn = Math.max(0, -rz / rl);
+      w *= 1 - nearPit * downIn;
+    }
+    const nearJoint = Math.max(0, 1 - Math.abs(s - jAt) / 0.12);
+    if (nearJoint > 0 && bendMag > 0.2) {
+      const intoCrook = Math.max(0, (rx * bendIn[0] + ry * bendIn[1] + rz * bendIn[2]) / (rl * bendMag));
+      w *= 1 - nearJoint * intoCrook;
+    }
+    return w;
   };
   for (let i = 0; i + 1 < sleeveRings.length; i++) {
     const s = ((sleeveRings[i] + sleeveRings[i + 1]) / 2) * sleeveLen;

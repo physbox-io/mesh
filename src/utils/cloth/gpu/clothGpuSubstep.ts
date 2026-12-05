@@ -159,7 +159,9 @@ export class GpuSubstep {
     own(); cp.setPipeline(this.tick); cp.dispatchWorkgroups(1);
     cp.setPipeline(this.predict); cp.dispatchWorkgroups(wide);
     for (let p = 0; p < this.passes; p++) {
-      for (let it = 0; it < this.iterations; it++) this.pass.encodePass(cp);
+      for (let it = 0; it < this.iterations; it++) {
+        this.pass.encodePass(cp, false, p === this.passes - 1 && it === this.iterations - 1);
+      }
       this.pass.encodeStitches(cp);
       if (this.tieCount) { own(); cp.setPipeline(this.tiesIn); cp.dispatchWorkgroups(1); }
       this.pass.encodeTacks(cp);
@@ -198,7 +200,9 @@ export class GpuSubstep {
       this.contact.encodeClear(enc);
       const cp = enc.beginComputePass();
       for (let sp = 0; sp < this.passes; sp++) {
-        for (let it = 0; it < this.iterations; it++) this.pass.encodePass(cp, true);
+        for (let it = 0; it < this.iterations; it++) {
+          this.pass.encodePass(cp, true, sp === this.passes - 1 && it === this.iterations - 1);
+        }
         this.pass.encodeSettleStitches(cp);
         this.pass.encodeTacks(cp);
         this.contact.encodeCollide(cp);

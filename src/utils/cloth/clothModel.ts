@@ -464,6 +464,8 @@ export interface ClothModel {
   loose?: boolean;
   /** Body parts covered by a modelled garment (`skin`, `head`, `armL`, ...), so disjoint parts do not nest as layers. */
   parts?: string[];
+  /** True when a sleeved garment was drafted at `DRAFT_ELBOW` (15°) and needs kinematic elbow bending in `ClothSim`. */
+  draftedAtElbow?: boolean;
   /** Whether its triangles all face out (a garment modelled round a body), so its outside is known. */
   outward: boolean;
   /** Whether it is kept off itself and the other cloth of its layer (clothSelf); default true. */
@@ -1090,6 +1092,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
   /** Laid out as cut pieces (ClothModel.laidOut). */
   let laidOut = false;
   let garmentParts: string[] | undefined;
+  let draftedAtElbow = false;
 
   const warnings: string[] = [];
   // A garment's named lines as worn (segments of shell points, the first particles): what a piece can be sewn along.
@@ -1108,6 +1111,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     const shell = paintlessShell({ ...spec.garment, material: materialName }, form.bodyForm, standLayer, material, Object.keys(fabrics ?? {}));
     if (shell.warnings?.length) warnings.push(...shell.warnings);
     if (shell.part?.length) garmentParts = [...new Set(shell.part)];
+    if (shell.draftedAtElbow) draftedAtElbow = true;
     x0 = shell.points.map(toWorld);
     mass = new Array(x0.length).fill(0);
     const settings = garmentSettings(spec.garment);
@@ -1308,6 +1312,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     const flatPanelFrame = (k: number, extraStandOff = 0) => {
       const panel = shell.panels[k], centre = [0, 0, 0];
       for (const t of panel.tris) for (let q = 0; q < 3; q++) { const a = shell.points[shell.tris[3 * t + q]]; for (let c = 0; c < 3; c++) centre[c] += a[c] / (3 * panel.tris.length); }
+      if (Math.abs(centre[0]) < 1e-6) centre[0] = 0;
       const nl = Math.hypot(centre[0], centre[1]);
       let n = nl > 0.02 ? [centre[0] / nl, centre[1] / nl, 0] : [0, -1, 0];
       // Keep split front/back panels (jacket fronts, trouser legs) facing mostly
@@ -1328,6 +1333,8 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       const zMean = uv.reduce((acc, q) => acc + q[1], 0) / uv.length;
       return { n, right, ox, oy, zc: centre[2], zMean };
     };
+    const asPiecesLocal: (number[][] | null)[] = new Array(shell.panels.length).fill(null);
+    const asPiecesOut: (number[][] | null)[] = new Array(shell.panels.length).fill(null);
     shell.panels.forEach((panel, k) => {
       const flat = flats[k], spread = spreads[k], remesh = remeshed[k];
       let piece: FlatPiece = flat;
@@ -1376,13 +1383,45 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
       }
       if (asPieces) {
         const base = x0.length;
-        // Worn over an arm (most of its points nearest one), curled round it instead (pieceCurl).
-        const limb = limbUnder(remesh ? flat.points : piece.points);
-        const curled = limb ? curlRound(piece.uv, piece.tris, remesh ? remesh.points3d : piece.points.map((g) => (g >= 0 ? shell.points[g] : null)), limb) : null;
-        if (curled) { curledPanels.add(k); for (const p of curled.at) x0.push(toWorld(p)); }
-        const f = curled ? null : flatPanelFrame(k);
-        if (f) for (const [u, v] of piece.uv) x0.push(toWorld([f.ox + f.right[0] * u, f.oy + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]));
-        if (curled) { const d = new THREE.Vector3(); outOf = curled.out.map((o) => d.set(o[0], o[1], o[2]).transformDirection(world).toArray()); }
+        const mate = mirroredOf.get(k);
+        const matePts = mate !== undefined && mate < k && !unmirrored.has(k) && !unmirrored.has(mate) ? asPiecesLocal[mate] : null;
+        if (matePts && matePts.length === piece.uv.length) {
+          const pts = matePts.map((p) => [-p[0], p[1], p[2]]);
+          asPiecesLocal[k] = pts;
+          for (const p of pts) x0.push(toWorld(p));
+          if (curledPanels.has(mate!)) {
+            curledPanels.add(k);
+            const mateOut = asPiecesOut[mate!];
+            if (mateOut) {
+              const mirroredOut = mateOut.map((o) => [-o[0], o[1], o[2]]);
+              asPiecesOut[k] = mirroredOut;
+              const d = new THREE.Vector3();
+              outOf = mirroredOut.map((o) => d.set(o[0], o[1], o[2]).transformDirection(world).toArray());
+            }
+          }
+          const f = curledPanels.has(k) ? null : flatPanelFrame(k);
+          const n = f ? f.n : [0, -1, 0];
+          facing = new THREE.Vector3(n[0], n[1], n[2]).transformDirection(world).toArray();
+        } else {
+          // Worn over an arm (most of its points nearest one), curled round it instead (pieceCurl).
+          const limb = limbUnder(remesh ? flat.points : piece.points);
+          const curled = limb ? curlRound(piece.uv, piece.tris, remesh ? remesh.points3d : piece.points.map((g) => (g >= 0 ? shell.points[g] : null)), limb) : null;
+          if (curled) {
+            curledPanels.add(k);
+            asPiecesLocal[k] = curled.at;
+            asPiecesOut[k] = curled.out;
+            for (const p of curled.at) x0.push(toWorld(p));
+          }
+          const f = curled ? null : flatPanelFrame(k);
+          if (f) {
+            const pts = piece.uv.map(([u, v]) => [f.ox + f.right[0] * u, f.oy + f.right[1] * u, Math.max(0.02, f.zc + v - f.zMean)]);
+            asPiecesLocal[k] = pts;
+            for (const p of pts) x0.push(toWorld(p));
+          }
+          if (curled) { const d = new THREE.Vector3(); outOf = curled.out.map((o) => d.set(o[0], o[1], o[2]).transformDirection(world).toArray()); }
+          const n = f ? f.n : [0, -1, 0];
+          facing = new THREE.Vector3(n[0], n[1], n[2]).transformDirection(world).toArray();
+        }
         const pieceWedge = pieceWedges(wedges, shell.tris, piece, k);
         for (let i = 0; i < piece.uv.length; i++) {
           const g = piece.points[i];
@@ -1390,8 +1429,6 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
           if (g >= 0) { (copies.get(g) ?? copies.set(g, []).get(g)!).push(base + i); (copyWedge.get(g) ?? copyWedge.set(g, []).get(g)!).push(pieceWedge[i]); }
         }
         particleOf = (local: number) => base + local;
-        const n = f ? f.n : [0, -1, 0];
-        facing = new THREE.Vector3(n[0], n[1], n[2]).transformDirection(world).toArray();
       }
       hostPanels.push({ name: panel.name, uv: piece.uv, tris: piece.tris, particles: piece.points.map((_, i) => particleOf(i)), normal: asPieces ? (l) => outOf?.[l] ?? facing : (l) => shellNormals[piece.points[l]] });
       wornPanels.push({ name: panel.name, uv: piece.uv, tris: piece.tris, particles: piece.points, normal: (l) => shellNormals[piece.points[l]] });
@@ -3670,7 +3707,7 @@ function modelCloth(node: SceneNode, world: THREE.Matrix4, scene: SceneNode[], p
     : undefined;
   return {
     name, ...(drop.length ? { drop } : {}), ...(pulls.length ? { pulls } : {}), material, layer: spec.layer ?? 0,
-    ...(fitTo ? { fitTo } : {}), ...(loose ? { loose: true } : {}), ...(laidOut ? { laidOut: true } : {}), ...(garmentParts?.length ? { parts: garmentParts } : {}),
+    ...(fitTo ? { fitTo } : {}), ...(loose ? { loose: true } : {}), ...(laidOut ? { laidOut: true } : {}), ...(garmentParts?.length ? { parts: garmentParts } : {}), ...(draftedAtElbow ? { draftedAtElbow: true } : {}),
     outward: !!spec.garment, selfCollide: spec.selfCollide !== false, sewTime,
     x0: x, invMass: Float64Array.from(mass, (m) => (m > 0 ? 1 / m : 0)),
     ...(particleDamping ? { particleDamping } : {}),

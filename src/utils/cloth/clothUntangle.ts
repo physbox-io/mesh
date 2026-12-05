@@ -488,13 +488,15 @@ export function regionStep(x: ArrayLike<number>, w: ArrayLike<number>, m: Untang
     }
     size.push(q.length); members.push(q);
   };
+  const pinned = (r: number) => !members[r].some((v) => w[v] > 0);
   const dir = new Map<number, number[]>(), nB = [0, 0, 0];
   for (const c of crossings) {
     if (region[c.a] < 0) fill(c.a);
     if (region[c.b] < 0) fill(c.b);
     const ra = region[c.a], rb = region[c.b];
     if (ra === rb) continue;
-    const small = size[ra] < size[rb] || (size[ra] === size[rb] && ra < rb) ? ra : rb;
+    const pa = pinned(ra), pb = pinned(rb);
+    const small = pa !== pb ? (pa ? rb : ra) : size[ra] < size[rb] || (size[ra] === size[rb] && ra < rb) ? ra : rb;
     const inner = small === ra ? c.a : c.b, outer = small === ra ? c.b : c.a;
     triNormal(x, m.tris, c.t, nB);
     const side = nB[0] * (x[3 * outer] - x[3 * inner]) + nB[1] * (x[3 * outer + 1] - x[3 * inner + 1]) + nB[2] * (x[3 * outer + 2] - x[3 * inner + 2]) >= 0 ? 1 : -1;

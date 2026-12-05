@@ -365,8 +365,10 @@ export function layerRange(g: LayerGroup, Bf: LayerBuffers, L: LayerLook, p0: nu
       if (sd >= minSep || sd < -MAX_DEPTH) continue;
       const depth = minSep - sd;
       const v0 = T[3 * bt], v1 = T[3 * bt + 1], v2 = T[3 * bt + 2];
-      const sum = b0 * b0 * w[v0] + b1 * b1 * w[v1] + b2 * b2 * w[v2];
-      if (sum <= 0) continue;
+      const w0 = b0 * w[v0], w1 = b1 * w[v1], w2 = b2 * w[v2];
+      const rawSum = b0 * w0 + b1 * w1 + b2 * w2;
+      if (rawSum <= 0) continue;
+      const sum = Math.max(rawSum, 0.25 * Math.max(Math.abs(w0), Math.abs(w1), Math.abs(w2)));
       const pdx = x[k] - prev[k], pdy = x[k + 1] - prev[k + 1], pdz = x[k + 2] - prev[k + 2];
       const mu = g.mu[pi], scale = depth / sum;
       const p0 = b0 * w[v0] * scale;

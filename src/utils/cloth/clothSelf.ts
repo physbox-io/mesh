@@ -361,7 +361,7 @@ export class SelfContacts {
     const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
     if (nl < 1e-14) return -1;
     nx /= nl; ny /= nl; nz /= nl;
-    const b0 = 1 - bb1 - bb2;
+    const b0 = Math.max(0, 1 - bb1 - bb2);
     // The side it was on: the point's start against where the triangle's point started.
     const qpx = b0 * prev[a] + bb1 * prev[bq] + bb2 * prev[c];
     const qpy = b0 * prev[a + 1] + bb1 * prev[bq + 1] + bb2 * prev[c + 1];
@@ -375,8 +375,12 @@ export class SelfContacts {
     // beside it on its own flat sheet is no fold, however near.
     if (best2 - sd * sd > sep * sep) return -1;
     const wp = w[i], wa = w[ia], wb = w[ib], wc = w[ic];
-    const den = wp + b0 * b0 * wa + bb1 * bb1 * wb + bb2 * bb2 * wc;
-    if (den <= 0) return -1;
+    const sa = b0 * wa, sb = bb1 * wb, sc = bb2 * wc;
+    const rawDen = wp + b0 * sa + bb1 * sb + bb2 * sc;
+    if (rawDen <= 0) return -1;
+    // Cap per-vertex leverage when a contact lands near a pinned (w=0) triangle edge:
+    // if only one vertex is unpinned with tiny barycentric b, b*w/(b^2*w) = 1/b explodes.
+    const den = Math.max(rawDen, 0.25 * Math.max(wp, Math.abs(sa), Math.abs(sb), Math.abs(sc)));
     const lam = (sep - sd) / den;
     // Relative tangential motion over the substep, held by friction up to mu times the push.
     const rx = (x[k] - prev[k]) - (b0 * (x[a] - prev[a]) + bb1 * (x[bq] - prev[bq]) + bb2 * (x[c] - prev[c]));
@@ -388,7 +392,6 @@ export class SelfContacts {
     if (tl > hold && tl > 0) { const s = hold / tl; tx *= s; ty *= s; tz *= s; }
     const fx = lam * nx - tx / den, fy = lam * ny - ty / den, fz = lam * nz - tz / den;
     x[k] += wp * fx; x[k + 1] += wp * fy; x[k + 2] += wp * fz;
-    const sa = b0 * wa, sb = bb1 * wb, sc = bb2 * wc;
     x[a] -= sa * fx; x[a + 1] -= sa * fy; x[a + 2] -= sa * fz;
     x[bq] -= sb * fx; x[bq + 1] -= sb * fy; x[bq + 2] -= sb * fz;
     x[c] -= sc * fx; x[c + 1] -= sc * fy; x[c + 2] -= sc * fz;

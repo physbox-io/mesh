@@ -14,7 +14,7 @@ import {
   solveBendsRange, solveDistancesRange, solveLimitsRange, solvePassPlan, solveRodBendsRange, solveRodLinksRange, solveTacksRange,
   type ConstraintArrays, type PassPlan, type TackArrays,
 } from './clothKernels';
-import { CTL_I0, PAR_H2, PAR_TIME, CMD_PASS, type ClothPool } from './clothPool';
+import { CTL_I0, CTL_I1, PAR_H2, PAR_TIME, CMD_PASS, type ClothPool } from './clothPool';
 import { ColouredBackend, resetColouredLambdas, solveColouredPass, type ColouredData } from './clothColoured';
 
 /**
@@ -29,9 +29,9 @@ export interface ClothSolveBackend {
   /** Every constraint's Lagrange multiplier back to zero: once a substep (and once a settle pass), before its passes. */
   resetLambdas(): void;
   /** One stretch pass, in place on the cloth's positions: distances, elastics, limits, boning, bends. */
-  pass(h2: number, time: number): void;
+  pass(h2: number, time: number, saveBendCurC?: boolean): void;
   /** One settle pass's constraints: distances, limits, boning, bends (no elastics: they wind in over the run). */
-  settlePass(h2: number): void;
+  settlePass(h2: number, saveBendCurC?: boolean): void;
   /** Every tack drawn to its place (only those whose point is in `only`, if given). */
   tacks(only: Uint8Array | null): void;
 }
@@ -91,48 +91,52 @@ class CpuBackend implements ClothSolveBackend {
   }
 
   /** Split by island when there are multiple islands, or by graph-coloured slices for a single-island garment on helpers. */
-  pass(h2: number, time: number) {
+  pass(h2: number, time: number, saveBendCurC = true) {
     for (let it = 0; it < this.iterations; it++) {
+      const save = saveBendCurC && it === this.iterations - 1;
       const sh = this.share();
       if (sh) {
         sh.pool.ctl[CTL_I0] = 0;
+        sh.pool.ctl[CTL_I1] = save ? 1 : 0;
         sh.pool.params[PAR_H2] = h2; sh.pool.params[PAR_TIME] = time;
         sh.pool.start(CMD_PASS);
-        solvePassPlan(this.S, sh.mine, h2, time, true);
+        solvePassPlan(this.S, sh.mine, h2, time, true, save);
         sh.pool.join();
         continue;
       }
       const cs = this.colourShare?.();
       if (cs) {
-        solveColouredPass(this.S, cs.data, h2, time, true, cs.pool, cs.minSplit);
+        solveColouredPass(this.S, cs.data, h2, time, true, cs.pool, cs.minSplit, save);
         continue;
       }
-      solvePassPlan(this.S, this.whole, h2, time, true);
+      solvePassPlan(this.S, this.whole, h2, time, true, save);
     }
   }
 
-  settlePass(h2: number) {
+  settlePass(h2: number, saveBendCurC = true) {
     const S = this.S;
     for (let it = 0; it < this.iterations; it++) {
+      const save = saveBendCurC && it === this.iterations - 1;
       const sh = this.share();
       if (sh) {
         sh.pool.ctl[CTL_I0] = 1;
+        sh.pool.ctl[CTL_I1] = save ? 1 : 0;
         sh.pool.params[PAR_H2] = h2;
         sh.pool.start(CMD_PASS);
-        solvePassPlan(S, sh.mine, h2, 0, false);
+        solvePassPlan(S, sh.mine, h2, 0, false, save);
         sh.pool.join();
         continue;
       }
       const cs = this.colourShare?.();
       if (cs) {
-        solveColouredPass(S, cs.data, h2, 0, false, cs.pool, cs.minSplit);
+        solveColouredPass(S, cs.data, h2, 0, false, cs.pool, cs.minSplit, save);
         continue;
       }
       solveDistancesRange(S, 0, S.edgeRest.length, h2);
       solveLimitsRange(S, 0, S.limitRest.length);
       solveRodLinksRange(S, 0, S.rodLinkRest.length);
       solveRodBendsRange(S, 0, S.rodBendRest.length, h2);
-      solveBendsRange(S, 0, S.bendAlpha.length, h2);
+      solveBendsRange(S, 0, S.bendAlpha.length, h2, save);
     }
   }
 }
