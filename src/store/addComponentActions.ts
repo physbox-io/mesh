@@ -239,7 +239,7 @@ export function addComponentActions({ set, get }: SliceDeps): AddComponentAction
         } else if (type === 'cone') {
           const r = 0.05;
           const h = 0.1;
-          const { vertices, faces, renderVertices } = generateConeMeshData(r, h, 16);
+          const { vertices, faces, renderVertices } = generateConeMeshData(r, h);
           geoms = [{
             name: `${id}_mesh`,
             type: 'mesh',
@@ -256,7 +256,7 @@ export function addComponentActions({ set, get }: SliceDeps): AddComponentAction
         } else if (type === 'torus') {
           const R = 0.04;
           const r = 0.012;
-          const { vertices, faces, renderVertices } = generateTorusMeshData(R, r, 24, 16);
+          const { vertices, faces, renderVertices } = generateTorusMeshData(R, r);
           geoms = [{
             name: `${id}_mesh`,
             type: 'mesh',
@@ -274,7 +274,7 @@ export function addComponentActions({ set, get }: SliceDeps): AddComponentAction
           const r1 = 0.03;
           const r2 = 0.05;
           const h = 0.08;
-          const { vertices, faces, renderVertices } = generateTubeMeshData(r1, r2, h, 24);
+          const { vertices, faces, renderVertices } = generateTubeMeshData(r1, r2, h);
           geoms = [{
             name: `${id}_mesh`,
             type: 'mesh',

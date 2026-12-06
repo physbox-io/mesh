@@ -790,7 +790,7 @@ export function tuneResonatorTubeToPitch(
   if (tubeNode.isTube && typeof tubeNode.innerRadius === 'number' && typeof tubeNode.outerRadius === 'number') {
     const nextH = +targetBoreLenM.toFixed(6);
     updated.height = nextH;
-    const meshData = generateTubeMeshData(tubeNode.innerRadius, tubeNode.outerRadius, nextH, 24);
+    const meshData = generateTubeMeshData(tubeNode.innerRadius, tubeNode.outerRadius, nextH);
     updated.geoms = (tubeNode.geoms ?? []).map((g, idx) => {
       if (idx === 0 && g.type === 'mesh') {
         return {

@@ -357,8 +357,9 @@ export interface SceneGeom {
   thread?: { pitch: number; left?: boolean; fit?: number };
   /**
    * A cylinder drawn with this many flat sides instead of round: 6 is a hex
-   * prism, which is what a nut pocket is. The radius is to the corners. Only
-   * the OpenSCAD emitter reads it, so it means something on a boolean body.
+   * prism, which is what a nut pocket is. The radius is to the corners. On a
+   * sphere, ellipsoid or capsule it is the facet count round it. Only the
+   * OpenSCAD emitter reads it, so it means something on a boolean body.
    */
   facets?: number;
   /**
@@ -1043,7 +1044,7 @@ export interface SceneNode {
   // behaviour.
   csgCollision?: 'auto' | 'decompose' | 'primitives' | 'hull';
   csgSectors?: number;      // sector count for decomposition (default 16)
-  csgFn?: number;           // OpenSCAD $fn for generated primitives (default 32)
+  csgFn?: number;           // OpenSCAD $fn for generated primitives (default: from each one's radius, 32-96)
   csgHoleAxis?: 'x' | 'y' | 'z' | 'auto'; // hole axis for decomposition
   csgMass?: number;         // total mass of the boolean solid, split across colliders
   // Set by the evaluator, read by the UI. csgHash fingerprints the inputs the

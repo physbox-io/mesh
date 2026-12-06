@@ -133,6 +133,9 @@ function computeCreasedGeometry(
   let parent = new Int32Array(cap);
   let groupVertex = new Int32Array(cap);
   let sums = new Float64Array(cap * 3);
+  let fanned = new Uint8Array(cap);
+  let groupUsed = new Uint8Array(cap);
+  let cornerGroup = new Int32Array(cap);
 
   const find = (i: number): number => {
     while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
@@ -148,6 +151,9 @@ function computeCreasedGeometry(
       parent = new Int32Array(cap);
       groupVertex = new Int32Array(cap);
       sums = new Float64Array(cap * 3);
+      fanned = new Uint8Array(cap);
+      groupUsed = new Uint8Array(cap);
+      cornerGroup = new Int32Array(cap);
     }
     for (let i = 0; i < n; i++) {
       parent[i] = i;
@@ -204,6 +210,53 @@ function computeCreasedGeometry(
       outNormals[nOff] = sums[s] / len;
       outNormals[nOff + 1] = sums[s + 1] / len;
       outNormals[nOff + 2] = sums[s + 2] / len;
+    }
+    // A fan: faces joined edge to edge all the way round a point, a cone's
+    // tip, each only a few degrees from the next, so the crease never splits
+    // them. Their average points straight out of the tip, which none of them
+    // faces, and every side triangle shaded from its slope at the rim to flat
+    // at the tip. Where a face in a group leans further than the crease from
+    // the group's normal, each corner there gets its own normal instead,
+    // averaged over the group's faces within the crease of its own.
+    let anyFanned = false;
+    for (let g = 0; g < groupCount; g++) fanned[g] = 0;
+    for (let i = 0; i < n; i++) {
+      const c = corners[start + i], f = (c / 3) | 0;
+      if (!valid[f]) { cornerGroup[i] = -1; continue; }
+      const g = index[c] - base;
+      cornerGroup[i] = g;
+      const nOff = (base + g) * 3;
+      const dot = faceNormal[3 * f] * outNormals[nOff] + faceNormal[3 * f + 1] * outNormals[nOff + 1] + faceNormal[3 * f + 2] * outNormals[nOff + 2];
+      if (dot < creaseCos) { fanned[g] = 1; anyFanned = true; }
+    }
+    if (anyFanned) {
+      // The group's own vertex goes to its first corner, so a vertex never
+      // emits more copies than it has corners (the output's size bound).
+      for (let g = 0; g < groupCount; g++) groupUsed[g] = 0;
+      for (let i = 0; i < n; i++) {
+        const g = cornerGroup[i];
+        if (g < 0 || !fanned[g]) continue;
+        const c = corners[start + i], f = (c / 3) | 0;
+        let sx = 0, sy = 0, sz = 0;
+        for (let j = 0; j < n; j++) {
+          if (cornerGroup[j] !== g) continue;
+          const cj = corners[start + j], fj = (cj / 3) | 0;
+          const dot = faceNormal[3 * f] * faceNormal[3 * fj] + faceNormal[3 * f + 1] * faceNormal[3 * fj + 1] + faceNormal[3 * f + 2] * faceNormal[3 * fj + 2];
+          if (dot < creaseCos) continue;
+          const w = cornerAngle[cj];
+          sx += faceNormal[3 * fj] * w; sy += faceNormal[3 * fj + 1] * w; sz += faceNormal[3 * fj + 2] * w;
+        }
+        let out: number;
+        if (!groupUsed[g]) { groupUsed[g] = 1; out = base + g; } else {
+          out = outVertCount++;
+          const pOff = out * 3;
+          outPositions[pOff] = vx; outPositions[pOff + 1] = vy; outPositions[pOff + 2] = vz;
+        }
+        const len = Math.hypot(sx, sy, sz) || 1;
+        const nOff = out * 3;
+        outNormals[nOff] = sx / len; outNormals[nOff + 1] = sy / len; outNormals[nOff + 2] = sz / len;
+        index[c] = out;
+      }
     }
     // A zero-area triangle has no normal of its own; it borrows a neighbour's
     // copy of the vertex (it covers no pixels either way).

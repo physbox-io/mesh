@@ -232,9 +232,15 @@ describe('regression: signed volume alone is not enough', () => {
     // The base lies in the plane y=0, which passes through the origin, so every
     // base tetrahedron has zero volume. Reversing the base changes nothing in
     // the volume but breaks edge consistency.
-    const cone = generateConeMeshData(0.1, 0.2, 16);
+    // The cone is centred now; stand it on its base, as the palette's used to.
+    const centred = generateConeMeshData(0.1, 0.2, 16);
+    const cone = {
+      ...centred,
+      vertices: centred.vertices.map((v, i) => (i % 3 === 1 ? v + 0.1 : v)),
+      renderVertices: centred.renderVertices.map((v, i) => (i % 3 === 2 ? v + 0.1 : v)),
+    };
     const sabotaged = { ...cone, faces: [...cone.faces] };
-    // The base fan is the tail of the face list (16 sides, then 14 base tris).
+    // The base fan is the tail of the face list (16 sides, then 16 base tris).
     for (let i = 16 * 3; i < sabotaged.faces.length; i += 3) {
       const t = sabotaged.faces[i + 1];
       sabotaged.faces[i + 1] = sabotaged.faces[i + 2];

@@ -22,6 +22,7 @@
 import * as THREE from 'three';
 import type { SceneGeom } from '../types/scene';
 import { fromtoFrame } from './csg';
+import { circleSegments } from './geom';
 import { applySurfaceTextures, type TexturedSurface } from './surfaceTexture';
 
 /**
@@ -33,11 +34,17 @@ export function appendBaseGeomTriangles(
   halfLen: number | undefined,
   matrix: THREE.Matrix4,
   out: number[],
-  /** Segments round a curved primitive; a cut outline wants more than a slice does. */
-  radial = 48,
+  /**
+   * Segments round a curved primitive; a cut outline wants more than a slice
+   * does. Left out, it follows the size (circleSegments), so a big part is as
+   * round in the exported file as a small one.
+   */
+  radialIn?: number,
 ): boolean {
   const s = geom.size || [];
   const r = s[0] || 0.01;
+  const widest = geom.type === 'ellipsoid' ? Math.max(s[0] || 0.01, s[1] || 0.01, s[2] || 0.01) : r;
+  const radial = radialIn ?? circleSegments(widest, 48);
   let geometry: THREE.BufferGeometry;
 
   switch (geom.type) {
@@ -55,7 +62,7 @@ export function appendBaseGeomTriangles(
       geometry = new THREE.CylinderGeometry(r, r, 2 * (halfLen ?? s[1] ?? r), radial).rotateX(Math.PI / 2);
       break;
     case 'capsule':
-      geometry = new THREE.CapsuleGeometry(r, 2 * (halfLen ?? s[1] ?? r), 12, Math.max(32, radial)).rotateX(Math.PI / 2);
+      geometry = new THREE.CapsuleGeometry(r, 2 * (halfLen ?? s[1] ?? r), Math.max(12, radial >> 2), Math.max(32, radial)).rotateX(Math.PI / 2);
       break;
     case 'mesh': {
       // vertices is the Y-up (three.js) copy; renderVertices shares its space

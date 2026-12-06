@@ -37,6 +37,7 @@ import type { CollisionMode, SceneGeom, SceneNode } from '../types/scene';
 import { PairMemo } from './arrayMemo';
 import { edgeRoundSolids, hasEdgeRounds } from './edgeRound';
 import { analyzeMesh } from './meshIntegrity';
+import { circleSegments } from './geom';
 import { checkMeshInertia } from './meshInertiaCheck';
 import { dropCollapsedTriangles } from './meshTidy';
 // NOTE: ./openscad is imported lazily inside evaluateNodeCsg, not here. It
@@ -47,6 +48,21 @@ import { dropCollapsedTriangles } from './meshTidy';
 
 export const CSG_DEFAULT_SECTORS = 16;
 export const CSG_DEFAULT_FN = 32;
+
+/**
+ * Facets round a boolean's curved primitive. A geom's own `facets` wins, then
+ * the body's `csgFn`; left to itself it follows the radius (circleSegments,
+ * 32 to 96), so a 100 mm bore is as round as a 5 mm one and a small hole
+ * costs no more than it did.
+ */
+export function csgFacets(geom: SceneGeom, radius: number, fn?: number, max = 96): number {
+  if (geom.facets && geom.facets >= 3) return Math.round(geom.facets);
+  if (fn && fn >= 3) return Math.round(fn);
+  return circleSegments(radius, CSG_DEFAULT_FN, max);
+}
+
+/** A sphere's facets grow as the square of its $fn, so round ones stop at 64. */
+const SPHERE_FN_MAX = 64;
 
 /**
  * How this body wants to collide.
@@ -241,20 +257,20 @@ export function threadProfile(
   return pts;
 }
 
-export function primitiveToScad(geom: SceneGeom, fn: number = CSG_DEFAULT_FN, indent = '  '): string | null {
+export function primitiveToScad(geom: SceneGeom, fn?: number, indent = '  '): string | null {
   const s = geom.size || [];
   let matrix = geomMatrix(geom);
   let body: string;
 
   switch (geom.type) {
     case 'sphere':
-      body = `sphere(r=${fmt(s[0] ?? 0.1)}, $fn=${fn});`;
+      body = `sphere(r=${fmt(s[0] ?? 0.1)}, $fn=${csgFacets(geom, s[0] ?? 0.1, fn, SPHERE_FN_MAX)});`;
       break;
     case 'box':
       body = `cube([${fmt((s[0] ?? 0.1) * 2)}, ${fmt((s[1] ?? s[0] ?? 0.1) * 2)}, ${fmt((s[2] ?? s[0] ?? 0.1) * 2)}], center=true);`;
       break;
     case 'ellipsoid':
-      body = `scale([${fmt(s[0] ?? 0.1)}, ${fmt(s[1] ?? s[0] ?? 0.1)}, ${fmt(s[2] ?? s[0] ?? 0.1)}]) sphere(r=1, $fn=${fn});`;
+      body = `scale([${fmt(s[0] ?? 0.1)}, ${fmt(s[1] ?? s[0] ?? 0.1)}, ${fmt(s[2] ?? s[0] ?? 0.1)}]) sphere(r=1, $fn=${csgFacets(geom, Math.max(s[0] ?? 0.1, s[1] ?? s[0] ?? 0.1, s[2] ?? s[0] ?? 0.1), fn, SPHERE_FN_MAX)});`;
       break;
     case 'cylinder': {
       let halfLen = s[1] ?? s[0] ?? 0.1;
@@ -275,13 +291,13 @@ export function primitiveToScad(geom: SceneGeom, fn: number = CSG_DEFAULT_FN, in
         const length = halfLen * 2;
         const turns = length / pitch;
         const profile = threadProfile(
-          major, pitch, Math.min(fn, THREAD_PROFILE_POINTS),
+          major, pitch, Math.min(csgFacets({ ...geom, facets: undefined }, major, fn), THREAD_PROFILE_POINTS),
           hole ? THREAD_DEPTH_PER_PITCH : THREAD_EXTERNAL_DEPTH_PER_PITCH,
         ).map(([x, y]) => `[${x},${y}]`).join(',');
         const twist = (geom.thread?.left ? 360 : -360) * turns;
         body = `linear_extrude(height=${fmt(length)}, center=true, twist=${fmt(twist)}, slices=${threadSlices(turns)}, convexity=10) polygon([${profile}]);`;
       } else {
-        const $fn = geom.facets && geom.facets >= 3 ? Math.round(geom.facets) : fn;
+        const $fn = csgFacets(geom, s[0] ?? 0.1, fn);
         body = `cylinder(h=${fmt(halfLen * 2)}, r=${fmt(s[0] ?? 0.1)}, center=true, $fn=${$fn});`;
         const inner = geom.ringInner;
         if (inner && inner > 0 && inner < (s[0] ?? 0.1)) {
@@ -302,7 +318,8 @@ export function primitiveToScad(geom: SceneGeom, fn: number = CSG_DEFAULT_FN, in
       const r = fmt(s[0] ?? 0.05);
       // hull() of the two end spheres is exactly a capsule, and it keeps the
       // result a single closed solid (unlike cylinder + two spheres unioned).
-      body = `hull() { translate([0, 0, ${fmt(-halfLen)}]) sphere(r=${r}, $fn=${fn}); translate([0, 0, ${fmt(halfLen)}]) sphere(r=${r}, $fn=${fn}); }`;
+      const capFn = csgFacets(geom, s[0] ?? 0.05, fn, SPHERE_FN_MAX);
+      body = `hull() { translate([0, 0, ${fmt(-halfLen)}]) sphere(r=${r}, $fn=${capFn}); translate([0, 0, ${fmt(halfLen)}]) sphere(r=${r}, $fn=${capFn}); }`;
       break;
     }
     case 'mesh': {
@@ -435,7 +452,7 @@ export function hasBooleanOps(node: SceneNode): boolean {
 export function csgProgram(node: SceneNode, options: { rounds?: boolean; always?: boolean } = {}): string | null {
   const { rounds = true, always = false } = options;
   if (!always && !hasBooleanOps(node)) return null;
-  const fn = node.csgFn ?? CSG_DEFAULT_FN;
+  const fn = node.csgFn;
   const src = csgSourceGeoms(node);
 
   const emit = (geoms: SceneGeom[], indent: string) =>
@@ -465,7 +482,7 @@ export function csgProgram(node: SceneNode, options: { rounds?: boolean; always?
   // holes and all. Fillers (inside corners) go on before cutters come off, so
   // a filler can never put back material a cutter took.
   if (rounds) {
-    const { cutters, fillers } = edgeRoundSolids(node.edgeRounds, fn);
+    const { cutters, fillers } = edgeRoundSolids(node.edgeRounds, fn ?? CSG_DEFAULT_FN);
     if (fillers.length > 0) body = `union() {\n${reindent(body)}\n${fillers.map(f => `  ${f}`).join('\n')}\n}`;
     if (cutters.length > 0) body = `difference() {\n${reindent(body)}\n${cutters.map(c => `  ${c}`).join('\n')}\n}`;
   }
@@ -2581,10 +2598,11 @@ export function csgHashOf(node: SceneNode): string {
     // 2: the solid is no longer re-origined on its centroid, so a mesh
     // compiled the old way has to be compiled again. 3: a concave boolean is
     // decomposed the way every other mesh body is (decomposeNodeColliders),
-    // where it had one V-HACD call of its own.
-    3,
+    // where it had one V-HACD call of its own. 4: curved primitives take
+    // their facet count from their radius (csgFacets), not a flat 32.
+    4,
     src.filter(emitsSolid).map(geomCsgKey),
-    node.csgFn ?? CSG_DEFAULT_FN,
+    node.csgFn ?? 'auto',
     collisionModeOf(node),
     node.csgSectors ?? CSG_DEFAULT_SECTORS,
     node.csgHoleAxis ?? 'auto',

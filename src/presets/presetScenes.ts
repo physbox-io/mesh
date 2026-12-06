@@ -2406,11 +2406,13 @@ export const booleanShapesPreset: SceneGraph = {
     // 4. CHOPPED CONE (frustum) — a cone with a box subtracted from above the cut
     // plane. The cone is a `mesh` geom, which the emitter writes out as an
     // OpenSCAD polyhedron; MuJoCo primitives have no tapered shape to build this
-    // from. Cut at z = 0.14 of a 0.22-tall cone, leaving a top radius of
-    // 0.105 * (1 - 0.14/0.22) = 0.038.
+    // from. Cut 0.14 up a 0.22-tall cone, leaving a top radius of
+    // 0.105 * (1 - 0.14/0.22) = 0.038. The cone is centred on its middle, so
+    // its base is at z = -0.11 and the cut plane at z = 0.03: the box's
+    // underside (0.12 - 0.09). The box used to sit 0.07 above the base.
     {
       id: 'chopped_cone', name: 'chopped_cone', type: 'body',
-      pos: [0.3, 0.26, 0.5],
+      pos: [0.3, 0.26, 0.61],
       euler: [0, 0, 0],
       joints: csgFreeBody('chopped_cone'),
       // 'hull' is not an approximation here — a frustum IS convex, so MuJoCo's
@@ -2420,11 +2422,11 @@ export const booleanShapesPreset: SceneGraph = {
         {
           name: 'cone_body', type: 'mesh', size: [1], rgba: [0.86, 0.34, 0.36, 1], condim: 3,
           ...(() => {
-            const { vertices, faces, renderVertices } = generateConeMeshData(0.105, 0.22, 40);
+            const { vertices, faces, renderVertices } = generateConeMeshData(0.105, 0.22);
             return { vertices, faces, renderVertices };
           })(),
         },
-        { name: 'cone_tip_cut', type: 'box', size: [0.15, 0.15, 0.09], pos: [0, 0, 0.16], csg: 'difference' },
+        { name: 'cone_tip_cut', type: 'box', size: [0.15, 0.15, 0.09], pos: [0, 0, 0.12], csg: 'difference' },
       ],
       children: [],
     },

@@ -300,7 +300,7 @@ export function tuneWindInstrumentToPitch(
         src.isTube && typeof src.innerRadius === 'number' && typeof src.outerRadius === 'number' && typeof src.height === 'number'
           ? (() => {
               const nh = +(src.height * clampedScale).toFixed(6);
-              const md = generateTubeMeshData(src.innerRadius, src.outerRadius, nh, 24);
+              const md = generateTubeMeshData(src.innerRadius, src.outerRadius, nh);
               return (src.geoms ?? []).map((g, i) =>
                 i === 0 && g.type === 'mesh'
                   ? { ...g, vertices: md.vertices, renderVertices: md.renderVertices, faces: md.faces }
@@ -554,7 +554,7 @@ export function tuneBodyToPitch(
           const hTube = target.height ?? 0.12;
           measuredLenM = hTube;
           if (!target.sculptEdited && idx === 0) {
-            const md = generateTubeMeshData(rIn, rOut, hTube, 24);
+            const md = generateTubeMeshData(rIn, rOut, hTube);
             return {
               ...g,
               vertices: md.vertices,

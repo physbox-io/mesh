@@ -12,6 +12,8 @@ import {
   generateCurveGeoms, DEFAULT_CURVE_POINTS, DEFAULT_CURVE_WIDTH, DEFAULT_CURVE_THICKNESS,
   DEFAULT_CURVE_SEGMENTS,
 } from '../utils/geom';
+import * as THREE from 'three';
+import { geomMatrixOf } from '../utils/csg';
 import { cloneSceneGraph, type WorkingGeom } from './sceneClone';
 import { dropStaleColliders } from './geomEdits';
 import type { SliceDeps } from './sliceDeps';
@@ -25,6 +27,31 @@ function clearMeshCaches(node: SceneNode, geom: WorkingGeom): void {
   delete geom.baseColliderVertices;
   dropStaleColliders(node);
   delete node.tunedPitchHz;
+}
+
+/**
+ * Cones and pyramids used to be built with their base on the body origin;
+ * they are centred now, like every other shape. A saved one still carries the
+ * old mesh, so before it is rebuilt centred, its geom pos takes up where the
+ * old mesh's middle was. It stays exactly where it stood, and from then on
+ * grows about its middle. A mesh already centred moves nothing.
+ */
+function keepLegacyOffset(geom: SceneGeom): void {
+  const rv = geom.renderVertices;
+  if (!rv || rv.length < 3) return;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i + 2 < rv.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      if (rv[i + k] < lo[k]) lo[k] = rv[i + k];
+      if (rv[i + k] > hi[k]) hi[k] = rv[i + k];
+    }
+  }
+  const centre = new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
+  const span = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  if (!(centre.length() > span * 1e-6)) return;
+  const p = centre.applyMatrix4(geomMatrixOf(geom));
+  geom.pos = [p.x, p.y, p.z];
 }
 
 export interface ShapeParamActions {
@@ -111,6 +138,7 @@ export function shapeParamActions({ set, get }: SliceDeps): ShapeParamActions {
               const d = node.depth || 0.5;
               const h = node.height || 0.5;
               const { vertices, faces, renderVertices } = generatePyramidMeshData(w, d, h);
+              keepLegacyOffset(node.geoms[0]);
               node.geoms[0].vertices = vertices;
               node.geoms[0].faces = faces;
               node.geoms[0].renderVertices = renderVertices;
@@ -141,7 +169,8 @@ export function shapeParamActions({ set, get }: SliceDeps): ShapeParamActions {
             if (node.geoms && node.geoms.length > 0) {
               const r = node.radius || 0.3;
               const h = node.height || 0.6;
-              const { vertices, faces, renderVertices } = generateConeMeshData(r, h, 16);
+              const { vertices, faces, renderVertices } = generateConeMeshData(r, h);
+              keepLegacyOffset(node.geoms[0]);
               node.geoms[0].vertices = vertices;
               node.geoms[0].faces = faces;
               node.geoms[0].renderVertices = renderVertices;
@@ -172,7 +201,7 @@ export function shapeParamActions({ set, get }: SliceDeps): ShapeParamActions {
             if (node.geoms && node.geoms.length > 0) {
               const R = node.majorRadius || 0.4;
               const r = node.tubeRadius || 0.1;
-              const { vertices, faces, renderVertices } = generateTorusMeshData(R, r, 24, 16);
+              const { vertices, faces, renderVertices } = generateTorusMeshData(R, r);
               node.geoms[0].vertices = vertices;
               node.geoms[0].faces = faces;
               node.geoms[0].renderVertices = renderVertices;
@@ -217,7 +246,7 @@ export function shapeParamActions({ set, get }: SliceDeps): ShapeParamActions {
             node.height = h;
           
             if (node.geoms && node.geoms.length > 0) {
-              const { vertices, faces, renderVertices } = generateTubeMeshData(r1, r2, h, 24);
+              const { vertices, faces, renderVertices } = generateTubeMeshData(r1, r2, h);
               node.geoms[0].vertices = vertices;
               node.geoms[0].faces = faces;
               node.geoms[0].renderVertices = renderVertices;

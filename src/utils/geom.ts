@@ -30,19 +30,41 @@ export function getStickyRotation(val: number, snapRadius = 1.5, magneticRange =
   return val;
 }
 
+/**
+ * How far a facet may stray from the true curve, metres. 0.05 mm is under a
+ * printer's layer and a router's stepover, so the polygon stops showing in
+ * the viewport and in the part alike.
+ */
+export const CIRCLE_TOLERANCE = 0.00005;
+
+/**
+ * Sides round a circle of radius `r` (metres) so no facet strays more than
+ * CIRCLE_TOLERANCE from it, rounded up to a multiple of 4 so the shape stays
+ * symmetric about both axes. A fixed count made small parts heavy and big ones
+ * visibly polygonal: 16 sides on a 100 mm cone is a 0.8 mm flat at every edge.
+ */
+export function circleSegments(r: number, min = 32, max = 128): number {
+  const rr = Math.abs(r);
+  if (!(rr > CIRCLE_TOLERANCE)) return min;
+  const n = Math.ceil(Math.PI / Math.acos(1 - CIRCLE_TOLERANCE / rr));
+  return Math.min(max, Math.max(min, Math.ceil(n / 4) * 4));
+}
+
+/** Pyramid on a w x d base, `h` tall, centred on its bounding box like every other shape. */
 export function generatePyramidMeshData(w: number, d: number, h: number): MeshData {
   const hw = w / 2;
   const hd = d / 2;
-  
+  const hh = h / 2;
+
   // Three.js Y-up (X=right, Y=up, Z=depth)
   const vertices = [
-    -hw, 0,  hd,  // 0: front-left
-     hw, 0,  hd,  // 1: front-right
-     hw, 0, -hd,  // 2: back-right
-    -hw, 0, -hd,  // 3: back-left
-     0,  h,   0   // 4: apex
+    -hw, -hh,  hd,  // 0: front-left
+     hw, -hh,  hd,  // 1: front-right
+     hw, -hh, -hd,  // 2: back-right
+    -hw, -hh, -hd,  // 3: back-left
+     0,   hh,   0   // 4: apex
   ];
-  
+
   const faces = [
     0, 1, 4, // front side (CCW looking outward)
     1, 2, 4, // right side (CCW looking outward)
@@ -51,60 +73,65 @@ export function generatePyramidMeshData(w: number, d: number, h: number): MeshDa
     0, 2, 1, // base tri 1 (pointing down -Y)
     0, 3, 2  // base tri 2 (pointing down -Y)
   ];
-  
+
   // Z-up: mapping (x, y, z) -> (x, -z, y)
   const renderVertices = [
-    -hw, -hd, 0,
-     hw, -hd, 0,
-     hw,  hd, 0,
-    -hw,  hd, 0,
-     0,   0,  h
+    -hw, -hd, -hh,
+     hw, -hd, -hh,
+     hw,  hd, -hh,
+    -hw,  hd, -hh,
+     0,   0,   hh
   ];
-  
+
   return { vertices, faces, renderVertices };
 }
 
-export function generateConeMeshData(r: number, h: number, segments: number = 16): MeshData {
+/**
+ * Cone of base radius `r`, `h` tall, centred on its bounding box (base at
+ * -h/2) like every other shape, so it turns and scales about its middle.
+ * The base is a fan from its own centre, not from a rim vertex: a rim fan is
+ * all long slivers, which smear shading and make poor slicer input.
+ */
+export function generateConeMeshData(r: number, h: number, segments: number = circleSegments(r)): MeshData {
+  const n = Math.max(3, Math.floor(segments));
+  const hh = h / 2;
   const vertices: number[] = [];
   const renderVertices: number[] = [];
   const faces: number[] = [];
-  
-  for (let i = 0; i < segments; i++) {
-    const theta = (i / segments) * Math.PI * 2;
+
+  for (let i = 0; i < n; i++) {
+    const theta = (i / n) * Math.PI * 2;
     const x = r * Math.cos(theta);
     const z = r * Math.sin(theta);
-    vertices.push(x, 0, z);
-    renderVertices.push(x, -z, 0);
+    vertices.push(x, -hh, z);
+    renderVertices.push(x, -z, -hh);
   }
-  
-  vertices.push(0, h, 0);
-  renderVertices.push(0, 0, h);
-  
-  // Wound CCW seen from OUTSIDE, so face normals point out of the solid. The
-  // comments here used to claim that while the indices said the opposite: the
-  // mesh's signed volume was negative, i.e. every normal pointed inwards.
-  const apexIndex = segments;
-  for (let i = 0; i < segments; i++) {
-    const next = (i + 1) % segments;
+
+  const apexIndex = n;
+  vertices.push(0, hh, 0);
+  renderVertices.push(0, 0, hh);
+  const baseCentre = n + 1;
+  vertices.push(0, -hh, 0);
+  renderVertices.push(0, 0, -hh);
+
+  // Wound CCW seen from OUTSIDE, so face normals point out of the solid.
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
     faces.push(next, i, apexIndex); // side, normal pointing away from the axis
   }
-  
-  // The base fan was already correct and is left alone. Note that signed volume
-  // CANNOT verify it: the base lies in the y=0 plane through the origin, so its
-  // tetrahedra have zero volume and an inverted base is invisible to that test.
-  // Only a directed-edge consistency check catches it.
-  for (let i = 1; i < segments - 1; i++) {
-    faces.push(0, i, i + 1); // base fan, normal pointing down -Y
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    faces.push(baseCentre, i, next); // base, normal pointing down -Y
   }
-  
+
   return { vertices, faces, renderVertices };
 }
 
 export function generateTorusMeshData(
   R: number, // Major radius
   r: number, // Minor (tube) radius
-  radialSegments: number = 24,
-  tubularSegments: number = 16
+  radialSegments: number = circleSegments(R + r, 32, 96),
+  tubularSegments: number = circleSegments(r, 24, 48)
 ): MeshData {
   const nRad = Math.max(3, Math.floor(radialSegments));
   const nTub = Math.max(3, Math.floor(tubularSegments));
@@ -152,7 +179,7 @@ export function generateTubeMeshData(
   innerRadius: number,
   outerRadius: number,
   height: number,
-  segments: number = 24
+  segments: number = circleSegments(outerRadius)
 ): MeshData {
   const vertices: number[] = [];
   const renderVertices: number[] = [];
@@ -798,8 +825,7 @@ export function normalizeMeshGeomData<T extends Record<string, any>>(geom: T): T
     const h = Number(
       g.height ?? (Array.isArray(g.size) ? (g.size.length >= 3 ? g.size[2] * 2 : g.size[1] != null ? g.size[1] * 2 : 0.3) : 0.3)
     ) || 0.3;
-    const segs = Number(g.segments ?? 24) || 24;
-    generated = generateConeMeshData(r, h, segs);
+    generated = generateConeMeshData(r, h, Number(g.segments) || circleSegments(r));
   } else if (rawType === 'pyramid') {
     const w = Number(g.width ?? (g.size?.[0] != null ? g.size[0] * 2 : 0.3)) || 0.3;
     const d = Number(g.depth ?? (g.size?.[1] != null ? g.size[1] * 2 : w)) || w;
@@ -813,8 +839,8 @@ export function normalizeMeshGeomData<T extends Record<string, any>>(geom: T): T
   } else if (rawType === 'torus') {
     const R = Number(g.majorRadius ?? g.radius ?? g.size?.[0] ?? 0.2) || 0.2;
     const r = Number(g.minorRadius ?? g.tubeRadius ?? g.size?.[1] ?? 0.06) || 0.06;
-    const radSeg = Number(g.radialSegments ?? g.segments ?? 24) || 24;
-    const tubSeg = Number(g.tubularSegments ?? 16) || 16;
+    const radSeg = Number(g.radialSegments ?? g.segments) || circleSegments(R + r, 32, 96);
+    const tubSeg = Number(g.tubularSegments) || circleSegments(r, 24, 48);
     generated = generateTorusMeshData(R, r, radSeg, tubSeg);
   } else if (rawType === 'tube' || rawType === 'pipe' || rawType === 'hollow_cylinder') {
     const outerRadius = Number(g.outerRadius ?? g.radius ?? g.size?.[0] ?? 0.15) || 0.15;
@@ -836,8 +862,7 @@ export function normalizeMeshGeomData<T extends Record<string, any>>(geom: T): T
             : 0.3
         : 0.3)
     ) || 0.3;
-    const segs = Number(g.segments ?? 24) || 24;
-    generated = generateTubeMeshData(Math.min(innerRadius, outerRadius * 0.98), outerRadius, height, segs);
+    generated = generateTubeMeshData(Math.min(innerRadius, outerRadius * 0.98), outerRadius, height, Number(g.segments) || circleSegments(outerRadius));
   } else if (rawType === 'extrude' || rawType === 'prism' || ((rawType === 'mesh' || !rawType) && hasPolygon)) {
     // `height`, or `size: [halfHeight]` as the schema documents it, or the
     // half-extents a normalised extrude carries ([hx, hy, hz]) when it comes
@@ -854,8 +879,9 @@ export function normalizeMeshGeomData<T extends Record<string, any>>(geom: T): T
     const extents = s.length !== 3 ? boundingHalfExtents(generated.renderVertices) : null;
     if (extents) g.size = [extents[0], extents[1], h / 2];
   } else if (rawType === 'lathe' || rawType === 'revolve' || ((rawType === 'mesh' || !rawType) && hasProfile)) {
-    const segs = Number(g.segments ?? 24) || 24;
-    generated = generateLatheMeshData(g.profile || [[0.1, 0], [0.1, 0.2]], segs);
+    const profile: number[][] = g.profile || [[0.1, 0], [0.1, 0.2]];
+    const widest = profile.reduce((m, p) => Math.max(m, Math.abs(Number(p?.[0]) || 0)), 0);
+    generated = generateLatheMeshData(profile, Number(g.segments) || circleSegments(widest));
   }
 
   if (generated) {
