@@ -98,6 +98,7 @@ function sdfOf(points: number[][], tris: ArrayLike<number>): SdfGrid {
   const d = new Float32Array(N).fill(Infinity);
   const near = new Uint8Array(N);
   const align = new Float32Array(N);
+  const q = [0, 0, 0];
   const bandDist = BAND * cell;
   const bandCheck = bandDist + 1e-5;
   const bandCheck2 = bandCheck * bandCheck;
@@ -106,12 +107,9 @@ function sdfOf(points: number[][], tris: ArrayLike<number>): SdfGrid {
     const ax0 = a[0], ay0 = a[1], az0 = a[2];
     const bx0 = b[0], by0 = b[1], bz0 = b[2];
     const cx0 = c[0], cy0 = c[1], cz0 = c[2];
-    const abx = bx0 - ax0, aby = by0 - ay0, abz = bz0 - az0;
-    const acx = cx0 - ax0, acy = cy0 - ay0, acz = cz0 - az0;
-    const bcx = cx0 - bx0, bcy = cy0 - by0, bcz = cz0 - bz0;
-    const n0 = aby * acz - abz * acy;
-    const n1 = abz * acx - abx * acz;
-    const n2 = abx * acy - aby * acx;
+    const n0 = (by0 - ay0) * (cz0 - az0) - (bz0 - az0) * (cy0 - ay0);
+    const n1 = (bz0 - az0) * (cx0 - ax0) - (bx0 - ax0) * (cz0 - az0);
+    const n2 = (bx0 - ax0) * (cy0 - ay0) - (by0 - ay0) * (cx0 - ax0);
     const nl = Math.sqrt(n0 * n0 + n1 * n1 + n2 * n2) || 1e-12;
     const planeBound = bandCheck * nl;
     const absN0 = n0 < 0 ? -n0 : n0;
@@ -136,11 +134,10 @@ function sdfOf(points: number[][], tris: ArrayLike<number>): SdfGrid {
     const rad = Math.sqrt(Math.max(dax * dax + day * day + daz * daz, dbx * dbx + dby * dby + dbz * dbz, dcx * dcx + dcy * dcy + dcz * dcz));
     const reach2 = (bandCheck + rad) * (bandCheck + rad) * (1 + 1e-9) + 1e-18;
     for (let k = lo2; k <= hi2; k++) {
-      const pz = min2 + k * cell, kOff = k * nyNx, apz = pz - az0, dzA = apz * n2, rz2 = (pz - oz) * (pz - oz);
+      const pz = min2 + k * cell, kOff = k * nyNx, dzA = (pz - az0) * n2, rz2 = (pz - oz) * (pz - oz);
       if (rz2 > reach2) continue;
-      const bpz = pz - bz0, cpz = pz - cz0;
       for (let j = lo1; j <= hi1; j++) {
-        const py = min1 + j * cell, jkOff = kOff + j * nx, apy = py - ay0, dyzA = apy * n1 + dzA;
+        const py = min1 + j * cell, jkOff = kOff + j * nx, dyzA = (py - ay0) * n1 + dzA;
         const left = reach2 - rz2 - (py - oy) * (py - oy);
         if (left < 0) continue;
         const half = Math.sqrt(left);
@@ -156,14 +153,10 @@ function sdfOf(points: number[][], tris: ArrayLike<number>): SdfGrid {
         } else if (dyzA > planeBound || dyzA < -planeBound) {
           continue;
         }
-        const bpy = py - by0, cpy = py - cy0;
-        const d1yz = aby * apy + abz * apz, d2yz = acy * apy + acz * apz;
-        const d3yz = aby * bpy + abz * bpz, d4yz = acy * bpy + acz * bpz;
-        const d5yz = aby * cpy + abz * cpz, d6yz = acy * cpy + acz * cpz;
         for (let i = i0; i <= i1; i++) {
           const px = min0 + i * cell;
-          const apx = px - ax0;
-          const pDist = apx * n0 + dyzA;
+          // Too far from the triangle's plane to be in its band: skip the closest point.
+          const pDist = (px - ax0) * n0 + dyzA;
           if (pDist > planeBound || pDist < -planeBound) continue;
           const idx = jkOff + i;
           const curSigned = d[idx];
@@ -176,44 +169,8 @@ function sdfOf(points: number[][], tris: ArrayLike<number>): SdfGrid {
             const md2 = maxD * maxD;
             if (md2 < maxD2) maxD2 = md2;
           }
-          let dx: number, dy: number, dz: number;
-          const d1 = abx * apx + d1yz, d2 = acx * apx + d2yz;
-          if (d1 <= 0 && d2 <= 0) {
-            dx = apx; dy = apy; dz = apz;
-          } else {
-            const bpx = px - bx0;
-            const d3 = abx * bpx + d3yz, d4 = acx * bpx + d4yz;
-            if (d3 >= 0 && d4 <= d3) {
-              dx = bpx; dy = bpy; dz = bpz;
-            } else {
-              const vc = d1 * d4 - d3 * d2;
-              if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-                const v = d1 / (d1 - d3);
-                dx = apx - v * abx; dy = apy - v * aby; dz = apz - v * abz;
-              } else {
-                const cpx = px - cx0;
-                const d5 = abx * cpx + d5yz, d6 = acx * cpx + d6yz;
-                if (d6 >= 0 && d5 <= d6) {
-                  dx = cpx; dy = cpy; dz = cpz;
-                } else {
-                  const vb = d5 * d2 - d1 * d6;
-                  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-                    const w = d2 / (d2 - d6);
-                    dx = apx - w * acx; dy = apy - w * acy; dz = apz - w * acz;
-                  } else {
-                    const va = d3 * d6 - d5 * d4;
-                    if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
-                      const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
-                      dx = bpx - w * bcx; dy = bpy - w * bcy; dz = bpz - w * bcz;
-                    } else {
-                      const den = 1 / (va + vb + vc), v = vb * den, w = vc * den;
-                      dx = apx - abx * v - acx * w; dy = apy - aby * v - acy * w; dz = apz - abz * v - acz * w;
-                    }
-                  }
-                }
-              }
-            }
-          }
+          closestOnTri(px, py, pz, a, b, c, q);
+          const dx = px - q[0], dy = py - q[1], dz = pz - q[2];
           const dist2 = dx * dx + dy * dy + dz * dz;
           if (dist2 > maxD2) continue;
           const dist = Math.sqrt(dist2);
