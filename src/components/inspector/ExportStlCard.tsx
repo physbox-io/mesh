@@ -2,28 +2,41 @@ import type { RefObject } from 'react';
 import type * as THREE from 'three';
 import { Printer, Trash2 } from 'lucide-react';
 import { useStore } from '../../store/useStore';
-import { useNodeStlExport } from '../../hooks/useMeshExport';
+import { useNode3mfExport, useNodeStlExport } from '../../hooks/useMeshExport';
 import type { SceneNode } from '../../types/scene';
 
 /**
- * Export STL for this part alone — and the parts nested under it — as the
- * viewport draws it, so an OpenSCAD body, a boolean, a sculpt and a plain box
- * all export the same way. The bottom bar's STL writes the whole scene.
+ * Export STL | Export 3MF for this part alone — and the parts nested under it —
+ * as the viewport draws it, so an OpenSCAD body, a boolean, a sculpt and a
+ * plain box all export the same way. The 3MF keeps each body's colour as its
+ * own filament slot, for a multi-colour part (inlays nested under a body).
+ * The bottom bar's STL and 3MF write the whole scene.
  */
 export function ExportStlCard({ node, threeSceneRef }: { node: SceneNode; threeSceneRef: RefObject<THREE.Scene | null> }) {
   const exportNodeStl = useNodeStlExport(threeSceneRef);
+  const exportNode3mf = useNode3mfExport(threeSceneRef);
+  const half = 'flex items-center justify-center gap-2 flex-1 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition-colors cursor-pointer';
   return (
-    <button
-      onClick={() => exportNodeStl(node)}
-      className="flex items-center justify-center gap-2 w-full py-2 border border-emerald-200 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 hover:border-emerald-300 transition-colors shadow-sm cursor-pointer"
-      title="Download this part on its own as a binary STL, in millimetres, Z up"
-    >
-      <Printer className="w-4 h-4" /> Export STL
-    </button>
+    <div className="flex w-full border border-emerald-200 hover:border-emerald-300 rounded-lg overflow-hidden shadow-sm divide-x divide-emerald-200">
+      <button
+        onClick={() => exportNodeStl(node)}
+        className={half}
+        title="Download this part on its own as a binary STL, in millimetres, Z up"
+      >
+        <Printer className="w-4 h-4" /> Export STL
+      </button>
+      <button
+        onClick={() => exportNode3mf(node)}
+        className={half}
+        title="Download this part and the parts nested under it as a 3MF, each body's colour on its own filament slot, for multi-colour printing"
+      >
+        <Printer className="w-4 h-4" /> Export 3MF
+      </button>
+    </div>
   );
 }
 
-/** Export STL and Delete Shape / Delete Component, together under the part's name. */
+/** Export STL / 3MF and Delete Shape / Delete Component, together under the part's name. */
 export function PartActions({ node, threeSceneRef }: { node: SceneNode; threeSceneRef: RefObject<THREE.Scene | null> }) {
   const deleteNode = useStore((s) => s.deleteNode);
   const deleteNodeGeom = useStore((s) => s.deleteNodeGeom);

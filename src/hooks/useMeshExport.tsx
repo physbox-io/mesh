@@ -53,6 +53,47 @@ export function resolveExportMeshLabel(
 }
 
 /**
+ * Writes what an export group holds as a 3MF and downloads it. Both halves of
+ * the colour go in: per-corner colour for anything that renders the file, and
+ * a filament slot per triangle for a slicer that prints it (see
+ * utils/threeMfExporter). Returns false when the group holds no mesh.
+ */
+function writeGroup3mf(exportGroup: THREE.Object3D, fileName: string): boolean {
+  const meshes: ThreeMfMesh[] = [];
+  exportGroup.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const material = mesh.material as THREE.MeshStandardMaterial;
+    const position = mesh.geometry.getAttribute('position');
+    if (!position) return;
+    const color = mesh.geometry.getAttribute('color');
+    meshes.push({
+      name: mesh.name || 'part',
+      positions: position.array as Float32Array,
+      indices: (mesh.geometry.getIndex()?.array as Uint32Array | undefined) ?? null,
+      // Present exactly when the body carries paint: the painted material is
+      // white and holds the body's own colour in the attribute instead.
+      colors: material.vertexColors && color ? (color.array as Float32Array) : null,
+      baseColor: [material.color.r, material.color.g, material.color.b],
+      ...(typeof mesh.userData?.objectName === 'string' ? { objectName: mesh.userData.objectName } : {}),
+    });
+  });
+  if (!meshes.length) return false;
+
+  const result = exportThreeMf(meshes);
+  downloadBlob(new Blob([result.data.buffer as ArrayBuffer], { type: 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml' }), fileName);
+
+  // Said out loud because it is the one thing about the file a user cannot
+  // see by looking at it: how many filaments the paint was reduced to.
+  const slots = result.palette.filter(p => p.triangles > 0);
+  if (slots.length > 1) {
+    console.info(`[Export] 3MF written with ${slots.length} filament slots:`,
+      slots.map(p => `${p.extruder}: ${p.hex} (${p.triangles} triangles)`).join(', '));
+  }
+  return true;
+}
+
+/**
  * STL and 3MF, made from what the viewport draws. `threeSceneRef` is the
  * three.js scene, captured inside the Canvas by SceneCapture.
  */
@@ -125,40 +166,8 @@ export function useMeshExport(threeSceneRef: RefObject<THREE.Scene | null>, note
    */
   const exportWholeScene3mf = useCallback(() => {
     withExportGroup('Export 3MF', (exportGroup) => {
-      const meshes: ThreeMfMesh[] = [];
-      exportGroup.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        const material = mesh.material as THREE.MeshStandardMaterial;
-        const position = mesh.geometry.getAttribute('position');
-        if (!position) return;
-        const color = mesh.geometry.getAttribute('color');
-        meshes.push({
-          name: mesh.name || 'part',
-          positions: position.array as Float32Array,
-          indices: (mesh.geometry.getIndex()?.array as Uint32Array | undefined) ?? null,
-          // Present exactly when the body carries paint: the painted material is
-          // white and holds the body's own colour in the attribute instead.
-          colors: material.vertexColors && color ? (color.array as Float32Array) : null,
-          baseColor: [material.color.r, material.color.g, material.color.b],
-          ...(typeof mesh.userData?.objectName === 'string' ? { objectName: mesh.userData.objectName } : {}),
-        });
-      });
-
-      if (!meshes.length) {
+      if (!writeGroup3mf(exportGroup, `${baseName()}.3mf`)) {
         showNotice('Nothing to export', 'There are no visible 3D parts in the scene to export.');
-        return;
-      }
-
-      const result = exportThreeMf(meshes);
-      downloadBlob(new Blob([result.data.buffer as ArrayBuffer], { type: 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml' }), `${baseName()}.3mf`);
-
-      // Said out loud because it is the one thing about the file a user cannot
-      // see by looking at it: how many filaments the paint was reduced to.
-      const slots = result.palette.filter(p => p.triangles > 0);
-      if (slots.length > 1) {
-        console.info(`[Export] 3MF written with ${slots.length} filament slots:`,
-          slots.map(p => `${p.extruder}: ${p.hex} (${p.triangles} triangles)`).join(', '));
       }
     });
   }, [withExportGroup, baseName, showNotice]);
@@ -550,4 +559,24 @@ export function useNodeStlExport(threeSceneRef: RefObject<THREE.Scene | null>) {
       downloadBlob(new Blob([result.buffer as ArrayBuffer], { type: 'application/octet-stream' }), `${node.name || node.id}.stl`);
     }, ids);
   }, [withExportGroup]);
+}
+
+/**
+ * 3MF of one body, and every body below it in the tree — for the inspector's
+ * Export 3MF. Each body keeps its own colour and filament slot, so a part with
+ * inlays nested under it comes out as one multi-colour print. Named after the body.
+ */
+export function useNode3mfExport(threeSceneRef: RefObject<THREE.Scene | null>) {
+  const withExportGroup = useExportGroup(threeSceneRef);
+  const showNotice = useDialogs((s) => s.showNotice);
+  return useCallback((node: SceneNode) => {
+    const ids = new Set<string>();
+    const walk = (n: SceneNode) => { ids.add(n.id); (n.children || []).forEach(walk); };
+    walk(node);
+    withExportGroup(`Export ${node.name || node.id} as 3MF`, (exportGroup) => {
+      if (!writeGroup3mf(exportGroup, `${node.name || node.id}.3mf`)) {
+        showNotice('Nothing to export', 'This part has nothing visible to export.');
+      }
+    }, ids);
+  }, [withExportGroup, showNotice]);
 }
