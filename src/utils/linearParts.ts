@@ -24,11 +24,11 @@
 import type { HardwarePart, LinearPartKind, SceneGeom, SceneNode } from '../types/scene';
 import { BLACK_OXIDE, BRIGHT, STEEL, boxGeom, cylinderGeom, mm, ringGeom, visual, type HardwarePartInfo } from './hardwareGeometry';
 
-/** MGN rail and H carriage, mm: rail [width, height, hole pitch], carriage [length, width, top above the rail's underside, gap under it], bolt. */
-export const MGN: Record<string, { rail: [number, number, number]; block: [number, number, number, number]; bolt: string }> = {
-  MGN9: { rail: [9, 6.5, 20], block: [39.9, 20, 10, 2], bolt: 'M3' },
-  MGN12: { rail: [12, 8, 25], block: [45.4, 27, 13, 3], bolt: 'M3' },
-  MGN15: { rail: [15, 10, 40], block: [58.8, 32, 16, 4], bolt: 'M3' },
+/** MGN rail and H carriage, mm: rail [width, height, hole pitch], carriage [length, width, top above the rail's underside, gap under it], tap spacing [C along rail, B across rail], bolt. */
+export const MGN: Record<string, { rail: [number, number, number]; block: [number, number, number, number]; taps: [number, number]; bolt: string }> = {
+  MGN9: { rail: [9, 6.5, 20], block: [39.9, 20, 10, 2], taps: [16, 15], bolt: 'M3' },
+  MGN12: { rail: [12, 8, 25], block: [45.4, 27, 13, 3], taps: [20, 20], bolt: 'M3' },
+  MGN15: { rail: [15, 10, 40], block: [58.8, 32, 16, 4], taps: [25, 25], bolt: 'M3' },
 };
 
 /** LM-UU linear bushings by rod diameter, mm: [outside diameter, length]. */
@@ -55,7 +55,7 @@ const slide = (name: string, axis: number[], lo: number, hi: number, damping: nu
 const silent = (geoms: SceneGeom[]) => geoms.map((g) => (g.role === 'visual' ? g : { ...g, contype: 0, conaffinity: 0 }));
 
 function buildRail(node: SceneNode, p: HardwarePart, id: string) {
-  const { rail: [w, h, pitch], block: [bl, bw, bh, gap] } = MGN[p.size];
+  const { rail: [w, h, pitch], block: [bl, bw, bh, gap], taps: [tapC, tapB] } = MGN[p.size];
   const L = p.lengthMm!;
   // Holes centred along the rail at its pitch, as a rail cut to length has them.
   const holes = Math.max(1, Math.floor((L - 2 * 4) / pitch) + 1);
@@ -72,7 +72,7 @@ function buildRail(node: SceneNode, p: HardwarePart, id: string) {
       boxGeom(`${id}_block`, [mm(bl / 2), mm(bw / 2), mm(top / 2)], [0, 0, mm(gap + top / 2)], BRIGHT),
       // The four tapped holes on top, drawn: they are where a carriage plate is screwed.
       ...[[-1, -1], [-1, 1], [1, -1], [1, 1]].map(([sx, sy], i) =>
-        visual(cylinderGeom(`${id}_tap${i}`, mm(1.5), mm(0.1), mm(bh), [0.1, 0.1, 0.11, 1], { pos: [mm(sx * bl * 0.22), mm(sy * bw * 0.3), mm(bh)] }))),
+        visual(cylinderGeom(`${id}_tap${i}`, mm(1.5), mm(0.1), mm(bh), [0.1, 0.1, 0.11, 1], { pos: [mm(sx * tapC / 2), mm(sy * tapB / 2), mm(bh)] }))),
     ]),
     joints: travelM > 0 ? [slide(`${id}_travel`, [1, 0, 0], -travelM, travelM, 0.02)] : [],
     children: [],

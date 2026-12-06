@@ -9,7 +9,7 @@
 
 import type { HardwarePart, HardwarePartKind, SceneGraph, SceneNode } from '../types/scene';
 import {
-  HARDWARE_PARTS, NO_CUT_SEATS, PARTS_FOR_CUT, fasten, hardwarePartNode, rebuildPart, screwFit, seatFor, seatPart, seatedIn,
+  HARDWARE_PARTS, NO_CUT_SEATS, PARTS_FOR_CUT, fasten, hardwarePartNode, quietHardwarePart, rebuildPart, screwFit, seatFor, seatPart, seatedIn,
 } from '../utils/hardwareParts';
 import { BEARINGS } from '../utils/hardwareSizes';
 import { findNodeById } from '../utils/sceneTree';
@@ -202,9 +202,14 @@ export function hardwarePartActions({ set, get, clone }: Deps): HardwarePartActi
       const part = hardwarePartNode({ kind, size: HARDWARE_PARTS[kind].defaultSize }, id);
       // Just above the floor, or wherever it was dropped: it falls from there.
       part.pos = [position[0] ?? 0, position[1] ?? 0, opts.exact ? (position[2] ?? 0) : Math.max(position[2] ?? 0, 0.02)];
-      if (opts.mount && target && !target.hardwarePart) {
+      if (opts.mount && target && !target.hardwarePart?.piece) {
         part.weldTargetId = target.id;
         part.weldRigid = true;
+        // Fasteners driven into timber/PCBs or T-nuts tucked into extrusion
+        // slots overlap their host's hull; quiet their contacts like seatPart.
+        if (kind === 'screw' || (kind as string) === 'wood_screw' || (kind as string) === 'tnut') {
+          quietHardwarePart(part);
+        }
       }
       scene.nodes = [...scene.nodes, part];
       commit(scene, id, id);

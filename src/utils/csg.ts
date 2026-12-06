@@ -463,19 +463,53 @@ export function csgProgram(node: SceneNode, options: { rounds?: boolean; always?
   const reindent = (block: string) => block.split('\n').map(l => `  ${l}`).join('\n');
 
   // Emitted at column 0; each enclosing wrapper below re-indents what it wraps.
-  const positives = emit(src.filter(isPositive), '');
-  if (!positives.trim()) return null;
+  const ordered = src.filter(g => isPositive(g) || isIntersect(g) || isNegative(g));
+  const firstNonPos = ordered.findIndex(g => !isPositive(g));
+  const hasPostCutUnion = firstNonPos >= 0 && ordered.slice(firstNonPos).some(isPositive);
 
-  let body = src.filter(isPositive).length > 1 ? `union() {\n${reindent(positives)}\n}` : positives;
+  let body: string;
+  if (!hasPostCutUnion) {
+    const posList = src.filter(isPositive);
+    const positives = emit(posList, '');
+    if (!positives.trim()) return null;
 
-  const intersects = src.filter(isIntersect);
-  if (intersects.length > 0) {
-    body = `intersection() {\n${reindent(body)}\n${emit(intersects, '  ')}\n}`;
-  }
+    body = posList.length > 1 ? `union() {\n${reindent(positives)}\n}` : positives;
 
-  const negatives = src.filter(isNegative);
-  if (negatives.length > 0) {
-    body = `difference() {\n${reindent(body)}\n${emit(negatives, '  ')}\n}`;
+    const intersects = src.filter(isIntersect);
+    if (intersects.length > 0) {
+      body = `intersection() {\n${reindent(body)}\n${emit(intersects, '  ')}\n}`;
+    }
+
+    const negatives = src.filter(isNegative);
+    if (negatives.length > 0) {
+      body = `difference() {\n${reindent(body)}\n${emit(negatives, '  ')}\n}`;
+    }
+  } else {
+    // Fold sequentially in authored order so a union added after a cavity
+    // subtraction (e.g. an insert_boss or standoff standing on an enclosure
+    // floor) is not erased by the earlier difference cutter.
+    type OpKind = 'union' | 'intersection' | 'difference';
+    const opOf = (g: SceneGeom): OpKind => (isNegative(g) ? 'difference' : isIntersect(g) ? 'intersection' : 'union');
+    const runs: { op: OpKind; geoms: SceneGeom[] }[] = [];
+    for (const g of ordered) {
+      const op = opOf(g);
+      const last = runs[runs.length - 1];
+      if (last && last.op === op) last.geoms.push(g);
+      else runs.push({ op, geoms: [g] });
+    }
+    let acc = '';
+    for (const run of runs) {
+      const emitted = emit(run.geoms, acc ? '  ' : '');
+      if (!emitted.trim()) continue;
+      if (!acc) {
+        if (run.op !== 'union') continue;
+        acc = run.geoms.length > 1 ? `union() {\n${reindent(emitted)}\n}` : emitted;
+      } else {
+        acc = `${run.op}() {\n${reindent(acc)}\n${emitted}\n}`;
+      }
+    }
+    if (!acc.trim()) return null;
+    body = acc;
   }
 
   // Edges are rounded last, on the finished shape: they were picked on it,
@@ -889,6 +923,8 @@ export interface FaceRegion {
   closed: boolean;
   /** The geom the face belongs to — a boss's own top, say. */
   geom?: SceneGeom;
+  /** Inner cavity rectangle [minX, maxX, minY, maxY] in mm in this face's frame, when the flat face is a rectangular rim. */
+  holeRect?: [number, number, number, number];
 }
 
 /** Twice the signed area of a 2D loop: positive when it runs anticlockwise. */
@@ -1101,10 +1137,12 @@ function meshFaceRegion(geom: SceneGeom, hitFace: number): FaceRegion | null {
     }
   }
   const outline: [THREE.Vector3, THREE.Vector3][] = [];
+  const outlineIdx: [number, number][] = [];
   for (const [key, c] of count) {
     if (c !== 1) continue;
     const [a, b] = key.split(',').map(Number);
     outline.push([at(a), at(b)]);
+    outlineIdx.push([a, b]);
   }
   if (outline.length < 3) return null;
   let area = 0;
@@ -1152,6 +1190,89 @@ function meshFaceRegion(geom: SceneGeom, hitFace: number): FaceRegion | null {
       maxBorder: Math.min(half[0], half[1]),
       closed,
     };
+  }
+
+  // Rectangular rim (e.g. top rim of an already-hollowed OpenSCAD box):
+  // outline splits into an outer rectangular loop and an inner cavity loop.
+  {
+    const adj = new Map<number, number[]>();
+    for (const [a, b] of outlineIdx) {
+      let la = adj.get(a); if (!la) { la = []; adj.set(a, la); } la.push(b);
+      let lb = adj.get(b); if (!lb) { lb = []; adj.set(b, lb); } lb.push(a);
+    }
+    const visited = new Set<number>();
+    const loops: { minU: number; maxU: number; minV: number; maxV: number; polyArea: number }[] = [];
+    for (const start of adj.keys()) {
+      if (visited.has(start)) continue;
+      const ring: number[] = [];
+      let cur = start;
+      let prev = -1;
+      while (true) {
+        visited.add(cur);
+        ring.push(cur);
+        const nexts = (adj.get(cur) ?? []).filter((n) => n !== prev);
+        const next = nexts.find((n) => !visited.has(n));
+        if (next === undefined) break;
+        prev = cur;
+        cur = next;
+      }
+      if (ring.length < 3) continue;
+      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity, area2 = 0;
+      const pts2: [number, number][] = ring.map((idx) => {
+        const p = at(idx);
+        const u = p.dot(best!.u);
+        const v = p.dot(best!.v);
+        if (u < minU) minU = u; if (u > maxU) maxU = u;
+        if (v < minV) minV = v; if (v > maxV) maxV = v;
+        return [u, v];
+      });
+      for (let i = 0; i < pts2.length; i++) {
+        const [x0, y0] = pts2[i];
+        const [x1, y1] = pts2[(i + 1) % pts2.length];
+        area2 += x0 * y1 - x1 * y0;
+      }
+      loops.push({ minU, maxU, minV, maxV, polyArea: Math.abs(area2) / 2 });
+    }
+    if (loops.length >= 2) {
+      loops.sort((a, b) => b.polyArea - a.polyArea);
+      const outerLoop = loops[0];
+      const innerLoop = loops[1];
+      const outerBoxArea = (outerLoop.maxU - outerLoop.minU) * (outerLoop.maxV - outerLoop.minV);
+      const innerBoxArea = (innerLoop.maxU - innerLoop.minU) * (innerLoop.maxV - innerLoop.minV);
+      const strictlyInside =
+        innerLoop.minU > best.min[0] + eps &&
+        innerLoop.maxU < best.max[0] - eps &&
+        innerLoop.minV > best.min[1] + eps &&
+        innerLoop.maxV < best.max[1] - eps;
+      if (
+        outerBoxArea > 1e-18 &&
+        outerLoop.polyArea / outerBoxArea > 0.90 &&
+        innerBoxArea > 1e-18 &&
+        innerLoop.polyArea / innerBoxArea > 0.85 &&
+        strictlyInside
+      ) {
+        const cu = (best.min[0] + best.max[0]) / 2;
+        const cv = (best.min[1] + best.max[1]) / 2;
+        const centre = best.u.clone().multiplyScalar(cu).addScaledVector(best.v, cv).addScaledVector(n0, plane);
+        const half = [(best.max[0] - best.min[0]) / 2, (best.max[1] - best.min[1]) / 2];
+        const holeRect: [number, number, number, number] = [
+          (innerLoop.minU - cu) * 1000,
+          (innerLoop.maxU - cu) * 1000,
+          (innerLoop.minV - cv) * 1000,
+          (innerLoop.maxV - cv) * 1000,
+        ];
+        return {
+          at: centre.toArray(),
+          normal: n0.toArray(),
+          shape: 'box',
+          half,
+          twist: twistOnto(n0, best.u),
+          maxBorder: Math.min(half[0], half[1]),
+          closed,
+          holeRect,
+        };
+      }
+    }
   }
 
   // A disk: the circle through the outline's middle, inscribed so that it
@@ -1426,7 +1547,14 @@ function exitFrom(
 
 /** Entry/exit pairs of one geom along a ray, starting inside when the hits are odd. */
 function spansOf(geom: SceneGeom, o: THREE.Vector3, d: THREE.Vector3): [number, number][] {
-  const ts = geomRayHits(geom, o, d).map((h) => h.t).sort((a, b) => a - b);
+  const raw = geomRayHits(geom, o, d).map((h) => h.t).sort((a, b) => a - b);
+  // Deduplicate near-coincident hits when a ray lands on a shared triangle edge
+  // or cylinder cap fan-centre vertex of an OpenSCAD/CSG mesh; otherwise an odd
+  // duplicate count flips parity and drops the real span.
+  const ts: number[] = [];
+  for (const t of raw) {
+    if (ts.length === 0 || t - ts[ts.length - 1] > 1e-7) ts.push(t);
+  }
   if (ts.length % 2) ts.unshift(0);
   const out: [number, number][] = [];
   for (let i = 0; i + 1 < ts.length; i += 2) if (ts[i + 1] > ts[i]) out.push([ts[i], ts[i + 1]]);
@@ -1455,24 +1583,29 @@ export function materialSpans(node: SceneNode, origin: number[], direction: numb
   const d = new THREE.Vector3(direction[0] ?? 0, direction[1] ?? 0, direction[2] ?? 0);
   if (d.lengthSq() < 1e-18) return [];
   d.normalize();
-  const plus: [number, number][] = [], minus: [number, number][] = [];
+  // Evaluate sequentially in authored order so a union added after a cavity
+  // subtraction (e.g. an insert_boss or standoff standing on an enclosure floor)
+  // is not eaten by the earlier cavity cutter.
+  let out: [number, number][] = [];
   for (const g of csgSourceGeoms(node)) {
     if (g === exclude || g.role === 'visual' || g.hardware?.kind === 'snap_hook' || g.hardware?.kind === 'snap_catch') continue;
-    if (isPositive(g)) plus.push(...spansOf(g, o, d));
-    // Not the face cuts (they carry a normal): a hole or a nut's pocket is a
-    // feature in a wall, not where the wall is, and the pieces of one fastener
-    // would otherwise shorten each other.
-    else if (g.csg === 'difference' && !g.cutNormal && (g.type === 'mesh' || g.pos)) minus.push(...spansOf(g, o, d));
-  }
-  let out = unionSpans(plus);
-  for (const [a, b] of unionSpans(minus)) {
-    out = out.flatMap(([x, y]): [number, number][] => {
-      if (b <= x || a >= y) return [[x, y]];
-      const keep: [number, number][] = [];
-      if (a > x) keep.push([x, a]);
-      if (b < y) keep.push([b, y]);
-      return keep;
-    });
+    if (isPositive(g)) {
+      const added = spansOf(g, o, d);
+      if (added.length) out = unionSpans([...out, ...added]);
+    } else if (g.csg === 'difference' && !g.cutNormal && (g.type === 'mesh' || g.pos)) {
+      // Not the face cuts (they carry a normal): a hole or a nut's pocket is a
+      // feature in a wall, not where the wall is, and the pieces of one fastener
+      // would otherwise shorten each other.
+      for (const [a, b] of unionSpans(spansOf(g, o, d))) {
+        out = out.flatMap(([x, y]): [number, number][] => {
+          if (b <= x || a >= y) return [[x, y]];
+          const keep: [number, number][] = [];
+          if (a > x) keep.push([x, a]);
+          if (b < y) keep.push([b, y]);
+          return keep;
+        });
+      }
+    }
   }
   return out.filter(([a, b]) => b - a > 1e-7);
 }

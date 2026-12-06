@@ -317,7 +317,7 @@ function planRim(spec: SealSpec, host: SceneNode, fit: number): Plan {
   if (!region || region.shape !== 'box') return { problem: 'A rim seal follows the edge of a flat rectangular face: put it on one.' };
   const frame = faceFrame(region);
   const [hx, hy] = [region.half[0] * 1000, region.half[1] * 1000];
-  const cavity = cavityUnder(host, frame)?.rect;
+  const cavity = cavityUnder(host, frame)?.rect ?? region.holeRect;
   // The wall on each side, mm, and the centreline's half sizes in the middle of it.
   const walls = cavity ? [cavity[0] + hx, hx - cavity[1], cavity[2] + hy, hy - cavity[3]] : null;
   const thinnest = walls ? Math.min(...walls) : Infinity;

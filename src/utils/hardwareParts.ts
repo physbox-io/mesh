@@ -284,9 +284,7 @@ export const PARTS_FOR_CUT: Record<HardwareCutKind, HardwarePartKind[]> = {
   bearing: ['bearing'],
   counterbore: ['screw', 'washer'],
   nut_trap: ['nut'],
-  // Not seated yet: its nut is buried under the face, which the nut seat in
-  // seatFor (measured down from the face) does not place.
-  nut_slot: [],
+  nut_slot: ['nut'],
   insert: ['screw', 'insert'],
   insert_boss: ['screw', 'insert'],
   oring: ['oring'],
@@ -692,6 +690,21 @@ export function seatFor(host: SceneNode, group: string, kind?: AllHardwarePartKi
       return { pos: at(entry.clone().addScaledVector(n, -width / 2)), quat, part: { kind: 'bearing', size: spec.size } };
     }
     case 'nut': {
+      if (spec.kind === 'nut_slot' && piece.cutAt && piece.cutNormal) {
+        // Sideways nut slot: nut sits at `slot.cutAt` with its axis along `n`
+        // (bolt axis), its corners along `dir` (slot entry direction), and its
+        // opposite flats parallel to the slot walls (`n × dir`).
+        const dir = new THREE.Vector3(...(piece.cutNormal as [number, number, number])).normalize();
+        const yAxis = new THREE.Vector3().crossVectors(n, dir).normalize();
+        const basis = new THREE.Matrix4().makeBasis(dir, yAxis, n);
+        const q = new THREE.Quaternion().setFromRotationMatrix(basis);
+        const centre = new THREE.Vector3(...(piece.cutAt as [number, number, number]));
+        return {
+          pos: at(centre),
+          quat: [q.w, q.x, q.y, q.z].map((v) => +v.toFixed(9)),
+          part: { kind: 'nut', size: spec.size },
+        };
+      }
       // On the floor of its trap, where it ends up once it has dropped in.
       const height = mm(HEX_NUTS[spec.size][1]);
       return { pos: at(entry.clone().addScaledVector(n, -(reach - height / 2))), quat, part: { kind: 'nut', size: spec.size } };

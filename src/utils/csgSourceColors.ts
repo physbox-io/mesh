@@ -86,7 +86,7 @@ interface Source {
   sdf: (x: number, y: number, z: number) => number;
 }
 
-function sourceOf(geom: SceneGeom, queries: number): Source | null {
+function sourceOf(geom: SceneGeom, queries: number, fallbackRgba: number[]): Source | null {
   const frame = getGeomFrame(geom);
   const halfLen = frame.halfLen ?? (geom.type === 'cylinder' ? (geom.size?.[1] ?? geom.size?.[0] ?? 0.1) : (geom.size?.[1] ?? 0.1));
   const e = frame.matrix.clone().invert().elements;
@@ -95,7 +95,7 @@ function sourceOf(geom: SceneGeom, queries: number): Source | null {
     : (x: number, y: number, z: number) => primitiveSdf(geom, halfLen, x, y, z)!;
   if (!local) return null;
   return {
-    rgba: geom.rgba ?? [0.8, 0.8, 0.8, 1],
+    rgba: geom.rgba ?? fallbackRgba,
     sdf: (x, y, z) => local(
       e[0] * x + e[4] * y + e[8] * z + e[12],
       e[1] * x + e[5] * y + e[9] * z + e[13],
@@ -114,12 +114,12 @@ function sourceOf(geom: SceneGeom, queries: number): Source | null {
 export function csgSourcePaint(
   positives: SceneGeom[], zup: ArrayLike<number>, faces: ArrayLike<number>, rgba: number[],
 ): PaintLayer | undefined {
-  if (positives.length < 2 || positives.every((g) => sameRgb(g.rgba ?? [0.8, 0.8, 0.8, 1], rgba))) return undefined;
+  if (positives.length < 2 || positives.every((g) => sameRgb(g.rgba ?? rgba, rgba))) return undefined;
   const res = paintMeshResolution(zup);
   const sub = subdivideMeshForPaint(zup, faces, res);
   const pts = sub.positions;
   const count = pts.length / 3;
-  const sources = positives.map((g) => sourceOf(g, count)).filter((s): s is Source => !!s);
+  const sources = positives.map((g) => sourceOf(g, count, rgba)).filter((s): s is Source => !!s);
   if (sources.every((s) => sameRgb(s.rgba, rgba))) return undefined;
 
   let span = 0;
