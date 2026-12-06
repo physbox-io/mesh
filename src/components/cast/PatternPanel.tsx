@@ -237,7 +237,7 @@ export const PatternPanel: React.FC<{
             <h3 className={sectionTitleClass}>{lostPla ? 'Sprue, Vents & Shrink' : 'Gating & Shrink'}</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
               <Field
-                className="lg:col-span-2"
+                className={lostPla ? 'lg:col-span-2' : 'lg:col-span-3'}
                 label={lostPla ? 'Sprue & Vents' : 'Gating'}
                 hint={
                   lostPla
@@ -253,7 +253,7 @@ export const PatternPanel: React.FC<{
               </Field>
               {!lostPla && (
                 <Field
-                  className="lg:col-span-2"
+                  className="lg:col-span-3"
                   label="Riser"
                   hint="A reservoir of metal that stays molten longer than the part and feeds its shrinkage as it freezes, so the casting does not pull a sink. Leave it off only for the thinnest, flattest parts."
                 >
@@ -277,8 +277,16 @@ export const PatternPanel: React.FC<{
                   className={inputClass}
                 />
               </Field>
-              {lostPla && ([0, 1] as const).map((axis) => (
-                <Field key={axis} label={`Sprue ${axis ? 'Y' : 'X'} (mm)`} hint="Where the sprue is fused on, in plan, snapped to the part. Empty: over the heaviest section, which freezes last.">
+              {([0, 1] as const).map((axis) => (
+                <Field
+                  key={axis}
+                  label={`Sprue ${axis ? 'Y' : 'X'} (mm)`}
+                  hint={
+                    lostPla
+                      ? 'Where the sprue is fused on, in plan, snapped to the part. Empty: over the heaviest section, which freezes last.'
+                      : 'Where the gate and sprue go on the parting line, in plan (scene mm), with the riser on the opposite side. Empty: far end from the heaviest section.'
+                  }
+                >
                   <NumberInput
                     step={1}
                     allowEmpty
@@ -302,7 +310,7 @@ export const PatternPanel: React.FC<{
                   />
                 </Field>
               ))}
-              {!lostPla && (
+              {!lostPla && options.addRiser && (
                 <>
                   <Field
                     label="Riser Ø (mm)"
@@ -317,6 +325,34 @@ export const PatternPanel: React.FC<{
                       className={inputClass}
                     />
                   </Field>
+                  {([0, 1] as const).map((axis) => (
+                    <Field
+                      key={axis}
+                      label={`Riser ${axis ? 'Y' : 'X'} (mm)`}
+                      hint="Where the riser/vent goes on the parting line, in plan (scene mm). Empty: beside the heaviest section, opposite the sprue."
+                    >
+                      <NumberInput
+                        step={1}
+                        allowEmpty
+                        placeholder={summary?.riserAtSceneMm ? String(Math.round(summary.riserAtSceneMm[axis])) : 'auto'}
+                        value={options.riserAtMm?.[axis] ?? null}
+                        onChange={(v) => setOptions((prev) => {
+                          const fallback0 = Math.round(summary?.riserAtSceneMm?.[0] ?? 0);
+                          const fallback1 = Math.round(summary?.riserAtSceneMm?.[1] ?? 0);
+                          if (v === undefined) {
+                            if (!prev.riserAtMm) return { ...prev, riserAtMm: null };
+                            const cur: [number, number] = [...prev.riserAtMm];
+                            cur[axis] = axis === 0 ? fallback0 : fallback1;
+                            return cur[0] === fallback0 && cur[1] === fallback1 ? { ...prev, riserAtMm: null } : { ...prev, riserAtMm: cur };
+                          }
+                          const cur: [number, number] = prev.riserAtMm ? [...prev.riserAtMm] : [fallback0, fallback1];
+                          cur[axis] = v;
+                          return { ...prev, riserAtMm: cur };
+                        })}
+                        className={inputClass}
+                      />
+                    </Field>
+                  ))}
                 </>
               )}
               <Field

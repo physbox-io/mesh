@@ -108,10 +108,21 @@ export interface CastOptions {
   /** Shrink allowance to grow the pattern by, %, in place of the metal's own. */
   shrinkPercent?: number;
   /**
-   * Lost PLA: where the sprue is fused on, in plan, scene mm (world frame),
-   * snapped to the nearest metal. Null: over the heaviest section.
+   * Where the sprue / gate goes, in plan, scene mm (world frame).
+   * - Lost PLA: fused onto the nearest metal (null = over the heaviest section).
+   * - Sand: snaps the gate to the nearest parting-line edge and stands the
+   *   downsprue off in the outward direction, with the riser on the opposite
+   *   side unless `riserAtMm` is also set (null = gate at the far end from the
+   *   riser).
    */
   sprueAtMm?: [number, number] | null;
+  /**
+   * Sand only: where the riser / vent goes, in plan, scene mm (world frame).
+   * Snaps the riser neck to the nearest parting-line edge and stands the riser
+   * off in the outward direction (null = beside the heaviest section, opposite
+   * the sprue).
+   */
+  riserAtMm?: [number, number] | null;
 }
 
 export const DEFAULT_CAST_OPTIONS: CastOptions = {
@@ -173,8 +184,10 @@ export interface CastSummary {
    * this went looking for.
    */
   gateAtMm: { x: number; y: number };
-  /** Lost PLA: where the sprue is fused on, in plan, scene mm (what sprueAtMm takes). */
+  /** Where the sprue/gate attaches to the part, in plan, scene mm (what sprueAtMm takes). */
   sprueAtSceneMm?: [number, number];
+  /** Sand: where the riser/vent neck attaches to the part, in plan, scene mm (what riserAtMm takes). */
+  riserAtSceneMm?: [number, number];
   /**
    * Lost PLA: where each vent rod leaves the casting (pattern coordinates, mm,
    * Z from the base): one per pocket that would hold air, and one at the far
@@ -961,32 +974,100 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     }
   }
   const dist2 = (a: { x: number; y: number }, b: { x: number; y: number }) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+  const askedSprue = opts.sprueAtMm && opts.sprueAtMm.every(Number.isFinite)
+    ? { x: opts.sprueAtMm[0] - cx, y: opts.sprueAtMm[1] - cy }
+    : null;
+  const askedRiser = opts.riserAtMm && opts.riserAtMm.every(Number.isFinite)
+    ? { x: opts.riserAtMm[0] - cx, y: opts.riserAtMm[1] - cy }
+    : null;
   let riserPt = { x: -partW / 2, y: 0 };
   let gatePt = { x: partW / 2, y: 0 };
+  let sprueAwayX = 1, sprueAwayY = 0;
+  let riserAwayX = -1, riserAwayY = 0;
   if (onPlane.length > 0) {
+    const mid = onPlane.reduce((a, p) => ({ x: a.x + p.x / onPlane.length, y: a.y + p.y / onPlane.length }), { x: 0, y: 0 });
+    const pickSide = (asked: { x: number; y: number }, fallbackX: number, fallbackY: number) => {
+      const pt = onPlane.reduce((best, p) => (dist2(p, asked) < dist2(best, asked) ? p : best), onPlane[0]);
+      const outX = asked.x - pt.x;
+      const outY = asked.y - pt.y;
+      let dx: number, dy: number;
+      if (Math.hypot(outX, outY) > Math.max(res, 1)) {
+        dx = outX;
+        dy = outY;
+      } else {
+        dx = pt.x - mid.x;
+        dy = pt.y - mid.y;
+        if (Math.hypot(dx, dy) < 1e-6) {
+          dx = fallbackX;
+          dy = fallbackY;
+        }
+      }
+      if (Math.hypot(dx, dy) < 1e-6) { dx = 1; dy = 0; }
+      return { pt, dx, dy };
+    };
+
     const aim = heavy ?? { x: 0, y: 0 };
     riserPt = onPlane.reduce((best, p) => (dist2(p, aim) < dist2(best, aim) ? p : best), onPlane[0]);
-    // The far end, and then the middle of that end. Taking the single furthest
-    // point puts the gate on a corner, which is the thinnest, first-frozen
-    // scrap of the section it is trying to fill. So the axis is the line from
-    // the feeder through the middle of the metal on the plane — the length of
-    // the casting, as it were — and the gate is the point furthest along it
-    // with the least sideways offset, which is the middle of the far end.
-    const mid = onPlane.reduce((a, p) => ({ x: a.x + p.x / onPlane.length, y: a.y + p.y / onPlane.length }), { x: 0, y: 0 });
-    let axX = mid.x - riserPt.x, axY = mid.y - riserPt.y;
-    if (Math.hypot(axX, axY) < 1e-6) {
-      // The feeder is already in the middle of it: fall back to the furthest
-      // point to fix a direction at all.
-      const far0 = onPlane.reduce((best, p) => (dist2(p, riserPt) > dist2(best, riserPt) ? p : best), onPlane[0]);
-      axX = far0.x - riserPt.x; axY = far0.y - riserPt.y;
+    const customRiser = !lostPla && riserWanted && askedRiser ? pickSide(askedRiser, -1, 0) : null;
+    if (customRiser) {
+      riserPt = customRiser.pt;
+      riserAwayX = customRiser.dx;
+      riserAwayY = customRiser.dy;
     }
-    const axLen0 = Math.hypot(axX, axY) || 1;
-    const ax = axX / axLen0, ay = axY / axLen0;
-    const along = (p: { x: number; y: number }) => (p.x - riserPt.x) * ax + (p.y - riserPt.y) * ay;
-    const lateral = (p: { x: number; y: number }) => Math.abs(-(p.x - riserPt.x) * ay + (p.y - riserPt.y) * ax);
-    const reach = onPlane.reduce((m, p) => Math.max(m, along(p)), -Infinity);
-    const farEnd = onPlane.filter((p) => along(p) >= reach - Math.max(res, 2));
-    gatePt = farEnd.reduce((best, p) => (lateral(p) < lateral(best) ? p : best), farEnd[0]);
+
+    if (askedSprue && !lostPla) {
+      // User-chosen gate/sprue side in plan: snap to the nearest metal on the
+      // parting plane, and stand the downsprue off in the outward direction.
+      const customSprue = pickSide(askedSprue, 1, 0);
+      gatePt = customSprue.pt;
+      sprueAwayX = customSprue.dx;
+      sprueAwayY = customSprue.dy;
+      if (!customRiser) {
+        riserAwayX = -sprueAwayX;
+        riserAwayY = -sprueAwayY;
+      }
+    } else {
+      // The far end, and then the middle of that end. Taking the single furthest
+      // point puts the gate on a corner, which is the thinnest, first-frozen
+      // scrap of the section it is trying to fill. So the axis is the line from
+      // the feeder through the middle of the metal on the plane — the length of
+      // the casting, as it were — and the gate is the point furthest along it
+      // with the least sideways offset, which is the middle of the far end.
+      let axX = mid.x - riserPt.x, axY = mid.y - riserPt.y;
+      if (Math.hypot(axX, axY) < 1e-6) {
+        // The feeder is already in the middle of it: fall back to the furthest
+        // point to fix a direction at all.
+        const far0 = onPlane.reduce((best, p) => (dist2(p, riserPt) > dist2(best, riserPt) ? p : best), onPlane[0]);
+        axX = far0.x - riserPt.x; axY = far0.y - riserPt.y;
+      }
+      const axLen0 = Math.hypot(axX, axY) || 1;
+      const ax = axX / axLen0, ay = axY / axLen0;
+      const along = (p: { x: number; y: number }) => (p.x - riserPt.x) * ax + (p.y - riserPt.y) * ay;
+      const lateral = (p: { x: number; y: number }) => Math.abs(-(p.x - riserPt.x) * ay + (p.y - riserPt.y) * ax);
+      const reach = onPlane.reduce((m, p) => Math.max(m, along(p)), -Infinity);
+      const farEnd = onPlane.filter((p) => along(p) >= reach - Math.max(res, 2));
+      gatePt = farEnd.reduce((best, p) => (lateral(p) < lateral(best) ? p : best), farEnd[0]);
+      sprueAwayX = gatePt.x - riserPt.x;
+      sprueAwayY = gatePt.y - riserPt.y;
+      if (Math.hypot(sprueAwayX, sprueAwayY) < 1e-6) { sprueAwayX = 1; sprueAwayY = 0; }
+      if (!customRiser) {
+        riserAwayX = -sprueAwayX;
+        riserAwayY = -sprueAwayY;
+      }
+    }
+  } else if (!lostPla) {
+    if (askedSprue && Math.hypot(askedSprue.x, askedSprue.y) > 1e-6) {
+      gatePt = { x: 0, y: 0 };
+      sprueAwayX = askedSprue.x;
+      sprueAwayY = askedSprue.y;
+      riserAwayX = -sprueAwayX;
+      riserAwayY = -sprueAwayY;
+    }
+    if (riserWanted && askedRiser && Math.hypot(askedRiser.x, askedRiser.y) > 1e-6) {
+      riserPt = { x: 0, y: 0 };
+      riserAwayX = askedRiser.x;
+      riserAwayY = askedRiser.y;
+    }
   }
   // Nothing on the plane at all — a scene of bodies floating clear of it. The
   // box edges stand in, and the draw warning is already saying the louder thing.
@@ -1026,15 +1107,65 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     };
   };
 
-  // Out along the gate-to-riser line, each away from the other, so the rig lies
-  // along the length of the casting instead of across whichever axis is X.
-  let awayX = gatePt.x - riserPt.x, awayY = gatePt.y - riserPt.y;
-  if (Math.hypot(awayX, awayY) < 1e-6) { awayX = 1; awayY = 0; }
-  const sprueStand = standOff(gatePt, awayX, awayY, gap + sprueDia / 2);
+  // Out along the chosen gating axis (gate-to-riser line by default, or the
+  // user's sprueAtMm / riserAtMm sides). If an exterior point lies inside a
+  // hole or concave bay so marching toward it crosses back through metal, fall
+  // back to marching radially outward from the part's centre.
+  const standOffAvoidingBay = (
+    from: { x: number; y: number },
+    dx: number,
+    dy: number,
+    clearance: number,
+    asked: { x: number; y: number } | null,
+  ) => {
+    const first = standOff(from, dx, dy, clearance);
+    if (asked && Math.hypot(asked.x - from.x, asked.y - from.y) > Math.max(res, 1) && first.exit > Math.max(res, 0.5) * 2.5) {
+      const rx = from.x, ry = from.y;
+      if (Math.hypot(rx, ry) > 1e-6) {
+        const radial = standOff(from, rx, ry, clearance);
+        if (radial.exit < first.exit) return radial;
+      }
+    }
+    return first;
+  };
+  const sprueStand = standOffAvoidingBay(gatePt, sprueAwayX, sprueAwayY, gap + sprueDia / 2, !lostPla ? askedSprue : null);
   const sprueAt = sprueStand.stand;
   const gateAtPart = sprueStand.edge;
-  const riserStand = standOff(riserPt, -awayX, -awayY, gap + riserDia / 2);
+  const riserStand = standOffAvoidingBay(riserPt, riserAwayX, riserAwayY, gap + riserDia / 2, !lostPla && riserWanted ? askedRiser : null);
   const riserStandAt = riserStand.stand;
+  const fmtInt = (v: number) => String(Math.round(v) || 0);
+  if (opts.addGating && !lostPla && askedSprue) {
+    const distToGate = Math.hypot(gateAtPart.x - askedSprue.x, gateAtPart.y - askedSprue.y);
+    const distToSprue = Math.hypot(sprueAt.x - askedSprue.x, sprueAt.y - askedSprue.y);
+    if (Math.min(distToGate, distToSprue) > Math.max(10, 2 * res)) {
+      warnings.push(
+        `The sprue position is ${distToGate.toFixed(0)} mm from the parting-line edge; the gate is placed at the nearest edge, (${fmtInt(gateAtPart.x + cx)}, ${fmtInt(gateAtPart.y + cy)} mm).`,
+      );
+    }
+  }
+  if (opts.addGating && !lostPla && riserWanted && askedRiser) {
+    const distToEdge = Math.hypot(riserStand.edge.x - askedRiser.x, riserStand.edge.y - askedRiser.y);
+    const distToRiser = Math.hypot(riserStandAt.x - askedRiser.x, riserStandAt.y - askedRiser.y);
+    if (Math.min(distToEdge, distToRiser) > Math.max(10, 2 * res)) {
+      warnings.push(
+        `The riser position is ${distToEdge.toFixed(0)} mm from the parting-line edge; the riser neck is placed at the nearest edge, (${fmtInt(riserStand.edge.x + cx)}, ${fmtInt(riserStand.edge.y + cy)} mm).`,
+      );
+    }
+  }
+  if (opts.addGating && !lostPla && riserWanted) {
+    const colDistMm = Math.hypot(sprueAt.x - riserStandAt.x, sprueAt.y - riserStandAt.y) * grow;
+    const minTouchMm = (sprueDia + riserDia) / 2;
+    const sandWallMm = colDistMm - minTouchMm;
+    if (sandWallMm < 0) {
+      warnings.push(
+        `The sprue and riser overlap (centres ${colDistMm.toFixed(0)} mm apart, need > ${Math.ceil(minTouchMm)} mm); move sprue_at_mm and riser_at_mm further apart.`,
+      );
+    } else if (sandWallMm < 4) {
+      warnings.push(
+        `Only ${sandWallMm.toFixed(1)} mm of sand separates the sprue and riser; move sprue_at_mm and riser_at_mm further apart so the sand wall holds.`,
+      );
+    }
+  }
 
   const gateLen = Math.min(5, Math.max(2, sprueDia));
   let gatingVolumeMm3 = 0;
@@ -1525,7 +1656,8 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       copeDragHeightMm: !lostPla && opts.copeDragHeightMm > 0 ? opts.copeDragHeightMm : 0,
       riserDiaMm: opts.addGating && riserWanted ? riserDia : 0,
       gateAtMm: opts.addGating ? { x: gateAt.x, y: gateAt.y } : { x: 0, y: 0 },
-      ...(lostPla && opts.addGating ? { sprueAtSceneMm: [+(gateAt.x / grow + cx).toFixed(1), +(gateAt.y / grow + cy).toFixed(1)] as [number, number] } : {}),
+      ...(opts.addGating ? { sprueAtSceneMm: [+(gateAt.x / grow + cx).toFixed(1), +(gateAt.y / grow + cy).toFixed(1)] as [number, number] } : {}),
+      ...(!lostPla && opts.addGating && riserWanted ? { riserAtSceneMm: [+(riserStand.edge.x + cx).toFixed(1), +(riserStand.edge.y + cy).toFixed(1)] as [number, number] } : {}),
       ventsMm,
       unventedPockets,
       partingFromBaseMm: lostPla ? 0 : parting,

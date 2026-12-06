@@ -215,6 +215,10 @@ export const castCommands: McpCommands = {
       && !(Array.isArray(msg.sprueAtMm) && msg.sprueAtMm.length >= 2 && msg.sprueAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v)))) {
       return { ok: false, error: 'sprue_at_mm is [x, y] in scene mm.' };
     }
+    if (msg.riserAtMm !== undefined && msg.riserAtMm !== null
+      && !(Array.isArray(msg.riserAtMm) && msg.riserAtMm.length >= 2 && msg.riserAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v)))) {
+      return { ok: false, error: 'riser_at_mm is [x, y] in scene mm.' };
+    }
     const options = {
       ...DEFAULT_CAST_OPTIONS,
       // `metal` is what the MCP tool calls it; `metalId` is what the
@@ -227,6 +231,8 @@ export const castCommands: McpCommands = {
       ...(sprueDia.value !== undefined ? { sprueDiaMm: sprueDia.value } : {}),
       ...(Array.isArray(msg.sprueAtMm) && msg.sprueAtMm.length >= 2 && msg.sprueAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v))
         ? { sprueAtMm: [msg.sprueAtMm[0], msg.sprueAtMm[1]] as [number, number] } : {}),
+      ...(Array.isArray(msg.riserAtMm) && msg.riserAtMm.length >= 2 && msg.riserAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v))
+        ? { riserAtMm: [msg.riserAtMm[0], msg.riserAtMm[1]] as [number, number] } : {}),
       ...(riserDia.value !== undefined ? { riserDiaMm: riserDia.value } : {}),
       ...(typeof msg.addRiser === 'boolean' ? { addRiser: msg.addRiser } : {}),
       ...(copeDrag.value !== undefined ? { copeDragHeightMm: copeDrag.value } : {}),

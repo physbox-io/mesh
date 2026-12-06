@@ -475,6 +475,106 @@ describe('where the feeder goes', () => {
     // Feeder at the heavy end, gate at the other, so the metal runs the length
     // of the casting and arrives at the feeder last and hottest.
     expect(r.summary.gateAtMm.x).toBeLessThan(-r.summary.patternSizeMm.x / 4);
+    expect(r.summary.sprueAtSceneMm).toBeDefined();
+  });
+
+  it('honours sprueAtMm for sand to gate and rise from the sides instead of the ends', () => {
+    const longBar = {
+      nodes: [
+        { name: 'bar', pos: [0, 0, 0.01], geoms: [{ name: 'g', type: 'box', size: [0.015, 0.06, 0.01] }] },
+      ],
+    } as unknown as SceneGraph;
+    const stlBounds = (stl: Uint8Array) => {
+      const view = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
+      const count = view.getUint32(80, true);
+      let mnX = Infinity, mxX = -Infinity, mnY = Infinity, mxY = -Infinity;
+      for (let t = 0; t < count; t++) {
+        for (let v = 0; v < 3; v++) {
+          const o = 84 + t * 50 + 12 + v * 12;
+          const x = view.getFloat32(o, true);
+          const y = view.getFloat32(o + 4, true);
+          if (x < mnX) mnX = x; if (x > mxX) mxX = x;
+          if (y < mnY) mnY = y; if (y > mxY) mxY = y;
+        }
+      }
+      return { mnX, mxX, mnY, mxY };
+    };
+
+    // Passing a point beside the +X side or on the +X rim puts the sprue on +X
+    // and the riser on -X, leaving the top/bottom (+/-Y) ends free of gating.
+    for (const pt of [[22, 0], [15, 0]] as Array<[number, number]>) {
+      const side = generateCastPattern(longBar, { method: 'sand', metalId: 'aluminium', sprueAtMm: pt });
+      expect(side.summary.gateAtMm.x).toBeGreaterThan(12);
+      expect(Math.abs(side.summary.gateAtMm.y)).toBeLessThan(5);
+      expect(side.summary.sprueAtSceneMm?.[0]).toBeGreaterThan(12);
+      expect(Math.abs(side.summary.sprueAtSceneMm?.[1] ?? 99)).toBeLessThan(5);
+      expect(side.warnings.some((w) => w.includes('from the parting-line edge'))).toBe(false);
+      const b = stlBounds(side.patternStl);
+      const halfY = side.summary.patternSizeMm.y / 2;
+      const halfX = side.summary.patternSizeMm.x / 2;
+      expect(b.mxX).toBeGreaterThan(halfX + 5);
+      expect(b.mnX).toBeLessThan(-halfX - 5);
+      expect(b.mxY).toBeLessThan(halfY + 2);
+      expect(b.mnY).toBeGreaterThan(-halfY - 2);
+    }
+
+    // Far off the part still snaps to the +X rim and warns (without -0).
+    const far = generateCastPattern(longBar, { method: 'sand', metalId: 'aluminium', sprueAtMm: [80, 0] });
+    expect(far.summary.gateAtMm.x).toBeGreaterThan(12);
+    expect(far.warnings.some((w) => w.includes('from the parting-line edge') && !w.includes('-0'))).toBe(true);
+
+    // riserAtMm alone places the riser on the chosen side and gates from the far side.
+    const riserOnly = generateCastPattern(longBar, { method: 'sand', metalId: 'aluminium', riserAtMm: [-22, 0] });
+    expect(riserOnly.summary.riserAtSceneMm?.[0]).toBeLessThan(-12);
+    expect(Math.abs(riserOnly.summary.riserAtSceneMm?.[1] ?? 99)).toBeLessThan(5);
+    expect(riserOnly.summary.sprueAtSceneMm?.[0]).toBeGreaterThan(12);
+    expect(riserOnly.warnings.some((w) => w.includes('from the parting-line edge'))).toBe(false);
+
+    // When addRiser is false, riserAtMm does not redirect the auto-placed sprue.
+    const autoNoRiser = generateCastPattern(longBar, { method: 'sand', metalId: 'aluminium', addRiser: false });
+    const ignoredRiser = generateCastPattern(longBar, {
+      method: 'sand',
+      metalId: 'aluminium',
+      addRiser: false,
+      riserAtMm: [0, 70],
+    });
+    expect(ignoredRiser.summary.riserAtSceneMm).toBeUndefined();
+    expect(ignoredRiser.summary.sprueAtSceneMm).toEqual(autoNoRiser.summary.sprueAtSceneMm);
+
+    // Both sprueAtMm and riserAtMm can be placed independently (e.g. both on the +X side).
+    const sameSide = generateCastPattern(longBar, {
+      method: 'sand',
+      metalId: 'aluminium',
+      sprueAtMm: [22, 30],
+      riserAtMm: [22, -30],
+    });
+    expect(sameSide.summary.sprueAtSceneMm?.[0]).toBeGreaterThan(12);
+    expect(sameSide.summary.sprueAtSceneMm?.[1]).toBeGreaterThan(20);
+    expect(sameSide.summary.riserAtSceneMm?.[0]).toBeGreaterThan(12);
+    expect(sameSide.summary.riserAtSceneMm?.[1]).toBeLessThan(-20);
+    const sb = stlBounds(sameSide.patternStl);
+    expect(sb.mnX).toBeGreaterThan(-sameSide.summary.patternSizeMm.x / 2 - 2);
+    expect(sb.mxX).toBeGreaterThan(sameSide.summary.patternSizeMm.x / 2 + 5);
+
+    // Overlapping sprue and riser emit an explicit warning.
+    const overlap = generateCastPattern(longBar, {
+      method: 'sand',
+      metalId: 'aluminium',
+      sprueAtMm: [22, 1],
+      riserAtMm: [22, -1],
+    });
+    expect(overlap.warnings.some((w) => w.includes('sprue and riser overlap'))).toBe(true);
+
+    // Far-off riserAtMm warns and snaps to the nearest parting-line edge.
+    const farRiser = generateCastPattern(longBar, { method: 'sand', metalId: 'aluminium', riserAtMm: [-80, 0] });
+    expect(farRiser.summary.riserAtSceneMm?.[0]).toBeLessThan(-12);
+    expect(farRiser.warnings.some((w) => w.includes('riser position') && w.includes('from the parting-line edge'))).toBe(true);
+  });
+
+  it('honours side sprueAtMm on an asymmetric sand casting', () => {
+    const r = generateCastPattern(scene, { method: 'sand', metalId: 'aluminium', sprueAtMm: [0, 20] });
+    expect(r.summary.gateAtMm.y).toBeGreaterThan(3);
+    expect(r.summary.sprueAtSceneMm?.[1]).toBeGreaterThan(3);
   });
 });
 
