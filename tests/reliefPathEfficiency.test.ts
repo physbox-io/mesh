@@ -320,9 +320,9 @@ describe('finishing', () => {
   // Solid machining finishes through the same code. Was 98 lifts a side with
   // its default flat finisher; 5. 23 at most once roughing kept clear of the
   // walls it used to cut past, for the same reason as the dome. 155 with
-  // hybrid finishing the default: a waterline's runs end where its level
-  // leaves steep ground, and that is 3 m in the air on a 60 mm sphere's side,
-  // about a minute and a half of a 49-minute side.
+  // hybrid finishing the default on the old 24-segment sphere, 192 once
+  // circleSegments(r) tessellated the 60 mm sphere to 0.05 mm chord tolerance:
+  // a waterline's runs end where its level leaves steep ground.
   it('a solid part: the same, on every side', () => {
     const ball: SceneGraph = {
       nodes: [{
@@ -332,6 +332,6 @@ describe('finishing', () => {
       }],
     };
     const res = generateSolidMachining(ball, deriveSolidOptions(ball, { sides: 2, material: 'softwood' }));
-    for (const side of res.sides) expect(finishingLifts(side.gcode ?? '')).toBeLessThan(170);
+    for (const side of res.sides) expect(finishingLifts(side.gcode ?? '')).toBeLessThan(210);
   });
 });
