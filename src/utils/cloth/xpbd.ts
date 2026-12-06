@@ -3291,11 +3291,18 @@ export class ClothSim {
   }
 
   /** The render groups, with where each starts in the render buffer. */
-  renderLayout(): { name: string; vertadr: number; vertnum: number; elems: number[]; rgba: number[]; tint?: number; role?: GarmentPieceRole; interfacing?: InterfacingKind; material: FabricName; flat?: FlatPattern; trims?: ClothTrim[]; pattern?: ClothPatternPrint }[] {
+  renderLayout(): { name: string; vertadr: number; vertnum: number; elems: number[]; rgba: number[]; tint?: number; role?: GarmentPieceRole; interfacing?: InterfacingKind; material: FabricName; flat?: FlatPattern; trims?: ClothTrim[]; pattern?: ClothPatternPrint; restPos?: Float32Array }[] {
     const out: ReturnType<ClothSim['renderLayout']> = [];
     let adr = 0;
     for (const { model } of this.pieces) for (const g of model.groups) {
-      out.push({ name: g.name, vertadr: adr, vertnum: g.particles.length, elems: g.tris.slice(), rgba: g.rgba, ...(g.tint !== undefined ? { tint: g.tint } : {}), ...(g.role ? { role: g.role } : {}), ...(g.interfacing ? { interfacing: g.interfacing } : {}), material: g.material, flat: g.flat, trims: g.trims, pattern: g.pattern });
+      const restPos = new Float32Array(3 * g.particles.length);
+      for (let i = 0; i < g.particles.length; i++) {
+        const k = 3 * g.particles[i];
+        restPos[3 * i] = model.x0[k];
+        restPos[3 * i + 1] = model.x0[k + 1];
+        restPos[3 * i + 2] = model.x0[k + 2];
+      }
+      out.push({ name: g.name, vertadr: adr, vertnum: g.particles.length, elems: g.tris.slice(), rgba: g.rgba, ...(g.tint !== undefined ? { tint: g.tint } : {}), ...(g.role ? { role: g.role } : {}), ...(g.interfacing ? { interfacing: g.interfacing } : {}), material: g.material, flat: g.flat, trims: g.trims, pattern: g.pattern, restPos });
       adr += g.particles.length;
     }
     return out;

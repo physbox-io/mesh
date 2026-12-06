@@ -1338,6 +1338,8 @@ export interface GarmentDraft {
    * The pieces are cut to whatever it makes.
    */
   sculpt?: GarmentSculpt[];
+  /** Whether high-curvature sculpted domes automatically generate flattening darts (default true). */
+  sculptAutoDarts?: boolean;
   /** Curves drawn on it: seams, openings, and cuts that take cloth away. */
   curves?: GarmentCurve[];
   /** Cloth of any shape sewn on along its lines: ruffles, ribbons, capes, flounces. */

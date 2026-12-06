@@ -1344,7 +1344,7 @@ function modelShell(draft: GarmentDraft, form: BodyFormMeasurements, layer: numb
   };
   // Darts for what the sculpting made that cannot lie flat (sculptDarts), after the plan's own.
   const sculpted = new Map<string, number>();
-  if (sculpt.most > 0) {
+  if (sculpt.most > 0 && draft.sculptAutoDarts !== false) {
     const reach = Math.max(...sculptDabs(draft.sculpt, form).map((d) => d.radius));
     const taken = plan.seams.flatMap((sm) => (sm.kind === 'dart' ? [sm.apex.point] : []));
     const live = (p: number[]) => sculpt.at([p[0], p[1], p[2] - sinkAt(p)]) > 0.25 * sculpt.most;

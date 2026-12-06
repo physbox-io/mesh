@@ -169,7 +169,7 @@ export const GARMENT_DRAFT_UNITS: UnitTable<GarmentDraft> = {
   fullness: sub(() => FULLNESS), elastics: sub(() => GARMENT_ELASTIC), pockets: sub(() => POCKET),
   beltLoops: 'count', belt: sub(() => BELT), straps: sub(() => STRAP), cords: sub(() => CORD), pattern: sub(() => PATTERN), collar: sub(() => COLLAR), lapels: sub(() => LAPELS),
   over: 'text', from: 'fraction', to: 'fraction', cap: 'flag', gores: 'count', fitted: 'flag', pressed: 'flag',
-  darts: sub(() => DART), edges: sub(() => GARMENT_EDGE), sculpt: sub(() => SCULPT), curves: sub(() => CURVE),
+  darts: sub(() => DART), edges: sub(() => GARMENT_EDGE), sculpt: sub(() => SCULPT), sculptAutoDarts: 'flag', curves: sub(() => CURVE),
   attached: sub(() => ATTACHED), inserts: sub(() => INSERT), pieceFabrics: sub(() => PIECE_FABRIC), pieceGrains: 'deg', interfacing: sub(() => INTERFACING), inside: sub(() => FACE), lining: sub(() => LINING), quilting: sub(() => QUILTING), outlines: sub(() => OUTLINE),
   material: 'text', rgba: 'rgba',
 };

@@ -52,10 +52,34 @@ function meanValue(q: number[], poly: number[][]): number[] | number {
   return w.map((v) => v / sum);
 }
 
+/** True if two 2D segments (a, b) and (c, d) properly intersect (excluding shared endpoints). */
+function segmentsCross(a: V2, b: V2, c: V2, d: V2): boolean {
+  const ccw = (p: V2, q: V2, r: V2) => (r[1] - p[1]) * (q[0] - p[0]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = ccw(a, b, c), d2 = ccw(a, b, d);
+  const d3 = ccw(c, d, a), d4 = ccw(c, d, b);
+  return ((d1 > 1e-12 && d2 < -1e-12) || (d1 < -1e-12 && d2 > 1e-12))
+    && ((d3 > 1e-12 && d4 < -1e-12) || (d3 < -1e-12 && d4 > 1e-12));
+}
+
+/** True if a closed 2D polygon has any non-adjacent edges that cross each other. */
+export function hasSelfIntersection(poly: readonly V2[]): boolean {
+  const n = poly.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], b = poly[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      if (segmentsCross(a, b, poly[j], poly[(j + 1) % n])) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The piece's points with its outline redrawn by `edits` (each its own
  * `from` and `to`, in the piece's flat frame); `uv` as it is where none
- * apply. `outline` in order round it.
+ * apply. `outline` in order round it. Guards against self-intersecting
+ * outlines by damping over-stretched handle displacements.
  */
 export function warpPiece(uv: [number, number][], outline: number[], edits: { from: number[][]; to: number[][] }[]): [number, number][] {
   let cur = uv;
@@ -66,14 +90,33 @@ export function warpPiece(uv: [number, number][], outline: number[], edits: { fr
     // In order round the outline, one handle to a point.
     const order = Array.from({ length: H }, (_, h) => h).sort((a, b) => pos[a] - pos[b]).filter((h, i, all) => i === 0 || pos[h] !== pos[all[i - 1]]);
     if (order.length < 2) continue;
-    const m = outline.length, moved = new Map<number, V2>();
-    for (let i = 0; i < order.length; i++) {
-      const a = order[i], b = order[(i + 1) % order.length];
-      const span = (pos[b] - pos[a] + m) % m || m;
-      for (let s = 0; s < span; s++) {
-        const k = (pos[a] + s) % m, l = outline[k];
-        moved.set(l, similar(cur[l], e.from[a], e.from[b], e.to[a], e.to[b]));
+    const m = outline.length;
+    const buildMoved = (scale: number) => {
+      const moved = new Map<number, V2>();
+      for (let i = 0; i < order.length; i++) {
+        const a = order[i], b = order[(i + 1) % order.length];
+        const ta: V2 = [e.from[a][0] + (e.to[a][0] - e.from[a][0]) * scale, e.from[a][1] + (e.to[a][1] - e.from[a][1]) * scale];
+        const tb: V2 = [e.from[b][0] + (e.to[b][0] - e.from[b][0]) * scale, e.from[b][1] + (e.to[b][1] - e.from[b][1]) * scale];
+        const span = (pos[b] - pos[a] + m) % m || m;
+        for (let s = 0; s < span; s++) {
+          const k = (pos[a] + s) % m, l = outline[k];
+          moved.set(l, similar(cur[l], e.from[a], e.from[b], ta, tb));
+        }
       }
+      return moved;
+    };
+    let moved = buildMoved(1);
+    const warpedPoly = outline.map((l) => moved.get(l)!);
+    if (hasSelfIntersection(warpedPoly)) {
+      // Binary-search the largest safe scale in [0, 1] that keeps the outline simple.
+      let lo = 0, hi = 1;
+      for (let iter = 0; iter < 10; iter++) {
+        const mid = 0.5 * (lo + hi);
+        const cand = buildMoved(mid);
+        if (hasSelfIntersection(outline.map((l) => cand.get(l)!))) hi = mid;
+        else { lo = mid; moved = cand; }
+      }
+      if (lo === 0) moved = buildMoved(0);
     }
     const poly = outline.map((l) => cur[l]), disp = outline.map((l) => { const q = moved.get(l)!; return [q[0] - cur[l][0], q[1] - cur[l][1]]; });
     cur = cur.map((q, i) => {
@@ -127,11 +170,77 @@ export function simplifyClosed(pts: number[][], tol: number, max = 48): number[]
   return [...keep].sort((a, b) => a - b);
 }
 
-/** Handles for a panel's outline as built: its entry's points where it has one, else the outline simplified. */
-export function panelHandles(uv: number[][], outline: number[], entry?: GarmentOutline): V2[] {
+/**
+ * Corner-first closed outline simplification: preserves sharp pattern corners
+ * (turning angle >= `cornerAngleDeg`, e.g. shoulder/neckline/armhole/hem junctions)
+ * first, then refines curved spans with RDP up to `max` (10–16 clean handles).
+ */
+export function simplifyCorners(pts: number[][], tol = 0.008, max = 14, cornerAngleDeg = 28): number[] {
+  const n = pts.length;
+  if (n <= 3) return pts.map((_, i) => i);
+  const keep = new Set<number>();
+  const cosThresh = Math.cos((cornerAngleDeg * Math.PI) / 180);
+  // Detect sharp corners using local chord vectors (~2 steps when dense to ignore mesh jitter)
+  const stride = n > 24 ? 2 : 1;
+  const corners: { idx: number; turn: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - stride + n) % n];
+    const cur = pts[i];
+    const next = pts[(i + stride) % n];
+    const ax = cur[0] - prev[0], ay = cur[1] - prev[1], al = Math.hypot(ax, ay);
+    const bx = next[0] - cur[0], by = next[1] - cur[1], bl = Math.hypot(bx, by);
+    if (al < 1e-9 || bl < 1e-9) continue;
+    const cos = (ax * bx + ay * by) / (al * bl);
+    if (cos < cosThresh) corners.push({ idx: i, turn: 1 - cos });
+  }
+  // Suppress adjacent duplicate corner hits, keeping the sharpest local peak
+  corners.sort((a, b) => b.turn - a.turn);
+  const minGap = Math.max(2, Math.floor(n / 18));
+  for (const c of corners) {
+    if (keep.size >= Math.max(4, max - 4)) break;
+    let near = false;
+    for (const k of keep) {
+      const dist = Math.min((c.idx - k + n) % n, (k - c.idx + n) % n);
+      if (dist < minGap) { near = true; break; }
+    }
+    if (!near) keep.add(c.idx);
+  }
+  if (keep.size < 2) {
+    let far = 0, fd = -1;
+    for (let i = 1; i < n; i++) {
+      const d = Math.hypot(pts[i][0] - pts[0][0], pts[i][1] - pts[0][1]);
+      if (d > fd) { fd = d; far = i; }
+    }
+    keep.add(0);
+    keep.add(far);
+  }
+  const off = (i: number, a: number, b: number) => {
+    const ax = pts[a][0], ay = pts[a][1], bx = pts[b][0] - ax, by = pts[b][1] - ay, l = Math.hypot(bx, by);
+    const px = pts[i][0] - ax, py = pts[i][1] - ay;
+    return l < 1e-12 ? Math.hypot(px, py) : Math.abs(px * by - py * bx) / l;
+  };
+  for (;;) {
+    if (keep.size >= max) break;
+    const ks = [...keep].sort((a, b) => a - b);
+    let best = -1, bd = tol;
+    for (let s = 0; s < ks.length; s++) {
+      const a = ks[s], b = ks[(s + 1) % ks.length], span = (b - a + n) % n;
+      for (let t = 1; t < span; t++) {
+        const i = (a + t) % n, d = off(i, a, b);
+        if (d > bd) { bd = d; best = i; }
+      }
+    }
+    if (best < 0) break;
+    keep.add(best);
+  }
+  return [...keep].sort((a, b) => a - b);
+}
+
+/** Handles for a panel's outline as built: its entry's points where it has one, else corner-first simplified (10–16 handles). */
+export function panelHandles(uv: number[][], outline: number[], entry?: GarmentOutline, maxHandles = 14): V2[] {
   if (entry) return entry.to.map((q) => [q[0], q[1]]);
   const pts = outline.map((l) => uv[l]);
-  return simplifyClosed(pts, 0.003).map((i) => [pts[i][0], pts[i][1]]);
+  return simplifyCorners(pts, 0.008, maxHandles).map((i) => [pts[i][0], pts[i][1]]);
 }
 
 const r5 = (v: number) => Math.round(v * 1e5) / 1e5;

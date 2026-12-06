@@ -10,8 +10,10 @@ import { addHandle, insertOutlinePoint, moveHandle, moveOutlinePoint, panelHandl
 import { Check, FieldSlider, Heading } from './garmentUi';
 import { cardCls, labelCls, selectCls, smallButtonCls } from './garmentStyle';
 import { PatternPieceSvg } from './PatternPieceSvg';
+import { PatternEditorModal } from './PatternEditorModal';
 import { SewnOnFields } from './SewnOnFields';
 import { useClothPieces, useGarmentWriters } from './useGarmentDraft';
+import { computeSeamMatches } from '../../../utils/cloth/patternSeamMatch';
 
 type V2 = [number, number];
 
@@ -29,6 +31,7 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const { setDraft } = useGarmentWriters(node);
   const pieces = useClothPieces(node).filter((p) => p.flat);
   const [pick, setPick] = useState<string>('');
+  const [editorOpen, setEditorOpen] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [shape, setShape] = useState<SewOnShapeName>('sleeve');
   const [sewLine, setSewLine] = useState<string>('');
@@ -106,9 +109,15 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
   const outlineOf = (f: NonNullable<typeof flex>['flat']) => (f ? f.outline.map((l) => [f.uv[l][0], f.uv[l][1]] as V2) : []);
   const isPanel = !!flex?.flat && !source;
   const handles = isPanel ? panelHandles(flex!.flat!.uv, flex!.flat!.outline, entry) : [];
+  const edgeRuns = isPanel ? computeSeamMatches(current, pieces) : [];
   return (
     <div className={cardCls}>
-      <Heading>Pattern pieces</Heading>
+      <div className="flex items-center justify-between gap-1">
+        <Heading>Pattern pieces</Heading>
+        <button type="button" className={smallButtonCls} disabled={!names.length} onClick={() => setEditorOpen(true)} title="Open resizable split-pane 2D Pattern Editor with zoom, rulers, edge labels, and seam-length matching">
+          Expand 2D
+        </button>
+      </div>
       <div className="flex items-center gap-1.5">
         <select className={`${selectCls} flex-1`} value={current} onChange={(e) => setPick(e.target.value)} title="The piece to edit flat">
           {names.map((n) => <option key={n} value={n}>{n}</option>)}
@@ -170,7 +179,7 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
       )}
       {isPanel && (
         <>
-          <PatternPieceSvg outline={outlineOf(flex!.flat)} handles={handles}
+          <PatternPieceSvg outline={outlineOf(flex!.flat)} handles={handles} edgeRuns={edgeRuns}
             onMove={(h, p) => setEntry(moveHandle(entry, current, handles, h, p))}
             onAdd={(p) => setEntry(addHandle(entry, current, handles, p))}
             onRemove={(h) => setEntry(removeHandle(entry, current, handles, h))} />
@@ -205,6 +214,17 @@ export function GarmentPieceEditCard({ node }: { node: SceneNode }) {
         </>
       )}
       {problem && <span className="text-xs text-red-600 dark:text-red-400">{problem}</span>}
+      {editorOpen && (
+        <PatternEditorModal
+          draft={draft}
+          setDraft={setDraft}
+          pieces={pieces}
+          names={names}
+          current={current}
+          onSelectPiece={setPick}
+          onClose={() => setEditorOpen(false)}
+        />
+      )}
     </div>
   );
 }

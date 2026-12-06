@@ -108,6 +108,8 @@ export interface FlexInfo {
   trims?: ClothTrimInfo[];
   /** Printed SVG pattern on this piece. */
   pattern?: ClothPatternPrint;
+  /** Un-draped initial shell positions (Z-up world metres, length `3 * vertnum`) for draped-to-shell back-projection. */
+  restPos?: Float32Array;
 }
 
 export interface ClothTrimInfo {

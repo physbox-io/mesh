@@ -12,6 +12,7 @@ import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useStore } from '../../store/useStore';
 import { useCapture } from '../../store/captureStore';
+import { useGarmentSculpt } from '../../store/garmentSculptStore';
 import type { SceneGraph, SceneNode } from '../../types/scene';
 import type { SceneFabric } from '../../types/cloth';
 import type { DataMirror, FrameFlagWindow, ModelMirror } from '../../types/sceneLayer';
@@ -21,6 +22,7 @@ import { garmentPieceInside, garmentPieceRgba, garmentSettings, liningSettings, 
 import { useClothSculpt } from './useClothSculpt';
 import { useClothGrab } from './useClothGrab';
 import { useClothTrims } from './clothTrims';
+import { GarmentGizmos } from './GarmentGizmos';
 import { fillFaceUv, fillSlabFaceUv, useClothFaceMaterial } from './clothFaceMaterial';
 
 /** Stitched points further apart than this are still being sewn, and drawn where they are. */
@@ -134,6 +136,7 @@ export function syncClothSlabGeometry(
   sewn: [number, number[]][],
   scratch: ClothSlabScratch,
   halfThickness = clothPieceHalfThickness(flex),
+  sculptOffsets?: ReadonlyMap<number, [number, number, number]>,
 ): boolean {
   const N = flex.vertnum;
   if (src.length < 3 * (flex.vertadr + N)) return false;
@@ -176,6 +179,19 @@ export function syncClothSlabGeometry(
     }
     const inv = 1 / (ps.length + 1);
     p[v3] = sx * inv; p[v3 + 1] = sy * inv; p[v3 + 2] = sz * inv;
+  }
+  // Live two-phase garment sculpting offsets (60 fps main-thread preview before Apply & Re-drape).
+  if (sculptOffsets && sculptOffsets.size > 0) {
+    const adr = flex.vertadr;
+    for (let i = 0; i < N; i++) {
+      const off = sculptOffsets.get(adr + i);
+      if (off) {
+        const i3 = 3 * i;
+        p[i3] += off[0];
+        p[i3 + 1] += off[1];
+        p[i3 + 2] += off[2];
+      }
+    }
   }
   // Area-weighted normals of the middle surface; the two faces half the thickness along them.
   const prevNormal = g.attributes.normal as THREE.BufferAttribute | undefined;
@@ -558,6 +574,7 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
   // Read from the store, not the prop: after a rebuild this mounts with the
   // new layout before the prop catches up with the new buffers, and filled
   // from the old ones it drew nothing until the next render.
+  const sculptVersion = useGarmentSculpt((s) => (node && s.sessionNodeId === node.id ? s.sessionVersion : 0));
   const filled = useRef(false);
   const lastSyncRef = useRef<{
     geometry: THREE.BufferGeometry;
@@ -567,6 +584,7 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
     src: ArrayLike<number>;
     time: number;
     zips: DataMirror['clothZips'];
+    sculptVersion: number;
   } | null>(null);
   const sync = (): boolean => {
     const liveData = (useStore.getState().data as DataMirror | null) ?? data;
@@ -576,6 +594,7 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
     if (!g) return false;
     const time = liveData?.time ?? data.time ?? -1;
     const zips = liveData?.clothZips ?? data.clothZips;
+    const curSculptVer = node && useGarmentSculpt.getState().sessionNodeId === node.id ? useGarmentSculpt.getState().sessionVersion : 0;
     const prev = lastSyncRef.current;
     // Fast O(1) short-circuit when re-rendering a paused scene whose buffers,
     // geometry, trims, and timestamp are identical to the last synced commit.
@@ -588,7 +607,8 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
       prev.sewn === sewn &&
       prev.src === src &&
       prev.time === time &&
-      prev.zips === zips
+      prev.zips === zips &&
+      prev.sculptVersion === curSculptVer
     ) {
       return false;
     }
@@ -596,7 +616,8 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
     if (scratch.current?.p.length !== 3 * N) scratch.current = { p: new Float32Array(3 * N), n: new Float32Array(3 * N) };
     const { p, n } = scratch.current;
     const halfThickness = clothPieceHalfThickness(flex, node, fabrics);
-    const geomChanged = syncClothSlabGeometry(g, flex, src, sewn, scratch.current, halfThickness);
+    const sculptOffsets = curSculptVer > 0 ? useGarmentSculpt.getState().offsets : undefined;
+    const geomChanged = syncClothSlabGeometry(g, flex, src, sewn, scratch.current, halfThickness, sculptOffsets);
     const trimsChanged = trims.place(p, n, halfThickness, zips);
     lastSyncRef.current = {
       geometry: g,
@@ -606,9 +627,11 @@ const ClothPiece = memo(function ClothPiece({ flex, node, selected, data, partne
       src,
       time,
       zips,
+      sculptVersion: curSculptVer,
     };
     return geomChanged || trimsChanged;
   };
+  void sculptVersion;
   // A layout effect, so the new geometry is filled in the commit that made it.
   // Any rebuild hands this a new flex, and from a passive effect a frame could
   // land first: the cloth gone and its trims a box round the legs.
@@ -713,6 +736,7 @@ export function ClothLayer({ model, data, sceneGraph }: Props) {
         return node ? (
           <group key={node.id} name={node.id} userData={{ bodyId: node.id }}>
             {children}
+            {selected && node.cloth?.garment && <GarmentGizmos node={node} />}
           </group>
         ) : (
           <group key={key}>{children}</group>

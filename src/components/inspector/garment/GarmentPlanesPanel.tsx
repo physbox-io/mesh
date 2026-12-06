@@ -1,14 +1,67 @@
+import { useEffect } from 'react';
 import type { GarmentDraft, GarmentPlane, GarmentPlaneSeam } from '../../../types/cloth';
 import type { GarmentSettings } from '../../../utils/cloth/garments';
+import { useGarmentSculpt } from '../../../store/garmentSculptStore';
 import { Check, FieldSlider, Heading } from './garmentUi';
 import { labelCls, removeCls, selectCls, smallButtonCls } from './garmentStyle';
 
 type NamedCut = GarmentPlane & { name?: string };
 
+type PlaneAxisPreset = 'z' | 'x' | 'y' | 'diagPos' | 'diagNeg';
+
+function detectPreset(n: readonly number[]): PlaneAxisPreset {
+  const nx = n[0] ?? 0, ny = n[1] ?? 0, nz = n[2] ?? 1;
+  const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+  if (ax > 0.45 && az > 0.45 && ay < 0.35) return nx * nz >= 0 ? 'diagPos' : 'diagNeg';
+  if (ax >= ay && ax >= az) return 'x';
+  if (ay >= ax && ay >= az) return 'y';
+  return 'z';
+}
+
+function normalForPreset(preset: PlaneAxisPreset): [number, number, number] {
+  switch (preset) {
+    case 'x': return [1, 0, 0];
+    case 'y': return [0, 1, 0];
+    case 'diagPos': return [0.7071, 0, 0.7071];
+    case 'diagNeg': return [-0.7071, 0, 0.7071];
+    default: return [0, 0, 1];
+  }
+}
+
+/** Tilt angle in degrees in the XZ plane (`atan2(nx, nz)`), or YZ plane (`atan2(nz, |ny|)`) for front/back planes. */
+function tiltDegOf(n: readonly number[]): number {
+  const nx = n[0] ?? 0, ny = n[1] ?? 0, nz = n[2] ?? 1;
+  if (Math.abs(ny) > Math.abs(nx) + 1e-4) {
+    return Math.round((Math.atan2(nz, Math.abs(ny)) * 180) / Math.PI);
+  }
+  return Math.round((Math.atan2(nx, nz) * 180) / Math.PI);
+}
+
+function normalWithTilt(n: readonly number[], deg: number): [number, number, number] {
+  const rad = (deg * Math.PI) / 180;
+  const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
+  const nx = n[0] ?? 0, ny = n[1] ?? 0;
+  if (Math.abs(ny) > Math.abs(nx) + 1e-4) {
+    const signY = ny < 0 ? -1 : 1;
+    // Keep a tiny non-zero |ny| at ±90° so subsequent ticks stay in the YZ plane
+    const cy = Math.max(1e-3, Math.cos(rad)) * signY;
+    return [0, r4(cy), r4(Math.sin(rad))];
+  }
+  return [r4(Math.sin(rad)), 0, r4(Math.cos(rad))];
+}
+
+function sideOf(front: boolean | undefined): 'both' | 'front' | 'back' {
+  return front === true ? 'front' : front === false ? 'back' : 'both';
+}
+
+function sideToFront(side: string): boolean | undefined {
+  return side === 'front' ? true : side === 'back' ? false : undefined;
+}
+
 /**
  * Authoring controls for planar seams (`draft.seams`) and planar cuts
- * (`draft.cuts`), with one-click presets for waist seams, yoke seams,
- * princess seams, and centre-back zip openings.
+ * (`draft.cuts`), with one-click presets, normal/tilt orientation,
+ * front/back/both scope, landmark X/Z offsets, and translucent 3D plane preview.
  */
 export function GarmentPlanesPanel({ draft, s, setDraft }: {
   draft: GarmentDraft;
@@ -17,6 +70,12 @@ export function GarmentPlanesPanel({ draft, s, setDraft }: {
 }) {
   const seams = draft.seams ?? [];
   const cuts = draft.cuts ?? [];
+  const setHighlight = (highlightPlane: { kind: 'seam' | 'cut'; index: number } | null) =>
+    useGarmentSculpt.getState().set({ highlightPlane });
+
+  useEffect(() => () => {
+    useGarmentSculpt.getState().set({ highlightPlane: null });
+  }, []);
 
   const nextName = (base: string, existing: (string | undefined)[]) => {
     const taken = new Set(existing.filter(Boolean));
@@ -62,6 +121,86 @@ export function GarmentPlanesPanel({ draft, s, setDraft }: {
     setCuts([...cuts, { name, point: { z: 'waist', dz: 0.08 }, normal: [0, 1, 0], front: false, on: ['skin'] }]);
   };
 
+  const renderPointSliders = (pl: GarmentPlane, onPatch: (p: Partial<GarmentPlane>, settle?: boolean) => void) => {
+    const pt = pl.point;
+    if (Array.isArray(pt)) {
+      return (
+        <div className="grid grid-cols-2 gap-1.5">
+          <FieldSlider title="X offset" tip="Horizontal offset from centre" value={pt[0]} min={-0.3} max={0.3} step={0.005}
+            onChange={(v) => onPatch({ point: [v, pt[1], pt[2]] })} />
+          <FieldSlider title="Z height" tip="Vertical height above floor" value={pt[2]} min={0} max={1.8} step={0.005}
+            onChange={(v) => onPatch({ point: [pt[0], pt[1], v] })} />
+        </div>
+      );
+    }
+    if ('z' in pt) {
+      return (
+        <FieldSlider title="Height offset" tip="Raise or lower this plane relative to its landmark height"
+          value={pt.dz ?? 0} min={-0.35} max={0.35} step={0.005}
+          onChange={(v) => onPatch({ point: { ...pt, dz: v } })} />
+      );
+    }
+    if ('landmark' in pt) {
+      const off = pt.offset ?? [0, 0, 0];
+      return (
+        <div className="grid grid-cols-2 gap-1.5">
+          <FieldSlider title="X offset" tip="Shift plane horizontally from its landmark (e.g. princess seam width)"
+            value={off[0]} min={-0.12} max={0.12} step={0.002}
+            onChange={(v) => onPatch({ point: { ...pt, offset: [v, off[1], off[2]] } })} />
+          <FieldSlider title="Z offset" tip="Shift plane vertically from its landmark"
+            value={off[2]} min={-0.15} max={0.15} step={0.002}
+            onChange={(v) => onPatch({ point: { ...pt, offset: [off[0], off[1], v] } })} />
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderPlaneControls = (pl: GarmentPlane, onPatch: (p: Partial<GarmentPlane>, settle?: boolean) => void) => (
+    <>
+      <div className="grid grid-cols-2 gap-1.5">
+        <label className="flex flex-col gap-0.5" title="Plane orientation (normal direction)">
+          <span className={labelCls}>Orientation</span>
+          <select
+            className={selectCls}
+            value={detectPreset(pl.normal)}
+            onChange={(e) => onPatch({ normal: normalForPreset(e.target.value as PlaneAxisPreset) }, false)}
+          >
+            <option value="z">Horizontal (Z)</option>
+            <option value="x">Vertical (X)</option>
+            <option value="y">Front/Back (Y)</option>
+            <option value="diagPos">Diagonal +45°</option>
+            <option value="diagNeg">Diagonal −45°</option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-0.5" title="Limit this plane to front, back, or both sides of the garment">
+          <span className={labelCls}>Side</span>
+          <select
+            className={selectCls}
+            value={sideOf(pl.front)}
+            onChange={(e) => onPatch({ front: sideToFront(e.target.value) }, false)}
+          >
+            <option value="both">Front &amp; back</option>
+            <option value="front">Front only</option>
+            <option value="back">Back only</option>
+          </select>
+        </label>
+      </div>
+      <FieldSlider
+        title="Tilt"
+        tip="Rotate the plane normal angle (degrees)"
+        value={tiltDegOf(pl.normal)}
+        min={-90}
+        max={90}
+        step={2}
+        unit="°"
+        scale={1}
+        onChange={(deg) => onPatch({ normal: normalWithTilt(pl.normal, deg) })}
+      />
+      {renderPointSliders(pl, onPatch)}
+    </>
+  );
+
   return (
     <div className="flex flex-col gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
       <Heading>Seams &amp; cuts</Heading>
@@ -81,50 +220,48 @@ export function GarmentPlanesPanel({ draft, s, setDraft }: {
           </button>
         </div>
       )}
-      {seams.map((sm, i) => {
-        const atHeight = !Array.isArray(sm.point) && 'z' in sm.point ? sm.point : null;
-        return (
-          <div key={i} className="flex flex-col gap-1.5 p-2 rounded-md bg-white/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
-            <div className="flex items-center gap-1.5">
-              <input className={`${selectCls} flex-1`} value={sm.name} title="Seam name (referenced by gathers, pleats, trims or boning)"
-                onChange={(e) => patchSeam(i, { name: e.target.value }, false)} />
-              <Check label="Open" tip="Leave the seam unsewn as an opening/slit" checked={!!sm.open}
-                onChange={(v) => patchSeam(i, { open: v || undefined }, false)} />
-              <Check label="Pair" tip="Mirror across x = 0 (named L and R)" checked={!!sm.mirror}
-                onChange={(v) => patchSeam(i, { mirror: v || undefined }, false)} />
-              <button type="button" className={removeCls} title="Remove seam" onClick={() => setSeams(seams.filter((_, j) => j !== i))}>×</button>
-            </div>
-            {atHeight && (
-              <FieldSlider title="Height offset" tip="Raise or lower this plane relative to its landmark height"
-                value={atHeight.dz ?? 0} min={-0.35} max={0.35} step={0.005}
-                onChange={(v) => patchSeam(i, { point: { ...atHeight, dz: v } })} />
-            )}
+      {seams.map((sm, i) => (
+        <div
+          key={i}
+          onMouseEnter={() => setHighlight({ kind: 'seam', index: i })}
+          onMouseLeave={() => setHighlight(null)}
+          className="flex flex-col gap-1.5 p-2 rounded-md bg-white/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70"
+        >
+          <div className="flex items-center gap-1.5">
+            <input className={`${selectCls} flex-1`} value={sm.name} title="Seam name (referenced by gathers, pleats, trims or boning)"
+              onChange={(e) => patchSeam(i, { name: e.target.value }, false)} />
+            <Check label="Open" tip="Leave the seam unsewn as an opening/slit" checked={!!sm.open}
+              onChange={(v) => patchSeam(i, { open: v || undefined }, false)} />
+            <Check label="Pair" tip="Mirror across x = 0 (named L and R)" checked={!!sm.mirror}
+              onChange={(v) => patchSeam(i, { mirror: v || undefined }, false)} />
+            <button type="button" className={removeCls} title="Remove seam" onClick={() => { setHighlight(null); setSeams(seams.filter((_, j) => j !== i)); }}>×</button>
           </div>
-        );
-      })}
+          {renderPlaneControls(sm, (p, settle) => patchSeam(i, p, settle))}
+        </div>
+      ))}
       <div className="flex items-center justify-between">
         <span className={labelCls}>Cut planes</span>
         <button type="button" className={smallButtonCls} onClick={addCut} title="Cut away cloth on one side of a plane (backless cut, asymmetrical neckline)">
           Add cut plane
         </button>
       </div>
-      {cuts.map((ct, i) => {
-        const atHeight = !Array.isArray(ct.point) && 'z' in ct.point ? ct.point : null;
-        return (
-          <div key={i} className="flex flex-col gap-1.5 p-2 rounded-md bg-white/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70">
-            <div className="flex items-center gap-1.5">
-              <input className={`${selectCls} flex-1`} value={ct.name ?? `cut${i + 1}`} title="Cut edge name"
-                onChange={(e) => patchCut(i, { name: e.target.value || undefined }, false)} />
-              <button type="button" className={removeCls} title="Remove cut plane" onClick={() => setCuts(cuts.filter((_, j) => j !== i))}>×</button>
-            </div>
-            {atHeight && (
-              <FieldSlider title="Height offset" tip="Raise or lower this cut plane relative to its landmark height"
-                value={atHeight.dz ?? 0} min={-0.35} max={0.35} step={0.005}
-                onChange={(v) => patchCut(i, { point: { ...atHeight, dz: v } })} />
-            )}
+      {cuts.map((ct, i) => (
+        <div
+          key={i}
+          onMouseEnter={() => setHighlight({ kind: 'cut', index: i })}
+          onMouseLeave={() => setHighlight(null)}
+          className="flex flex-col gap-1.5 p-2 rounded-md bg-white/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/70"
+        >
+          <div className="flex items-center gap-1.5">
+            <input className={`${selectCls} flex-1`} value={ct.name ?? `cut${i + 1}`} title="Cut edge name"
+              onChange={(e) => patchCut(i, { name: e.target.value || undefined }, false)} />
+            <Check label="Pair" tip="Mirror across x = 0" checked={!!ct.mirror}
+              onChange={(v) => patchCut(i, { mirror: v || undefined }, false)} />
+            <button type="button" className={removeCls} title="Remove cut plane" onClick={() => { setHighlight(null); setCuts(cuts.filter((_, j) => j !== i)); }}>×</button>
           </div>
-        );
-      })}
+          {renderPlaneControls(ct, (p, settle) => patchCut(i, p, settle))}
+        </div>
+      ))}
     </div>
   );
 }

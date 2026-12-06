@@ -4,6 +4,9 @@ import { fabricTable, specFabric } from '../../../utils/cloth/clothFabrics';
 import { GarmentDetails } from '../GarmentDetails';
 import { GarmentSculptPanel } from '../GarmentSculptPanel';
 import { GarmentCurvesPanel } from '../GarmentCurvesPanel';
+import { ClothArrangePanel } from '../ClothArrangePanel';
+import { useGarmentSculpt } from '../../../store/garmentSculptStore';
+import { Check } from './garmentUi';
 import { GarmentDartsPanel } from './GarmentDartsPanel';
 import { GarmentFullnessPanel } from './GarmentFullnessPanel';
 import { cardCls } from './garmentStyle';
@@ -18,7 +21,8 @@ import { GarmentStructurePanel } from './GarmentStructurePanel';
 
 /** A garment's Shape tab: its edges, collar and lapels, darts, gathers and pleats, pockets and belt, sculpt and drawn lines. */
 export function GarmentShapeCard({ node }: { node: SceneNode }) {
-  const { setDraft } = useGarmentWriters(node);
+  const { setDraft, setCloth } = useGarmentWriters(node);
+  const showGizmos = useGarmentSculpt((st) => st.showGizmos);
   const fabrics = useStore((st) => st.sceneGraph.fabrics);
   const scene = useStore((st) => st.sceneGraph.nodes);
   const [dartProblem, setDartProblem] = useState<string | null>(null);
@@ -46,6 +50,15 @@ export function GarmentShapeCard({ node }: { node: SceneNode }) {
         <GarmentStructurePanel draft={draft} s={s} setDraft={setDraft} />
         <GarmentSculptPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
         <GarmentCurvesPanel nodeId={node.id} draft={draft} setDraft={setDraft} />
+        <ClothArrangePanel nodeId={node.id} cloth={node.cloth!} setCloth={setCloth} />
+        <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+          <Check
+            label="Show 3D overlays (curves, planes, darts)"
+            tip="Display interactive 3D curve handles, translucent seam/cut plane previews, and dart overlays on the garment"
+            checked={showGizmos}
+            onChange={(v) => useGarmentSculpt.getState().set({ showGizmos: v })}
+          />
+        </div>
       </div>
       <GarmentPieceEditCard node={node} />
     </>
