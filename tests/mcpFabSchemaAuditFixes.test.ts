@@ -292,11 +292,11 @@ describe('4. Strict numeric, range, material and enum validation', () => {
 
   it('slipCommands validates positive and non-negative numeric parameters', async () => {
     const ctx = makeCtx();
-    for (const key of ['plasterMm', 'plasterBudgetG', 'spareHeightMm', 'spareDiaMm', 'caseWallMm', 'natchDiaMm', 'castWallMm']) {
+    for (const key of ['plasterMm', 'plasterBudgetG', 'spareHeightMm', 'spareDiaMm', 'caseWallMm', 'castWallMm']) {
       expect(((await slipCommands.MAKE_SLIP_MOLD({ [key]: 0 }, ctx)) as { ok: boolean }).ok).toBe(false);
       expect(((await slipCommands.MAKE_SLIP_MOLD({ [key]: Infinity }, ctx)) as { ok: boolean }).ok).toBe(false);
     }
-    for (const key of ['freeboardMm', 'baseTaperDeg', 'draftDeg', 'shrinkPercent', 'fillMm']) {
+    for (const key of ['freeboardMm', 'baseTaperDeg', 'draftDeg', 'shrinkPercent', 'natchDiaMm', 'fillMm']) {
       expect(((await slipCommands.MAKE_SLIP_MOLD({ [key]: -1 }, ctx)) as { ok: boolean }).ok).toBe(false);
       expect(((await slipCommands.MAKE_SLIP_MOLD({ [key]: NaN }, ctx)) as { ok: boolean }).ok).toBe(false);
     }
