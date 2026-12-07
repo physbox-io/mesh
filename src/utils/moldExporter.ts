@@ -128,6 +128,10 @@ export interface MoldOptions {
   pinToleranceMm: number;
   /** Whether to include a pour sprue: a funnel in the lid's outer face and a neck to the cavity. */
   includeSprue: boolean;
+  /** Clamshell: parting plane height in mm from the part's base, or 'auto' (default). */
+  partingFromBaseMm?: number | 'auto';
+  /** Clamshell (top-fill): where to place the sprue in plan (scene mm), snapped to the nearest cavity column. */
+  sprueAtMm?: [number, number] | null;
   /** The funnel's mouth at the lid's outer face, mm (45°, as deep as the lid allows; moldSprue.ts). */
   sprueTopDiaMm: number;
   /** The neck into the cavity, mm; never under the cast material's least (castMaterials.ts sprueNeckMm). */
@@ -1585,6 +1589,12 @@ export function generateMoldMeshes(
   // of slicing it at an interior equator and throwing half away.
   let partingZ: number;
   if (opts.moldType === 'open') {
+    if (typeof opts.partingFromBaseMm === 'number' && Number.isFinite(opts.partingFromBaseMm)) {
+      warnings.push("parting_from_base_mm applies to two-part clamshell molds, not one-part open molds.");
+    }
+    if (opts.sprueAtMm && opts.sprueAtMm.every(Number.isFinite)) {
+      warnings.push("sprue_at_mm applies to top-fill clamshell molds, not one-part open molds.");
+    }
     let covBottom = 0;
     let covTop = 0;
     for (let i = 0; i < field.hit.length; i++) {
@@ -1593,6 +1603,14 @@ export function generateMoldMeshes(
       if (field.maxZ[i] >= zMax - zEps) covTop++;
     }
     partingZ = covTop > covBottom ? zMax : zMin;
+  } else if (typeof opts.partingFromBaseMm === 'number' && Number.isFinite(opts.partingFromBaseMm)) {
+    const req = opts.partingFromBaseMm;
+    if (req < 0 || req > partHeightMm) {
+      warnings.push(
+        `Parting plane ${req.toFixed(1)} mm is outside the part height (0..${partHeightMm.toFixed(1)} mm); clamped.`,
+      );
+    }
+    partingZ = Math.max(zMin, Math.min(zMax, zMin + req));
   } else if (scene.castPrep?.partingZ !== undefined && scene.castPrep.draftDeg > 0 && setup.direction === '+z') {
     const preppedSceneZM = opts.cavityDepthMm > 0
       ? sceneMidZM + (scene.castPrep.partingZ - sceneMidZM) * sceneZScale
@@ -2069,6 +2087,9 @@ export function generateMoldMeshes(
       ? Math.min(Infinity, ...baseFeatures.sockets.map((k) => Math.hypot(k.x - down.x, k.y - down.y) - k.rimR - SEAL_RING_ROOM_MM - sleeveMm - 1))
       : Infinity;
     sprueChannel = planSprue(down.x, -down.y, opts, grid, lidFunnelDepth, lidBlockHeight, Math.min(bottomFill.roomR, ventRoomR, pinRoomR), funnelWallMm);
+    if (opts.sprueAtMm && opts.sprueAtMm.every(Number.isFinite)) {
+      warnings.push("sprue_at_mm places a top-fill sprue; pass sprue_feed='top' to place the sprue directly at that point.");
+    }
     baseBores.push(
       // Down the wall from the parting face...
       { a: [down.x, down.y, 1], b: [down.x, down.y, runnerZ], r, fluted: true },
@@ -2078,7 +2099,42 @@ export function generateMoldMeshes(
       { a: [gate.x, gate.y, runnerZ], b: [gate.x, gate.y, gateTopZ], r: gateR },
     );
   } else if (opts.includeSprue && clamshell) {
-    sprueChannel = planSprue(pour.sprue.x, lidChannelY(pour.sprue.y), opts, grid, lidFunnelDepth, lidBlockHeight, Infinity, funnelWallMm);
+    let spX = pour.sprue.x;
+    let spY = pour.sprue.y;
+    if (opts.sprueAtMm && opts.sprueAtMm.every(Number.isFinite)) {
+      const targetX = opts.sprueAtMm[0] - cx;
+      const targetY = opts.sprueAtMm[1] - cy;
+      let bestD2 = Infinity;
+      let bestX = spX;
+      let bestY = spY;
+      for (let r = 0; r < grid.rows; r++) {
+        const gy = -grid.halfD + r * grid.stepY;
+        for (let c = 0; c < grid.cols; c++) {
+          const i = r * grid.cols + c;
+          if (!field.hit[i]) continue;
+          const gx = -grid.halfW + c * grid.stepX;
+          const d2 = (gx - targetX) ** 2 + (gy - targetY) ** 2;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestX = gx;
+            bestY = gy;
+          }
+        }
+      }
+      if (Number.isFinite(bestD2)) {
+        const snappedDist = Math.sqrt(bestD2);
+        spX = bestX;
+        spY = bestY;
+        if (snappedDist > Math.max(3, Math.hypot(grid.stepX, grid.stepY) * 2)) {
+          warnings.push(
+            `The sprue position is ${snappedDist.toFixed(0)} mm from the cavity; snapped to (${Math.round(spX + cx) || 0}, ${Math.round(spY + cy) || 0} mm).`,
+          );
+        }
+      }
+    }
+    sprueChannel = planSprue(spX, lidChannelY(spY), opts, grid, lidFunnelDepth, lidBlockHeight, Infinity, funnelWallMm);
+  } else if (!opts.includeSprue && clamshell && opts.sprueAtMm && opts.sprueAtMm.every(Number.isFinite)) {
+    warnings.push('Ignored sprue_at_mm because include_sprue is false.');
   }
   // A funnel gives way to fit; a wall that took most of it away is named, lined or not.
   // Unlined, a ⌀16 funnel down to ⌀6 in a 10 mm wall once went by with no word.

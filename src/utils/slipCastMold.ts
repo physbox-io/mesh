@@ -32,6 +32,7 @@ import type { CrossSection, Manifold, ManifoldToplevel } from 'manifold-3d';
 import { buildPartManifold } from './moldManifold';
 import { cleanManifoldMesh, printedMeshOf } from './printedMesh';
 import { castMaterial, castWeightG, mixGrams, type CastMaterialId } from './castMaterials';
+import { rotateTrisToPullZ, type CardinalPullDirection } from './pullAxis';
 
 export interface SlipMoldOptions {
   /** Side pieces round the pour axis, 2-6, or 'auto' for the fewest that release the part. */
@@ -83,6 +84,10 @@ export interface SlipMoldOptions {
   splitCase: boolean;
   /** The clay body. */
   slip: CastMaterialId;
+  /** Override the vertical parting seam angle in degrees (null = auto search for least undercut). */
+  splitDeg?: number | null;
+  /** Pour/pull axis (default '+z'). Rotates the master so this axis points up (+Z) before building the mold. */
+  pullDirection?: CardinalPullDirection;
 }
 
 export const DEFAULT_SLIP_MOLD_OPTIONS: SlipMoldOptions = {
@@ -706,8 +711,24 @@ function bestTurnPrepared(prep: PreparedSamples, sides: number): Split {
 export function chooseSplit(
   samples: SurfaceSample[], axis: [number, number], sides: number | 'auto',
   overBase: ((s: SurfaceSample) => boolean) | null,
+  fixedSplitDeg?: number | null,
 ): Split {
   const fullPrep = prepareSamples(samples, axis, overBase);
+  const fixedRad = typeof fixedSplitDeg === 'number' && Number.isFinite(fixedSplitDeg) ? fixedSplitDeg * DEG : null;
+  if (fixedRad !== null) {
+    if (sides !== 'auto') {
+      const k = Math.max(2, Math.min(MAX_SLIP_SIDES, Math.round(sides)));
+      return scoreSplitPrepared(fullPrep, k, fixedRad);
+    }
+    const area = fullPrep.samples.reduce((a, s) => a + s.area, 0);
+    let least: Split | null = null;
+    for (let k = 2; k <= MAX_SLIP_SIDES; k++) {
+      const s = scoreSplitPrepared(fullPrep, k, fixedRad);
+      if (s.total <= area * 0.002) return s;
+      if (!least || s.severity < least.severity * 0.75) least = s;
+    }
+    return least!;
+  }
   // For very dense meshes (30k-60k tris), stride-subsample for the 2° search
   // then evaluate the winning split on the full sample set for exact undercutMm2.
   const searchPrep = samples.length > 6000
@@ -1441,13 +1462,16 @@ export function buildSlipMold(
 
 function build(
   wasm: ManifoldToplevel,
-  soup: Float64Array,
+  rawSoup: Float64Array,
   partial: Partial<SlipMoldOptions>,
   solidIds?: number[],
   solidNames?: string[],
 ): SlipMold {
   const o: SlipMoldOptions = { ...DEFAULT_SLIP_MOLD_OPTIONS, ...partial };
-  if (soup.length < 36) throw new Error('Select the part to make a slip-cast mold of.');
+  if (rawSoup.length < 36) throw new Error('Select the part to make a slip-cast mold of.');
+  const soup = o.pullDirection && o.pullDirection !== '+z'
+    ? rotateTrisToPullZ(rawSoup, o.pullDirection)
+    : rawSoup;
   const slip = castMaterial(o.slip);
   const shrink = Math.max(0, Math.min(30, o.shrinkPercent ?? slip.shrinkPercent ?? 0));
   const scale = 1 / (1 - shrink / 100);
@@ -1558,7 +1582,7 @@ function build(
     : null;
   const overBase = inBaseZone ? (s: SurfaceSample) => inBaseZone(s.x, s.y, s.z, s.nz) : null;
   const totalArea = samples.reduce((a, s) => a + s.area, 0);
-  const initialSplit = chooseSplit(samples, axis, o.sides, overBase);
+  const initialSplit = chooseSplit(samples, axis, o.sides, overBase, o.splitDeg);
   const draftDeg = Math.max(0, Math.min(15, o.draftDeg));
   const taper = Math.tan(Math.max(3, Math.min(30, o.baseTaperDeg)) * DEG);
   const baseFilled = filled;
@@ -1776,7 +1800,7 @@ function build(
     const lumpFree: CutPieces[] = [];
     for (let candK = 2; candK <= MAX_SLIP_SIDES; candK++) {
       if (candK === chosen.split.sides) continue;
-      const candSplit = chooseSplit(samples, axis, candK, overBase);
+      const candSplit = chooseSplit(samples, axis, candK, overBase, o.splitDeg);
       let cand: CutPieces;
       try {
         cand = cutForSplit(candSplit);
@@ -1824,44 +1848,46 @@ function build(
 
   // --- Natches between the sides --------------------------------------------------
   // A cone releases along any pull within its half-angle of its axis; a side
-  // pulls (90 - 180/k)° off the parting plane's normal.
-  const natchR = Math.max(3, o.natchDiaMm / 2);
-  const psi = Math.min(75, Math.max(45, 90 - 180 / k + 10)) * DEG;
-  const natchH = natchR / Math.tan(psi);
+  // pulls (90 - 180/k)° off the parting plane's normal. natchDiaMm = 0 disables natches.
   const natchCount = raw.map(() => ({ bumps: 0, dimples: 0 }));
-  const keepOut = baseRegion ? cavity.add(baseRegion) : cavity.translate([0, 0, 0]);
-  const reach = Math.max(...planes.map((p) => p.a)) / Math.cos(Math.PI / Math.max(k, 3)) + 1;
-  for (let j = 0; j < k; j++) {
-    // The half-plane between side j (behind it) and side j+1 (ahead of it).
-    const a = boundary(j + 1);
-    const u: [number, number] = [Math.cos(a), Math.sin(a)];
-    const n: [number, number] = [-u[1], u[0]]; // into side j+1
-    // How far the half-plane runs inside the block.
-    let len = 0;
-    for (const p of planes) {
-      const du = u[0] * p.d[0] + u[1] * p.d[1];
-      if (du > 1e-9) len = len ? Math.min(len, p.a / du) : p.a / du;
+  if (o.natchDiaMm > 0) {
+    const natchR = Math.max(3, o.natchDiaMm / 2);
+    const psi = Math.min(75, Math.max(45, 90 - 180 / k + 10)) * DEG;
+    const natchH = natchR / Math.tan(psi);
+    const keepOut = baseRegion ? cavity.add(baseRegion) : cavity.translate([0, 0, 0]);
+    const reach = Math.max(...planes.map((p) => p.a)) / Math.cos(Math.PI / Math.max(k, 3)) + 1;
+    for (let j = 0; j < k; j++) {
+      // The half-plane between side j (behind it) and side j+1 (ahead of it).
+      const a = boundary(j + 1);
+      const u: [number, number] = [Math.cos(a), Math.sin(a)];
+      const n: [number, number] = [-u[1], u[0]]; // into side j+1
+      // How far the half-plane runs inside the block.
+      let len = 0;
+      for (const p of planes) {
+        const du = u[0] * p.d[0] + u[1] * p.d[1];
+        if (du > 1e-9) len = len ? Math.min(len, p.a / du) : p.a / du;
+      }
+      len = Math.min(len || reach, reach);
+      const sites = natchSites(wasm, keepOut, axis, a, len, zBlockBottom, zBlockTop, natchR, natchH);
+      const next = (j + 1) % k;
+      for (const [r, z] of sites) {
+        // Its foot sunk 0.5 mm into side j: a cone that only touches the face
+        // stays a lump of its own, and its dimple a sealed void.
+        const sink = 0.5;
+        const at: [number, number, number] = [axis[0] + u[0] * r - n[0] * sink, axis[1] + u[1] * r - n[1] * sink, z];
+        const cone = natchCone(wasm, at, n, natchR + sink * Math.tan(psi), natchH + sink);
+        const bumped = raw[j].solid.add(cone);
+        const dimpled = raw[next].solid.subtract(cone);
+        free(raw[j].solid, raw[next].solid, cone);
+        raw[j].solid = bumped;
+        raw[next].solid = dimpled;
+        natchCount[j].bumps++;
+        natchCount[next].dimples++;
+      }
+      if (!sites.length) warnings.push(`No room for natches between side ${j + 1} and side ${next + 1}: thicken the plaster.`);
     }
-    len = Math.min(len || reach, reach);
-    const sites = natchSites(wasm, keepOut, axis, a, len, zBlockBottom, zBlockTop, natchR, natchH);
-    const next = (j + 1) % k;
-    for (const [r, z] of sites) {
-      // Its foot sunk 0.5 mm into side j: a cone that only touches the face
-      // stays a lump of its own, and its dimple a sealed void.
-      const sink = 0.5;
-      const at: [number, number, number] = [axis[0] + u[0] * r - n[0] * sink, axis[1] + u[1] * r - n[1] * sink, z];
-      const cone = natchCone(wasm, at, n, natchR + sink * Math.tan(psi), natchH + sink);
-      const bumped = raw[j].solid.add(cone);
-      const dimpled = raw[next].solid.subtract(cone);
-      free(raw[j].solid, raw[next].solid, cone);
-      raw[j].solid = bumped;
-      raw[next].solid = dimpled;
-      natchCount[j].bumps++;
-      natchCount[next].dimples++;
-    }
-    if (!sites.length) warnings.push(`No room for natches between side ${j + 1} and side ${next + 1}: thicken the plaster.`);
+    free(keepOut);
   }
-  free(keepOut);
 
   // --- Cases ------------------------------------------------------------------------
   const pieces: SlipPiece[] = [];

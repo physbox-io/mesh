@@ -11,6 +11,7 @@ import { SLIPS, isSlipId, resolveCastMaterial } from '../../utils/castMaterials'
 import { applyAddDraft, MAX_ADD_DRAFT_DEG } from '../../utils/addDraftAction';
 import { DEFAULT_TAB_DRAFT } from '../../utils/moldTabs';
 import { mcpMoldSubject } from '../../utils/moldSubject';
+import { isCardinalPullDirection } from '../../utils/pullAxis';
 import { findNodeInScene, describeFiles } from './bridgeUtils';
 import type { McpCommands } from './types';
 
@@ -61,18 +62,33 @@ export const slipCommands: McpCommands = {
     if (typeof msg.fillInside === 'boolean') options.fillInside = msg.fillInside;
     if (typeof msg.splitCase === 'boolean') options.splitCase = msg.splitCase;
 
-    for (const key of ['plasterMm', 'plasterBudgetG', 'spareHeightMm', 'spareDiaMm', 'caseWallMm', 'natchDiaMm'] as const) {
+    for (const key of ['plasterMm', 'plasterBudgetG', 'spareHeightMm', 'spareDiaMm', 'caseWallMm'] as const) {
       const chk = checkPos(msg[key], key);
       if (!chk.ok) return chk;
       if (chk.value !== undefined) options[key] = chk.value;
     }
-    for (const key of ['freeboardMm', 'baseTaperDeg', 'draftDeg', 'shrinkPercent'] as const) {
+    for (const key of ['freeboardMm', 'baseTaperDeg', 'draftDeg', 'shrinkPercent', 'natchDiaMm'] as const) {
       const chk = checkNonNeg(msg[key], key);
       if (!chk.ok) return chk;
       if (chk.value !== undefined) options[key] = chk.value;
     }
-    const fillChk = checkNonNeg(msg.fillMm, 'fillMm');
-    if (!fillChk.ok) return fillChk;
+    if (msg.splitDeg !== undefined && msg.splitDeg !== null) {
+      const sd = num(msg.splitDeg);
+      if (sd === undefined) return { ok: false, error: 'splitDeg must be a finite number (degrees).' };
+      options.splitDeg = sd;
+    }
+    if (msg.pullDirection !== undefined && msg.pullDirection !== null) {
+      if (!isCardinalPullDirection(msg.pullDirection)) {
+        return { ok: false, error: "pullDirection must be '+z', '-z', '+x', '-x', '+y', or '-y'." };
+      }
+      if (msg.pullDirection !== '+z' && msg.apply === true) {
+        return { ok: false, error: "pull_direction other than '+z' exports STLs in the pull frame; rotate the master in the scene first if you also want apply=true." };
+      }
+      options.pullDirection = msg.pullDirection;
+    }
+    if (msg.fillMm !== undefined && msg.fillMm !== null) {
+      return { ok: false, error: 'fillMm is not a slip-mold option; use spare_height_mm to control the pour spare.' };
+    }
     const castWallChk = checkPos(msg.castWallMm, 'castWallMm');
     if (!castWallChk.ok) return castWallChk;
 
@@ -170,17 +186,28 @@ export const slipCommands: McpCommands = {
       }
       deg = parsed;
     }
-    if (msg.keep !== undefined && msg.keep !== null && msg.keep !== 'top' && msg.keep !== 'base') {
-      return { ok: false, error: "keep is 'top' (add material) or 'base' (remove material)." };
+    if (msg.keep !== undefined && msg.keep !== null && msg.keep !== 'top' && msg.keep !== 'base' && msg.keep !== 'centre' && msg.keep !== 'center') {
+      return { ok: false, error: "keep is 'top' (add material), 'base' (remove material), or 'centre'." };
+    }
+    const partingChk = checkNonNeg(msg.partingFromBaseMm, 'partingFromBaseMm');
+    if (!partingChk.ok) return partingChk;
+    if (msg.pullDirection !== undefined && msg.pullDirection !== null && !isCardinalPullDirection(msg.pullDirection)) {
+      return { ok: false, error: "pullDirection must be '+z', '-z', '+x', '-x', '+y', or '-y'." };
     }
     if (store.sceneGraph.castPrep?.draftDeg) return { ok: false, error: 'Prepare for Casting has already drafted the part; switch it off first (physics_set_cast_prep off: true).' };
     try {
-      const r = applyAddDraft(subject.ids, deg, msg.keep === 'base' ? 'remove' : 'add');
+      const mode = msg.keep === 'base' ? 'remove' : (msg.keep === 'centre' || msg.keep === 'center') ? 'centre' : 'add';
+      const pullDirection = isCardinalPullDirection(msg.pullDirection) ? msg.pullDirection : '+z';
+      const r = applyAddDraft(subject.ids, deg, mode, {
+        ...(partingChk.value !== undefined ? { partingFromBaseMm: partingChk.value } : {}),
+        pullDirection,
+      });
       if (r.error) return { ok: false, error: r.error };
       return {
         ok: true,
         draftDeg: deg,
-        keep: msg.keep === 'base' ? 'base' : 'top',
+        keep: mode === 'remove' ? 'base' : mode === 'centre' ? 'centre' : 'top',
+        pullDirection,
         partingZMm: +(r.partingZ * 1000).toFixed(2),
         drafted: r.drafted,
         ...(r.skipped.length ? { skipped: r.skipped } : {}),

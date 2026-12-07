@@ -29,3 +29,13 @@
 - **Intentional Product & API Conventions**:
   - **No "Download .nc" in Relief Carve UI**: Omitting a `.nc` download button in `ExportReliefCarveModal` is an intentional product choice (Mesh streams directly to the machine) — do not flag it as a bug or add one.
   - **JS `camelCase` vs Python `snake_case`**: `camelCase` in Mesh JS/TS/UI and `snake_case` in Python `physbox-mcp` tool signatures (translated to `camelCase` on the wire) is the intended convention. Only flag `camelCase` parameters *inside Python MCP tool signatures* as an inconsistency.
+
+## 5. Fabrication, casting & molding option design
+- **Check Sibling-Method Parity**: Whenever adding or updating a placement or geometry override (e.g. `sprue_at_mm`, `riser_at_mm`, `parting_from_base_mm`, `pull_direction`, `draft_mode`) on one casting/molding method, check whether sibling methods (`sand`, `lost-pla`, `rigid` clamshell, `silicone` pour box, `slip` cast, `add_draft`, `set_cast_prep`, and `physics_add_simulation(kind='mold_cast')` chains) should support it too — and wire it end-to-end (exporter → MCP bridge → UI panel → `~/physbox_mcp` → `mcp-docs.json` / `physics.json` → `systemInstructions.txt`).
+- **Never Silently Drop or Fall Back on Caller Options**:
+  - Every parameter validated in an MCP handler (`castCommands.ts`, `slipCommands.ts`, `moldWorkerClient.ts`) must actually be assigned to `options` or explicitly rejected with an actionable error.
+  - Reject invalid enum values instead of silently falling back to defaults, and accept common UK/US spelling variants (e.g. `'centre'` / `'center'`) where applicable.
+  - Emit a warning when a caller passes method-specific options that do not apply to the chosen method (e.g. sand-only args on `lost-pla`, or `placement='overlay'` on unsupported chains).
+- **Guard User-Placed Features Against Overlaps & Disabled-State Side Effects**:
+  - When two user-placed features can collide (e.g. `sprue_at_mm` and `riser_at_mm`), check clearance and warn if they overlap or leave an unprintable/unrammable wall.
+  - Gate optional feature overrides behind their enable flag (e.g. `riserWanted`) so disabled features never silently steer other geometry.

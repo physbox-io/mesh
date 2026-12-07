@@ -36,13 +36,15 @@ export interface CastPrepOptions {
   method: 'sand' | 'lost-pla';
   /** Degrees; ignored for lost PLA. 0 for no draft. */
   draftDeg: number;
-  draftMode: 'add' | 'remove';
+  draftMode: 'add' | 'remove' | 'centre';
   /** Break the edges at all. */
   edges: boolean;
   /** Outside chamfer in mm (the inside fillet is half again), or 'auto' to size from each part. */
   edgeSizeMm: number | 'auto';
   /** The parting plane, as the Mold dialog's Sand and Lost PLA tabs take it: mm above the part's base, or 'auto'. */
   partingFromBaseMm: number | 'auto';
+  /** Optional body IDs (and their descendants) to restrict prep to; omitted = all bodies in the scene. */
+  bodyIds?: string[];
 }
 
 export interface CastPrepReport {
@@ -163,9 +165,11 @@ export async function runCastPrep(opts: CastPrepOptions): Promise<CastPrepReport
 
     // --- Which bodies, and their originals -------------------------------
     const scene = store().sceneGraph;
+    const allowedIds = opts.bodyIds?.length ? new Set(opts.bodyIds) : null;
     const originals: CastPrep['originals'] = {};
     const skipped: CastPrep['skipped'] = [];
     for (const { node, world } of eachBody(scene)) {
+      if (allowedIds && !allowedIds.has(node.id)) continue;
       const why = whyNotPrepped(node, world);
       if (why) {
         // A body with nothing solid (the ground) is not worth a line in the report.
@@ -179,7 +183,22 @@ export async function runCastPrep(opts: CastPrepOptions): Promise<CastPrepReport
       return { ok: false, error: 'There is no solid part in the scene to prepare.', treated: 0, draftDeg: 0, edges: null, sharpEdges: 0, skipped: skipped.map(({ name, reason }) => ({ name, reason })) };
     }
 
-    const partingZ = sand ? await findPartingZAsync(scene, opts.partingFromBaseMm) : 0;
+    const partingScene = allowedIds
+      ? {
+          ...scene,
+          nodes: (function filterNodes(nodes: SceneNode[]): SceneNode[] {
+            const out: SceneNode[] = [];
+            for (const n of nodes) {
+              const kids = n.children?.length ? filterNodes(n.children) : [];
+              if (allowedIds.has(n.id) || kids.length > 0) {
+                out.push(allowedIds.has(n.id) ? n : { ...n, geoms: [], children: kids });
+              }
+            }
+            return out;
+          })(scene.nodes),
+        }
+      : scene;
+    const partingZ = sand ? await findPartingZAsync(partingScene, opts.partingFromBaseMm) : 0;
     store().beginCastPrep({ draftDeg: 0, draftMode: opts.draftMode, partingZ, edges: null, originals, skipped, sharpEdges: 0 });
 
     // --- Edges -----------------------------------------------------------

@@ -16,6 +16,7 @@ import { selectionSoups, splitOffThread, testAssemblyOffThread } from '../../uti
 import { filamentSpec } from '../../utils/filaments';
 import { exportPrintFiles } from '../../utils/printExport';
 import { isBoughtIn } from '../../utils/boughtIn';
+import { isCardinalPullDirection } from '../../utils/pullAxis';
 import { findNodeInScene, describeFiles } from './bridgeUtils';
 import type { McpCommands } from './types';
 import type { SceneNode } from '../../types/scene';
@@ -79,10 +80,20 @@ export const castCommands: McpCommands = {
     }
     const floorChk = checkPos(msg.floorMm, 'floorMm');
     if (!floorChk.ok) return floorChk;
-    for (const key of ['clearanceMm', 'grooveMm', 'freeboardMm'] as const) {
+    if (floorChk.value !== undefined && options.baseMm === undefined) options.baseMm = floorChk.value;
+    for (const key of ['clearanceMm', 'grooveMm', 'freeboardMm', 'rimMm'] as const) {
       const chk = checkNonNeg(msg[key], key);
       if (!chk.ok) return chk;
       if (chk.value !== undefined) options[key] = chk.value;
+    }
+    if (msg.pullDirection !== undefined && msg.pullDirection !== null) {
+      if (!isCardinalPullDirection(msg.pullDirection)) {
+        return { ok: false, error: "pullDirection must be '+z', '-z', '+x', '-x', '+y', or '-y'." };
+      }
+      if (msg.pullDirection !== '+z' && msg.apply === true) {
+        return { ok: false, error: "pull_direction other than '+z' exports STLs in the pull frame; rotate the master in the scene first if you also want apply=true." };
+      }
+      options.pullDirection = msg.pullDirection;
     }
     if (msg.shape !== undefined && msg.shape !== null) {
       if (msg.shape !== 'fit' && msg.shape !== 'round' && msg.shape !== 'box') {
@@ -91,9 +102,7 @@ export const castCommands: McpCommands = {
       options.shape = msg.shape;
     }
     if (msg.parting !== undefined && msg.parting !== null) {
-      if (msg.parting !== 'auto' && msg.parting !== 'bottom' && msg.parting !== 'mid' && msg.parting !== 'top') {
-        return { ok: false, error: "parting is 'auto', 'bottom', 'mid' or 'top'." };
-      }
+      return { ok: false, error: 'Silicone pour boxes are open-top and do not take a parting option.' };
     }
     if (typeof msg.splitSleeve === 'boolean') options.splitSleeve = msg.splitSleeve;
     // A hole through the silicone and what it is for; `pin` is the older
@@ -219,6 +228,28 @@ export const castCommands: McpCommands = {
       && !(Array.isArray(msg.riserAtMm) && msg.riserAtMm.length >= 2 && msg.riserAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v)))) {
       return { ok: false, error: 'riser_at_mm is [x, y] in scene mm.' };
     }
+    const ventDia = checkNonNeg(msg.ventDiaMm, 'ventDiaMm');
+    if (!ventDia.ok) return ventDia;
+    const maxVents = checkNonNeg(msg.maxVents, 'maxVents');
+    if (!maxVents.ok) return maxVents;
+    let draftMode: 'add' | 'remove' | 'centre' | undefined;
+    if (msg.draftMode !== undefined && msg.draftMode !== null) {
+      const dm = msg.draftMode === 'center' ? 'centre' : msg.draftMode;
+      if (dm !== 'add' && dm !== 'remove' && dm !== 'centre') {
+        return { ok: false, error: "draftMode must be 'add', 'remove', or 'centre'." };
+      }
+      draftMode = dm;
+    }
+    let riserType: 'blind' | 'open' | undefined;
+    if (msg.riserType !== undefined && msg.riserType !== null) {
+      if (msg.riserType !== 'blind' && msg.riserType !== 'open') {
+        return { ok: false, error: "riserType must be 'blind' or 'open'." };
+      }
+      riserType = msg.riserType;
+    }
+    if (msg.pullDirection !== undefined && msg.pullDirection !== null && !isCardinalPullDirection(msg.pullDirection)) {
+      return { ok: false, error: "pullDirection must be '+z', '-z', '+x', '-x', '+y', or '-y'." };
+    }
     const options = {
       ...DEFAULT_CAST_OPTIONS,
       // `metal` is what the MCP tool calls it; `metalId` is what the
@@ -238,6 +269,14 @@ export const castCommands: McpCommands = {
       ...(copeDrag.value !== undefined ? { copeDragHeightMm: copeDrag.value } : {}),
       // The Sand tab starts with 2° on the pattern; Lost PLA with none.
       draftDeg: draftChk.value !== undefined ? draftChk.value : msg.method === 'lost-pla' ? 0 : DEFAULT_TAB_DRAFT.sand,
+      ...(draftMode ? { draftMode } : {}),
+      ...(riserType ? { riserType } : {}),
+      ...(typeof msg.pouringCup === 'boolean' ? { pouringCup: msg.pouringCup } : {}),
+      ...(typeof msg.splitPattern === 'boolean' ? { splitPattern: msg.splitPattern } : {}),
+      ...(isCardinalPullDirection(msg.pullDirection) ? { pullDirection: msg.pullDirection } : {}),
+      ...(typeof msg.includeVents === 'boolean' ? { includeVents: msg.includeVents } : {}),
+      ...(ventDia.value !== undefined ? { ventDiaMm: ventDia.value } : {}),
+      ...(maxVents.value !== undefined ? { maxVents: Math.round(maxVents.value) } : {}),
       ...(shrinkChk.value !== undefined ? { shrinkPercent: shrinkChk.value } : {}),
     };
     // On the export worker, as the Sand and Lost PLA tabs run it: finding
@@ -253,17 +292,27 @@ export const castCommands: McpCommands = {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
     if (!result.success) return { ok: false, error: result.error || 'The cast pattern could not be generated.', warnings: result.warnings ?? [] };
+    const warnings = [...(result.warnings ?? [])];
+    if (result.summary.method === 'lost-pla' && copeDrag.value !== undefined && copeDrag.value > 0) {
+      warnings.push('Ignored sand-only option cope_drag_height_mm for lost-PLA.');
+    }
     // physics_add_simulation's sand and lost-PLA chains simulate this pattern next.
     rememberCastOptions(options);
+    const outFiles: Array<{ name: string; bytes: Uint8Array }> = [
+      { name: result.summary.method === 'lost-pla' ? 'burnout-pattern.stl' : 'cast-pattern.stl', bytes: result.patternStl },
+    ];
+    if (result.copeStl && result.dragStl) {
+      outFiles.push(
+        { name: 'cast-pattern-cope.stl', bytes: result.copeStl },
+        { name: 'cast-pattern-drag.stl', bytes: result.dragStl },
+      );
+    }
     return {
       ok: true,
       molded: { label: subject.label, ids: subject.ids },
       summary: result.summary,
-      warnings: result.warnings ?? [],
-      files: describeFiles(
-        [{ name: result.summary.method === 'lost-pla' ? 'burnout-pattern.stl' : 'cast-pattern.stl', bytes: result.patternStl }],
-        msg.includeFiles !== false
-      ),
+      warnings,
+      files: describeFiles(outFiles, msg.includeFiles !== false),
     };
   },
     /*
@@ -271,7 +320,7 @@ export const castCommands: McpCommands = {
      * breaks on every part, and for sand, draft baked in. See
      * utils/castPrep.ts.
      */
-  SET_CAST_PREP: async (msg, { store }) => {
+  SET_CAST_PREP: async (msg, { store, toId }) => {
     try {
       if (msg.off === true) {
         if (!store.sceneGraph.castPrep) return { ok: true, on: false, note: 'Prep was not on.' };
@@ -293,8 +342,9 @@ export const castCommands: McpCommands = {
         }
         return { ok: false, error: "method is 'sand' or 'lost-pla'." };
       }
-      if (msg.draftMode !== undefined && msg.draftMode !== null && msg.draftMode !== 'add' && msg.draftMode !== 'remove') {
-        return { ok: false, error: "draftMode is 'add' or 'remove'." };
+      const normPrepDraftMode = msg.draftMode === 'center' ? 'centre' : msg.draftMode;
+      if (normPrepDraftMode !== undefined && normPrepDraftMode !== null && normPrepDraftMode !== 'add' && normPrepDraftMode !== 'remove' && normPrepDraftMode !== 'centre') {
+        return { ok: false, error: "draftMode is 'add', 'remove', or 'centre'." };
       }
       let draftDeg = 2;
       if (msg.draftDeg !== undefined && msg.draftDeg !== null) {
@@ -317,16 +367,43 @@ export const castCommands: McpCommands = {
         }
         partingFromBaseMm = msg.partingFromBaseMm;
       }
+      let bodyIds: string[] | undefined;
+      const rawTarget = msg.masterId ?? msg.bodyId;
+      if (rawTarget !== undefined && rawTarget !== null) {
+        if (typeof rawTarget !== 'string') return { ok: false, error: 'masterId/bodyId must be a string.' };
+        const resolveId = (v: unknown) => (toId ? toId(v) : v);
+        const subject = mcpMoldSubject(store.sceneGraph, rawTarget, (id) => findNodeInScene(store.sceneGraph.nodes, resolveId(id) as string));
+        if ('error' in subject) return { ok: false, error: subject.error };
+        const collectSubtreeIds = (nodes: SceneNode[], out: Set<string>) => {
+          for (const n of nodes) {
+            out.add(n.id);
+            if (n.children?.length) collectSubtreeIds(n.children, out);
+          }
+        };
+        const idSet = new Set<string>();
+        collectSubtreeIds(subject.scene.nodes, idSet);
+        bodyIds = [...idSet];
+      }
       const method = msg.method === 'lost-pla' ? 'lost-pla' : 'sand';
+      const extraWarnings: string[] = [];
+      if (method === 'lost-pla' && msg.draftDeg !== undefined && msg.draftDeg !== null && draftDeg > 0) {
+        extraWarnings.push('Ignored draft_deg for lost-PLA (burnout patterns do not need draft).');
+      }
+      if (msg.edges === false && msg.edgeSizeMm !== undefined && msg.edgeSizeMm !== null && msg.edgeSizeMm !== 'auto') {
+        extraWarnings.push('Ignored edge_size_mm because edges is false.');
+      }
       const report = await runCastPrep({
         method,
         draftDeg,
-        draftMode: msg.draftMode === 'remove' ? 'remove' : 'add',
+        draftMode: normPrepDraftMode === 'remove' ? 'remove' : normPrepDraftMode === 'centre' ? 'centre' : 'add',
         edges: msg.edges !== false,
         edgeSizeMm,
         partingFromBaseMm,
+        ...(bodyIds ? { bodyIds } : {}),
       });
-      return report.ok ? { ...report, on: true } : report;
+      if (!report.ok) return report;
+      const warnings = [...extraWarnings, ...(report.warnings ?? [])];
+      return { ...report, on: true, ...(warnings.length ? { warnings } : {}) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

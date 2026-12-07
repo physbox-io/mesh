@@ -23,6 +23,7 @@
 import type { ManifoldToplevel, CrossSection, Manifold } from 'manifold-3d';
 import { castMaterial, castWeightG, isSiliconeId, mixGrams, type SiliconeId } from './castMaterials';
 import { trappedAirInSoup } from './trappedAir';
+import { rotateTrisToPullZ, type CardinalPullDirection } from './pullAxis';
 import { cleanManifoldMesh } from './printedMesh';
 
 /** Starts the pour box's warning of air held at other high points; the Silicone chain vents them and drops it. */
@@ -80,6 +81,8 @@ export interface PourBoxOptions {
    */
   splitSleeve: boolean;
   silicone: SiliconeId;
+  /** Pour/pull axis (default '+z'). Rotates the master so this axis points up (+Z) before building the box. */
+  pullDirection?: CardinalPullDirection;
 }
 
 export const DEFAULT_POUR_BOX_OPTIONS: PourBoxOptions = {
@@ -590,9 +593,12 @@ function buildSplitPourSleeve(
  * Builds the pour box round a master given as a triangle soup in mm, Z up.
  * Throws when the master is empty.
  */
-export function buildPourBox(wasm: ManifoldToplevel, masterSoup: ArrayLike<number>, partial: Partial<PourBoxOptions> = {}): PourBox {
+export function buildPourBox(wasm: ManifoldToplevel, rawMasterSoup: ArrayLike<number>, partial: Partial<PourBoxOptions> = {}): PourBox {
   const o = { ...DEFAULT_POUR_BOX_OPTIONS, ...partial };
-  if (masterSoup.length < 9) throw new Error('The master has no geometry to build a pour box round.');
+  if (rawMasterSoup.length < 9) throw new Error('The master has no geometry to build a pour box round.');
+  const masterSoup = o.pullDirection && o.pullDirection !== '+z'
+    ? rotateTrisToPullZ(rawMasterSoup, o.pullDirection)
+    : rawMasterSoup;
   const warnings: string[] = [];
   let cover = Math.max(1, o.coverMm);
   const wall = Math.max(0.8, o.wallMm);

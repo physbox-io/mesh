@@ -601,9 +601,9 @@ export interface MetalChain {
  */
 export async function metalChain(scene: SceneGraph, options: Partial<CastOptions>): Promise<ChainResult<MetalChain>> {
   const wasm = await loadManifold();
-  const withGating = generateCastPattern(scene, options);
+  const withGating = generateCastPattern(scene, { ...options, splitPattern: false });
   if (!withGating.success) return { ok: false, error: withGating.error ?? 'The pattern could not be made.' };
-  const partOnly = generateCastPattern(scene, { ...options, addGating: false });
+  const partOnly = generateCastPattern(scene, { ...options, addGating: false, splitPattern: false });
   if (!partOnly.success) return { ok: false, error: partOnly.error ?? 'The pattern could not be made.' };
   const s = withGating.summary;
   const lostPla = s.method === 'lost-pla';

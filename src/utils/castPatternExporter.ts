@@ -36,10 +36,12 @@
 // export carries them too; this reads `scene.castPrep` only to part where the
 // draft was tapered from.
 
+import * as THREE from 'three';
 import type { SceneGraph } from '../types/scene';
 import { collectSceneTriangles } from './contourSliceExporter';
 import { draftTriangles } from './castPrep';
 import { sampleColumns } from './partColumns';
+import { rotateTrisToPullZ, type CardinalPullDirection } from './pullAxis';
 
 import { castMaterial, castMetal } from './castMaterials';
 import { thinnestWall } from './dfm';
@@ -105,6 +107,8 @@ export interface CastOptions {
    * draft into the model, so it is never applied twice.
    */
   draftDeg: number;
+  /** How pattern draft tapers: 'add' (default, grows at parting), 'remove' (shrinks away from parting), or 'centre' (half each). */
+  draftMode?: 'add' | 'remove' | 'centre';
   /** Shrink allowance to grow the pattern by, %, in place of the metal's own. */
   shrinkPercent?: number;
   /**
@@ -123,6 +127,20 @@ export interface CastOptions {
    * the sprue).
    */
   riserAtMm?: [number, number] | null;
+  /** Sand only: 'blind' (default, 1.5x diameter capped at cope top) or 'open' (extends flush to cope top). */
+  riserType?: 'blind' | 'open';
+  /** Sand only: flare a pouring cup / basin at the top of the downsprue. */
+  pouringCup?: boolean;
+  /** Sand only: split a mid-parted pattern at the parting plane into cope & drag halves lying flat on Z = 0. */
+  splitPattern?: boolean;
+  /** Pull / pour axis (default '+z'). Rotates the part into the canonical +Z pull frame before planning. */
+  pullDirection?: CardinalPullDirection;
+  /** Lost PLA only: whether to add automatic air-vent rods (default true). */
+  includeVents?: boolean;
+  /** Lost PLA only: override vent rod diameter in mm (0 = auto 3-4 mm). */
+  ventDiaMm?: number;
+  /** Lost PLA only: maximum number of vent rods to place (default 12). */
+  maxVents?: number;
 }
 
 export const DEFAULT_CAST_OPTIONS: CastOptions = {
@@ -225,14 +243,22 @@ export interface CastSummary {
   investmentWaterG: number;
   /** Lost PLA only: roughly what the pattern costs in filament, grams. */
   patternPlasticG: number;
+  /** Sand: true when splitPattern split the pattern into cope and drag halves at the parting plane. */
+  splitPattern?: boolean;
+  /** Pull direction used for analysis & pattern orientation. */
+  pullDirection?: CardinalPullDirection;
 }
 
 export interface CastResult {
   success: boolean;
   error?: string;
   warnings: string[];
-  /** The pattern, gating and all, as a binary STL to print. */
+  /** The pattern, gating and all, as a binary STL to print (plated cope+drag pair when splitPattern is true). */
   patternStl: Uint8Array;
+  /** Sand with splitPattern=true: cope half lying flat on Z = 0. */
+  copeStl?: Uint8Array;
+  /** Sand with splitPattern=true: drag half flipped flat on Z = 0. */
+  dragStl?: Uint8Array;
   summary: CastSummary;
 }
 
@@ -240,7 +266,7 @@ export interface CastResult {
 function draftSolids(
   part: Float64Array,
   solidIds: number[],
-  p: { deg: number; mode: 'add' | 'remove'; partingZ: number },
+  p: { deg: number; mode: 'add' | 'remove' | 'centre'; partingZ: number },
 ): { part: Float64Array; solidIds: number[] } {
   const bySolid = new Map<number, number[]>();
   for (let t = 0, i = 0; i + 8 < part.length; i += 9, t++) {
@@ -523,12 +549,19 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
   const metal = opts.shrinkPercent !== undefined && opts.shrinkPercent >= 0
     ? { ...baseMetal, shrinkPercent: opts.shrinkPercent }
     : baseMetal;
+  const pullDirection: CardinalPullDirection = opts.pullDirection ?? '+z';
   // Draft the model already carries, or what this pattern is given.
-  const bakedDraft = scene.castPrep?.draftDeg ?? 0;
+  // Prepare for Casting always drafts along +Z, so ignore it when pulling along another axis.
+  const bakedDraft = pullDirection === '+z' ? (scene.castPrep?.draftDeg ?? 0) : 0;
   const patternDraft = bakedDraft > 0 ? 0 : Math.max(0, Math.min(10, opts.draftDeg || 0));
   const lostPla = opts.method === 'lost-pla';
   const methodLabel = CAST_METHODS.find((m) => m.id === opts.method)?.label ?? CAST_METHODS[0].label;
   const warnings: string[] = [];
+  if (pullDirection !== '+z' && (scene.castPrep?.draftDeg ?? 0) > 0) {
+    warnings.push(
+      `Prepare for Casting drafted along +Z, which does not match pull_direction='${pullDirection}'; switch cast prep off or pull along '+z'.`,
+    );
+  }
 
   const fail = (error: string): CastResult => ({
     success: false,
@@ -568,11 +601,25 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
   });
 
   const collected = collectSceneTriangles(scene);
-  const { tris: sceneTris, skipped, warnings: sceneWarnings } = collected;
+  const { tris: rawSceneTris, skipped, warnings: sceneWarnings } = collected;
+  const sceneTris = pullDirection === '+z' ? rawSceneTris : rotateTrisToPullZ(rawSceneTris, pullDirection);
   let solidIds = collected.solidIds;
   warnings.push(...sceneWarnings);
   if (skipped.length > 0) warnings.push(`Skipped (no solid volume to cast): ${skipped.join(', ')}.`);
   if (sceneTris.length === 0) return fail('No solid geometry found in the scene to cast.');
+
+  if (lostPla) {
+    const ignoredSand: string[] = [];
+    if (opts.riserDiaMm > 0) ignoredSand.push('riser_dia_mm');
+    if (opts.riserAtMm) ignoredSand.push('riser_at_mm');
+    if (opts.partingFromBaseMm !== 'auto' && opts.partingFromBaseMm > 0) ignoredSand.push('parting_from_base_mm');
+    if (opts.riserType) ignoredSand.push('riser_type');
+    if (opts.splitPattern) ignoredSand.push('split_pattern');
+    if (opts.pouringCup) ignoredSand.push('pouring_cup');
+    if (ignoredSand.length > 0) {
+      warnings.push(`Ignored sand-only option(s) for lost-PLA: ${ignoredSand.join(', ')}.`);
+    }
+  }
 
   // Scene units are metres; the part sits at its own place in the world, so it
   // is dropped to a base of Z = 0 and centred in X and Y for the pattern.
@@ -738,7 +785,7 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
   };
 
   let parting: number;
-  const preppedDraft = scene.castPrep && scene.castPrep.draftDeg > 0 ? scene.castPrep : null;
+  const preppedDraft = pullDirection === '+z' && scene.castPrep && scene.castPrep.draftDeg > 0 ? scene.castPrep : null;
   if (preppedDraft) {
     // The walls were tapered away from one plane; parting anywhere else puts
     // the drafted walls the wrong way round on one side of it.
@@ -759,6 +806,11 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     }
   } else if (opts.partingFromBaseMm === 'auto') {
     parting = findAutoParting();
+  } else if (opts.partingFromBaseMm > partH) {
+    parting = partH;
+    warnings.push(
+      `Parting plane ${opts.partingFromBaseMm.toFixed(1)} mm exceeds part height (${partH.toFixed(1)} mm); clamped to ${partH.toFixed(1)} mm.`,
+    );
   } else {
     parting = Math.max(0, opts.partingFromBaseMm);
   }
@@ -786,7 +838,8 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
   // casting is the drafted shape, so its volume is measured again.
   let draftPartW = partW, draftPartD = partD, draftPartH = partH;
   if (patternDraft > 0) {
-    const drafted = draftSolids(part, solidIds, { deg: patternDraft, mode: 'add', partingZ: lostPla ? 0 : parting });
+    const draftMode = opts.draftMode ?? 'add';
+    const drafted = draftSolids(part, solidIds, { deg: patternDraft, mode: draftMode, partingZ: lostPla ? 0 : parting });
     part = drafted.part;
     solidIds = drafted.solidIds;
     partVolumeMm3 = triSoupVolume(part, solidIds);
@@ -1184,34 +1237,44 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     const gateG = { x: gateAtPart.x * grow, y: gateAtPart.y * grow };
     const sprueG = { x: sprueAt.x * grow, y: sprueAt.y * grow };
     gateAt.x = gateG.x; gateAt.y = gateG.y;
-    // Downsprue, from the bed up to the top of the cope. The pattern prints as
-    // one piece standing on Z = 0, and started at a parting plane above that
-    // the sprue, and the runner hung off it, printed in mid-air. Below the
-    // plane it moulds a sprue well in the drag, which is no harm: it catches
-    // the first, coldest metal down. When the sprue itself is slender (< ⌀6 mm),
-    // flare its sprue-well base to at least ⌀6 mm (`~28 mm²`) with a 45° step so
-    // the column cannot peel off the print bed and still draws out of the drag.
+    // Downsprue, from the bed up to the top of the cope, with a gentle 1.5°
+    // foundry taper widening toward the cope top so it draws cleanly from
+    // rammed sand and resists aspiration. Below the parting plane it moulds a
+    // sprue well in the drag; slender sprues (< ⌀6 mm) flare their foot for bed
+    // grip. Optional pouring cup flares a basin at the cope top.
     const sprueR = sprueDia / 2;
     const sprueFootR = Math.max(sprueR, Math.min(3.5, Math.max(sprueR, 3.0)));
     const flareRoom = partingZ > 1.0 ? Math.min(partingZ * 0.5, sprueTop * 0.25) : Math.min(2.0, sprueTop * 0.25);
+    const copeSprueH = Math.max(0, sprueTop - partingZ);
+    const sprueTaperR = sprueR + Math.min(sprueR * 0.35, copeSprueH * Math.tan((1.5 * Math.PI) / 180));
+    const sandCupH = opts.pouringCup ? Math.min(copeSprueH * 0.4, Math.max(8, Math.min(sprueDia * 1.4, 16))) : 0;
+    const sandCupR = opts.pouringCup ? Math.max(9, sprueTaperR + Math.min(2 * sprueR, 10)) : sprueTaperR;
+    const sprueStopsSand: Array<{ z: number; r: number }> = [];
     if (sprueFootR > sprueR + 0.05 && flareRoom >= sprueFootR - sprueR + 0.4) {
       const footFlat = 0.4;
-      appendRevolutionStack(
-        pat,
-        sprueG.x,
-        sprueG.y,
-        [
-          { z: 0, r: sprueFootR },
-          { z: footFlat, r: sprueFootR },
-          { z: footFlat + (sprueFootR - sprueR), r: sprueR },
-          { z: sprueTop, r: sprueR },
-        ],
-        24,
+      sprueStopsSand.push(
+        { z: 0, r: sprueFootR },
+        { z: footFlat, r: sprueFootR },
+        { z: footFlat + (sprueFootR - sprueR), r: sprueR },
       );
     } else {
-      appendCylinder(pat, sprueG.x, sprueG.y, 0, sprueTop, sprueR);
+      sprueStopsSand.push({ z: 0, r: sprueR });
     }
-    gatingVolumeMm3 += (Math.PI * sprueDia * sprueDia * sprueTop) / 4;
+    if (partingZ > sprueStopsSand[sprueStopsSand.length - 1].z + 0.2 && partingZ < sprueTop - 0.2) {
+      sprueStopsSand.push({ z: partingZ, r: sprueR });
+    }
+    if (sandCupH > 0.5 && sprueTop - sandCupH > sprueStopsSand[sprueStopsSand.length - 1].z + 0.2) {
+      const cupBaseR = sprueR + ((sprueTop - sandCupH - partingZ) / Math.max(copeSprueH, 1e-6)) * (sprueTaperR - sprueR);
+      sprueStopsSand.push({ z: sprueTop - sandCupH, r: Math.max(sprueR, cupBaseR) });
+      sprueStopsSand.push({ z: sprueTop, r: sandCupR });
+    } else {
+      sprueStopsSand.push({ z: sprueTop, r: sprueTaperR });
+    }
+    appendRevolutionStack(pat, sprueG.x, sprueG.y, sprueStopsSand, 24);
+    for (let i = 0; i + 1 < sprueStopsSand.length; i++) {
+      const lo = sprueStopsSand[i], hi = sprueStopsSand[i + 1];
+      gatingVolumeMm3 += (Math.PI * (hi.z - lo.z) * (lo.r * lo.r + lo.r * hi.r + hi.r * hi.r)) / 3;
+    }
     rigTopZ = Math.max(rigTopZ, sprueTop);
     // Runner along the parting plane, from the sprue to the gate — with a short
     // overlap bite into the rim of the part so it fuses cleanly without an
@@ -1256,8 +1319,11 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       // When Cope + Drag height is set, keep a blind riser inside the cope if it
       // fits, or cap it at the cope top so it strikes off flush with the sprue.
       const rawRiserH = riserDia * 1.5;
-      const riserH = halfFlaskMm > 0 ? Math.min(rawRiserH, halfFlaskMm) : rawRiserH;
-      if (halfFlaskMm > 0 && rawRiserH > halfFlaskMm + 0.5) {
+      const openRiserH = Math.max(sprueTop - partingZ, rawRiserH);
+      const riserH = opts.riserType === 'open'
+        ? (halfFlaskMm > 0 ? halfFlaskMm : openRiserH)
+        : (halfFlaskMm > 0 ? Math.min(rawRiserH, halfFlaskMm) : rawRiserH);
+      if (opts.riserType !== 'open' && halfFlaskMm > 0 && rawRiserH > halfFlaskMm + 0.5) {
         warnings.push(
           `Riser height capped at ${Math.round(halfFlaskMm)} mm (open riser flush with the cope top) to fit the ${Math.round(opts.copeDragHeightMm)} mm Cope + Drag flask.`
         );
@@ -1279,7 +1345,7 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       }
       rigTopZ = Math.max(rigTopZ, partingZ + riserH);
     }
-    if (floatingRunner) {
+    if (floatingRunner && !opts.splitPattern) {
       warnings.push(
         `The parting plane at ${parting.toFixed(1)} mm lifts the gating runners above the print bed; enable slicer supports under the runners (or print the pattern split at the parting plane).`
       );
@@ -1414,8 +1480,10 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     // so the sprue's own pocket reads as open and only the others are vented.
     // Rods are 3 to 4 mm: thinner printed rods snap while the flask is
     // invested. Only a feature finer than that gets a finer rod (below).
-    const ventDia = Math.max(3, Math.min(4, sprueDia * 0.35));
+    const ventDia = opts.ventDiaMm && opts.ventDiaMm > 0 ? opts.ventDiaMm : Math.max(3, Math.min(4, sprueDia * 0.35));
     const ventR = ventDia / 2;
+    const maxVents = opts.maxVents !== undefined && opts.maxVents >= 0 ? Math.round(opts.maxVents) : MAX_BURNOUT_VENTS;
+    const wantVents = opts.includeVents !== false && maxVents > 0;
     const cavity: number[] = Array.from(part);
     const cavityIds: number[] = solidIds.length * 9 >= part.length ? solidIds.slice(0, part.length / 9) : new Array(part.length / 9).fill(0);
     const before = cavity.length;
@@ -1443,26 +1511,28 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       if (r < MIN_VENT_R_MM) return 'too-fine' as const;
       return Math.hypot((xPart - attX) * grow, (yPart - attY) * grow) >= sprueR * 1.35 + r + SPRUE_GAP_MM ? 'ok' as const : 'blocked' as const;
     };
-    const plan = planBurnoutVents(
-      Float64Array.from(cavity),
-      rigTopZ / grow,
-      {
-        minDepthMm: MIN_BURNOUT_POCKET_MM / grow,
-        minAirMm3: MIN_BURNOUT_AIR_MM3 / (grow * grow * grow),
-        maxVents: MAX_BURNOUT_VENTS,
-        farEndMm: Math.max(25, 5 * sprueDia) / grow,
-        fits,
-      },
-      cavityIds,
-    );
+    const plan = wantVents
+      ? planBurnoutVents(
+          Float64Array.from(cavity),
+          rigTopZ / grow,
+          {
+            minDepthMm: MIN_BURNOUT_POCKET_MM / grow,
+            minAirMm3: MIN_BURNOUT_AIR_MM3 / (grow * grow * grow),
+            maxVents,
+            farEndMm: Math.max(25, 5 * sprueDia) / grow,
+            fits,
+          },
+          cavityIds,
+        )
+      : { vents: [], unventable: [], tooFine: [], leftOver: 0, leftOverAt: [], unreached: [] };
     unventedPockets = plan.unventable.length + plan.tooFine.length;
     const placeOf = (p: { x: number; y: number; z: number }) => `${(p.z * grow).toFixed(0)} mm up at (${(p.x * grow).toFixed(0)}, ${(p.y * grow).toFixed(0)})`;
     const listed = (ps: { x: number; y: number; z: number }[]) => ps.slice(0, 3).map(placeOf).join('; ') + (ps.length > 3 ? '; and more' : '');
     if (plan.leftOver > 0) {
       const where = plan.leftOverAt.length ? ` Unvented: ${listed(plan.leftOverAt)}.` : '';
       warnings.push(
-        (plan.vents.length >= MAX_BURNOUT_VENTS
-          ? `Air is trapped in ${plan.vents.length + plan.leftOver} places; the ${MAX_BURNOUT_VENTS} deepest are vented.`
+        (plan.vents.length >= maxVents
+          ? `Air is trapped in ${plan.vents.length + plan.leftOver} places; the ${maxVents} deepest are vented.`
           : `Air is trapped in more places than could be vented (${plan.vents.length} vented).`) +
         `${where} Turning the part to stand another way may trap less.`
       );
@@ -1612,17 +1682,37 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     );
   }
 
+  // Optional split at the parting plane (Sand): clips into cope & drag halves,
+  // caps the cut plane, and lays both halves flat on Z = 0 side by side.
+  let outPat: number[] = pat;
+  let copeStl: Uint8Array | undefined;
+  let dragStl: Uint8Array | undefined;
+  let didSplitPattern = false;
+  if (!lostPla && opts.splitPattern) {
+    if (partingZ > 0.5 && partingZ < gPartH - 0.5) {
+      const split = splitSoupAtZ(pat, partingZ);
+      if (split.cope.length > 0 && split.drag.length > 0) {
+        copeStl = trisToBinaryStl(split.cope);
+        dragStl = trisToBinaryStl(split.drag);
+        outPat = split.plated;
+        didSplitPattern = true;
+      }
+    } else {
+      warnings.push('Pattern is already parted at the base/top; split_pattern is not needed.');
+    }
+  }
+
   // Check actual Z = 0 bed contact of the pattern so masters balancing on curved
   // bottoms, gear teeth, or tiny legs (< 12 mm²) get a clear brim/raft warning
   // before breaking a nozzle on layer 1.
   {
     let bedAreaMm2 = 0;
-    for (let i = 0; i + 8 < pat.length; i += 9) {
-      const z0 = pat[i + 2], z1 = pat[i + 5], z2 = pat[i + 8];
+    for (let i = 0; i + 8 < outPat.length; i += 9) {
+      const z0 = outPat[i + 2], z1 = outPat[i + 5], z2 = outPat[i + 8];
       if (z0 > 0.25 && z1 > 0.25 && z2 > 0.25) continue;
       if (Math.max(z0, z1, z2) > 0.25) continue;
-      const ux = pat[i + 3] - pat[i], uy = pat[i + 4] - pat[i + 1], uz = z1 - z0;
-      const vx = pat[i + 6] - pat[i], vy = pat[i + 7] - pat[i + 1], vz = z2 - z0;
+      const ux = outPat[i + 3] - outPat[i], uy = outPat[i + 4] - outPat[i + 1], uz = z1 - z0;
+      const vx = outPat[i + 6] - outPat[i], vy = outPat[i + 7] - outPat[i + 1], vz = z2 - z0;
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
       const len = Math.hypot(nx, ny, nz);
       if (len > 1e-12 && nz / len < -0.85) bedAreaMm2 += len / 2;
@@ -1634,12 +1724,14 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     }
   }
 
-  const patternStl = trisToBinaryStl(pat);
+  const patternStl = trisToBinaryStl(outPat);
 
   return {
     success: true,
     warnings,
     patternStl,
+    ...(copeStl ? { copeStl } : {}),
+    ...(dragStl ? { dragStl } : {}),
     summary: {
       method: opts.method,
       methodLabel,
@@ -1671,6 +1763,197 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       investmentPowderG,
       investmentWaterG,
       patternPlasticG,
+      ...(didSplitPattern ? { splitPattern: true } : {}),
+      ...(pullDirection !== '+z' ? { pullDirection } : {}),
     },
   };
+}
+
+/**
+ * Splits a closed triangle soup at Z = zCut into capped cope (z >= zCut, shifted
+ * to Z = 0) and drag (z <= zCut, rotated 180° around X so its parting face sits
+ * on Z = 0), plus a plated side-by-side layout.
+ */
+function splitSoupAtZ(tris: number[], zCut: number): { cope: number[]; drag: number[]; plated: number[] } {
+  const EPS = 1e-6;
+  const copeRaw: number[] = [];
+  const dragRaw: number[] = [];
+  const segs: Array<[number, number, number, number]> = [];
+
+  const pushTri = (dst: number[], a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (nx * nx + ny * ny + nz * nz < 1e-14) return;
+    dst.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+  };
+  const lerp = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    zCut,
+  ];
+
+  for (let i = 0; i + 8 < tris.length; i += 9) {
+    const pts: [number, number, number][] = [
+      [tris[i], tris[i + 1], tris[i + 2]],
+      [tris[i + 3], tris[i + 4], tris[i + 5]],
+      [tris[i + 6], tris[i + 7], tris[i + 8]],
+    ];
+    const d = pts.map((p) => p[2] - zCut);
+    // Coplanar triangles on zCut route by normal (downward -> cope bottom, upward -> drag top).
+    if (Math.abs(d[0]) <= EPS && Math.abs(d[1]) <= EPS && Math.abs(d[2]) <= EPS) {
+      const ux = pts[1][0] - pts[0][0], uy = pts[1][1] - pts[0][1];
+      const vx = pts[2][0] - pts[0][0], vy = pts[2][1] - pts[0][1];
+      const nz = ux * vy - uy * vx;
+      pushTri(nz < 0 ? copeRaw : dragRaw, pts[0], pts[1], pts[2]);
+      continue;
+    }
+    // Strict Simulation-of-Simplicity split: vertices with d >= 0 are above, d < 0 are below.
+    // This ensures cylinder/riser rings sitting right on z = zCut still emit cut segments and get capped.
+    const isAbove = [d[0] >= 0, d[1] >= 0, d[2] >= 0];
+    const aboveCount = (isAbove[0] ? 1 : 0) + (isAbove[1] ? 1 : 0) + (isAbove[2] ? 1 : 0);
+    if (aboveCount === 3) {
+      pushTri(copeRaw, pts[0], pts[1], pts[2]);
+      continue;
+    }
+    if (aboveCount === 0) {
+      pushTri(dragRaw, pts[0], pts[1], pts[2]);
+      continue;
+    }
+    const loneAbove = aboveCount === 1;
+    let loneIdx = 0;
+    for (let k = 0; k < 3; k++) {
+      if (isAbove[k] === loneAbove) { loneIdx = k; break; }
+    }
+    const v0 = pts[loneIdx];
+    const v1 = pts[(loneIdx + 1) % 3];
+    const v2 = pts[(loneIdx + 2) % 3];
+    const d0 = d[loneIdx], d1 = d[(loneIdx + 1) % 3], d2 = d[(loneIdx + 2) % 3];
+    const p01 = Math.abs(d0 - d1) > 1e-12 ? lerp(v0, v1, d0 / (d0 - d1)) : [v1[0], v1[1], zCut] as [number, number, number];
+    const p02 = Math.abs(d0 - d2) > 1e-12 ? lerp(v0, v2, d0 / (d0 - d2)) : [v2[0], v2[1], zCut] as [number, number, number];
+    if (loneAbove) {
+      pushTri(copeRaw, v0, p01, p02);
+      pushTri(dragRaw, p01, v1, v2);
+      pushTri(dragRaw, p01, v2, p02);
+      // CCW directed segment on zCut (outer loops CCW, holes CW).
+      if (Math.hypot(p02[0] - p01[0], p02[1] - p01[1]) > 1e-5) {
+        segs.push([p01[0], p01[1], p02[0], p02[1]]);
+      }
+    } else {
+      pushTri(dragRaw, v0, p01, p02);
+      pushTri(copeRaw, p01, v1, v2);
+      pushTri(copeRaw, p01, v2, p02);
+      if (Math.hypot(p01[0] - p02[0], p01[1] - p02[1]) > 1e-5) {
+        segs.push([p02[0], p02[1], p01[0], p01[1]]);
+      }
+    }
+  }
+
+  // Chain cut segments into closed 2D loops and triangulate caps.
+  const keyOf = (x: number, y: number) => `${Math.round(x * 1e3)},${Math.round(y * 1e3)}`;
+  const adj = new Map<string, number[]>();
+  for (let i = 0; i < segs.length; i++) {
+    const k = keyOf(segs[i][0], segs[i][1]);
+    let list = adj.get(k);
+    if (!list) adj.set(k, (list = []));
+    list.push(i);
+  }
+  const used = new Uint8Array(segs.length);
+  const loops: Array<Array<[number, number]>> = [];
+  for (let i = 0; i < segs.length; i++) {
+    if (used[i]) continue;
+    const loop: Array<[number, number]> = [[segs[i][0], segs[i][1]]];
+    used[i] = 1;
+    let curX = segs[i][2], curY = segs[i][3];
+    const startK = keyOf(segs[i][0], segs[i][1]);
+    for (let guard = 0; guard < segs.length; guard++) {
+      const k = keyOf(curX, curY);
+      if (k === startK) break;
+      loop.push([curX, curY]);
+      const nextList = adj.get(k);
+      let found = -1;
+      if (nextList) {
+        for (const ni of nextList) {
+          if (!used[ni]) { found = ni; break; }
+        }
+      }
+      if (found < 0) break;
+      used[found] = 1;
+      curX = segs[found][2];
+      curY = segs[found][3];
+    }
+    if (loop.length >= 3) loops.push(loop);
+  }
+
+  const signedArea = (pts: Array<[number, number]>) => {
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, y0] = pts[i], [x1, y1] = pts[(i + 1) % pts.length];
+      a += x0 * y1 - x1 * y0;
+    }
+    return a * 0.5;
+  };
+  const pointInLoop = (p: [number, number], loop: Array<[number, number]>) => {
+    let inside = false;
+    for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+      const xi = loop[i][0], yi = loop[i][1], xj = loop[j][0], yj = loop[j][1];
+      if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+  const outers = loops.map((pts) => ({ pts, area: signedArea(pts) })).filter((l) => l.area > 1e-4);
+  const holes = loops.map((pts) => ({ pts, area: signedArea(pts) })).filter((l) => l.area < -1e-4);
+  // Assign each hole to the smallest-area enclosing outer loop (handles islands inside holes).
+  const holesByOuter = new Map<number, Array<Array<[number, number]>>>();
+  for (const h of holes) {
+    let bestIdx = -1;
+    let bestArea = Infinity;
+    for (let oi = 0; oi < outers.length; oi++) {
+      if (outers[oi].area < bestArea && pointInLoop(h.pts[0], outers[oi].pts)) {
+        bestArea = outers[oi].area;
+        bestIdx = oi;
+      }
+    }
+    if (bestIdx >= 0) {
+      let list = holesByOuter.get(bestIdx);
+      if (!list) holesByOuter.set(bestIdx, (list = []));
+      list.push(h.pts);
+    }
+  }
+  for (let oi = 0; oi < outers.length; oi++) {
+    const outer = outers[oi].pts;
+    const myHoles = holesByOuter.get(oi) ?? [];
+    const contour = outer.map(([x, y]) => new THREE.Vector2(x, y));
+    const holeVecs = myHoles.map((h) => h.map(([x, y]) => new THREE.Vector2(x, y)));
+    const allPts: Array<[number, number]> = [...outer, ...myHoles.flat()];
+    const capTris = THREE.ShapeUtils.triangulateShape(contour, holeVecs);
+    for (const [ia, ib, ic] of capTris) {
+      const a = allPts[ia], b = allPts[ib], c = allPts[ic];
+      // Drag cap faces +Z (CCW); cope cap faces -Z (CW).
+      dragRaw.push(a[0], a[1], zCut, b[0], b[1], zCut, c[0], c[1], zCut);
+      copeRaw.push(a[0], a[1], zCut, c[0], c[1], zCut, b[0], b[1], zCut);
+    }
+  }
+
+  // Shift cope parting face to Z = 0; rotate drag 180° around X so its parting face sits on Z = 0.
+  const cope: number[] = [];
+  let copeMaxX = -Infinity;
+  for (let i = 0; i + 2 < copeRaw.length; i += 3) {
+    const x = copeRaw[i], y = copeRaw[i + 1], z = copeRaw[i + 2] - zCut;
+    cope.push(x, y, z);
+    if (x > copeMaxX) copeMaxX = x;
+  }
+  const drag: number[] = [];
+  let dragMinX = Infinity;
+  for (let i = 0; i + 2 < dragRaw.length; i += 3) {
+    const x = dragRaw[i], y = -dragRaw[i + 1], z = zCut - dragRaw[i + 2];
+    drag.push(x, y, z);
+    if (x < dragMinX) dragMinX = x;
+  }
+  const shiftX = (Number.isFinite(copeMaxX) && Number.isFinite(dragMinX)) ? (copeMaxX - dragMinX + 15) : 0;
+  const plated: number[] = [...cope];
+  for (let i = 0; i + 2 < drag.length; i += 3) {
+    plated.push(drag[i] + shiftX, drag[i + 1], drag[i + 2]);
+  }
+  return { cope, drag, plated };
 }

@@ -28,6 +28,7 @@ import { getGeomFrame, getNodeWorldTransform } from './laserCutExporter';
 import { maxSizeFor, sameEdge, suggestedSize, type EdgeCandidate } from './featureEdges';
 import { normalizeRoundEdge } from './edgeRound';
 import { isBoughtIn } from './boughtIn';
+import { fromPullZ, rotateTrisToPullZ, toPullZ, type CardinalPullDirection } from './pullAxis';
 
 // ---------------------------------------------------------------------------
 // The shape of a body, as prep sees it
@@ -305,10 +306,12 @@ export function edgeOnPlane(e: EdgeCandidate, bodyWorld: THREE.Matrix4, planeZ: 
 export interface DraftParams {
   /** Taper, degrees from vertical. */
   deg: number;
-  /** 'add': the faces furthest from the plane stay put and the walls grow toward it. 'remove': the reverse. */
-  mode: 'add' | 'remove';
-  /** World Z of the parting plane, metres. */
+  /** 'add': far faces stay put and walls grow toward the plane. 'remove': parting stays nominal and far faces shrink. 'centre': half in, half out. */
+  mode: 'add' | 'remove' | 'centre';
+  /** World Z of the parting plane (in the pull frame), metres. */
   partingZ: number;
+  /** Pull axis along which walls are tapered (default '+z'). */
+  pullDirection?: CardinalPullDirection;
 }
 
 /** Welding tolerance: well under any real feature, well over float noise. */
@@ -467,7 +470,7 @@ export function draftTriangles(
       const z = positions[vi * 3 + 2];
       const h = Math.abs(z - p.partingZ);
       const reach = z >= p.partingZ ? upReach : downReach;
-      const offset = p.mode === 'add' ? Math.max(0, reach - h) * tan : -h * tan;
+      const offset = p.mode === 'add' ? Math.max(0, reach - h) * tan : p.mode === 'centre' ? (reach / 2 - h) * tan : -h * tan;
       const absOff = Math.abs(offset);
       if (absOff > maxAbsOffset[vi]) maxAbsOffset[vi] = absOff;
       const o = vi * 5;
@@ -690,8 +693,20 @@ export function draftBodyGeoms(node: SceneNode, world: THREE.Matrix4, p: DraftPa
 
   const toLocal = world.clone().invert();
   const v = new THREE.Vector3();
+  const pull: CardinalPullDirection = p.pullDirection ?? '+z';
   return solids.map(({ geom, tris }) => {
-    const { positions, faces, undraftedPositions } = draftTriangles(tris, p);
+    const inTris = pull === '+z' ? tris : rotateTrisToPullZ(tris, pull);
+    const { positions: rotPos, faces, undraftedPositions: rotUndrafted } = draftTriangles(inTris, p);
+    const positions = pull === '+z' ? rotPos : rotPos.slice();
+    const undraftedPositions = pull === '+z' ? rotUndrafted : rotUndrafted.slice();
+    if (pull !== '+z') {
+      for (let i = 0; i + 2 < positions.length; i += 3) {
+        const [wx, wy, wz] = fromPullZ(rotPos[i], rotPos[i + 1], rotPos[i + 2], pull);
+        positions[i] = wx; positions[i + 1] = wy; positions[i + 2] = wz;
+        const [ux, uy, uz] = fromPullZ(rotUndrafted[i], rotUndrafted[i + 1], rotUndrafted[i + 2], pull);
+        undraftedPositions[i] = ux; undraftedPositions[i + 1] = uy; undraftedPositions[i + 2] = uz;
+      }
+    }
     const local = new Array<number>(positions.length);
     for (let i = 0; i < positions.length; i += 3) {
       v.set(positions[i], positions[i + 1], positions[i + 2]).applyMatrix4(toLocal);
@@ -815,7 +830,14 @@ export interface AddDraftResult {
  * the base; 'remove' keeps the base and shrinks the walls toward the top.
  * The bodies are drafted together, so a part made of several stays one shape.
  */
-export function addDraftToBodies(scene: SceneGraph, ids: readonly string[], deg: number, mode: 'add' | 'remove'): AddDraftResult {
+export function addDraftToBodies(
+  scene: SceneGraph,
+  ids: readonly string[],
+  deg: number,
+  mode: 'add' | 'remove' | 'centre',
+  opts?: { partingFromBaseMm?: number; pullDirection?: CardinalPullDirection },
+): AddDraftResult {
+  const pull: CardinalPullDirection = opts?.pullDirection ?? '+z';
   const wanted = new Set(ids);
   const targets: { node: SceneNode; world: THREE.Matrix4 }[] = [];
   const skipped: AddDraftResult['skipped'] = [];
@@ -832,16 +854,27 @@ export function addDraftToBodies(scene: SceneGraph, ids: readonly string[], deg:
     }
   };
   walk(scene.nodes, undefined, false);
-  let partingZ = Infinity;
+  let minPullZ = Infinity;
+  let maxPullZ = -Infinity;
   for (const { node, world } of targets) {
-    for (const s of bodySolids(node, world)) for (let i = 2; i < s.tris.length; i += 3) partingZ = Math.min(partingZ, s.tris[i]);
+    for (const s of bodySolids(node, world)) {
+      for (let i = 0; i + 2 < s.tris.length; i += 3) {
+        const z = pull === '+z' ? s.tris[i + 2] : toPullZ(s.tris[i], s.tris[i + 1], s.tris[i + 2], pull)[2];
+        if (z < minPullZ) minPullZ = z;
+        if (z > maxPullZ) maxPullZ = z;
+      }
+    }
   }
   const drafted: AddDraftResult['drafted'] = [];
-  if (!Number.isFinite(partingZ) || !(deg > 0)) return { drafted, skipped, partingZ: Number.isFinite(partingZ) ? partingZ : 0 };
+  if (!Number.isFinite(minPullZ) || !(deg > 0)) return { drafted, skipped, partingZ: Number.isFinite(minPullZ) ? minPullZ : 0 };
+  const rawPartingZ = opts?.partingFromBaseMm !== undefined && Number.isFinite(opts.partingFromBaseMm)
+    ? minPullZ + opts.partingFromBaseMm / 1000
+    : minPullZ;
+  const partingZ = Math.max(minPullZ, Math.min(maxPullZ, rawPartingZ));
   // Children are drafted in their own frames, so a parent's new geoms do not
   // move them; worlds were taken before anything changed.
   for (const { node, world } of targets) {
-    if (draftBodyInPlace(node, world, { deg, mode, partingZ })) drafted.push({ id: node.id, name: node.name });
+    if (draftBodyInPlace(node, world, { deg, mode, partingZ, pullDirection: pull })) drafted.push({ id: node.id, name: node.name });
   }
   return { drafted, skipped, partingZ };
 }

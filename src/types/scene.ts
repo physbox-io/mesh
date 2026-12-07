@@ -1468,7 +1468,7 @@ export interface CastPrep {
   /** Taper on the walls, degrees. 0 when there is none (lost PLA, or draft off). */
   draftDeg: number;
   /** 'add' grows walls toward the parting plane; 'remove' shrinks them away from it. */
-  draftMode: 'add' | 'remove';
+  draftMode: 'add' | 'remove' | 'centre';
   /** World height (m) of the parting plane the draft tapers from. */
   partingZ: number;
   /** The edge sizes asked for, mm; null when edges were left alone. */

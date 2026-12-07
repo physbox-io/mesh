@@ -43,6 +43,7 @@ import {
 } from './castMaterials';
 import { stlToMesh } from './stlMesh';
 import { LINER_PAIRS, linerPair, pairSoftenC, resolveLinerPair } from './linerMaterials';
+import { isCardinalPullDirection } from './pullAxis';
 import { MELTS_REFUSAL, WATER_BASED_REFUSAL } from './moldLiner';
 import { dfmReportFor } from './dfmWorkerClient';
 import type { SimulationPart } from './simulatedPart';
@@ -448,7 +449,20 @@ export function moldOptionsFor(
   const asked = msg.linerMaterial ?? msg.linerPair;
   const linerPairId = resolveLinerPair(asked);
   const badLiner = asked !== undefined && !linerPairId;
+  const normDraftMode = msg.draftMode === 'center' ? 'centre' : msg.draftMode;
+  const badMoldType = msg.moldType !== undefined && msg.moldType !== 'open' && msg.moldType !== 'clamshell' && msg.moldType !== 'auto';
+  const badPullDir = msg.pullDirection !== undefined && (typeof msg.pullDirection !== 'string' || !PULL_DIRECTIONS.includes(msg.pullDirection));
+  const badDraftMode = normDraftMode !== undefined && normDraftMode !== 'remove' && normDraftMode !== 'add' && normDraftMode !== 'centre';
+  const badParting = msg.partingFromBaseMm !== undefined && msg.partingFromBaseMm !== null && msg.partingFromBaseMm !== 'auto'
+    && !(typeof msg.partingFromBaseMm === 'number' && Number.isFinite(msg.partingFromBaseMm) && msg.partingFromBaseMm >= 0);
+  const badSprueAt = msg.sprueAtMm !== undefined && msg.sprueAtMm !== null
+    && !(Array.isArray(msg.sprueAtMm) && msg.sprueAtMm.length >= 2 && msg.sprueAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v)));
   return {
+    ...(badMoldType ? { error: "mold_type is 'auto', 'open' or 'clamshell'." } : {}),
+    ...(badPullDir ? { error: `pull_direction is one of ${PULL_DIRECTIONS.join(', ')}.` } : {}),
+    ...(badDraftMode ? { error: "draft_mode is 'remove', 'add' or 'centre'." } : {}),
+    ...(badParting ? { error: "parting_from_base_mm is 'auto' or a non-negative number in mm." } : {}),
+    ...(badSprueAt ? { error: 'sprue_at_mm is [x, y] in scene mm.' } : {}),
     ...(msg.blockShape !== undefined && msg.blockShape !== 'box' && msg.blockShape !== 'fit' ? { error: "block_shape is 'box' or 'fit'." } : {}),
     ...(badLiner ? { error: `liner_material is one of ${LINER_PAIRS.map((p) => p.id).join(', ')}.` } : {}),
     ...(msg.sprueFeed !== undefined && msg.sprueFeed !== 'bottom' && msg.sprueFeed !== 'top' ? { error: "sprue_feed is 'bottom' or 'top'." } : {}),
@@ -485,7 +499,11 @@ export function moldOptionsFor(
       // draft_deg is the tool's name for it, as on the metal chains.
       ...(typeof msg.draftAngleDeg === 'number' ? { draftAngleDeg: msg.draftAngleDeg }
         : typeof msg.draftDeg === 'number' ? { draftAngleDeg: msg.draftDeg } : {}),
-      ...(msg.draftMode === 'remove' || msg.draftMode === 'add' || msg.draftMode === 'centre' ? { draftMode: msg.draftMode } : {}),
+      ...(normDraftMode === 'remove' || normDraftMode === 'add' || normDraftMode === 'centre' ? { draftMode: normDraftMode } : {}),
+      ...(msg.partingFromBaseMm === 'auto' || (typeof msg.partingFromBaseMm === 'number' && Number.isFinite(msg.partingFromBaseMm) && msg.partingFromBaseMm >= 0)
+        ? { partingFromBaseMm: msg.partingFromBaseMm } : {}),
+      ...(Array.isArray(msg.sprueAtMm) && msg.sprueAtMm.length >= 2 && msg.sprueAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v))
+        ? { sprueAtMm: [msg.sprueAtMm[0], msg.sprueAtMm[1]] as [number, number] } : {}),
       ...(typeof msg.allowUndercuts === 'boolean' ? { allowUndercuts: msg.allowUndercuts } : {}),
       ...(msg.blockShape === 'box' || msg.blockShape === 'fit' ? { blockShape: msg.blockShape } : {}),
       ...(typeof msg.includeSprue === 'boolean' ? { includeSprue: msg.includeSprue } : {}),
@@ -672,8 +690,36 @@ async function runMcpChain(
       if (Array.isArray(holeAt) && holeAt.length === 2 && holeAt.every((v) => typeof v === 'number')) {
         boxOptions.holeAtMm = holeAt as [number, number];
       }
-      const silicone = resolveCastMaterial(msg.silicone);
-      if (silicone && castMaterialSpec(silicone).silicone) boxOptions.silicone = silicone as PourBoxOptions['silicone'];
+      const wallMm = msg.wallMm ?? msg.wall_mm;
+      if (typeof wallMm === 'number' && Number.isFinite(wallMm) && wallMm > 0) boxOptions.wallMm = wallMm;
+      const baseMm = msg.baseMm ?? msg.base_mm ?? msg.floorMm;
+      if (typeof baseMm === 'number' && Number.isFinite(baseMm) && baseMm > 0) boxOptions.baseMm = baseMm;
+      const clearanceMm = msg.clearanceMm ?? msg.clearance_mm;
+      if (typeof clearanceMm === 'number' && Number.isFinite(clearanceMm) && clearanceMm >= 0) boxOptions.clearanceMm = clearanceMm;
+      const grooveMm = msg.grooveMm ?? msg.groove_mm;
+      if (typeof grooveMm === 'number' && Number.isFinite(grooveMm) && grooveMm >= 0) boxOptions.grooveMm = grooveMm;
+      const freeboardMm = msg.freeboardMm ?? msg.freeboard_mm;
+      if (typeof freeboardMm === 'number' && Number.isFinite(freeboardMm) && freeboardMm >= 0) boxOptions.freeboardMm = freeboardMm;
+      const rimMm = msg.rimMm ?? msg.rim_mm;
+      if (typeof rimMm === 'number' && Number.isFinite(rimMm) && rimMm >= 0) boxOptions.rimMm = rimMm;
+      if (msg.pullDirection !== undefined && msg.pullDirection !== null) {
+        if (!isCardinalPullDirection(msg.pullDirection)) {
+          return { ok: false, error: "pull_direction must be '+z', '-z', '+x', '-x', '+y', or '-y'." };
+        }
+        if (msg.pullDirection !== '+z') {
+          return { ok: false, error: "For method='silicone' simulation, rotate the master in the scene (or use physics_make_pour_box with out_dir for a non-'+z' pull_direction)." };
+        }
+      }
+      if (msg.silicone !== undefined) {
+        const silicone = resolveCastMaterial(msg.silicone);
+        if (silicone && castMaterialSpec(silicone).silicone) boxOptions.silicone = silicone as PourBoxOptions['silicone'];
+        else return { ok: false, error: `Unknown silicone '${String(msg.silicone)}'.` };
+      }
+      const chainWarnings: string[] = [];
+      if (msg.placement === 'overlay') chainWarnings.push("placement='overlay' is not supported for silicone chains; placed beside the master.");
+      if (msg.trimChannels !== undefined || msg.orientUpright !== undefined || msg.airAware !== undefined) {
+        chainWarnings.push('trim_channels, orient_upright, and air_aware apply to rigid mold pours, not silicone chains.');
+      }
       const r = await client.siliconeChain(scene, subject.ids, boxOptions, material);
       if (!r.ok) return { ok: false, error: r.error };
       const added = await addSiliconeChain(r, subject.ids);
@@ -686,18 +732,50 @@ async function runMcpChain(
         pourBoxFrom: madeBox ? 'the pour box in the scene' : 'the defaults',
         ...pieceReply(r.piece),
         ...(added.replaced.length ? { replaced: added.replaced } : {}),
-        warnings: r.warnings,
+        warnings: [...chainWarnings, ...r.warnings],
       };
     }
     // The parting, riser, sprue and gating last planned for this method, as
     // the rigid mold takes the Rigid tab's.
+    const chainWarnings: string[] = [];
+    if (msg.placement === 'overlay') chainWarnings.push(`placement='overlay' is not supported for ${method} chains; placed beside the master.`);
+    if (msg.trimChannels !== undefined || msg.orientUpright !== undefined || msg.airAware !== undefined) {
+      chainWarnings.push(`trim_channels, orient_upright, and air_aware apply to rigid mold pours, not ${method} chains.`);
+    }
+    const normMetalDraftMode = msg.draftMode === 'center' ? 'centre' : msg.draftMode;
+    if (normMetalDraftMode !== undefined && normMetalDraftMode !== null && normMetalDraftMode !== 'add' && normMetalDraftMode !== 'remove' && normMetalDraftMode !== 'centre') {
+      return { ok: false, error: "draft_mode is 'add', 'remove' or 'centre'." };
+    }
+    if (msg.riserType !== undefined && msg.riserType !== null && msg.riserType !== 'blind' && msg.riserType !== 'open') {
+      return { ok: false, error: "riser_type is 'blind' or 'open'." };
+    }
+    if (msg.pullDirection !== undefined && msg.pullDirection !== null && !isCardinalPullDirection(msg.pullDirection)) {
+      return { ok: false, error: "pull_direction must be '+z', '-z', '+x', '-x', '+y', or '-y'." };
+    }
     const options: Partial<CastOptions> = {
       ...remembered,
+      splitPattern: false,
       method,
       metalId: material,
       draftDeg: typeof msg.draftDeg === 'number' ? msg.draftDeg : remembered?.draftDeg ?? DEFAULT_TAB_DRAFT[tab],
+      ...(normMetalDraftMode === 'add' || normMetalDraftMode === 'remove' || normMetalDraftMode === 'centre' ? { draftMode: normMetalDraftMode } : {}),
       ...(typeof msg.shrinkPercent === 'number' && msg.shrinkPercent >= 0 ? { shrinkPercent: msg.shrinkPercent } : {}),
       ...(typeof msg.addGating === 'boolean' ? { addGating: msg.addGating } : {}),
+      ...(msg.partingFromBaseMm === 'auto' || (typeof msg.partingFromBaseMm === 'number' && Number.isFinite(msg.partingFromBaseMm) && msg.partingFromBaseMm >= 0)
+        ? { partingFromBaseMm: msg.partingFromBaseMm } : {}),
+      ...(typeof msg.sprueDiaMm === 'number' && Number.isFinite(msg.sprueDiaMm) && msg.sprueDiaMm >= 0 ? { sprueDiaMm: msg.sprueDiaMm } : {}),
+      ...(Array.isArray(msg.sprueAtMm) && msg.sprueAtMm.length >= 2 && msg.sprueAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v))
+        ? { sprueAtMm: [msg.sprueAtMm[0], msg.sprueAtMm[1]] as [number, number] } : {}),
+      ...(typeof msg.riserDiaMm === 'number' && Number.isFinite(msg.riserDiaMm) && msg.riserDiaMm >= 0 ? { riserDiaMm: msg.riserDiaMm } : {}),
+      ...(Array.isArray(msg.riserAtMm) && msg.riserAtMm.length >= 2 && msg.riserAtMm.slice(0, 2).every((v: unknown) => typeof v === 'number' && Number.isFinite(v))
+        ? { riserAtMm: [msg.riserAtMm[0], msg.riserAtMm[1]] as [number, number] } : {}),
+      ...(typeof msg.addRiser === 'boolean' ? { addRiser: msg.addRiser } : {}),
+      ...(msg.riserType === 'blind' || msg.riserType === 'open' ? { riserType: msg.riserType } : {}),
+      ...(typeof msg.pouringCup === 'boolean' ? { pouringCup: msg.pouringCup } : {}),
+      ...(isCardinalPullDirection(msg.pullDirection) ? { pullDirection: msg.pullDirection } : {}),
+      ...(typeof msg.includeVents === 'boolean' ? { includeVents: msg.includeVents } : {}),
+      ...(typeof msg.ventDiaMm === 'number' && Number.isFinite(msg.ventDiaMm) && msg.ventDiaMm >= 0 ? { ventDiaMm: msg.ventDiaMm } : {}),
+      ...(typeof msg.maxVents === 'number' && Number.isFinite(msg.maxVents) && msg.maxVents >= 0 ? { maxVents: Math.round(msg.maxVents) } : {}),
       ...(typeof msg.copeDragHeightMm === 'number' && Number.isFinite(msg.copeDragHeightMm) && msg.copeDragHeightMm >= 0
         ? { copeDragHeightMm: msg.copeDragHeightMm } : {}),
     };
@@ -714,7 +792,7 @@ async function runMcpChain(
       filledShare: r.filledShare,
       ...pieceReply(r.piece),
       ...(added.replaced.length ? { replaced: added.replaced } : {}),
-      warnings: r.warnings,
+      warnings: [...chainWarnings, ...r.warnings],
     };
   } finally {
     client.dispose();
@@ -1033,6 +1111,7 @@ export async function runMcpMoldSimulation(params: {
     ...(moldRes.liner ? { liner: moldRes.liner } : {}),
     ...(moldRes.lostFraction > 0 ? { lostFraction: Math.round(moldRes.lostFraction * 1000) / 1000 } : {}),
     warnings: [
+      ...(msg.placement === 'overlay' ? ["placement='overlay' is not supported for kind='mold'; placed beside the master."] : []),
       ...moldRes.warnings,
       ...(!moldRes.liner && !moldOpts.allowUndercuts && moldRes.lostFraction > 0.02
         ? [

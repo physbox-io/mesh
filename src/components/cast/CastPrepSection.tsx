@@ -26,7 +26,7 @@ export function CastPrepSection({ method, partingFromBaseMm }: {
   const bakeCastPrep = useStore((s) => s.bakeCastPrep);
 
   const [draftDeg, setDraftDeg] = useState(prep?.draftDeg ?? 2);
-  const [draftMode, setDraftMode] = useState<'add' | 'remove'>(prep?.draftMode ?? 'add');
+  const [draftMode, setDraftMode] = useState<'add' | 'remove'>(prep?.draftMode === 'remove' ? 'remove' : 'add');
   const [edges, setEdges] = useState(prep ? prep.edges !== null : true);
   const [edgeSizeMm, setEdgeSizeMm] = useState<number | null>(null);
   const [report, setReport] = useState<CastPrepReport | null>(null);
