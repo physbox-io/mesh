@@ -11,6 +11,8 @@ interface SoundState {
   soundAutoEnabled: boolean;
   /** Studio room reverb on the shared master bus (on by default; individual 3D body FIRs stay active either way). */
   reverbEnabled: boolean;
+  /** Audible mechanical key-pad, piston-valve, and mallet/action click transients (off by default). */
+  keyNoiseEnabled: boolean;
   setSoundEnabled: (enabled: boolean) => void;
   toggleSound: () => void;
   /**
@@ -21,12 +23,15 @@ interface SoundState {
   applySceneSound: (wantsSound: boolean) => boolean;
   setReverbEnabled: (enabled: boolean) => void;
   toggleReverb: () => void;
+  setKeyNoiseEnabled: (enabled: boolean) => void;
+  toggleKeyNoise: () => void;
 }
 
 export const useSoundStore = create<SoundState>((set, get) => ({
   soundEnabled: false,
   soundAutoEnabled: false,
   reverbEnabled: true,
+  keyNoiseEnabled: false,
   setSoundEnabled: (enabled) => set({ soundEnabled: enabled, soundAutoEnabled: false }),
   toggleSound: () => set((s) => ({ soundEnabled: !s.soundEnabled, soundAutoEnabled: false })),
   applySceneSound: (wantsSound) => {
@@ -42,4 +47,6 @@ export const useSoundStore = create<SoundState>((set, get) => ({
   },
   setReverbEnabled: (enabled) => set({ reverbEnabled: enabled }),
   toggleReverb: () => set((s) => ({ reverbEnabled: !s.reverbEnabled })),
+  setKeyNoiseEnabled: (enabled) => set({ keyNoiseEnabled: enabled }),
+  toggleKeyNoise: () => set((s) => ({ keyNoiseEnabled: !s.keyNoiseEnabled })),
 }));

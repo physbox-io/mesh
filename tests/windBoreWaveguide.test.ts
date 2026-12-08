@@ -270,6 +270,26 @@ describe('WindBoreProcessor (1D Kelly-Lochbaum bore + 2x-oversampled nonlinear w
       const rms = rmsOf(pcm, Math.round(sr * 0.14), Math.round(sr * 0.16));
       const tmmSolved = solvePlayableWindVoice(bore, breathKPa, embHz);
       const measHz = dominantFrequencyHz(pcm, Math.round(sr * 0.14), Math.round(sr * 0.16), sr, 100, 1400);
+      if (label.startsWith('clarinet')) {
+        const wStart = Math.round(sr * 0.14);
+        const wLen = Math.round(sr * 0.16);
+        const magAt = (f: number) => {
+          let re = 0; let im = 0;
+          const w = (2 * Math.PI * f) / sr;
+          for (let i = 0; i < wLen; i++) {
+            const win = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (wLen - 1));
+            re += pcm[wStart + i] * win * Math.cos(w * i);
+            im -= pcm[wStart + i] * win * Math.sin(w * i);
+          }
+          return Math.hypot(re, im) / wLen;
+        };
+        const h1 = Math.max(1e-9, magAt(measHz));
+        const h2Db = 20 * Math.log10(Math.max(1e-9, magAt(measHz * 2)) / h1);
+        const h3Db = 20 * Math.log10(Math.max(1e-9, magAt(measHz * 3)) / h1);
+        // Authentic cylindrical closed-open clarinet fingerprint: H2 heavily suppressed (< -20 dB) & H3 strongly dominant over H2!
+        expect(h2Db, `${label} H2 suppressed`).toBeLessThan(-20);
+        expect(h3Db - h2Db, `${label} odd H3 over even H2`).toBeGreaterThan(10);
+      }
       expect(rms, `${label} steady concert RMS`).toBeGreaterThan(0.08);
       const pitchErr = Math.abs(measHz - tmmSolved.pitchHz) / tmmSolved.pitchHz;
       expect(

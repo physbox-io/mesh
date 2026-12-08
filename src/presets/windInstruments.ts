@@ -382,10 +382,10 @@ export const windInstrumentsPreset: SceneGraph = (() => {
       breathKPa: 0,
       embouchureHz: 260,
       toneholeJoints: [
-        { jointName: 'clarinet_key_1', axialFraction: 0.585, diameterMm: 12.0 },
-        { jointName: 'clarinet_key_2', axialFraction: 0.655, diameterMm: 9.2 },
-        { jointName: 'clarinet_key_3', axialFraction: 0.684, diameterMm: 10.0 },
-        { jointName: 'clarinet_key_4', axialFraction: 0.775, diameterMm: 11.2 },
+        { jointName: 'clarinet_key_1', axialFraction: 0.582, diameterMm: 13.4 },
+        { jointName: 'clarinet_key_2', axialFraction: 0.654, diameterMm: 11.8 },
+        { jointName: 'clarinet_key_3', axialFraction: 0.686, diameterMm: 12.6 },
+        { jointName: 'clarinet_key_4', axialFraction: 0.778, diameterMm: 13.0 },
       ],
     },
     script: `// Beethoven — "Ode to Joy" (Phrase 1 on Clarinet in G major, plus low G3 octave pedal on final cadence!)
@@ -439,17 +439,17 @@ if (tCycle < 6.40) {
     joints: [],
     geoms: [
       // Tapered ebonite mouthpiece + blonde cane reed + twin silver ligature rings
-      { name: 'clar_mouthpiece', type: 'capsule', fromto: [-0.2302, 0, 0.002, -0.198, 0, 0], size: [0.0115], rgba: [0.10, 0.09, 0.10, 1] },
+      { name: 'clar_mouthpiece', type: 'capsule', fromto: [-0.2342, 0, 0.002, -0.198, 0, 0], size: [0.0115], rgba: [0.10, 0.09, 0.10, 1] },
       { name: 'cane_reed', type: 'box', size: [0.024, 0.0055, 0.0012], pos: [-0.222, 0, -0.0115], rgba: [0.87, 0.73, 0.40, 1], role: 'visual' },
       { name: 'silver_ligature_1', type: 'cylinder', size: [0.0128, 0.0022], pos: [-0.214, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
       { name: 'silver_ligature_2', type: 'cylinder', size: [0.0128, 0.0022], pos: [-0.205, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
-      // Rich Grenadilla wood barrel + upper/lower body
-      { name: 'clar_barrel', type: 'cylinder', size: [0.0152, 0.028], pos: [-0.170, 0, 0], euler: [0, 90, 0], rgba: [0.15, 0.11, 0.10, 1] },
-      { name: 'clar_body_tube', type: 'cylinder', size: [0.0145, 0.155], pos: [0.013, 0, 0], euler: [0, 90, 0], rgba: [0.14, 0.10, 0.09, 1] },
+      // Rich Grenadilla wood barrel + upper/lower body (true ~15 mm orchestral cylindrical clarinet bore)
+      { name: 'clar_barrel', type: 'cylinder', size: [0.0138, 0.028], pos: [-0.170, 0, 0], euler: [0, 90, 0], rgba: [0.15, 0.11, 0.10, 1] },
+      { name: 'clar_body_tube', type: 'cylinder', size: [0.0132, 0.155], pos: [0.013, 0, 0], euler: [0, 90, 0], rgba: [0.14, 0.10, 0.09, 1] },
       // Gleaming nickel-silver tenon & hollow bell ferrules
-      { name: 'ferrule_barrel', type: 'cylinder', size: [0.0158, 0.003], pos: [-0.142, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
-      { name: 'ferrule_center', type: 'cylinder', size: [0.0154, 0.0035], pos: [0.012, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
-      { name: 'ferrule_bell_top', type: 'cylinder', size: [0.0156, 0.0035], pos: [0.169, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
+      { name: 'ferrule_barrel', type: 'cylinder', size: [0.0144, 0.003], pos: [-0.142, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
+      { name: 'ferrule_center', type: 'cylinder', size: [0.0140, 0.0035], pos: [0.012, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
+      { name: 'ferrule_bell_top', type: 'cylinder', size: [0.0142, 0.0035], pos: [0.169, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
       {
         name: 'ferrule_bell_rim',
         type: 'mesh',

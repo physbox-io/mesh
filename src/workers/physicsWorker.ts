@@ -1285,6 +1285,7 @@ interface JointStopWatch {
   hostNodeId: string;
   leverM: number;
   dampingScale: number;
+  isWindKey?: boolean;
   state: 0 | 1 | 2;
   initialized: boolean;
   prevVel: number;
@@ -1610,8 +1611,9 @@ const rebuildHydroAndFlexureCaches = (
       }
 
       // Build mechanical end-stop audio watches for limited slide/hinge joints & telescopic drawer runners
-      if (!nextWind && !node.acousticString) {
-        if (node.hardwarePart?.kind === 'drawer_runner' && !node.hardwarePart.piece) {
+      // (Wind keywork & piston valves are included here and gated by `keyNoiseEnabled` on the main thread.)
+      if (!node.acousticString) {
+        if (!nextWind && node.hardwarePart?.kind === 'drawer_runner' && !node.hardwarePart.piece) {
           const middle = node.children?.[0];
           const carriage = middle?.children?.[0];
           if (middle && carriage && !middle.coupleTargetId && !carriage.coupleTargetId) {
@@ -1657,8 +1659,8 @@ const rebuildHydroAndFlexureCaches = (
             const lo = mdl.jnt_range[jId * 2];
             const hi = mdl.jnt_range[jId * 2 + 1];
             const isSlide = j.type === 'slide';
-            if (hi - lo < (isSlide ? 0.012 : 0.15)) continue;
-            const rider = nodeIsCollidable ? node : weldedRiderByTarget.get(node.id);
+            if (hi - lo < (isSlide ? (nextWind ? 0.006 : 0.012) : (nextWind ? 0.08 : 0.15))) continue;
+            const rider = nodeIsCollidable || nextWind ? node : weldedRiderByTarget.get(node.id);
             const movingBodyId = rider ? bodyIdCache[rider.id] : undefined;
             if (!rider || movingBodyId === undefined || movingBodyId <= 0) continue;
 
@@ -1681,6 +1683,7 @@ const rebuildHydroAndFlexureCaches = (
               hostNodeId: collidableHostId ?? 'world',
               leverM: isSlide ? 1.0 : computeHingeComLever(jId),
               dampingScale,
+              isWindKey: nextWind,
               state: 0,
               initialized: false,
               prevVel: 0,
@@ -2337,8 +2340,9 @@ const sampleAudioImpacts = (stepSize: number) => {
       for (const qa of w.qposAdrs) q += qpos[qa];
       let v = 0;
       for (const da of w.dofAdrs) v += qvel[da];
-      const eps = w.isSlide ? 0.0022 : 0.020;
-      const clearEps = w.isSlide ? 0.0060 : 0.045;
+      const span = Math.max(1e-6, w.hi - w.lo);
+      const eps = Math.min(w.isSlide ? 0.0022 : 0.020, span * 0.16);
+      const clearEps = Math.min(w.isSlide ? 0.0060 : 0.045, span * 0.35);
       if (!w.initialized) {
         w.state = q <= w.lo + eps ? 1 : q >= w.hi - eps ? 2 : 0;
         w.prevVel = v;
@@ -2351,7 +2355,7 @@ const sampleAudioImpacts = (stepSize: number) => {
       else if (w.state === 2 && q < w.hi - clearEps) w.state = 0;
 
       if (w.state === 0) {
-        const minSpeed = w.isSlide ? 0.045 : 0.22;
+        const minSpeed = w.isSlide ? (w.isWindKey ? 0.020 : 0.045) : (w.isWindKey ? 0.12 : 0.22);
         let hitStop: 0 | 1 | 2 = 0;
         if (q <= w.lo + eps && approachVel < -minSpeed) hitStop = 1;
         else if (q >= w.hi - eps && approachVel > minSpeed) hitStop = 2;
@@ -2361,10 +2365,12 @@ const sampleAudioImpacts = (stepSize: number) => {
           const mKg = Math.max(0.04, joinedMass(w.movingBodyId) || model.body_mass[w.movingBodyId] || 0.25);
           const linSpeed = w.isSlide ? Math.abs(approachVel) : Math.abs(approachVel) * w.leverM;
           const stopScale = (hitStop === 2 ? 0.15 : 0.20) * w.dampingScale;
-          const stopImpulse = Math.min(0.28, stopScale * mKg * linSpeed);
+          const rawImpulse = Math.min(0.28, stopScale * mKg * linSpeed);
+          const stopImpulse = w.isWindKey ? Math.min(0.24, Math.max(0.032, rawImpulse * 20)) : rawImpulse;
+          const minImpulse = w.isWindKey ? 0.0001 : 0.003;
           const otherId = hitStop === 2 ? w.upperStopNodeId : w.hostNodeId;
           const pairKey = `${w.movingNodeId}:${otherId}`;
-          if (stopImpulse >= 0.003 && shouldEmitPairImpact(lastAudioEmitSim.get(pairKey), simTime, stopImpulse, 0.018)) {
+          if (rawImpulse >= minImpulse && shouldEmitPairImpact(lastAudioEmitSim.get(pairKey), simTime, stopImpulse, 0.018)) {
             const prev = pendingAudioImpacts.get(pairKey);
             if (!prev || stopImpulse > prev.impulseNs) {
               pendingAudioImpacts.set(pairKey, {

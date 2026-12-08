@@ -20,6 +20,8 @@ export function DocsModal({ tab, onTab, onClose }: {
 }) {
   const reverbEnabled = useSoundStore((s) => s.reverbEnabled);
   const toggleReverb = useSoundStore((s) => s.toggleReverb);
+  const keyNoiseEnabled = useSoundStore((s) => s.keyNoiseEnabled);
+  const toggleKeyNoise = useSoundStore((s) => s.toggleKeyNoise);
 
   return (
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
@@ -374,25 +376,48 @@ export function DocsModal({ tab, onTab, onClose }: {
                   <h3 className="font-bold text-slate-800 text-lg flex items-center gap-1.5">
                     🔊 Sound &amp; 3D Vibro-Acoustics
                   </h3>
-                  <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200/60">
-                    <span
-                      id="docsReverbEnabledLabel"
-                      className="text-xs font-semibold text-slate-700"
-                      title="Toggles the subtle 0.68 s stereo studio-room ambience on the master bus. Individual 3D instrument body and cavity impulse responses remain active when turned off."
-                    >
-                      Reverb
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={reverbEnabled}
-                      aria-labelledby="docsReverbEnabledLabel"
-                      title={reverbEnabled ? 'Turn off studio room reverb (dry anechoic room)' : 'Turn on studio room reverb'}
-                      onClick={() => toggleReverb()}
-                      className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition-colors ${reverbEnabled ? 'bg-violet-500' : 'bg-slate-300 dark:bg-slate-700'}`}
-                    >
-                      <span className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform ${reverbEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
-                    </button>
+                  <div className="flex items-center gap-3 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200/60">
+                    <div className="flex items-center gap-2">
+                      <span
+                        id="docsReverbEnabledLabel"
+                        className="text-xs font-semibold text-slate-700"
+                        title="Toggles the subtle 0.68 s stereo studio-room ambience on the master bus. Individual 3D instrument body and cavity impulse responses remain active when turned off."
+                      >
+                        Reverb
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={reverbEnabled}
+                        aria-labelledby="docsReverbEnabledLabel"
+                        title={reverbEnabled ? 'Turn off studio room reverb (dry anechoic room)' : 'Turn on studio room reverb'}
+                        onClick={() => toggleReverb()}
+                        className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition-colors ${reverbEnabled ? 'bg-violet-500' : 'bg-slate-300 dark:bg-slate-700'}`}
+                      >
+                        <span className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform ${reverbEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
+                      </button>
+                    </div>
+                    <span className="h-3.5 w-px bg-slate-200" aria-hidden="true" />
+                    <div className="flex items-center gap-2">
+                      <span
+                        id="docsKeyNoiseEnabledLabel"
+                        className="text-xs font-semibold text-slate-700"
+                        title="Hear mechanical key-pad thumps, piston valve clicks, cam/action stops, and striker contacts alongside instrument tone."
+                      >
+                        Key / Mech Noise
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={keyNoiseEnabled}
+                        aria-labelledby="docsKeyNoiseEnabledLabel"
+                        title={keyNoiseEnabled ? 'Mute mechanical key/valve/action clicks' : 'Enable mechanical key/valve/action clicks'}
+                        onClick={() => toggleKeyNoise()}
+                        className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition-colors ${keyNoiseEnabled ? 'bg-violet-500' : 'bg-slate-300 dark:bg-slate-700'}`}
+                      >
+                        <span className={`inline-block h-3 w-3 rounded-full bg-white shadow transition-transform ${keyNoiseEnabled ? 'translate-x-3.5' : 'translate-x-0.5'}`} />
+                      </button>
+                    </div>
                   </div>
                 </div>
 

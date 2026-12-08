@@ -523,6 +523,28 @@ function isWindSubtreeOrNonColliding(node: SceneNode, roots: SceneNode[]): boole
   };
   if (checkWindAncestor(roots, false)) return true;
 
+  // Also treat any sibling node owning a joint referenced by a wind instrument's toneholes or valves as mechanical keywork
+  if (node.joints && node.joints.length > 0) {
+    const ownsWindControlJoint = (list: SceneNode[]): boolean => {
+      for (const n of list) {
+        const wi = n.windInstrument;
+        if (wi) {
+          for (const j of node.joints) {
+            if (
+              wi.toneholeJoints?.some((t) => t.jointName === j.name) ||
+              wi.valveJoints?.some((v) => v.jointName === j.name)
+            ) {
+              return true;
+            }
+          }
+        }
+        if (n.children?.length && ownsWindControlJoint(n.children)) return true;
+      }
+      return false;
+    };
+    if (ownsWindControlJoint(roots)) return true;
+  }
+
   // Non-colliding mechanism bodies (e.g. contype=0 music drums, cams) only hit internal joint stops;
   // include jointless welded child bodies (e.g. `cradle_bob_body_*` under `cradle_*` in Newton's Cradle!).
   if (typeof node.tunedPitchHz !== 'number' && !node.acousticString && !node.acousticMembrane) {
@@ -814,14 +836,23 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           !!n.nonlinearPlate ||
           !!n.resonatorTube);
 
+      const keyNoiseEnabled = useSoundStore.getState().keyNoiseEnabled;
       for (const ev of events) {
         if (ev.impulseNs < 0.0015) continue;
         const node = findNode(nodes, ev.nodeId);
-        if (!node || isWindSubtreeOrNonColliding(node, nodes)) continue;
+        if (!node) continue;
+        const isWindMech = isWindSubtreeOrNonColliding(node, nodes);
+        if (isWindMech && !keyNoiseEnabled) continue;
         const strikerNode =
           ev.otherNodeId && ev.otherNodeId !== 'world' ? findNode(nodes, ev.otherNodeId) : null;
-        // Suppress redundant beater/mallet stick self-thuds when striking a dedicated musical resonator
-        if (isDedicatedResonator(strikerNode) && !isDedicatedResonator(node)) continue;
+        const isActionSelfThud = isDedicatedResonator(strikerNode) && !isDedicatedResonator(node);
+        // Suppress redundant beater/mallet stick self-thuds unless Key / Mech Noise is enabled
+        if (isActionSelfThud && !keyNoiseEnabled) continue;
+        const effImpulseNs = isWindMech
+          ? Math.max(0.014, ev.impulseNs * 0.65)
+          : isActionSelfThud
+            ? ev.impulseNs * 0.35
+            : ev.impulseNs;
         const isPluck = !!node.acousticString;
         const profile = cachedModesFor(
           node,
@@ -831,12 +862,12 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
                 localPoint: ev.localPoint,
                 strikerNode,
                 strikerGeomName: ev.otherGeomName,
-                impulseNs: ev.impulseNs,
+                impulseNs: effImpulseNs,
               }
             : undefined,
         );
         const twoBody = resolveTwoBodyImpact(profile, node, {
-          impulseNs: ev.impulseNs,
+          impulseNs: effImpulseNs,
           strikerNode,
           selfGeomName: ev.selfGeomName,
           strikerGeomName: ev.otherGeomName,
@@ -846,7 +877,7 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           liveKinematics: { model: s.model, data: s.data },
         });
         const spatial = resolveNodeSpatial(node.id, node, ev.localPoint);
-        playModalImpact(profile, ev.impulseNs, isPluck, {
+        playModalImpact(profile, effImpulseNs, isPluck, {
           ...twoBody,
           nodeId: node.id,
           pan: spatial.pan,

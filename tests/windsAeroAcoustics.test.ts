@@ -480,7 +480,7 @@ describe('Wind TMM Bore Solver, Waveguide/Valve Regimes & Aero-Acoustics (Slice 
         const liveVoice = solvePlayableWindVoice(liveBore, 2.5, 247);
         const info = hzToNoteInfo(liveVoice.pitchHz);
         expect(info.note).toBe(item.note);
-        expect(Math.abs(info.cents)).toBeLessThanOrEqual(8);
+        expect(Math.abs(info.cents), `${item.note} (${info.cents}c, ${liveVoice.pitchHz.toFixed(1)}Hz)`).toBeLessThanOrEqual(8);
       }
     } finally {
       sim.dispose();

@@ -243,7 +243,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     let anyShunt = false;
     const shunts = Array.isArray(msg.shunts) ? msg.shunts : [];
     // Tonehole cell indices scale with sample rate, subtracting one-way reed+shunt filter group delay!
-    const fShuntEst = Math.min(sr * 0.28, 1900);
+    const fShuntEst = Math.min(sr * 0.28, 2500);
     const shuntLpDelay = 1 / Math.max(0.05, (2 * Math.PI * fShuntEst) / sr);
     const shuntOneWayComp = 0.28 * (reedDelaySamples + shuntLpDelay);
     const cellScale = srScale;
@@ -310,8 +310,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     const shArr = this.shunt;
     const shLpArr = this.shuntLp;
     const hasShunts = this.hasShunts;
-    // Inductive Keefe tonehole lowpass cutoff (~1.9 kHz): reflects fundamentals cleanly without adding excess lag
-    const alphaShunt = dt / (1 / (2 * Math.PI * Math.min(sr * 0.28, 1900)) + dt);
+    // Inductive Keefe tonehole lowpass cutoff (~2.5 kHz): reflects chalumeau fundamentals & H3/H5 cleanly while suppressing HF squeaks
+    const alphaShunt = dt / (1 / (2 * Math.PI * Math.min(sr * 0.28, 2500)) + dt);
     const a1 = this.thiranA1;
     const a2 = this.thiranA2;
     const exc = this.exciter;
@@ -390,9 +390,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       let pIn0 = 0;
 
       if (exc === 0) {
-        // Clarinet / saxophone single reed (MSW/STK negative-resistance reed table):
-        // Peak regenerative slope ~1.9-2.2 across operating breath [0.42..0.66], locking robustly
-        // even with 2-4 open Keefe tonehole shunts (|R_bore| ~ 0.55-0.65)!
+        // Clarinet / saxophone single reed (clean MSW/STK negative-resistance reflection law)
         const dp = pMouth - reedLp;
         let rReed = -0.42 + 1.95 * dp;
         if (rReed < -0.95) rReed = -0.95;
@@ -477,14 +475,13 @@ class WindBoreProcessor extends AudioWorkletProcessor {
           let bm = pMinus[c + 1];
           const sh = shArr[c];
           if (sh < -0.001) {
-            // Inductive Keefe tonehole: low-pass filtered shunt reflects fundamental strongly & avoids HF squeaks
             const sumP = fp + bm;
             const lpP = shLpArr[c] + alphaShunt * (sumP - shLpArr[c]);
             shLpArr[c] = lpP;
             const sw = Math.max(-0.88, sh * 1.18) * lpP;
             fp += sw;
             bm += sw;
-            radiated -= sw * 0.32;
+            radiated -= sw * 0.34;
           }
           const d = kArr[c] * (fp - bm);
           nPlus[c + 1] = (fp + d) * cellLoss;
