@@ -60,6 +60,8 @@ export interface PrintPart {
   turn?: Mat3;
   /** For a section: the bed and margin it was split for. */
   cutFor?: { bedMm: [number, number, number]; marginMm: number };
+  /** The body's `printApart`: its own object in a 3MF whatever it stands on. */
+  apart?: boolean;
 }
 
 export interface PrintExportOptions {
@@ -399,7 +401,7 @@ export function printableParts(scene: SceneGraph, ids?: string[], moldParts = fa
       }
       const volumes = [...byColour.values()];
       if (volumes.length) {
-        const part: PrintPart = { id: node.id, name: node.name || node.id, tris: volumes.flatMap((v) => v.tris), volumes };
+        const part: PrintPart = { id: node.id, name: node.name || node.id, tris: volumes.flatMap((v) => v.tris), volumes, ...(node.printApart ? { apart: true } : {}) };
         if (node.printPose) {
           // The pose is in the body's frame: undo the body's world turn first.
           // Row-major transpose of the rotation is three's column-major read as rows.
@@ -577,6 +579,7 @@ export function exportPrintFiles(scene: SceneGraph, options: PrintExportOptions)
       // A body is one object; its colours are its volumes.
       object: p.id,
       objectName: p.name,
+      ...(p.apart ? { apart: true } : {}),
     })));
     const distinctBodyColours = new Set(meshes.map((m) => colourBucketKey(m.baseColor))).size;
     const maxExtruders = options.filaments !== undefined

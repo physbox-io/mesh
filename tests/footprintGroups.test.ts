@@ -32,6 +32,14 @@ describe('footprintGroups', () => {
     expect(footprintGroups([a, touching, above], zUp)).toEqual([0, 1, 0]);
   });
 
+  it('joins a box marked apart to nothing by overlap, only through joined', () => {
+    const pattern = { min: [0, 0, 0], max: [40, 20, 10] };
+    const pin = { min: [5, 5, 10], max: [11, 11, 50] };
+    const pinFoot = { min: [5, 5, 8], max: [11, 11, 10] };
+    expect(footprintGroups([pattern, pin], { ...zUp, apart: [1] })).toEqual([0, 1]);
+    expect(footprintGroups([pattern, pin, pinFoot], { ...zUp, apart: [1, 2], joined: [[1, 2]] })).toEqual([0, 1, 1]);
+  });
+
   it('reads the bed off the axes it is given', () => {
     // Y-up: these overlap in X and Z but sit far apart in height.
     const low = { min: [0, 0, 0], max: [10, 1, 10] };

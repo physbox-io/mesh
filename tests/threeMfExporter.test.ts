@@ -297,6 +297,15 @@ describe('what a slicer treats as one object', () => {
     // Nothing nested, so the commonest colour is filament 1 as ever.
     expect(objects(files.get('Metadata/model_settings.config')!)[1].parts).toEqual([['b', 1]]);
   });
+
+  it('prints a body marked apart as its own object where it stands on another', () => {
+    const pattern = box('pattern', [0, 0, 0], [40, 20, 10], WOOD);
+    const pin = box('pin', [5, 5, 10], [11, 11, 50], WOOD);
+    const together = exportThreeMf([pattern, pin]);
+    expect(unzip(together.data).get('3D/3dmodel.model')!.match(/<item /g)).toHaveLength(1);
+    const apart = exportThreeMf([pattern, { ...pin, apart: true }]);
+    expect(unzip(apart.data).get('3D/3dmodel.model')!.match(/<item /g)).toHaveLength(2);
+  });
 });
 
 describe('shared-vertex welding, degenerate/empty guards, and slicer assembly metadata', () => {

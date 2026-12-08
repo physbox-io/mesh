@@ -15,8 +15,10 @@ import type { SceneNode } from '../../types/scene';
 export function ExportStlCard({ node, threeSceneRef }: { node: SceneNode; threeSceneRef: RefObject<THREE.Scene | null> }) {
   const exportNodeStl = useNodeStlExport(threeSceneRef);
   const exportNode3mf = useNode3mfExport(threeSceneRef);
+  const updateNode = useStore((s) => s.updateNode);
   const half = 'flex items-center justify-center gap-2 flex-1 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 transition-colors cursor-pointer';
   return (
+    <div className="flex flex-col gap-1">
     <div className="flex w-full border border-emerald-200 hover:border-emerald-300 rounded-lg overflow-hidden shadow-sm divide-x divide-emerald-200">
       <button
         onClick={() => exportNodeStl(node)}
@@ -32,6 +34,19 @@ export function ExportStlCard({ node, threeSceneRef }: { node: SceneNode; threeS
       >
         <Printer className="w-4 h-4" /> Export 3MF
       </button>
+    </div>
+    <label
+      className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none"
+      title="In a 3MF, print this body as an object of its own even where it stands on another, such as a loose pin on a pattern"
+    >
+      <input
+        type="checkbox"
+        checked={!!node.printApart}
+        onChange={(e) => updateNode(node.id, { printApart: e.target.checked ? true : undefined }, true)}
+        className="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer"
+      />
+      Separate print object
+    </label>
     </div>
   );
 }

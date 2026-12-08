@@ -52,6 +52,27 @@ export function resolveExportMeshLabel(
   return { name: `${bodyLabel} (${rawGeom})`, objectName: bodyLabel };
 }
 
+/** The meshes of bodies printed apart, and each such body's meshes as one piece, for footprintGroups. */
+function apartGroups(exportGroup: THREE.Object3D): { apart: number[]; joined: number[][] } {
+  const apart: number[] = [];
+  const byBody = new Map<string, number[]>();
+  exportGroup.children.forEach((child, i) => {
+    if (child.userData?.apart !== true) return;
+    apart.push(i);
+    const id = String(child.userData.object);
+    byBody.set(id, [...(byBody.get(id) ?? []), i]);
+  });
+  return { apart, joined: [...byBody.values()] };
+}
+
+/** What an exported mesh carries for the 3MF writer: its object's name, and whether its body prints apart. */
+function exportUserData(label: { objectName?: string }, node: SceneNode | undefined): Record<string, unknown> {
+  return {
+    ...(label.objectName ? { objectName: label.objectName } : {}),
+    ...(node?.printApart ? { apart: true, object: node.id } : {}),
+  };
+}
+
 /**
  * Writes what an export group holds as a 3MF and downloads it. Both halves of
  * the colour go in: per-corner colour for anything that renders the file, and
@@ -76,6 +97,8 @@ function writeGroup3mf(exportGroup: THREE.Object3D, fileName: string): boolean {
       colors: material.vertexColors && color ? (color.array as Float32Array) : null,
       baseColor: [material.color.r, material.color.g, material.color.b],
       ...(typeof mesh.userData?.objectName === 'string' ? { objectName: mesh.userData.objectName } : {}),
+      // A body printed apart keeps its geoms together by its id, not by overlap.
+      ...(mesh.userData?.apart === true && typeof mesh.userData.object === 'string' ? { apart: true, object: mesh.userData.object } : {}),
     });
   });
   if (!meshes.length) return false;
@@ -406,7 +429,7 @@ export function collectExportGroup(
           `part_${ungroupedIdx++}`,
         );
         exported.name = label.name;
-        if (label.objectName) exported.userData = { objectName: label.objectName };
+        exported.userData = exportUserData(label, instanceOwner ? nodesById.get(instanceOwner) : undefined);
         exportGroup.add(exported);
         meshBoxes.push(new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute));
       }
@@ -427,7 +450,7 @@ export function collectExportGroup(
       mesh.name || `part_${ungroupedIdx++}`,
     );
     exported.name = label.name;
-    if (label.objectName) exported.userData = { objectName: label.objectName };
+    exported.userData = exportUserData(label, owner ? nodesById.get(owner) : undefined);
     exportGroup.add(exported);
     meshBoxes.push(new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute));
   });
@@ -438,7 +461,7 @@ export function collectExportGroup(
     // Three.js is Y-up here, so the bed is X and Z; 10 µm, in metres, as the 3MF writer's 0.01 mm.
     const pieceOf = footprintGroups(
       meshBoxes.map((b) => ({ min: b.min.toArray(), max: b.max.toArray() })),
-      { axes: [0, 2], minOverlap: 1e-5 },
+      { axes: [0, 2], minOverlap: 1e-5, ...apartGroups(exportGroup) },
     );
     const pieceBoxes = new Map<number, THREE.Box3>();
     meshBoxes.forEach((box, i) => {

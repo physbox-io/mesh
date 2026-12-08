@@ -21,6 +21,8 @@ export interface FootprintOptions {
   minOverlap: number;
   /** Groups of indices that are one piece whatever their footprints. */
   joined?: Iterable<readonly number[]>;
+  /** Indices that join nothing by overlap, only through `joined`: a loose pin standing on its pattern. */
+  apart?: Iterable<number>;
 }
 
 /**
@@ -47,8 +49,11 @@ export function footprintGroups(boxes: readonly Box[], options: FootprintOptions
   const overlaps = (a: number, b: number, k: number) =>
     Math.min(boxes[a].max[k], boxes[b].max[k]) - Math.max(boxes[a].min[k], boxes[b].min[k]) > options.minOverlap;
   const [u, v] = options.axes;
+  const apart = new Set(options.apart ?? []);
   for (let a = 0; a < boxes.length; a++) {
+    if (apart.has(a)) continue;
     for (let b = a + 1; b < boxes.length; b++) {
+      if (apart.has(b)) continue;
       if (overlaps(a, b, u) && overlaps(a, b, v)) join(a, b);
     }
   }

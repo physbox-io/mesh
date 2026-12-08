@@ -1223,6 +1223,12 @@ export interface SceneNode {
    */
   printPose?: { up: [number, number, number]; spin: number; cutFor?: { bedMm: [number, number, number]; marginMm: number } };
   /**
+   * Print this body as an object of its own in a 3MF, even where its
+   * footprint overlaps another body's: a loose pin standing on a pattern, which
+   * would otherwise go in as a volume of the pattern's object.
+   */
+  printApart?: boolean;
+  /**
    * Set on a silicone pour box's base and sleeve: printed tooling, never
    * molded itself, and where the silicone fills to, so a pour into the master
    * and its box fills to that line, not to the rim.

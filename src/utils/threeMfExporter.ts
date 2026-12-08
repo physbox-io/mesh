@@ -70,6 +70,8 @@ export interface ThreeMfMesh {
    * "split_qvoc0s1n", where its part said "beam_part2". Absent: `object`.
    */
   objectName?: string;
+  /** An object of its own even where its footprint overlaps another's (a body's `printApart`). */
+  apart?: boolean;
   /**
    * Optional 1-based filament slot order for material-paired tooling (such as a
    * mold's rigid shell/holder = 1 and soluble liner/insert = 2) so corner counts
@@ -563,6 +565,7 @@ function printedObjects(meshes: ThreeMfMesh[], positionsOf: ArrayLike<number>[])
     axes: [0, 1],
     minOverlap: FOOTPRINT_OVERLAP_MM,
     joined: named.values(),
+    apart: meshes.flatMap((m, i) => (m.apart ? [i] : [])),
   });
   return groups.map(String);
 }

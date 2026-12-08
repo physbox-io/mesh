@@ -204,7 +204,7 @@ export const NODE_UNITS: UnitTable<SceneNode & NodeShorthand & NodeReplyFields> 
   latticeCage: sub(() => LATTICE_CAGE), latticeSubdiv: 'count', latticeThickness: 'len', latticeOrigin: 'len',
   latticeVersion: 'count', latticeBaked: 'flag', latticeEdited: 'flag', isComposite: 'flag', compositeType: 'text',
   compositeCount: 'text', compositeSize: 'lenText', compositePrefix: 'text', compositeCurve: 'text', weldLastToId: 'refs',
-  printPose: sub(() => PRINT_POSE), pourBox: sub(() => POUR_BOX), slipMold: 'text', simulation: sub(() => SIMULATION),
+  printPose: sub(() => PRINT_POSE), printApart: 'flag', pourBox: sub(() => POUR_BOX), slipMold: 'text', simulation: sub(() => SIMULATION),
   // Shorthand and requests.
   position: 'len', rgba: 'rgba', color: 'rgba', size: 'len', fromto: 'len', vertices: 'len', renderVertices: 'len', faces: 'index',
   verticesZUp: 'len', polygon: 'len', holes: 'len', profile: 'len', centered: 'flag', minorRadius: 'len', wallThickness: 'len',
