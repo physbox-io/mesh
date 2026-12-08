@@ -25,7 +25,12 @@ import type { AeroSynthParams, SnapSynthParams } from './aeroAcoustics';
 import type { WorkletFrictionVoicePayload } from './contactFrictionAcoustics';
 import type { ModalVoice } from './modalAudio';
 import { resampleIrToContextRate } from './solidAcoustics3D';
-import { createSpatialSend, type SpatialAcousticParams } from './spatialAcoustics';
+import {
+  createSpatialSend,
+  createSpatialStage,
+  type SpatialAcousticParams,
+  type SpatialAudioStage,
+} from './spatialAcoustics';
 import { solvePlayableWindVoice } from './windAcoustics';
 
 const STUDIO_REVERB_WET_GAIN = 0.13;
@@ -55,6 +60,8 @@ export interface WorkletWindVoicePayload {
   bodyIrSig?: string;
   pan?: number;
   distanceGain?: number;
+  airLowpassHz?: number;
+  itdSec?: number;
 }
 
 export interface WorkletStrikePayload {
@@ -87,25 +94,36 @@ export interface WorkletBowedVoicePayload {
   lowpassHz: number;
   rosinNoiseGain: number;
   rosinCenterHz: number;
+  /** Physical bowing telemetry driving the 2x-oversampled MSW digital waveguide worklet. */
+  bowVelocityMps?: number;
+  bowForceN?: number;
+  bowBeta?: number;
+  waveImpedanceZ0?: number;
+  inharmonicityB?: number;
+  stoppedLengthFraction?: number;
+  wolfBeatHz?: number;
+  wolfBeatDepth?: number;
   pan?: number;
   distanceGain?: number;
+  airLowpassHz?: number;
+  itdSec?: number;
 }
 
 export type SpatialAeroSynthParams = AeroSynthParams & {
   pan?: number;
   distanceGain?: number;
+  airLowpassHz?: number;
+  itdSec?: number;
 };
 
 export type SpatialSnapSynthParams = SnapSynthParams & {
   pan?: number;
   distanceGain?: number;
+  airLowpassHz?: number;
+  itdSec?: number;
 };
 
-interface SlotSpatialStage {
-  input: GainNode;
-  panner: StereoPannerNode | null;
-  apply: (pan: number | undefined, distanceGain: number | undefined, now: number, immediate: boolean) => void;
-}
+type SlotSpatialStage = SpatialAudioStage;
 
 interface NativeBowedVoiceSlot {
   id: string;
@@ -119,6 +137,9 @@ interface NativeBowedVoiceSlot {
   osc: OscillatorNode;
   osc2: OscillatorNode;
   osc3: OscillatorNode;
+  oscMixGain: GainNode;
+  wgGain: GainNode;
+  workletNode: AudioWorkletNode | null;
   mixGain: GainNode;
   vibOsc: OscillatorNode;
   vibDepth: GainNode;
@@ -136,6 +157,7 @@ interface NativeBowedVoiceSlot {
 
 interface NativeBowedBankState {
   slots: NativeBowedVoiceSlot[];
+  workletState: 'idle' | 'loading' | 'ready' | 'failed';
 }
 
 interface NativeWindVoiceSlot {
@@ -374,45 +396,7 @@ export function safePeriodicWave(
 }
 
 function createSlotSpatialStage(ctx: AudioContext, target: AudioNode): SlotSpatialStage {
-  const now = finiteOr(ctx.currentTime, 0);
-  const input = ctx.createGain();
-  input.gain.setValueAtTime(1.0, now);
-  let panner: StereoPannerNode | null = null;
-  if (typeof ctx.createStereoPanner === 'function') {
-    try {
-      panner = ctx.createStereoPanner();
-      panner.pan.setValueAtTime(0, now);
-      input.connect(panner);
-      panner.connect(target);
-    } catch {
-      panner = null;
-      input.connect(target);
-    }
-  } else {
-    input.connect(target);
-  }
-
-  return {
-    input,
-    panner,
-    apply: (pan, distanceGain, t, immediate) => {
-      const g = safeClamp(distanceGain, 1.0, 0.12, 1.6);
-      const p = safeClamp(pan, 0, -1, 1);
-      if (immediate) {
-        input.gain.cancelScheduledValues(t);
-        input.gain.setValueAtTime(g, t);
-        if (panner) {
-          panner.pan.cancelScheduledValues(t);
-          panner.pan.setValueAtTime(p, t);
-        }
-      } else {
-        input.gain.setTargetAtTime(g, t, 0.020);
-        if (panner) {
-          panner.pan.setTargetAtTime(p, t, 0.020);
-        }
-      }
-    },
-  };
+  return createSpatialStage(ctx, target, { includeGain: true, smoothingTauSec: 0.020 });
 }
 
 /**
@@ -1159,7 +1143,11 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
       slot.wetBodyIrGain.gain.setTargetAtTime(0, now, 0.015);
     }
 
-    slot.spatial.apply(v.pan, v.distanceGain, now, isFreshAttack);
+    slot.spatial.apply(
+      { pan: v.pan, distanceGain: v.distanceGain, airLowpassHz: v.airLowpassHz, itdSec: v.itdSec },
+      now,
+      isFreshAttack,
+    );
     slot.wasActive = true;
   }
 
@@ -1263,6 +1251,12 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
     const g3 = ctx.createGain();
     g3.gain.setValueAtTime(0.26, now);
 
+    const oscMixGain = ctx.createGain();
+    oscMixGain.gain.setValueAtTime(1.0, now);
+
+    const wgGain = ctx.createGain();
+    wgGain.gain.setValueAtTime(0.0, now);
+
     const mixGain = ctx.createGain();
     mixGain.gain.setValueAtTime(0.88, now);
 
@@ -1329,9 +1323,11 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
     osc.connect(g1);
     osc2.connect(g2);
     osc3.connect(g3);
-    g1.connect(mixGain);
-    g2.connect(mixGain);
-    g3.connect(mixGain);
+    g1.connect(oscMixGain);
+    g2.connect(oscMixGain);
+    g3.connect(oscMixGain);
+    oscMixGain.connect(mixGain);
+    wgGain.connect(mixGain);
 
     mixGain.connect(dryWireGain);
     dryWireGain.connect(bowLowpass);
@@ -1363,6 +1359,9 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
       osc,
       osc2,
       osc3,
+      oscMixGain,
+      wgGain,
+      workletNode: null,
       mixGain,
       vibOsc,
       vibDepth,
@@ -1379,8 +1378,44 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
     });
   }
 
-  const bowedBank: NativeBowedBankState = { slots };
+  const bowedBank: NativeBowedBankState = { slots, workletState: 'idle' };
   c.__physboxNativeBowedV7 = bowedBank;
+
+  // Asynchronously upgrade bowed slots to the 2x-oversampled MSW digital waveguide AudioWorklet
+  // when running in a browser context that supports `AudioWorklet`. Falls back seamlessly to the
+  // native PeriodicWave triad while loading or in headless/Vitest contexts.
+  if (
+    typeof ctx.audioWorklet?.addModule === 'function' &&
+    typeof AudioWorkletNode === 'function'
+  ) {
+    bowedBank.workletState = 'loading';
+    void ctx.audioWorklet
+      .addModule('/bowedStringProcessor.js')
+      .then(() => {
+        for (const slot of bowedBank.slots) {
+          try {
+            const node = new AudioWorkletNode(ctx, 'physbox-bowed-string', {
+              numberOfInputs: 0,
+              numberOfOutputs: 1,
+              outputChannelCount: [1],
+            });
+            node.connect(slot.wgGain);
+            slot.workletNode = node;
+          } catch {
+            slot.workletNode = null;
+          }
+        }
+        bowedBank.workletState = bowedBank.slots.some((s) => s.workletNode !== null)
+          ? 'ready'
+          : 'failed';
+      })
+      .catch(() => {
+        bowedBank.workletState = 'failed';
+      });
+  } else {
+    bowedBank.workletState = 'failed';
+  }
+
   return bowedBank;
 }
 
@@ -1564,7 +1599,50 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
     slot.vibOsc.frequency.setTargetAtTime(5.18 + idx * 0.11, now, 0.030);
     slot.vibDepth.gain.setTargetAtTime(pitchHz * 0.0052 * vibBloom, now, 0.035);
 
-    const gainTau = isFreshAttack ? 0.024 : 0.016;
+    const useWorkletWg =
+      bank.workletState === 'ready' &&
+      slot.workletNode !== null &&
+      v.bowForceN !== undefined &&
+      Number.isFinite(v.bowForceN) &&
+      v.bowVelocityMps !== undefined &&
+      Number.isFinite(v.bowVelocityMps);
+
+    if (useWorkletWg && slot.workletNode) {
+      slot.oscMixGain.gain.cancelScheduledValues(now);
+      slot.wgGain.gain.cancelScheduledValues(now);
+      if (isFreshAttack) {
+        slot.oscMixGain.gain.setValueAtTime(0, now);
+        slot.wgGain.gain.setValueAtTime(1.0, now);
+      } else {
+        slot.oscMixGain.gain.setTargetAtTime(0, now, 0.012);
+        slot.wgGain.gain.setTargetAtTime(1.0, now, 0.012);
+      }
+      slot.workletNode.port.postMessage({
+        type: 'UPDATE',
+        pitchHz,
+        bowBeta: v.bowBeta ?? 0.12,
+        bowVelocityMps: v.bowVelocityMps,
+        bowForceN: v.bowForceN,
+        waveImpedanceZ0: v.waveImpedanceZ0 ?? 0.28,
+        inharmonicityB: v.inharmonicityB ?? 0.00015,
+        stoppedLengthFraction: v.stoppedLengthFraction ?? 1.0,
+        wolfBeatHz: v.wolfBeatHz ?? 0,
+        wolfBeatDepth: v.wolfBeatDepth ?? 0,
+        isFresh: isFreshAttack || isNewId,
+      });
+    } else {
+      slot.oscMixGain.gain.cancelScheduledValues(now);
+      slot.wgGain.gain.cancelScheduledValues(now);
+      if (isFreshAttack) {
+        slot.oscMixGain.gain.setValueAtTime(1.0, now);
+        slot.wgGain.gain.setValueAtTime(0, now);
+      } else {
+        slot.oscMixGain.gain.setTargetAtTime(1.0, now, 0.012);
+        slot.wgGain.gain.setTargetAtTime(0, now, 0.012);
+      }
+    }
+
+    const gainTau = isFreshAttack ? (useWorkletWg ? 0.012 : 0.024) : 0.016;
     slot.voiceGain.gain.cancelScheduledValues(now);
     // If stealing a slot still inside its release tail, zero voiceGain cleanly before ramping to the new note
     if (isFreshAttack && isNewId && now < slot.releaseUntilTime) {
@@ -1575,7 +1653,11 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
     const attackChiff = isFreshAttack ? 1.25 : 1.0;
     slot.rosinGain.gain.setTargetAtTime(rosinNoiseGain * 0.60 * attackChiff, now, 0.016);
 
-    slot.spatial.apply(v.pan, v.distanceGain, now, isFreshAttack);
+    slot.spatial.apply(
+      { pan: v.pan, distanceGain: v.distanceGain, airLowpassHz: v.airLowpassHz, itdSec: v.itdSec },
+      now,
+      isFreshAttack,
+    );
     slot.wasActive = true;
     slot.releaseUntilTime = now + 0.36;
   }
@@ -1584,14 +1666,18 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
     if ((usedMask & (1 << i)) === 0) {
       const slot = bank.slots[i];
       if (slot.wasActive) {
-        // Singing 115 ms open-string sympathetic ring connects legato crossings warmly without muddying 16th notes!
+        if (slot.workletNode) {
+          slot.workletNode.port.postMessage({ type: 'RELEASE' });
+        }
+        // Clean release ring connects crossings warmly without building a muddy legato wash over time
+        const relTau = slot.workletNode && bank.workletState === 'ready' ? 0.095 : 0.115;
         slot.voiceGain.gain.cancelScheduledValues(now);
-        slot.voiceGain.gain.setTargetAtTime(0, now, 0.115);
+        slot.voiceGain.gain.setTargetAtTime(0, now, relTau);
         slot.rosinGain.gain.cancelScheduledValues(now);
         slot.rosinGain.gain.setTargetAtTime(0, now, 0.015);
         slot.vibDepth.gain.cancelScheduledValues(now);
         slot.vibDepth.gain.setTargetAtTime(0, now, 0.040);
-        slot.releaseUntilTime = now + 0.38;
+        slot.releaseUntilTime = now + (slot.workletNode && bank.workletState === 'ready' ? 0.30 : 0.38);
         slot.wasActive = false;
       }
     }
@@ -1605,6 +1691,9 @@ export function postWorkletBowedSilence(ctx: AudioContext | null): void {
   if (!bank) return;
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {
+    if (slot.workletNode) {
+      slot.workletNode.port.postMessage({ type: 'SILENCE' });
+    }
     slot.voiceGain.gain.cancelScheduledValues(now);
     slot.voiceGain.gain.setTargetAtTime(0, now, 0.010);
     slot.rosinGain.gain.cancelScheduledValues(now);
@@ -2092,7 +2181,11 @@ export function postWorkletAeroUpdate(ctx: AudioContext, voices: SpatialAeroSynt
       slot.rustleAmDepth.gain.setTargetAtTime(0, now, 0.015);
     }
 
-    slot.spatial.apply(v.pan, v.distanceGain, now, isFresh);
+    slot.spatial.apply(
+      { pan: v.pan, distanceGain: v.distanceGain, airLowpassHz: v.airLowpassHz, itdSec: v.itdSec },
+      now,
+      isFresh,
+    );
     slot.wasActive = true;
   }
 
@@ -2184,9 +2277,19 @@ export function postWorkletAeroSnap(
   const thumpGain = ctx.createGain();
   thumpGain.gain.setValueAtTime(gain * 0.32, now);
 
-  const resolvedSpatial = spatial ?? (snap.pan !== undefined || snap.distanceGain !== undefined
-    ? { pan: snap.pan, distanceGain: snap.distanceGain }
-    : null);
+  const resolvedSpatial = spatial ?? (
+    snap.pan !== undefined ||
+    snap.distanceGain !== undefined ||
+    snap.airLowpassHz !== undefined ||
+    snap.itdSec !== undefined
+      ? {
+          pan: snap.pan,
+          distanceGain: snap.distanceGain,
+          airLowpassHz: snap.airLowpassHz,
+          itdSec: snap.itdSec,
+        }
+      : null
+  );
   const spatialSend = createSpatialSend(ctx, sharedBus, resolvedSpatial);
 
   src.connect(bp);
@@ -2540,7 +2643,11 @@ export function postWorkletFrictionUpdate(
     }
 
     slot.voiceGain.gain.setTargetAtTime(1.0, now, 0.012);
-    slot.spatial.apply(v.pan, v.distanceGain, now, isFresh);
+    slot.spatial.apply(
+      { pan: v.pan, distanceGain: v.distanceGain, airLowpassHz: v.airLowpassHz, itdSec: v.itdSec },
+      now,
+      isFresh,
+    );
     slot.wasActive = true;
   }
 

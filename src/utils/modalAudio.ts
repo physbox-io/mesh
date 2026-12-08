@@ -1410,6 +1410,8 @@ export function playModalImpact(
     nodeId?: string;
     pan?: number;
     distanceGain?: number;
+    airLowpassHz?: number;
+    itdSec?: number;
     simTime?: number;
   },
 ): ActiveModalVoiceGroup | null {
@@ -1469,6 +1471,8 @@ export function playModalImpact(
     bodyMassKg: twoBodyOverride?.bodyMassKg ?? profile.massKg,
     pan: twoBodyOverride?.pan,
     distanceGain: twoBodyOverride?.distanceGain,
+    airLowpassHz: twoBodyOverride?.airLowpassHz,
+    itdSec: twoBodyOverride?.itdSec,
     snare: twoBodyOverride?.snare,
     crashShimmer: twoBodyOverride?.crashShimmer,
     tremolo: twoBodyOverride?.tremolo,

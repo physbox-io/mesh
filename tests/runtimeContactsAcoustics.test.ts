@@ -35,10 +35,13 @@ import {
 } from '../src/utils/contactFrictionAcoustics';
 import {
   DEFAULT_SPATIAL_PARAMS,
+  MAX_ITD_SEC,
   MAX_STEREO_PAN,
   createSpatialSend,
+  createSpatialStage,
   mujocoWorldToThreeWorld,
   resolveBodyWorldPosMuJoCo,
+  resolveItdEarDelays,
   resolveSpatialAcousticParams,
 } from '../src/utils/spatialAcoustics';
 import { simulate } from './helpers/simulate';
@@ -110,6 +113,7 @@ interface MockAudioContextBag {
     stop: ReturnType<typeof vi.fn>;
   })[];
   panners: (MockNode & { pan: MockParam })[];
+  delays: (MockNode & { delayTime: MockParam; maxDelayTime: number })[];
   bufferSources: (MockNode & {
     buffer: AudioBuffer | null;
     loop: boolean;
@@ -128,6 +132,7 @@ function createMockAudioContext(sampleRate = 48000, withStereoPanner = true): Mo
   const biquads: MockAudioContextBag['biquads'] = [];
   const oscillators: MockAudioContextBag['oscillators'] = [];
   const panners: MockAudioContextBag['panners'] = [];
+  const delays: MockAudioContextBag['delays'] = [];
   const bufferSources: MockAudioContextBag['bufferSources'] = [];
   const periodicWaveCalls: MockAudioContextBag['periodicWaveCalls'] = [];
   const destination = new MockNode('destination');
@@ -225,6 +230,14 @@ function createMockAudioContext(sampleRate = 48000, withStereoPanner = true): Mo
     ),
     createChannelSplitter: vi.fn(() => new MockNode('splitter')),
     createChannelMerger: vi.fn(() => new MockNode('merger')),
+    createDelay: vi.fn((maxDelayTime = 1) => {
+      const d = Object.assign(new MockNode('delay'), {
+        delayTime: makeMockParam(0),
+        maxDelayTime,
+      });
+      delays.push(d);
+      return d;
+    }),
     createBufferSource: vi.fn(() => {
       const s = Object.assign(new MockNode('buffersource'), {
         buffer: null as AudioBuffer | null,
@@ -271,6 +284,7 @@ function createMockAudioContext(sampleRate = 48000, withStereoPanner = true): Mo
     biquads,
     oscillators,
     panners,
+    delays,
     bufferSources,
     periodicWaveCalls,
   };
@@ -784,6 +798,62 @@ describe('Slice 4 DSP Safety, Contact/Friction Excitation & Spatial Audio', () =
     const send = createSpatialSend(noPanBag.ctx, noPanBag.ctx.destination, { pan: 0.6, distanceGain: 0.75 });
     expect(send.input).not.toBe(noPanBag.ctx.destination);
     expect(() => send.disconnect()).not.toThrow();
+
+    // ITD ear-delay routing: left-side source (+itdSec) delays right ear; right-side (-itdSec) delays left ear
+    expect(resolveItdEarDelays(+0.00032)).toEqual([0, 0.00032]);
+    expect(resolveItdEarDelays(-0.00027)).toEqual([0.00027, 0]);
+    expect(resolveItdEarDelays(0.05)).toEqual([0, MAX_ITD_SEC]);
+    expect(resolveItdEarDelays(Number.NaN)).toEqual([0, 0]);
+
+    // `createSpatialSend` wires distanceGain -> airLowpass -> StereoPanner -> ITD delays and bypasses when neutral
+    const fullBag = createMockAudioContext(48000, true);
+    const neutralSend = createSpatialSend(fullBag.ctx, fullBag.ctx.destination, DEFAULT_SPATIAL_PARAMS);
+    expect(neutralSend.input).toBe(fullBag.ctx.destination);
+    expect(fullBag.biquads.length).toBe(0);
+    expect(fullBag.delays.length).toBe(0);
+
+    const activeSend = createSpatialSend(fullBag.ctx, fullBag.ctx.destination, {
+      pan: leftSrc.pan,
+      distanceGain: farSrc.distanceGain,
+      airLowpassHz: farSrc.airLowpassHz,
+      itdSec: leftSrc.itdSec,
+    });
+    expect(activeSend.input).not.toBe(fullBag.ctx.destination);
+    expect(fullBag.biquads.length).toBe(1);
+    expect(fullBag.biquads[0].type).toBe('lowpass');
+    expect(fullBag.biquads[0].frequency.value).toBeCloseTo(farSrc.airLowpassHz, 1);
+    expect(fullBag.delays.length).toBe(2);
+    expect(fullBag.delays[0].delayTime.value).toBe(0);
+    expect(fullBag.delays[1].delayTime.value).toBeCloseTo(leftSrc.itdSec, 6);
+    activeSend.disconnect();
+    expect(fullBag.biquads[0].disconnectCalls).toBe(1);
+    expect(fullBag.delays[0].disconnectCalls).toBe(1);
+    expect(fullBag.delays[1].disconnectCalls).toBe(1);
+
+    // `createSpatialStage` clamps airLowpassHz safely below Nyquist on low-rate contexts & tracks live L/R sweeps
+    const lowRateBag = createMockAudioContext(16000, true);
+    const stage = createSpatialStage(lowRateBag.ctx, lowRateBag.ctx.destination, {
+      initial: leftSrc,
+    });
+    expect(stage.airLowpass?.frequency.value).toBeLessThan(16000 * 0.46);
+    expect(stage.delayL?.delayTime.value).toBe(0);
+    expect(stage.delayR?.delayTime.value).toBeCloseTo(leftSrc.itdSec, 6);
+
+    stage.apply(
+      {
+        pan: rightSrc.pan,
+        distanceGain: farSrc.distanceGain,
+        airLowpassHz: farSrc.airLowpassHz,
+        itdSec: rightSrc.itdSec,
+      },
+      1.0,
+      false,
+    );
+    expect(stage.panner?.pan.value).toBeCloseTo(rightSrc.pan, 4);
+    expect(stage.delayL?.delayTime.value).toBeCloseTo(-rightSrc.itdSec, 6);
+    expect(stage.delayR?.delayTime.value).toBe(0);
+    expect(stage.airLowpass?.frequency.value).toBeLessThan(16000 * 0.46);
+    stage.disconnect();
   });
 
   it('verifies worker string span Z-up/quat orientation, solDamp bladder suppression, pair debounce, multi-finger stops, and guarded bow hold', () => {

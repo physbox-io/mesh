@@ -247,6 +247,8 @@ export interface BowedStringVoice {
   fMax: number;
   /** Mechanical wave impedance Z0 = sqrt(T * mu) (kg/s). */
   waveImpedanceZ0: number;
+  /** Fletcher stiff-string inharmonicity coefficient B = pi^3 E r^4 / (4 T L^2). */
+  inharmonicityB?: number;
   /** Active Schelleng bowing regime. */
   regime: 'silent' | 'flautando' | 'helmholtz' | 'raucous';
   /** Coupled string-body wolf-note cyclic beat rate (Hz) when pitchHz locks onto a strong high-admittance plate resonance. */
@@ -1421,6 +1423,7 @@ export function solveBowedStringVoice(input: BowedStringContactInput): BowedStri
     fMin,
     fMax,
     waveImpedanceZ0: +waveImpedanceZ0.toFixed(5),
+    inharmonicityB: +bActive.toFixed(7),
     regime,
     wolfBeatHz,
     wolfBeatDepth,

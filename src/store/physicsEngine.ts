@@ -657,6 +657,8 @@ function syncLiveWindAudio() {
         .map((th) => ({ cell: th.cellIndex, coeff: th.shuntCoeff * th.openAmount })),
       pan: spatial.pan,
       distanceGain: spatial.distanceGain,
+      airLowpassHz: spatial.airLowpassHz,
+      itdSec: spatial.itdSec,
     });
   }
 
@@ -709,7 +711,14 @@ function syncLiveTremoloVoices() {
       });
     }
     const spatial = resolveNodeSpatial(nodeId, barNode);
-    updateVoiceSpatialPan(ctx, nodeId, spatial.pan, spatial.distanceGain);
+    updateVoiceSpatialPan(
+      ctx,
+      nodeId,
+      spatial.pan,
+      spatial.distanceGain,
+      spatial.airLowpassHz,
+      spatial.itdSec,
+    );
   }
 }
 
@@ -779,6 +788,8 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
             nodeId: node.id,
             pan: spatial.pan,
             distanceGain: spatial.distanceGain,
+            airLowpassHz: spatial.airLowpassHz,
+            itdSec: spatial.itdSec,
           });
         }
       }
@@ -840,6 +851,8 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           nodeId: node.id,
           pan: spatial.pan,
           distanceGain: spatial.distanceGain,
+          airLowpassHz: spatial.airLowpassHz,
+          itdSec: spatial.itdSec,
           simTime: s.data?.time,
         });
 
@@ -853,6 +866,8 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
               excludedNodeIds: pluckedBatchIds,
               pan: spatial.pan,
               distanceGain: spatial.distanceGain,
+              airLowpassHz: spatial.airLowpassHz,
+              itdSec: spatial.itdSec,
             });
           }
         }
@@ -950,8 +965,18 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           lowpassHz: solved.lowpassHz,
           rosinNoiseGain: solved.rosinNoiseGain,
           rosinCenterHz: solved.rosinCenterHz,
+          bowVelocityMps: ev.bowVelocityMps,
+          bowForceN: ev.bowForceN * forceScale,
+          bowBeta,
+          waveImpedanceZ0: solved.waveImpedanceZ0,
+          inharmonicityB: solved.inharmonicityB,
+          stoppedLengthFraction: ev.stoppedLengthFraction,
+          wolfBeatHz: solved.wolfBeatHz,
+          wolfBeatDepth: solved.wolfBeatDepth,
           pan: spatial.pan,
           distanceGain: spatial.distanceGain,
+          airLowpassHz: spatial.airLowpassHz,
+          itdSec: spatial.itdSec,
         });
         if (solved.active) {
           activeBowedForSympathy.push({
@@ -987,6 +1012,8 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           ...solved,
           pan: spatial.pan,
           distanceGain: spatial.distanceGain,
+          airLowpassHz: spatial.airLowpassHz,
+          itdSec: spatial.itdSec,
         };
       });
       updateLiveAeroVoices(solvedVoices);

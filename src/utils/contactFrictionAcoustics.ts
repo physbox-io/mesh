@@ -73,9 +73,11 @@ export interface WorkletFrictionVoicePayload {
   /** Optional 48 kHz 3D vibro-acoustic impulse response of the primary radiating body. */
   bodyIr?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
-  /** Optional Starter #6c stereo spatial pan in [-1, 1] and distance attenuation. */
+  /** Optional Starter #6c stereo spatial pan, distance attenuation, air absorption & ITD. */
   pan?: number;
   distanceGain?: number;
+  airLowpassHz?: number;
+  itdSec?: number;
 }
 
 export interface SolveContactFrictionOptions {
@@ -484,6 +486,8 @@ export function solveContactFrictionVoice(
     bodyIrSig: activeProf?.bodyIrSig ?? '',
     ...(opts.spatial?.pan !== undefined ? { pan: opts.spatial.pan } : {}),
     ...(opts.spatial?.distanceGain !== undefined ? { distanceGain: opts.spatial.distanceGain } : {}),
+    ...(opts.spatial?.airLowpassHz !== undefined ? { airLowpassHz: opts.spatial.airLowpassHz } : {}),
+    ...(opts.spatial?.itdSec !== undefined ? { itdSec: opts.spatial.itdSec } : {}),
   };
 }
 

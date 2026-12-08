@@ -45,6 +45,12 @@ export interface DataPoseMirrorLike {
 const HEAD_RADIUS_M = 0.0875;
 const SPEED_OF_SOUND_AIR = 343.0;
 export const MAX_STEREO_PAN = 0.78;
+export const MAX_ITD_SEC = 0.00048;
+export const AIR_LOWPASS_NEUTRAL_HZ = 18000;
+const AIR_LOWPASS_MIN_HZ = 200;
+const AIR_LOWPASS_Q = 0.55;
+const ITD_MAX_DELAY_NODE_SEC = 0.01;
+const ITD_EPSILON_SEC = 1e-5;
 
 export const DEFAULT_SPATIAL_PARAMS: Readonly<SpatialAcousticParams> = Object.freeze({
   pan: 0,
@@ -214,10 +220,99 @@ export function resolveSpatialAcousticParams(
   };
 }
 
+function safeSampleRate(ctx: AudioContext): number {
+  return Number.isFinite(ctx.sampleRate) && ctx.sampleRate >= 8000 ? ctx.sampleRate : 48000;
+}
+
+function clampAirLowpassHz(hz: number | undefined, sr: number): number {
+  const maxHz = Math.max(AIR_LOWPASS_MIN_HZ, Math.min(AIR_LOWPASS_NEUTRAL_HZ, sr * 0.45));
+  if (hz === undefined || !Number.isFinite(hz)) return maxHz;
+  return clamp(hz, AIR_LOWPASS_MIN_HZ, maxHz);
+}
+
 /**
- * Lightweight WebAudio spatial send wrapper (`GainNode -> StereoPannerNode -> destination`)
- * for one-shot percussive impacts or snaps. Falls back cleanly to `destination` when
- * panning/gain are neutral or in headless/mock AudioContexts lacking `createStereoPanner`.
+ * Splits signed Woodworth–Schlosberg ITD (`+` delays right ear for left-side source)
+ * into non-negative `(delayL, delayR)` ear delays in seconds.
+ */
+export function resolveItdEarDelays(itdSec: number | undefined): [number, number] {
+  if (itdSec === undefined || !Number.isFinite(itdSec)) return [0, 0];
+  const clamped = clamp(itdSec, -MAX_ITD_SEC, MAX_ITD_SEC);
+  return clamped < 0 ? [-clamped, 0] : [0, clamped];
+}
+
+function setParamSmooth(
+  param: AudioParam,
+  value: number,
+  now: number,
+  immediate: boolean,
+  tauSec: number,
+): void {
+  try {
+    if (typeof param.cancelScheduledValues === 'function') {
+      param.cancelScheduledValues(now);
+    }
+    if (immediate || typeof param.setTargetAtTime !== 'function') {
+      param.setValueAtTime(value, now);
+    } else {
+      param.setTargetAtTime(value, now, tauSec);
+    }
+  } catch {
+    try {
+      param.setValueAtTime(value, now);
+    } catch { /* ignore */ }
+  }
+}
+
+interface ItdNodes {
+  splitter: ChannelSplitterNode;
+  delayL: DelayNode;
+  delayR: DelayNode;
+  merger: ChannelMergerNode;
+}
+
+function createItdStage(
+  ctx: AudioContext,
+  target: AudioNode,
+  now: number,
+  itdSec: number,
+): ItdNodes | null {
+  if (
+    typeof ctx.createChannelSplitter !== 'function' ||
+    typeof ctx.createChannelMerger !== 'function' ||
+    typeof ctx.createDelay !== 'function'
+  ) {
+    return null;
+  }
+  try {
+    const splitter = ctx.createChannelSplitter(2);
+    try {
+      splitter.channelCount = 2;
+      splitter.channelCountMode = 'explicit';
+      splitter.channelInterpretation = 'speakers';
+    } catch { /* mock nodes may have read-only channel props */ }
+    const delayL = ctx.createDelay(ITD_MAX_DELAY_NODE_SEC);
+    const delayR = ctx.createDelay(ITD_MAX_DELAY_NODE_SEC);
+    const merger = ctx.createChannelMerger(2);
+    const [dL, dR] = resolveItdEarDelays(itdSec);
+    delayL.delayTime.setValueAtTime(dL, now);
+    delayR.delayTime.setValueAtTime(dR, now);
+
+    splitter.connect(delayL, 0);
+    splitter.connect(delayR, 1);
+    delayL.connect(merger, 0, 0);
+    delayR.connect(merger, 0, 1);
+    merger.connect(target);
+    return { splitter, delayL, delayR, merger };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lightweight WebAudio spatial send wrapper
+ * (`[GainNode] -> [AirLowpass] -> [StereoPannerNode] -> [ITD Split/Delay/Merge] -> destination`)
+ * for one-shot percussive impacts or snaps. Bypasses neutral stages and degrades cleanly
+ * in headless/mock AudioContexts lacking optional WebAudio node factories.
  */
 export function createSpatialSend(
   ctx: AudioContext,
@@ -227,24 +322,64 @@ export function createSpatialSend(
   if (!spatial) {
     return { input: destination, disconnect: () => {} };
   }
+  const sr = safeSampleRate(ctx);
   const pan = Number.isFinite(spatial.pan) ? clamp(spatial.pan!, -1, 1) : 0;
   const distGain = Number.isFinite(spatial.distanceGain) ? clamp(spatial.distanceGain!, 0.05, 2.0) : 1.0;
-  const needsPan = Math.abs(pan) >= 0.005 && typeof ctx.createStereoPanner === 'function';
+  const airLpHz = clampAirLowpassHz(spatial.airLowpassHz, sr);
+  const airLpBypassHz = Math.min(AIR_LOWPASS_NEUTRAL_HZ - 500, sr * 0.44);
+  const itdSec = Number.isFinite(spatial.itdSec) ? clamp(spatial.itdSec!, -MAX_ITD_SEC, MAX_ITD_SEC) : 0;
+
   const needsGain = Math.abs(distGain - 1.0) >= 0.005 && typeof ctx.createGain === 'function';
-  if (!needsPan && !needsGain) {
+  const needsAirLp =
+    spatial.airLowpassHz !== undefined &&
+    Number.isFinite(spatial.airLowpassHz) &&
+    airLpHz < airLpBypassHz &&
+    typeof ctx.createBiquadFilter === 'function';
+  const needsPan = Math.abs(pan) >= 0.005 && typeof ctx.createStereoPanner === 'function';
+  const needsItd =
+    Math.abs(itdSec) >= ITD_EPSILON_SEC &&
+    typeof ctx.createDelay === 'function' &&
+    typeof ctx.createChannelSplitter === 'function' &&
+    typeof ctx.createChannelMerger === 'function';
+
+  if (!needsGain && !needsAirLp && !needsPan && !needsItd) {
     return { input: destination, disconnect: () => {} };
   }
 
   const now = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
   let head: AudioNode = destination;
+  let itdNodes: ItdNodes | null = null;
   let pannerNode: StereoPannerNode | null = null;
+  let airLpNode: BiquadFilterNode | null = null;
   let gainNode: GainNode | null = null;
 
+  if (needsItd) {
+    itdNodes = createItdStage(ctx, head, now, itdSec);
+    if (itdNodes) {
+      head = itdNodes.splitter;
+    }
+  }
   if (needsPan) {
-    pannerNode = ctx.createStereoPanner();
-    pannerNode.pan.setValueAtTime(pan, now);
-    pannerNode.connect(head);
-    head = pannerNode;
+    try {
+      pannerNode = ctx.createStereoPanner();
+      pannerNode.pan.setValueAtTime(pan, now);
+      pannerNode.connect(head);
+      head = pannerNode;
+    } catch {
+      pannerNode = null;
+    }
+  }
+  if (needsAirLp) {
+    try {
+      airLpNode = ctx.createBiquadFilter();
+      airLpNode.type = 'lowpass';
+      airLpNode.frequency.setValueAtTime(airLpHz, now);
+      airLpNode.Q.setValueAtTime(AIR_LOWPASS_Q, now);
+      airLpNode.connect(head);
+      head = airLpNode;
+    } catch {
+      airLpNode = null;
+    }
   }
   if (needsGain) {
     gainNode = ctx.createGain();
@@ -257,7 +392,133 @@ export function createSpatialSend(
     input: head,
     disconnect: () => {
       try { gainNode?.disconnect(); } catch { /* ignore */ }
+      try { airLpNode?.disconnect(); } catch { /* ignore */ }
       try { pannerNode?.disconnect(); } catch { /* ignore */ }
+      try { itdNodes?.splitter.disconnect(); } catch { /* ignore */ }
+      try { itdNodes?.delayL.disconnect(); } catch { /* ignore */ }
+      try { itdNodes?.delayR.disconnect(); } catch { /* ignore */ }
+      try { itdNodes?.merger.disconnect(); } catch { /* ignore */ }
+    },
+  };
+}
+
+export interface SpatialAudioStage {
+  input: AudioNode;
+  gain: GainNode | null;
+  airLowpass: BiquadFilterNode | null;
+  panner: StereoPannerNode | null;
+  delayL: DelayNode | null;
+  delayR: DelayNode | null;
+  apply: (
+    spatial: Partial<SpatialAcousticParams>,
+    now: number,
+    immediate?: boolean,
+  ) => void;
+  disconnect: () => void;
+}
+
+/**
+ * Persistent WebAudio spatialization stage
+ * (`[GainNode] -> [AirLowpass] -> [StereoPannerNode] -> [ITD Split/Delay/Merge] -> target`)
+ * for continuous or long-ringing voices (wind, bowed, aero, friction, modal groups).
+ * Smoothly tracks live camera movement without clicks or graph reconnection.
+ */
+export function createSpatialStage(
+  ctx: AudioContext,
+  target: AudioNode,
+  opts?: {
+    includeGain?: boolean;
+    initial?: Partial<SpatialAcousticParams> | null;
+    smoothingTauSec?: number;
+  },
+): SpatialAudioStage {
+  const sr = safeSampleRate(ctx);
+  const now = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+  const includeGain = opts?.includeGain !== false;
+  const tau = opts?.smoothingTauSec ?? 0.020;
+  const init = opts?.initial ?? null;
+
+  const initGain = init && Number.isFinite(init.distanceGain) ? clamp(init.distanceGain!, 0.12, 1.6) : 1.0;
+  const initAirLp = clampAirLowpassHz(init?.airLowpassHz, sr);
+  const initPan = init && Number.isFinite(init.pan) ? clamp(init.pan!, -1, 1) : 0;
+  const initItd = init && Number.isFinite(init.itdSec) ? clamp(init.itdSec!, -MAX_ITD_SEC, MAX_ITD_SEC) : 0;
+
+  let head: AudioNode = target;
+  const itdNodes = createItdStage(ctx, head, now, initItd);
+  if (itdNodes) {
+    head = itdNodes.splitter;
+  }
+
+  let panner: StereoPannerNode | null = null;
+  if (typeof ctx.createStereoPanner === 'function') {
+    try {
+      panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(initPan, now);
+      panner.connect(head);
+      head = panner;
+    } catch {
+      panner = null;
+    }
+  }
+
+  let airLowpass: BiquadFilterNode | null = null;
+  if (typeof ctx.createBiquadFilter === 'function') {
+    try {
+      airLowpass = ctx.createBiquadFilter();
+      airLowpass.type = 'lowpass';
+      airLowpass.frequency.setValueAtTime(initAirLp, now);
+      airLowpass.Q.setValueAtTime(AIR_LOWPASS_Q, now);
+      airLowpass.connect(head);
+      head = airLowpass;
+    } catch {
+      airLowpass = null;
+    }
+  }
+
+  let gain: GainNode | null = null;
+  if (includeGain && typeof ctx.createGain === 'function') {
+    gain = ctx.createGain();
+    gain.gain.setValueAtTime(initGain, now);
+    gain.connect(head);
+    head = gain;
+  }
+
+  return {
+    input: head,
+    gain,
+    airLowpass,
+    panner,
+    delayL: itdNodes?.delayL ?? null,
+    delayR: itdNodes?.delayR ?? null,
+    apply: (spatial, t, immediate = false) => {
+      if (gain && spatial.distanceGain !== undefined && Number.isFinite(spatial.distanceGain)) {
+        setParamSmooth(gain.gain, clamp(spatial.distanceGain, 0.12, 1.6), t, immediate, tau);
+      } else if (gain && spatial.distanceGain === undefined) {
+        setParamSmooth(gain.gain, 1.0, t, immediate, tau);
+      }
+      if (airLowpass) {
+        const hz = clampAirLowpassHz(spatial.airLowpassHz, sr);
+        setParamSmooth(airLowpass.frequency, hz, t, immediate, tau);
+      }
+      if (panner) {
+        const p = spatial.pan !== undefined && Number.isFinite(spatial.pan) ? clamp(spatial.pan, -1, 1) : 0;
+        setParamSmooth(panner.pan, p, t, immediate, tau);
+      }
+      if (itdNodes) {
+        const [dL, dR] = resolveItdEarDelays(spatial.itdSec);
+        const itdTau = Math.max(tau, 0.024);
+        setParamSmooth(itdNodes.delayL.delayTime, dL, t, immediate, itdTau);
+        setParamSmooth(itdNodes.delayR.delayTime, dR, t, immediate, itdTau);
+      }
+    },
+    disconnect: () => {
+      try { gain?.disconnect(); } catch { /* ignore */ }
+      try { airLowpass?.disconnect(); } catch { /* ignore */ }
+      try { panner?.disconnect(); } catch { /* ignore */ }
+      try { itdNodes?.splitter.disconnect(); } catch { /* ignore */ }
+      try { itdNodes?.delayL.disconnect(); } catch { /* ignore */ }
+      try { itdNodes?.delayR.disconnect(); } catch { /* ignore */ }
+      try { itdNodes?.merger.disconnect(); } catch { /* ignore */ }
     },
   };
 }

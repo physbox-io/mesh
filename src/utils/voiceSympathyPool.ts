@@ -23,6 +23,10 @@
 // ---------------------------------------------------------------------------
 
 import type { SceneNode } from '../types/scene';
+import {
+  createSpatialStage,
+  type SpatialAudioStage,
+} from './spatialAcoustics';
 import type { AudioDampingEvent } from '../workers/physicsWorkerProtocol';
 import type { ModalVoice } from './modalAudio';
 import { evaluateNormalizedModeShape } from './solidAcoustics3D';
@@ -125,6 +129,10 @@ export interface TriggerModalImpactOptions {
   pan?: number;
   /** Distance attenuation multiplier in (0, 1.5] (Starter #6c). */
   distanceGain?: number;
+  /** High-frequency air-absorption lowpass cutoff (Hz). */
+  airLowpassHz?: number;
+  /** Woodworth–Schlosberg interaural time difference (s; + delays right ear). */
+  itdSec?: number;
   /** Bottom-head snare wire rattle envelope (Starter #1). */
   snare?: SnareRattleParams;
   /** von Kármán nonlinear plate/gong crash cascade wash (Starter #4a). */
@@ -170,6 +178,7 @@ export interface ActiveModalVoiceGroup {
   tremoloDepthGain: GainNode | null;
   tremoloFormant: BiquadFilterNode | null;
   panner: StereoPannerNode | null;
+  spatialStage: SpatialAudioStage | null;
   dryGain: GainNode | null;
   irConv: ConvolverNode | null;
   irWetGain: GainNode | null;
@@ -500,7 +509,10 @@ function destroyVoiceGroup(bank: ContextModalBank, group: ActiveModalVoiceGroup)
   try { group.dryGain?.disconnect(); } catch { /* ignore */ }
   try { group.irConv?.disconnect(); } catch { /* ignore */ }
   try { group.irWetGain?.disconnect(); } catch { /* ignore */ }
-  try { group.panner?.disconnect(); } catch { /* ignore */ }
+  try { group.spatialStage?.disconnect(); } catch { /* ignore */ }
+  if (!group.spatialStage) {
+    try { group.panner?.disconnect(); } catch { /* ignore */ }
+  }
   try { group.master.disconnect(); } catch { /* ignore */ }
 
   if (bank.groups.size === 0 && bank.sweepTimer !== null) {
@@ -809,7 +821,7 @@ function attachHertzianClickPulse(
   const clickAmp = Math.min(0.85, opts.level * pulseWeight);
   clickGain.gain.setValueAtTime(clickAmp, now);
 
-  const targetNode = group.panner ?? group.tremoloGain ?? group.master;
+  const targetNode = group.spatialStage?.input ?? group.panner ?? group.tremoloGain ?? group.master;
   pulseSrc.connect(lp);
   lp.connect(clickGain);
   clickGain.connect(targetNode);
@@ -1083,7 +1095,16 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
   if (existing && now < existing.expiresAtAudioTime) {
     cancelParam(existing.master.gain, now);
     existing.master.gain.setValueAtTime(distScale, now);
-    if (existing.panner && opts.pan !== undefined && Number.isFinite(opts.pan)) {
+    if (
+      existing.spatialStage &&
+      (opts.pan !== undefined || opts.airLowpassHz !== undefined || opts.itdSec !== undefined)
+    ) {
+      existing.spatialStage.apply(
+        { pan: opts.pan, airLowpassHz: opts.airLowpassHz, itdSec: opts.itdSec },
+        now,
+        false,
+      );
+    } else if (existing.panner && opts.pan !== undefined && Number.isFinite(opts.pan)) {
       cancelParam(existing.panner.pan, now);
       existing.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, opts.pan)), now, 0.012);
     }
@@ -1275,19 +1296,24 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
     }
   }
 
-  // Optional StereoPannerNode spatialization stage (Starter #6c)
-  let panner: StereoPannerNode | null = null;
-  if (typeof ctx.createStereoPanner === 'function' && opts.pan !== undefined && Number.isFinite(opts.pan)) {
-    try {
-      panner = ctx.createStereoPanner();
-      panner.pan.setValueAtTime(Math.max(-1, Math.min(1, opts.pan)), now);
-    } catch {
-      panner = null;
-    }
-  }
-
-  const busEntry: AudioNode = panner ?? outputBus;
-  if (panner) panner.connect(outputBus);
+  // Optional spatialization stage: air-absorption lowpass -> StereoPannerNode -> Woodworth–Schlosberg ITD
+  const wantsSpatialStage =
+    (opts.pan !== undefined && Number.isFinite(opts.pan)) ||
+    (opts.airLowpassHz !== undefined && Number.isFinite(opts.airLowpassHz)) ||
+    (opts.itdSec !== undefined && Number.isFinite(opts.itdSec));
+  const spatialStage: SpatialAudioStage | null = wantsSpatialStage
+    ? createSpatialStage(ctx, outputBus, {
+        includeGain: false,
+        smoothingTauSec: 0.016,
+        initial: {
+          pan: opts.pan,
+          airLowpassHz: opts.airLowpassHz,
+          itdSec: opts.itdSec,
+        },
+      })
+    : null;
+  const panner: StereoPannerNode | null = spatialStage?.panner ?? null;
+  const busEntry: AudioNode = spatialStage ? spatialStage.input : outputBus;
 
   let postMasterTarget: AudioNode = busEntry;
   if (tremoloGain) {
@@ -1338,6 +1364,7 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
     tremoloDepthGain,
     tremoloFormant,
     panner,
+    spatialStage,
     dryGain,
     irConv,
     irWetGain,
@@ -1677,12 +1704,14 @@ export function applyAudioDampingEvents(
   }
 }
 
-/** Updates StereoPannerNode pan & distance attenuation live on a ringing `nodeId` (Starter #6c). */
+/** Updates spatial pan, distance attenuation, air-absorption lowpass & ITD live on a ringing `nodeId` (Starter #6c). */
 export function updateVoiceSpatialPan(
   ctx: AudioContext | null | undefined,
   nodeId: string,
   pan: number,
   distanceGain?: number,
+  airLowpassHz?: number,
+  itdSec?: number,
 ): void {
   const targetCtx = ctx ?? lastKnownAudioCtx;
   if (!targetCtx || !nodeId) return;
@@ -1690,7 +1719,17 @@ export function updateVoiceSpatialPan(
   const group = bank?.groups.get(nodeId);
   if (!group) return;
   const now = targetCtx.currentTime;
-  if (group.panner && Number.isFinite(pan)) {
+  if (group.spatialStage) {
+    group.spatialStage.apply(
+      {
+        pan: Number.isFinite(pan) ? pan : undefined,
+        airLowpassHz,
+        itdSec,
+      },
+      now,
+      false,
+    );
+  } else if (group.panner && Number.isFinite(pan)) {
     cancelParam(group.panner.pan, now);
     group.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), now, 0.016);
   }
@@ -1730,6 +1769,8 @@ export function triggerSympatheticStringPluck(
     excludedNodeIds?: ReadonlySet<string>;
     pan?: number;
     distanceGain?: number;
+    airLowpassHz?: number;
+    itdSec?: number;
   },
 ): number {
   if (!ctx || !outputBus || !sourceNode.acousticString || !sceneNodes?.length) return 0;
@@ -1761,6 +1802,8 @@ export function triggerSympatheticStringPluck(
       bodyIrSig: t.bodyIrSig,
       pan: opts?.pan,
       distanceGain: opts?.distanceGain,
+      airLowpassHz: opts?.airLowpassHz,
+      itdSec: opts?.itdSec,
     });
     if (g) triggered++;
   }
