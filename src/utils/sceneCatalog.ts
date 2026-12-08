@@ -9,10 +9,25 @@
 
 import { PRESETS } from '../presets/presetScenes';
 
-export type ExampleShelf = 'Start here' | 'Mechanisms' | 'Machines & robots' | 'Bridges' | 'Make it' | 'Sculpture';
+export type ExampleShelf =
+  | 'Start here'
+  | 'Mechanisms'
+  | 'Machines & robots'
+  | 'Bridges'
+  | 'Make it'
+  | 'Instruments'
+  | 'Sculpture';
 
 /** The order the shelves are shown in. */
-export const EXAMPLE_SHELVES: ExampleShelf[] = ['Start here', 'Make it', 'Mechanisms', 'Machines & robots', 'Bridges', 'Sculpture'];
+export const EXAMPLE_SHELVES: ExampleShelf[] = [
+  'Start here',
+  'Make it',
+  'Instruments',
+  'Mechanisms',
+  'Machines & robots',
+  'Bridges',
+  'Sculpture',
+];
 
 /**
  * Which shelf each preset sits on. A preset missing from here still shows,
@@ -53,15 +68,16 @@ export const PRESET_SHELF: Record<string, ExampleShelf> = {
   shade_sail: 'Make it',
   flag_in_wind: 'Make it',
   openscad_demo: 'Make it',
-  marimba_cascade: 'Make it',
-  metallophone_carillon: 'Make it',
-  soundbox_lyre: 'Make it',
-  bowed_cello: 'Make it',
-  wind_instruments: 'Make it',
-  percussion_kit: 'Make it',
-  singing_bowl_friction: 'Make it',
-  vibraphone_resonators: 'Make it',
   hydrostatic_flotation: 'Make it',
+
+  marimba_cascade: 'Instruments',
+  metallophone_carillon: 'Instruments',
+  soundbox_lyre: 'Instruments',
+  bowed_cello: 'Instruments',
+  wind_instruments: 'Instruments',
+  percussion_kit: 'Instruments',
+  singing_bowl_friction: 'Instruments',
+  vibraphone_resonators: 'Instruments',
 
   pendulum: 'Mechanisms',
   stepper_turntable: 'Mechanisms',

@@ -1,0 +1,554 @@
+// ---------------------------------------------------------------------------
+// Off-Main-Thread Physical 1D Kelly-Lochbaum Wind & Brass Bore Waveguide
+// (Conical/Flared Bore + Viscothermal Wall Loss + Keefe Toneholes +
+//  2x-Oversampled Nonlinear Reed / Brass-Lip / Flute-Jet Exciters)
+// ---------------------------------------------------------------------------
+//
+// Loaded from same-origin `/windBoreProcessor.js` by `modalAudioWorklet.ts`.
+// Each wind slot owns one processor instance feeding into that slot's 3D body
+// `ConvolverNode`, `voiceGain`, and spatial stage (pan, air lowpass, ITD).
+//
+// Zero heap allocations inside `process()`!
+// ---------------------------------------------------------------------------
+
+const MAX_BORE_CELLS = 1024;
+const MAX_JET_DELAY = 256;
+const JET_MASK = MAX_JET_DELAY - 1;
+const REF_SAMPLE_RATE = 48000;
+
+function clampFinite(v, lo, hi, fallback) {
+  if (!Number.isFinite(v)) return fallback;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+class WindBoreProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+
+    // Traveling pressure waves along the 1D conical/flared bore
+    this.pPlus = new Float64Array(MAX_BORE_CELLS);
+    this.pMinus = new Float64Array(MAX_BORE_CELLS);
+    this.nextPlus = new Float64Array(MAX_BORE_CELLS);
+    this.nextMinus = new Float64Array(MAX_BORE_CELLS);
+    this.k = new Float64Array(MAX_BORE_CELLS);
+    this.shunt = new Float64Array(MAX_BORE_CELLS);
+    this.shuntLp = new Float64Array(MAX_BORE_CELLS);
+    this.logAreaScratch = new Float64Array(MAX_BORE_CELLS + 1);
+
+    // Flute air-jet transit delay line (for authentic edge-tone / overblowing physics)
+    this.jetBuf = new Float64Array(MAX_JET_DELAY);
+    this.jetIdx = 0;
+
+    // Exciter & bore configuration
+    this.active = false;
+    this.exciter = 0; // 0 = reed, 1 = brass_lip, 2 = flute_jet
+    this.targetBreath = 0;
+    this.breathEnv = 0;
+    this.embouchureHz = 320;
+    this.smoothEmbHz = 320;
+    this.cellCount = 32;
+    this.exactCellsScaled = 32;
+    this.hasShunts = false;
+    this.muteFactor = 0;
+    this.breachFactor = 0;
+    this.bellCutoffHz = 1500;
+    this.mouthRadiusM = 0.008;
+    this.bellRadiusM = 0.035;
+
+    // 2nd-order Thiran allpass state for exact fractional bore length (trombone slides & tuning)
+    this.thiranA1 = 0;
+    this.thiranA2 = 0;
+    this.apS1 = 0;
+    this.apS2 = 0;
+
+    // Viscothermal wall-loss LP, bell radiation LP, reed/lip/jet states, DC blocker
+    this.wallLp = 0;
+    this.bellLp = 0;
+    this.reedLp = 0;
+    this.cupLp = 0;
+    this.lipY = 0;
+    this.lipV = 0;
+    this.prevBack = 0;
+    this.lipSubLp = 0;
+    this.jetHp = 0;
+    this.vibPhase = 0;
+    this.dcX1 = 0;
+    this.dcY1 = 0;
+    this.energyEnv = 0;
+
+    // Cached sample-rate constants
+    this._cachedSr = 0;
+    this._dt = 1 / REF_SAMPLE_RATE;
+    this._envAlpha = 0.001;
+    this._embAlpha = 0.002;
+    this._dcR = 0.997;
+    this._vibInc = 0.00064;
+
+    this.rng = 0x29c4a7b1;
+    this.reportedRunning = false;
+
+    this.port.onmessage = (ev) => {
+      const msg = ev.data;
+      if (!msg) return;
+      if (msg.type === 'UPDATE') {
+        this.applyUpdate(msg);
+      } else if (msg.type === 'RELEASE') {
+        this.targetBreath = 0;
+      } else if (msg.type === 'SILENCE') {
+        this.targetBreath = 0;
+        this.breathEnv = 0;
+        this.active = false;
+        this.resetState();
+      }
+    };
+  }
+
+  ensureRateConstants() {
+    const sr = Number.isFinite(sampleRate) && sampleRate >= 8000 ? sampleRate : REF_SAMPLE_RATE;
+    if (sr !== this._cachedSr) {
+      this._cachedSr = sr;
+      const srRatio = REF_SAMPLE_RATE / sr;
+      this._dt = 1 / sr;
+      // ~14 ms breath attack/release, ~10 ms embouchure glide
+      this._envAlpha = 1 - Math.exp(-1 / (0.014 * sr));
+      this._embAlpha = 1 - Math.exp(-1 / (0.010 * sr));
+      this._dcR = Math.exp((-2 * Math.PI * 18) / sr);
+      this._vibInc = (2 * Math.PI * 5.05) / sr;
+      this._srRatio = srRatio;
+    }
+    return sr;
+  }
+
+  resetState() {
+    this.pPlus.fill(0);
+    this.pMinus.fill(0);
+    this.nextPlus.fill(0);
+    this.nextMinus.fill(0);
+    this.shuntLp.fill(0);
+    this.jetBuf.fill(0);
+    this.jetIdx = 0;
+    this.apS1 = 0;
+    this.apS2 = 0;
+    this.wallLp = 0;
+    this.bellLp = 0;
+    this.reedLp = 0;
+    this.cupLp = 0;
+    this.lipY = 0;
+    this.lipV = 0;
+    this.prevBack = 0;
+    this.lipSubLp = 0;
+    this.jetHp = 0;
+    this.dcX1 = 0;
+    this.dcY1 = 0;
+    this.energyEnv = 0;
+  }
+
+  applyUpdate(msg) {
+    const sr = this.ensureRateConstants();
+    const exc = msg.exciter === 'brass_lip' ? 1 : msg.exciter === 'flute_jet' ? 2 : 0;
+    const isFresh = msg.isFresh === true || (!this.active && this.energyEnv < 1e-6);
+
+    if (isFresh) {
+      this.resetState();
+      this.smoothEmbHz = clampFinite(msg.embouchureHz, 40, 2400, 320);
+    }
+
+    this.exciter = exc;
+    const rawKPa = clampFinite(msg.breathKPa, 0, 25, 0);
+    this.targetBreath =
+      rawKPa < 0.08
+        ? 0
+        : exc === 0
+          ? 0.42 + 0.24 * Math.tanh((rawKPa - 0.5) / 2.8)
+          : exc === 2
+            ? Math.max(0, Math.min(0.90, 0.32 + 0.52 * Math.tanh(rawKPa / 2.2)))
+            : Math.max(0, Math.min(0.92, rawKPa / 4.8));
+
+    this.embouchureHz = clampFinite(msg.embouchureHz, 40, 2400, 320);
+    this.bellCutoffHz = clampFinite(msg.bellCutoffHz, 280, sr * 0.42, 1500);
+    this.muteFactor = clampFinite(msg.muteFactor, 0, 1, 0);
+    this.breachFactor = clampFinite(msg.breachFactor, 0, 1, 0);
+    this.mouthRadiusM = clampFinite(msg.mouthRadiusM, 0.002, 0.08, 0.008);
+    this.bellRadiusM = clampFinite(msg.bellRadiusM, 0.004, 0.35, 0.035);
+
+    // Resample bore delay length to current AudioContext sample rate, compensating for
+    // bell/wall/reed lowpass loop phase delay (~2.2 samples @ 48 kHz) so pitch matches TMM!
+    const cfgSr = Number.isFinite(msg.sampleRate) && msg.sampleRate >= 8000 ? msg.sampleRate : REF_SAMPLE_RATE;
+    const srScale = sr / cfgSr;
+    const baseCells = clampFinite(msg.cellCount, 6, MAX_BORE_CELLS - 3, 32);
+    const rawExact = Number.isFinite(msg.exactCells) && msg.exactCells > 0 ? msg.exactCells : baseCells;
+    const scaledExact = clampFinite(rawExact * srScale, 6.8, MAX_BORE_CELLS - 3, 32 * srScale);
+    this.exactCellsScaled = scaledExact;
+
+    // Compensate for 1-pole bell/wall/reed filter group delay so KL round-trip period matches 3D bore length
+    const fBellEst = Math.max(260, this.bellCutoffHz * (1 - 0.42 * this.muteFactor));
+    const bellDelaySamples = 1 / Math.max(0.05, (2 * Math.PI * fBellEst) / sr);
+    const fReedEst = exc === 0 ? 1550 : exc === 1 ? Math.max(550, this.embouchureHz * 2.4) : 1400;
+    const reedDelaySamples = 1 / Math.max(0.05, (2 * Math.PI * fReedEst) / sr);
+    const loopDelayComp = Math.min(10.0, 0.53 * bellDelaySamples + 0.67 * reedDelaySamples + 1.05);
+    const targetRT = clampFinite(2 * scaledExact - 1.5 - loopDelayComp, 13.5, 2 * (MAX_BORE_CELLS - 3) + 1.5, 64);
+    const M = Math.max(6, Math.min(MAX_BORE_CELLS - 3, Math.floor((targetRT - 1.5) * 0.5)));
+    const D = Math.max(1.5, Math.min(3.4999, targetRT - 2 * M));
+    this.thiranA1 = -2 * ((D - 2) / (D + 1));
+    this.thiranA2 = ((D - 1) * (D - 2)) / ((D + 1) * (D + 2));
+
+    const prevM = this.cellCount;
+    if (prevM !== M) {
+      if (M > prevM) {
+        const tailP = this.pPlus[Math.max(0, prevM - 1)];
+        const tailM = this.pMinus[Math.max(0, prevM - 1)];
+        for (let c = prevM; c < M; c++) {
+          this.pPlus[c] = tailP;
+          this.pMinus[c] = tailM;
+        }
+      }
+      this.cellCount = M;
+    }
+
+    // Log-area resampling of 1D conical/flared junction reflection coefficients k_i
+    const clearEnd = Math.min(MAX_BORE_CELLS, Math.max(prevM, M));
+    const jk = Array.isArray(msg.junctionK) ? msg.junctionK : [];
+    this.k.fill(0, 0, clearEnd);
+    if (jk.length > 0 && M >= 2) {
+      if (jk.length === M - 1) {
+        for (let i = 0; i < M - 1; i++) {
+          this.k[i] = clampFinite(jk[i], -0.92, 0.92, 0);
+        }
+      } else {
+        const nSrc = Math.min(jk.length, MAX_BORE_CELLS);
+        const logArea = this.logAreaScratch;
+        logArea[0] = 0;
+        for (let j = 0; j < nSrc; j++) {
+          const kj = clampFinite(jk[j], -0.92, 0.92, 0);
+          logArea[j + 1] = logArea[j] + Math.log((1 - kj) / (1 + kj));
+        }
+        let prevLogA = logArea[0];
+        const invMm1 = 1 / (M - 1);
+        for (let c = 1; c < M; c++) {
+          const pos = c * invMm1 * nSrc;
+          const i0 = Math.min(nSrc, Math.floor(pos));
+          const i1 = Math.min(nSrc, i0 + 1);
+          const frac = pos - i0;
+          const curLogA = logArea[i0] * (1 - frac) + logArea[i1] * frac;
+          const ratio = Math.exp(curLogA - prevLogA);
+          this.k[c - 1] = clampFinite((1 - ratio) / (1 + ratio), -0.92, 0.92, 0);
+          prevLogA = curLogA;
+        }
+      }
+    }
+
+    // Parallel Keefe tonehole shunt admittances with fractional sub-cell splitting (eliminates ±18 cent quantization!)
+    // Preserve `shuntLp` filter state across 60 Hz live updates so tonehole state never clicks/scratches!
+    this.shunt.fill(0, 0, clearEnd);
+    let anyShunt = false;
+    const shunts = Array.isArray(msg.shunts) ? msg.shunts : [];
+    // Tonehole cell indices scale with sample rate, subtracting one-way reed+shunt filter group delay!
+    const fShuntEst = Math.min(sr * 0.28, 1900);
+    const shuntLpDelay = 1 / Math.max(0.05, (2 * Math.PI * fShuntEst) / sr);
+    const shuntOneWayComp = 0.28 * (reedDelaySamples + shuntLpDelay);
+    const cellScale = srScale;
+    const addShuntAdmittance = (ci, yAdd) => {
+      if (ci < 1 || ci >= M - 1 || yAdd <= 1e-5) return;
+      const cPrev = this.shunt[ci];
+      const yPrev = cPrev < -1e-5 ? -cPrev / (1 + cPrev) : 0;
+      const yTot = yPrev + yAdd;
+      const cComb = Math.max(-0.88, -yTot / (1 + yTot));
+      this.shunt[ci] = cComb;
+      if (cComb < -0.001) anyShunt = true;
+    };
+    for (let s = 0; s < shunts.length; s++) {
+      const shItem = shunts[s];
+      if (!shItem || !Number.isFinite(shItem.cell) || !Number.isFinite(shItem.coeff)) continue;
+      const cNew = clampFinite(shItem.coeff, -0.85, 0, 0);
+      if (cNew >= -1e-5) continue;
+      const yTotal = -cNew / (1 + cNew);
+      const pos = Math.max(1, shItem.cell * cellScale - shuntOneWayComp);
+      const c0 = Math.floor(pos);
+      const frac = pos - c0;
+      addShuntAdmittance(c0, yTotal * (1 - frac));
+      addShuntAdmittance(c0 + 1, yTotal * frac);
+    }
+    this.hasShunts = anyShunt;
+    this.active = true;
+  }
+
+  nextNoise() {
+    let x = this.rng | 0;
+    if (x === 0) x = 0x29c4a7b1;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.rng = x;
+    return (x | 0) / 2147483648;
+  }
+
+  process(_inputs, outputs) {
+    if (!this.reportedRunning) {
+      this.reportedRunning = true;
+      this.port.postMessage({ type: 'RUNNING' });
+    }
+    const out = outputs[0] && outputs[0][0];
+    if (!out) return true;
+    const nFrames = out.length;
+
+    if (!this.active && this.breathEnv < 1e-4 && this.energyEnv < 1e-8) {
+      out.fill(0);
+      return true;
+    }
+
+    const sr = this.ensureRateConstants();
+    const dt = this._dt;
+    const dtHalf = dt * 0.5; // 2x oversampled exciter sub-step
+    const envAlpha = this._envAlpha;
+    const embAlpha = this._embAlpha;
+    const dcR = this._dcR;
+    const vibInc = this._vibInc;
+
+    const M = this.cellCount;
+    const Mm1 = M - 1;
+    const kArr = this.k;
+    const shArr = this.shunt;
+    const shLpArr = this.shuntLp;
+    const hasShunts = this.hasShunts;
+    // Inductive Keefe tonehole lowpass cutoff (~1.9 kHz): reflects fundamentals cleanly without adding excess lag
+    const alphaShunt = dt / (1 / (2 * Math.PI * Math.min(sr * 0.28, 1900)) + dt);
+    const a1 = this.thiranA1;
+    const a2 = this.thiranA2;
+    const exc = this.exciter;
+    const targetBreath = this.targetBreath;
+    const embouchureHz = this.embouchureHz;
+
+    // Kirchhoff viscothermal wall loss scales inversely with mean bore radius
+    const meanRadiusM = 0.5 * (this.mouthRadiusM + this.bellRadiusM);
+    const radiusLossScale = clampFinite(0.012 / Math.max(0.004, meanRadiusM), 0.50, 1.8, 1.0);
+    const cellLoss = Math.pow(1 - (0.00040 * radiusLossScale + 0.0014 * this.breachFactor), this._srRatio || 1);
+    const fWallLp = Math.min(sr * 0.40, Math.max(2400, 9500 / radiusLossScale));
+    const wallAlpha = dt / (1 / (2 * Math.PI * fWallLp) + dt);
+
+    // Levine-Schwinger bell radiation lowpass (reflection) / highpass (radiation), shifted by muteFactor
+    const effBellHz = Math.max(260, this.bellCutoffHz * (1 - 0.42 * this.muteFactor));
+    const bellAlpha = dt / (1 / (2 * Math.PI * effBellHz) + dt);
+    const bellReflGain = -(0.955 - 0.055 * this.muteFactor);
+
+    const fOpenEst = sr / Math.max(8, 2 * this.exactCellsScaled);
+    const reedCut =
+      exc === 0
+        ? Math.min(sr * 0.32, 1550)
+        : exc === 2
+          ? Math.min(sr * 0.42, Math.max(750, Math.max(embouchureHz * 2.5, fOpenEst * 2.8)))
+          : Math.min(sr * 0.35, Math.max(550, embouchureHz * 2.4));
+    const alphaReed = dt / (1 / (2 * Math.PI * reedCut) + dt);
+    const alphaJetHp = Math.min(0.25, 2 * Math.PI * Math.max(45, fOpenEst * 0.35) * dt);
+    const noiseScale = exc === 2 ? 0.048 : exc === 1 ? 0.014 : 0.012;
+
+    let pPlus = this.pPlus;
+    let pMinus = this.pMinus;
+    let nPlus = this.nextPlus;
+    let nMinus = this.nextMinus;
+    let breathEnv = this.breathEnv;
+    let smoothEmbHz = this.smoothEmbHz;
+    let vibPhase = this.vibPhase;
+    let apS1 = this.apS1;
+    let apS2 = this.apS2;
+    let wallLp = this.wallLp;
+    let bellLp = this.bellLp;
+    let reedLp = this.reedLp;
+    let cupLp = this.cupLp;
+    let lipY = this.lipY;
+    let lipV = this.lipV;
+    let prevBack = this.prevBack;
+    let lipSubLp = this.lipSubLp;
+    let jetHp = this.jetHp;
+    let jetIdx = this.jetIdx;
+    let dcX1 = this.dcX1;
+    let dcY1 = this.dcY1;
+    let energyEnv = this.energyEnv;
+
+    for (let i = 0; i < nFrames; i++) {
+      breathEnv += envAlpha * (targetBreath - breathEnv);
+      smoothEmbHz += embAlpha * (embouchureHz - smoothEmbHz);
+      vibPhase += vibInc;
+      if (vibPhase > 6.283185307179586) vibPhase -= 6.283185307179586;
+      const vib = 1 + 0.014 * Math.sin(vibPhase);
+      const pMouth = breathEnv * vib * (1 + noiseScale * this.nextNoise());
+
+      // 1. Bell end: 2nd-order Thiran fractional delay + viscothermal wall loss + Levine-Schwinger radiation
+      const pIncEnd = pPlus[Mm1];
+      const pEnd = a2 * pIncEnd + apS1;
+      apS1 = a1 * (pIncEnd - pEnd) + apS2;
+      apS2 = pIncEnd - a2 * pEnd;
+
+      wallLp += wallAlpha * (pEnd - wallLp);
+      bellLp += bellAlpha * (wallLp - bellLp);
+      const pReflBell = bellReflGain * bellLp;
+      // High-frequency pressure radiates out the bell; balanced low-freq body warmth keeps closed-key notes loud!
+      let radiated = (wallLp - bellLp) * 1.15 + 0.62 * bellLp;
+
+      // 2. Mouthpiece nonlinear exciter (2x-oversampled sub-stepping for crisp, alias-free oscillation)
+      const pBack0 = pMinus[0];
+      reedLp += alphaReed * (pBack0 - reedLp);
+      let pIn0 = 0;
+
+      if (exc === 0) {
+        // Clarinet / saxophone single reed (MSW/STK negative-resistance reed table):
+        // Peak regenerative slope ~1.9-2.2 across operating breath [0.42..0.66], locking robustly
+        // even with 2-4 open Keefe tonehole shunts (|R_bore| ~ 0.55-0.65)!
+        const dp = pMouth - reedLp;
+        let rReed = -0.42 + 1.95 * dp;
+        if (rReed < -0.95) rReed = -0.95;
+        else if (rReed > 0.98) rReed = 0.98;
+        pIn0 = pMouth - rReed * dp;
+      } else if (exc === 1) {
+        // Outward-striking brass lip-reed: smooth 2nd-order nonlinear lip oscillator tuned to smoothEmbHz.
+        // Oral-cavity / lip-tension highpass below ~0.62 * embouchureHz suppresses lower bore partials
+        // (e.g. mode 2 ringing alongside mode 3 as a 2-note multiphonic on high notes B4/C5/D5!).
+        const omegaLip = 2 * Math.PI * (smoothEmbHz * 0.94);
+        const omegaLipSq = omegaLip * omegaLip;
+        const dampLip = omegaLip / 14.0;
+        const alphaSubHp = Math.min(0.30, dt * 2 * Math.PI * (smoothEmbHz * 0.45));
+        lipSubLp += alphaSubHp * (reedLp - lipSubLp);
+        const lipBack = reedLp - 0.52 * lipSubLp;
+        const dBackRate = (lipBack - prevBack) / Math.max(1e-5, omegaLip * dt);
+        prevBack = lipBack;
+
+        let flowSum = 0;
+        for (let sub = 0; sub < 2; sub++) {
+          const vNorm = lipV / Math.max(50, omegaLip);
+          const drive =
+            0.22 * pMouth +
+            0.34 * lipBack +
+            0.24 * vNorm * pMouth * (1 - 0.85 * lipY * lipY) +
+            0.06 * dBackRate;
+          const acc =
+            omegaLipSq * (drive - lipY) -
+            dampLip * lipV -
+            omegaLipSq * 0.12 * lipY * lipY * lipY;
+          lipV += dtHalf * acc;
+          lipY += dtHalf * lipV;
+          if (lipY < -1.2) {
+            lipY = -1.2;
+            lipV *= -0.15;
+          } else if (lipY > 1.3) {
+            lipY = 1.3;
+            lipV *= -0.15;
+          }
+          const lipOpen = Math.max(0, 0.24 + 0.85 * lipY);
+          const dp = pMouth - 0.58 * lipBack;
+          flowSum += 0.5 * lipOpen * Math.tanh(dp * 1.65) * 0.82;
+        }
+        pIn0 = 0.84 * lipBack + flowSum;
+
+        const alphaCup = Math.min(0.45, dt * 2 * Math.PI * (smoothEmbHz * 4.5));
+        cupLp += alphaCup * (radiated + 0.36 * flowSum - cupLp);
+        radiated = cupLp;
+      } else {
+        // Flute / recorder air-jet across labium with jet transit delay (enables overblowing!)
+        jetHp += alphaJetHp * (reedLp - jetHp);
+        const acBore = reedLp - jetHp;
+        // Jet transit time shortens as breath pressure increases (classic Coltman/Verge overblowing!)
+        const jetDelaySamples = Math.max(
+          2,
+          Math.min(MAX_JET_DELAY - 2, Math.round((sr / Math.max(120, smoothEmbHz * 2.2)) / (0.65 + 0.75 * breathEnv))),
+        );
+        this.jetBuf[jetIdx] = acBore;
+        const delayedAc = this.jetBuf[(jetIdx - jetDelaySamples) & JET_MASK];
+        jetIdx = (jetIdx + 1) & JET_MASK;
+
+        const uJet = (0.62 * acBore + 0.45 * delayedAc) * (1.85 + 0.85 * pMouth) + 0.065 * pMouth * this.nextNoise();
+        const jet = -pMouth * 0.74 * Math.tanh(uJet * 1.45);
+        pIn0 = -0.78 * reedLp + jet;
+      }
+
+      if (!Number.isFinite(pIn0)) {
+        this.pPlus = pPlus; this.pMinus = pMinus; this.nextPlus = nPlus; this.nextMinus = nMinus;
+        this.resetState();
+        out.fill(0, i);
+        return true;
+      }
+      if (pIn0 > 1.6) pIn0 = 1.6;
+      else if (pIn0 < -1.6) pIn0 = -1.6;
+
+      // 3. 1-multiply Kelly-Lochbaum scattering ladder + Keefe open tonehole shunts
+      nPlus[0] = pIn0;
+      nMinus[Mm1] = pReflBell;
+      if (hasShunts) {
+        for (let c = 0; c < Mm1; c++) {
+          let fp = pPlus[c];
+          let bm = pMinus[c + 1];
+          const sh = shArr[c];
+          if (sh < -0.001) {
+            // Inductive Keefe tonehole: low-pass filtered shunt reflects fundamental strongly & avoids HF squeaks
+            const sumP = fp + bm;
+            const lpP = shLpArr[c] + alphaShunt * (sumP - shLpArr[c]);
+            shLpArr[c] = lpP;
+            const sw = Math.max(-0.88, sh * 1.18) * lpP;
+            fp += sw;
+            bm += sw;
+            radiated -= sw * 0.32;
+          }
+          const d = kArr[c] * (fp - bm);
+          nPlus[c + 1] = (fp + d) * cellLoss;
+          nMinus[c] = (bm + d) * cellLoss;
+        }
+      } else {
+        for (let c = 0; c < Mm1; c++) {
+          const fp = pPlus[c];
+          const bm = pMinus[c + 1];
+          const d = kArr[c] * (fp - bm);
+          nPlus[c + 1] = (fp + d) * cellLoss;
+          nMinus[c] = (bm + d) * cellLoss;
+        }
+      }
+      const tmpP = pPlus; pPlus = nPlus; nPlus = tmpP;
+      const tmpM = pMinus; pMinus = nMinus; nMinus = tmpM;
+
+      // 4. DC blocker + C^1 soft-knee limiter
+      const dcOut = radiated - dcX1 + dcR * dcY1;
+      dcX1 = radiated;
+      dcY1 = Math.abs(dcOut) < 1e-20 ? 0 : dcOut;
+      if (!Number.isFinite(dcOut)) {
+        this.pPlus = pPlus; this.pMinus = pMinus; this.nextPlus = nPlus; this.nextMinus = nMinus;
+        this.resetState();
+        out.fill(0, i);
+        return true;
+      }
+
+      // Calibrate radiated waveguide output to match NativeWindV18 concert level (~0.40-0.65 RMS)
+      const outGain = exc === 0 ? 4.2 : exc === 1 ? 4.4 : 1.5;
+      const scaled = dcOut * outGain;
+      energyEnv = 0.9985 * energyEnv + 0.0015 * (scaled * scaled);
+      const absS = Math.abs(scaled);
+      out[i] = absS > 0.78 ? Math.sign(scaled) * (0.78 + 0.20 * Math.tanh((absS - 0.78) / 0.20)) : scaled;
+    }
+
+    this.pPlus = pPlus;
+    this.pMinus = pMinus;
+    this.nextPlus = nPlus;
+    this.nextMinus = nMinus;
+    this.breathEnv = breathEnv;
+    this.smoothEmbHz = smoothEmbHz;
+    this.vibPhase = vibPhase;
+    this.apS1 = apS1;
+    this.apS2 = apS2;
+    this.wallLp = wallLp;
+    this.bellLp = bellLp;
+    this.reedLp = reedLp;
+    this.cupLp = cupLp;
+    this.lipY = lipY;
+    this.lipV = lipV;
+    this.prevBack = prevBack;
+    this.lipSubLp = lipSubLp;
+    this.jetHp = jetHp;
+    this.jetIdx = jetIdx;
+    this.dcX1 = dcX1;
+    this.dcY1 = dcY1;
+    this.energyEnv = energyEnv;
+
+    if (this.targetBreath < 0.001 && this.breathEnv < 0.0005 && this.energyEnv < 1e-8) {
+      this.active = false;
+    }
+    return true;
+  }
+}
+
+registerProcessor('physbox-wind-bore', WindBoreProcessor);

@@ -24,11 +24,11 @@ import { PRESET_SHELF } from '../src/utils/sceneCatalog';
 import { simulate } from './helpers/simulate';
 
 describe('Wave 2B Acoustics Showcase Presets', () => {
-  it('registers percussion_kit, singing_bowl_friction, and vibraphone_resonators on shelf "Make it" with note cards', () => {
+  it('registers percussion_kit, singing_bowl_friction, and vibraphone_resonators on shelf "Instruments" with note cards', () => {
     for (const id of ['percussion_kit', 'singing_bowl_friction', 'vibraphone_resonators'] as const) {
       expect(PRESETS[id]).toBeDefined();
       expect(PRESETS[id].scene.nodes.length).toBeGreaterThan(0);
-      expect(PRESET_SHELF[id]).toBe('Make it');
+      expect(PRESET_SHELF[id]).toBe('Instruments');
       const card = makePresetNoteCard(id);
       expect(card).not.toBeNull();
       expect(card!.markdown).toMatch(/^#\s+/);

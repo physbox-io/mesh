@@ -1,6 +1,8 @@
 import { useStore } from '../../store/useStore';
-import type { SceneGeom, SceneNode } from '../../types/scene';
+import type { MembraneMaterialId, SceneGeom, SceneNode, StringMaterialId } from '../../types/scene';
 import { DEFORM_MATERIALS, deformMaterial, physicalMaterialUpdates } from '../../utils/deformMaterials';
+import { MEMBRANE_MATERIALS } from '../../utils/membraneAcoustics';
+import { STRING_MATERIALS } from '../../utils/stringAcoustics';
 import { RangeInput } from '../RangeInput';
 import { DocsInfoButton } from '../docs/DocsInfoButton';
 
@@ -9,6 +11,10 @@ export function MaterialCard({ node, geom, activeIndex }: { node: SceneNode; geo
   const updateNode = useStore((s) => s.updateNode);
   const updateNodeGeom = useStore((s) => s.updateNodeGeom);
   const material = deformMaterial(node.deformMaterial);
+  const stringMat = node.acousticString ? (STRING_MATERIALS[node.acousticString.material] ?? STRING_MATERIALS.steel) : null;
+  const membraneMat = node.acousticMembrane
+    ? (MEMBRANE_MATERIALS[node.acousticMembrane.material] ?? MEMBRANE_MATERIALS.mylar)
+    : null;
 
   const pickMaterial = (id: string) => {
     const m = deformMaterial(id);
@@ -21,6 +27,28 @@ export function MaterialCard({ node, geom, activeIndex }: { node: SceneNode; geo
     updateNode(node.id, { ...r.node, geoms: nextGeoms });
   };
 
+  const pickStringMaterial = (id: StringMaterialId) => {
+    if (!node.acousticString) return;
+    const mat = STRING_MATERIALS[id];
+    if (!mat) return;
+    const nextGeoms = (node.geoms || []).map((g, i) => (i === activeIndex ? { ...g, rgba: [...mat.rgba] } : g));
+    updateNode(node.id, {
+      acousticString: { ...node.acousticString, material: id },
+      geoms: nextGeoms,
+    });
+  };
+
+  const pickMembraneMaterial = (id: MembraneMaterialId) => {
+    if (!node.acousticMembrane) return;
+    const mat = MEMBRANE_MATERIALS[id];
+    if (!mat) return;
+    const nextGeoms = (node.geoms || []).map((g, i) => (i === activeIndex ? { ...g, rgba: [...mat.rgba] } : g));
+    updateNode(node.id, {
+      acousticMembrane: { ...node.acousticMembrane, material: id },
+      geoms: nextGeoms,
+    });
+  };
+
   return (
     <div className="p-3 bg-white rounded-lg border border-slate-200 shadow-sm flex flex-col gap-3">
       <h3 className="text-sm font-medium text-slate-700 border-b border-slate-100 pb-2 mb-1 flex items-center gap-1.5">
@@ -28,28 +56,75 @@ export function MaterialCard({ node, geom, activeIndex }: { node: SceneNode; geo
         <DocsInfoButton tab="material" />
       </h3>
 
-      {/* Material Preset Selector (density, contact, sound resonance, deformation defaults) */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-semibold text-slate-500 w-16 shrink-0">Material</label>
-          <select
-            value={material?.id ?? 'custom'}
-            onChange={(e) => pickMaterial(e.target.value)}
-            className="flex-1 min-w-0 px-2 py-1 border border-slate-200 rounded text-xs bg-white text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
-            title="Sets density, contact stiffness/friction, and acoustic resonance (pitch & sustain)."
-          >
-            <option value="custom">Custom</option>
-            {DEFORM_MATERIALS.map((m) => (
-              <option key={m.id} value={m.id}>{m.label}</option>
-            ))}
-          </select>
-        </div>
-        {material && (
+      {/* Material Preset Selector — reflects the actual material driving physics & acoustics (never a disconnected 'Custom'!) */}
+      {stringMat ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold text-slate-500 w-16 shrink-0">String</label>
+            <select
+              value={stringMat.id}
+              onChange={(e) => pickStringMaterial(e.target.value as StringMaterialId)}
+              className="flex-1 min-w-0 px-2 py-1 border border-slate-200 rounded text-xs bg-white text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
+              title="Sets taut-string density, stiffness (inharmonicity), sustain Q, and acoustic brightness."
+            >
+              {Object.values(STRING_MATERIALS).map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
+            </select>
+          </div>
           <span className="text-[10px] text-slate-400 leading-snug">
-            {material.note} ({material.density} kg/m³ · E = {material.strength.modulusGPa} GPa)
+            Taut string ({stringMat.densityKgM3} kg/m³ · E = {stringMat.modulusGPa} GPa · Q = {stringMat.intrinsicQ})
           </span>
-        )}
-      </div>
+        </div>
+      ) : membraneMat ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold text-slate-500 w-16 shrink-0">Head</label>
+            <select
+              value={membraneMat.id}
+              onChange={(e) => pickMembraneMaterial(e.target.value as MembraneMaterialId)}
+              className="flex-1 min-w-0 px-2 py-1 border border-slate-200 rounded text-xs bg-white text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
+              title="Sets drum-head film density, flexural stiffness, sustain Q, and brightness."
+            >
+              {Object.values(MEMBRANE_MATERIALS).map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
+            </select>
+          </div>
+          <span className="text-[10px] text-slate-400 leading-snug">
+            Tensioned membrane ({membraneMat.densityKgM3} kg/m³ · E = {membraneMat.modulusGPa} GPa · Q = {membraneMat.intrinsicQ})
+          </span>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold text-slate-500 w-16 shrink-0">
+              {node.acousticBow ? 'Stick' : 'Material'}
+            </label>
+            <select
+              value={material?.id ?? 'custom'}
+              onChange={(e) => pickMaterial(e.target.value)}
+              className="flex-1 min-w-0 px-2 py-1 border border-slate-200 rounded text-xs bg-white text-slate-700 outline-none focus:border-blue-500 cursor-pointer"
+              title="Sets density, contact stiffness/friction, and acoustic resonance (pitch & sustain)."
+            >
+              <option value="custom">Custom</option>
+              {DEFORM_MATERIALS.map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
+            </select>
+          </div>
+          {material && (
+            <span className="text-[10px] text-slate-400 leading-snug">
+              {material.note} ({material.density} kg/m³ · E = {material.strength.modulusGPa} GPa)
+            </span>
+          )}
+          {node.acousticBow && (
+            <span className="text-[10px] text-slate-500 leading-snug">
+              Rosined horsehair ribbon: {(node.acousticBow.hairWidthMm ?? 9).toFixed(0)} mm · μ = {(node.acousticBow.rosinFriction ?? 0.38).toFixed(2)} (adjust in Acoustic Tuning)
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Contact spring timeconst — solref[0] */}
       {(() => {

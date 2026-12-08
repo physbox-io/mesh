@@ -249,6 +249,12 @@ export interface BowedStringVoice {
   waveImpedanceZ0: number;
   /** Fletcher stiff-string inharmonicity coefficient B = pi^3 E r^4 / (4 T L^2). */
   inharmonicityB?: number;
+  /** String material intrinsic mechanical quality factor Q (e.g. steel ~1450, bronze ~1150, nylon ~580, gut ~490). */
+  intrinsicQ?: number;
+  /** String material high-frequency brightness [0..1] (steel ~0.88, gut ~0.50, nylon ~0.44). */
+  materialBrightness?: number;
+  /** Bridge termination coupling factor [0..1] from 3D geometry seating. */
+  bridgeCoupling?: number;
   /** Active Schelleng bowing regime. */
   regime: 'silent' | 'flautando' | 'helmholtz' | 'raucous';
   /** Coupled string-body wolf-note cyclic beat rate (Hz) when pitchHz locks onto a strong high-admittance plate resonance. */
@@ -1424,6 +1430,9 @@ export function solveBowedStringVoice(input: BowedStringContactInput): BowedStri
     fMax,
     waveImpedanceZ0: +waveImpedanceZ0.toFixed(5),
     inharmonicityB: +bActive.toFixed(7),
+    intrinsicQ: mat.intrinsicQ,
+    materialBrightness: mat.brightness,
+    bridgeCoupling: coupled.bridgeCoupling,
     regime,
     wolfBeatHz,
     wolfBeatDepth,

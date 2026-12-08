@@ -98,8 +98,12 @@ export interface WorkletBowedVoicePayload {
   bowVelocityMps?: number;
   bowForceN?: number;
   bowBeta?: number;
+  bowRibbonWidthM?: number;
   waveImpedanceZ0?: number;
   inharmonicityB?: number;
+  intrinsicQ?: number;
+  materialBrightness?: number;
+  bridgeCoupling?: number;
   stoppedLengthFraction?: number;
   wolfBeatHz?: number;
   wolfBeatDepth?: number;
@@ -167,6 +171,9 @@ interface NativeWindVoiceSlot {
   lastWaveSig: string;
   lastIrSig: string;
   osc: OscillatorNode;
+  oscPathGain: GainNode;
+  wgGain: GainNode;
+  workletNode: AudioWorkletNode | null;
   vibOsc: OscillatorNode;
   vibDepth: GainNode;
   squelchOsc: OscillatorNode;
@@ -195,6 +202,7 @@ interface NativeWindBankState {
   convolver: ConvolverNode | null;
   noiseSource: AudioBufferSourceNode | null;
   slots: NativeWindVoiceSlot[];
+  workletState: 'idle' | 'loading' | 'ready' | 'failed';
   softSatCurve: Float32Array<ArrayBuffer>;
 }
 
@@ -866,9 +874,17 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
     const wetBodyIrGain = ctx.createGain();
     wetBodyIrGain.gain.setValueAtTime(0, now);
 
+    const oscPathGain = ctx.createGain();
+    oscPathGain.gain.setValueAtTime(1.0, now);
+
+    const wgGain = ctx.createGain();
+    wgGain.gain.setValueAtTime(0.0, now);
+
     shaper.connect(bodyFormant);
     bodyFormant.connect(bellLowpass1);
-    bellLowpass1.connect(bellLowpass2);
+    bellLowpass1.connect(oscPathGain);
+    oscPathGain.connect(bellLowpass2);
+    wgGain.connect(bellLowpass2);
     bellLowpass2.connect(dryBoreGain);
     dryBoreGain.connect(voiceGain);
     wetBodyIrGain.connect(voiceGain);
@@ -892,6 +908,9 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
       lastWaveSig: '',
       lastIrSig: '',
       osc,
+      oscPathGain,
+      wgGain,
+      workletNode: null,
       vibOsc,
       vibDepth,
       squelchOsc,
@@ -921,9 +940,45 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
     convolver,
     noiseSource,
     slots,
+    workletState: 'idle',
     softSatCurve,
   };
   c.__physboxNativeWindV18 = bank;
+
+  // Asynchronously upgrade musical wind/brass slots to the 1D Kelly-Lochbaum bore waveguide AudioWorklet
+  // when running in a browser context that supports `AudioWorklet`. Falls back seamlessly to `NativeWindV18`.
+  if (
+    typeof ctx.audioWorklet?.addModule === 'function' &&
+    typeof AudioWorkletNode === 'function'
+  ) {
+    bank.workletState = 'loading';
+    void ctx.audioWorklet
+      .addModule('/windBoreProcessor.js')
+      .then(() => {
+        for (const slot of bank.slots) {
+          try {
+            const node = new AudioWorkletNode(ctx, 'physbox-wind-bore', {
+              numberOfInputs: 0,
+              numberOfOutputs: 1,
+              outputChannelCount: [1],
+            });
+            node.connect(slot.wgGain);
+            slot.workletNode = node;
+          } catch {
+            slot.workletNode = null;
+          }
+        }
+        bank.workletState = bank.slots.some((s) => s.workletNode !== null)
+          ? 'ready'
+          : 'failed';
+      })
+      .catch(() => {
+        bank.workletState = 'failed';
+      });
+  } else {
+    bank.workletState = 'failed';
+  }
+
   return bank;
 }
 
@@ -1056,13 +1111,65 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
       slot.osc.frequency.setTargetAtTime(pitchHz, now, 0.008);
     }
 
+    const useWindWg =
+      bank.workletState === 'ready' &&
+      slot.workletNode !== null &&
+      v.exciter !== 'flap_valve' &&
+      coh <= 0.2 &&
+      (v.cellCount ?? 0) >= 6;
+
+    const effBellLp2Hz = useWindWg
+      ? clampAudioFreq(ctx, Math.max(bellLp2Hz * 2.5, 9500), 9500, 100)
+      : bellLp2Hz;
+
     slot.driveGain.gain.setTargetAtTime(0.65 + 0.45 * safeClamp(solved.drive, 0.5, 0, 2.5), now, 0.016);
     slot.bodyFormant.frequency.setTargetAtTime(formantHz, now, 0.014);
     slot.bodyFormant.gain.setTargetAtTime(safeClamp(solved.formantGainDb, 4.0, -24, 24), now, 0.014);
     slot.bodyFormant.Q.setTargetAtTime(safeClamp(solved.formantQ, 1.2, 0.15, 24), now, 0.014);
     slot.bellLowpass1.frequency.setTargetAtTime(bellLp1Hz, now, 0.016);
     slot.bellLowpass1.Q.setTargetAtTime(safeClamp(solved.bellQ, 0.95, 0.15, 18), now, 0.016);
-    slot.bellLowpass2.frequency.setTargetAtTime(bellLp2Hz, now, 0.018);
+    slot.bellLowpass2.frequency.setTargetAtTime(effBellLp2Hz, now, 0.018);
+
+    if (useWindWg && slot.workletNode) {
+      // Match NativeWindV18's normalized PeriodicWave + +4 dB bodyFormant bus level
+      const wgLevel = v.exciter === 'reed' ? 2.1 : 1.85;
+      slot.oscPathGain.gain.cancelScheduledValues(now);
+      slot.wgGain.gain.cancelScheduledValues(now);
+      if (isFreshAttack) {
+        slot.oscPathGain.gain.setValueAtTime(0, now);
+        slot.wgGain.gain.setValueAtTime(wgLevel, now);
+      } else {
+        slot.oscPathGain.gain.setTargetAtTime(0, now, 0.014);
+        slot.wgGain.gain.setTargetAtTime(wgLevel, now, 0.014);
+      }
+      slot.workletNode.port.postMessage({
+        type: 'UPDATE',
+        exciter: v.exciter,
+        breathKPa: v.breathKPa,
+        embouchureHz: v.embouchureHz,
+        bellCutoffHz: v.bellCutoffHz,
+        muteFactor: v.muteFactor ?? 0,
+        breachFactor: v.breachFactor ?? 0,
+        mouthRadiusM: v.mouthRadiusM ?? 0.008,
+        bellRadiusM: v.bellRadiusM ?? 0.035,
+        cellCount: v.cellCount ?? 32,
+        exactCells: v.exactCells ?? v.cellCount ?? 32,
+        sampleRate: 48000,
+        junctionK: v.junctionK ?? [],
+        shunts: v.shunts ?? [],
+        isFresh: isFreshAttack,
+      });
+    } else {
+      slot.oscPathGain.gain.cancelScheduledValues(now);
+      slot.wgGain.gain.cancelScheduledValues(now);
+      if (isFreshAttack) {
+        slot.oscPathGain.gain.setValueAtTime(1.0, now);
+        slot.wgGain.gain.setValueAtTime(0, now);
+      } else {
+        slot.oscPathGain.gain.setTargetAtTime(1.0, now, 0.014);
+        slot.wgGain.gain.setTargetAtTime(0, now, 0.014);
+      }
+    }
 
     const amp = safeClamp(solved.amplitude, 0, 0, 1.5);
     slot.voiceGain.gain.setTargetAtTime(amp, now, 0.011);
@@ -1155,6 +1262,9 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
     if ((usedMask & (1 << i)) === 0) {
       const slot = bank.slots[i];
       if (slot.wasActive) {
+        if (slot.workletNode) {
+          slot.workletNode.port.postMessage({ type: 'RELEASE' });
+        }
         const tuckHz = clampAudioFreq(ctx, Math.max(320, slot.lastPitchHz * 1.35), 400, 80);
         slot.bellLowpass1.frequency.setTargetAtTime(tuckHz, now, 0.010);
         slot.bellLowpass2.frequency.setTargetAtTime(clampAudioFreq(ctx, tuckHz * 1.25, 500, 100), now, 0.010);
@@ -1180,6 +1290,9 @@ export function postWorkletWindSilence(ctx: AudioContext | null): void {
   if (!bank) return;
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {
+    if (slot.workletNode) {
+      slot.workletNode.port.postMessage({ type: 'SILENCE' });
+    }
     slot.voiceGain.gain.cancelScheduledValues(now);
     slot.voiceGain.gain.setTargetAtTime(0, now, 0.010);
     slot.noiseGain.gain.cancelScheduledValues(now);
@@ -1575,6 +1688,19 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
     slot.lastAmplitude = amplitude;
     const isPitchStep = !isFreshAttack && Math.abs(pitchHz - prevPitchHz) > prevPitchHz * 0.025;
 
+    const useWorkletWg =
+      bank.workletState === 'ready' &&
+      slot.workletNode !== null &&
+      v.bowForceN !== undefined &&
+      Number.isFinite(v.bowForceN) &&
+      v.bowVelocityMps !== undefined &&
+      Number.isFinite(v.bowVelocityMps);
+
+    // Avoid double-lowpassing the waveguide (which already has physical bridge/nut/ribbon viscoelastic damping)
+    const effBowLowpassHz = useWorkletWg
+      ? clampAudioFreq(ctx, Math.max(lowpassHz * 2.4, 7200), 7200, 80)
+      : lowpassHz;
+
     if (isFreshAttack) {
       slot.activeSinceTime = now;
       slot.osc.frequency.cancelScheduledValues(now);
@@ -1584,28 +1710,20 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
       slot.osc3.frequency.cancelScheduledValues(now);
       slot.osc3.frequency.setValueAtTime(pitchHz, now);
       slot.bowLowpass.frequency.cancelScheduledValues(now);
-      slot.bowLowpass.frequency.setValueAtTime(lowpassHz, now);
+      slot.bowLowpass.frequency.setValueAtTime(effBowLowpassHz, now);
     } else {
       if (isPitchStep) slot.activeSinceTime = now;
       const pitchTau = isPitchStep ? 0.0055 : 0.010;
       slot.osc.frequency.setTargetAtTime(pitchHz, now, pitchTau);
       slot.osc2.frequency.setTargetAtTime(pitchHz, now, pitchTau);
       slot.osc3.frequency.setTargetAtTime(pitchHz, now, pitchTau);
-      slot.bowLowpass.frequency.setTargetAtTime(lowpassHz, now, 0.022);
+      slot.bowLowpass.frequency.setTargetAtTime(effBowLowpassHz, now, 0.022);
     }
 
     const sustainedSec = Math.max(0, now - slot.activeSinceTime);
     const vibBloom = sustainedSec >= 0.05 ? Math.min(1, (sustainedSec - 0.05) / 0.18) : 0;
     slot.vibOsc.frequency.setTargetAtTime(5.18 + idx * 0.11, now, 0.030);
     slot.vibDepth.gain.setTargetAtTime(pitchHz * 0.0052 * vibBloom, now, 0.035);
-
-    const useWorkletWg =
-      bank.workletState === 'ready' &&
-      slot.workletNode !== null &&
-      v.bowForceN !== undefined &&
-      Number.isFinite(v.bowForceN) &&
-      v.bowVelocityMps !== undefined &&
-      Number.isFinite(v.bowVelocityMps);
 
     if (useWorkletWg && slot.workletNode) {
       slot.oscMixGain.gain.cancelScheduledValues(now);
@@ -1623,8 +1741,12 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
         bowBeta: v.bowBeta ?? 0.12,
         bowVelocityMps: v.bowVelocityMps,
         bowForceN: v.bowForceN,
+        bowRibbonWidthM: v.bowRibbonWidthM ?? 0.009,
         waveImpedanceZ0: v.waveImpedanceZ0 ?? 0.28,
         inharmonicityB: v.inharmonicityB ?? 0.00015,
+        intrinsicQ: v.intrinsicQ ?? 1450,
+        materialBrightness: v.materialBrightness ?? 0.85,
+        bridgeCoupling: v.bridgeCoupling ?? 1.0,
         stoppedLengthFraction: v.stoppedLengthFraction ?? 1.0,
         wolfBeatHz: v.wolfBeatHz ?? 0,
         wolfBeatDepth: v.wolfBeatDepth ?? 0,
@@ -1669,15 +1791,15 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
         if (slot.workletNode) {
           slot.workletNode.port.postMessage({ type: 'RELEASE' });
         }
-        // Clean release ring connects crossings warmly without building a muddy legato wash over time
-        const relTau = slot.workletNode && bank.workletState === 'ready' ? 0.095 : 0.115;
+        // Let the physical waveguide govern free-string decay (open strings sing via Q~355, finger-stopped damp via Q~160)
+        const relTau = slot.workletNode && bank.workletState === 'ready' ? 0.75 : 0.115;
         slot.voiceGain.gain.cancelScheduledValues(now);
         slot.voiceGain.gain.setTargetAtTime(0, now, relTau);
         slot.rosinGain.gain.cancelScheduledValues(now);
         slot.rosinGain.gain.setTargetAtTime(0, now, 0.015);
         slot.vibDepth.gain.cancelScheduledValues(now);
         slot.vibDepth.gain.setTargetAtTime(0, now, 0.040);
-        slot.releaseUntilTime = now + (slot.workletNode && bank.workletState === 'ready' ? 0.30 : 0.38);
+        slot.releaseUntilTime = now + (slot.workletNode && bank.workletState === 'ready' ? 1.4 : 0.38);
         slot.wasActive = false;
       }
     }

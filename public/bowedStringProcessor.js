@@ -126,6 +126,10 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.smoothBowForce = 0;
     this.waveImpedanceZ0 = 0.28;
     this.inharmonicityB = 0.00015;
+    this.intrinsicQ = 1450;
+    this.materialBrightness = 0.85;
+    this.bridgeCoupling = 1.0;
+    this.bowRibbonWidthM = 0.009;
     this.stoppedFrac = 1.0;
     this.wolfBeatHz = 0;
     this.wolfBeatDepth = 0;
@@ -221,16 +225,6 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       this.activeSec = 0;
       if (this.energyEnv < 1e-6) {
         this.resetState();
-      } else {
-        // Physical bow-hair landing damps prior out-of-phase residual wave so every re-entry stays articulate
-        const damp = 0.35;
-        for (let k = 0; k < MAX_DELAY_SAMPLES; k++) {
-          this.vbPlus.buf[k] *= damp;
-          this.vbMinus.buf[k] *= damp;
-          this.vnPlus.buf[k] *= damp;
-          this.vnMinus.buf[k] *= damp;
-        }
-        this.dvLp *= damp;
       }
     }
 
@@ -240,6 +234,10 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.targetBowForce = force;
     this.waveImpedanceZ0 = z0;
     this.inharmonicityB = inharm;
+    this.intrinsicQ = clampFinite(msg.intrinsicQ, 120, 3000, 1450);
+    this.materialBrightness = clampFinite(msg.materialBrightness, 0.15, 1.0, 0.85);
+    this.bridgeCoupling = clampFinite(msg.bridgeCoupling, 0, 1.0, 1.0);
+    this.bowRibbonWidthM = clampFinite(msg.bowRibbonWidthM, 0.002, 0.025, 0.009);
     this.stoppedFrac = stopFrac;
     this.wolfBeatHz = clampFinite(msg.wolfBeatHz, 0, 18, 0);
     this.wolfBeatDepth = clampFinite(msg.wolfBeatDepth, 0, 0.75, 0);
@@ -279,31 +277,36 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const dcR = this._dcR;
     const dsAlpha = this._dsAlpha;
 
-    // Well-rosined cello horsehair friction parameters (smoother knee -> faster, cleaner Helmholtz lock)
-    const muS = 0.78;
-    const muD = 0.30;
-    const v0 = 0.24;
+    // Well-rosined cello horsehair friction parameters
+    const muS = 0.80;
+    const muD = 0.29;
+    const v0 = 0.22;
 
     // Torsional compliance widens the stable Helmholtz locking region across the Schelleng wedge
-    const zEff = Math.max(0.03, this.waveImpedanceZ0 * 0.78);
+    const zEff = Math.max(0.03, this.waveImpedanceZ0 * 0.80);
     const inv2Z = 0.5 / zEff;
 
-    // Frequency-dependent bridge & nut 1-pole reflection filters
-    const fBridgeLp = Math.min(osRate * 0.32, Math.max(2100, this.smoothPitchHz * 22));
-    const gBridgeLp = Math.exp((-2 * Math.PI * fBridgeLp) / osRate);
+    // Frequency-dependent bridge & nut 1-pole reflection filters scaled by string material brightness
     const isStopped = this.stoppedFrac < 0.985;
-    const fNutLp = Math.min(osRate * 0.34, Math.max(2400, this.smoothPitchHz * (isStopped ? 18 : 30)));
+    const brightScale = 0.55 + 0.55 * this.materialBrightness; // nylon/gut darker, steel brighter
+    const fBridgeLp = Math.min(osRate * 0.38, Math.max(2200, this.smoothPitchHz * 32 * brightScale));
+    const gBridgeLp = Math.exp((-2 * Math.PI * fBridgeLp) / osRate);
+    const fNutLp = Math.min(osRate * 0.38, Math.max(2000, this.smoothPitchHz * (isStopped ? 24 : 38) * brightScale));
     const gNutLp = Math.exp((-2 * Math.PI * fNutLp) / osRate);
 
-    // Finite horsehair ribbon width (~9 mm) smooths ultra-high scratch spikes during stick-slip capture
-    const fRibbon = Math.min(osRate * 0.36, Math.max(1800, this.smoothPitchHz * 16));
+    // Finite horsehair ribbon width (measured from 3D bow geom: wider hair -> lower cutoff, narrower -> crisper)
+    const ribbonScale = 0.009 / Math.max(0.002, this.bowRibbonWidthM);
+    const fRibbon = Math.min(osRate * 0.38, Math.max(1600, this.smoothPitchHz * 24 * ribbonScale));
     const gRibbon = Math.exp((-2 * Math.PI * fRibbon) / osRate);
 
-    // Realistic loop reflection: high Q under bow, slightly tighter free-string decay (especially when finger-stopped)
-    const rBridge = this.bowEngaged ? 0.9940 : 0.9875;
-    const rNut = this.bowEngaged
-      ? (isStopped ? 0.9920 : 0.9960)
-      : (isStopped ? 0.9840 : 0.9905);
+    // Strictly physical, bow-state-invariant reflection factors derived from string intrinsicQ & bridgeCoupling:
+    //   1 / Q_total = 1 / Q_string + 1 / Q_bridge(bridgeCoupling) + 1 / Q_nut(isStopped)
+    const qString = Math.max(180, this.intrinsicQ);
+    // Stronger bridge coupling transfers more energy into the soundbox (lower Q_bridge, higher radiation)
+    const qBridge = 1 / (1 / qString + (0.00055 + 0.00090 * this.bridgeCoupling));
+    const qNut = isStopped ? 210 : Math.min(1100, qString * 0.65);
+    const rBridge = Math.exp(-Math.PI / (2 * qBridge));
+    const rNut = Math.exp(-Math.PI / (2 * qNut));
 
     // 1st-order stiffness dispersion allpass coefficient from Fletcher inharmonicity B
     const dispCoeff = clampFinite(-Math.sqrt(this.inharmonicityB) * 1.4, -0.35, 0, 0);
@@ -314,13 +317,15 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const dispDelay = (1 - dispCoeff) / Math.max(0.2, 1 + dispCoeff);
     const totalLoopFilterDelay = bridgeLpDelay + nutLpDelay + dispDelay;
 
-    // Cross-polarization bridge coupling
-    const polCouple = 0.014;
-    const rPol = 0.991;
-    const gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.30, Math.max(1800, this.smoothPitchHz * 18))) / osRate);
+    // Strictly passive orthogonal rotation coupling between polarizations at the bridge (scales with bridgeCoupling)
+    const sinPol = 0.006 + 0.016 * this.bridgeCoupling;
+    const cosPol = Math.sqrt(1 - sinPol * sinPol);
+    const rPol = Math.exp(-Math.PI / 280);
+    const gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.34, Math.max(2400, this.smoothPitchHz * 22))) / osRate);
 
-    // Subtle delayed left-hand vibrato (~5.1 Hz, blooming after 70 ms of steady bowing)
-    const vibInc = (2 * Math.PI * 5.12) / osRate;
+    // Expressive left-hand vibrato (~5.2 Hz, fuller on finger-stopped notes than open strings)
+    const vibInc = (2 * Math.PI * 5.22) / osRate;
+    const vibMaxFrac = isStopped ? 0.0056 : 0.0016;
     const wolfInc = this.wolfBeatHz > 0.5 ? (2 * Math.PI * this.wolfBeatHz) / osRate : 0;
 
     let smoothPitch = this.smoothPitchHz;
@@ -366,11 +371,11 @@ class BowedStringProcessor extends AudioWorkletProcessor {
           activeSec *= 0.9995;
         }
 
-        // Delayed vibrato bloom (starts gently after 70 ms)
+        // Expressive vibrato bloom (starts gently after 45 ms)
         vibPhase += vibInc;
         if (vibPhase > 6.283185307179586) vibPhase -= 6.283185307179586;
-        const vibEnv = activeSec > 0.07 ? Math.min(1, (activeSec - 0.07) / 0.22) : 0;
-        const vibMod = 1 + 0.0042 * vibEnv * Math.sin(vibPhase);
+        const vibEnv = activeSec > 0.045 ? Math.min(1, (activeSec - 0.045) / 0.15) : 0;
+        const vibMod = 1 + vibMaxFrac * vibEnv * Math.sin(vibPhase);
 
         if (subCounter === 0) {
           const effPitch = Math.max(28, smoothPitch * vibMod);
@@ -410,11 +415,11 @@ class BowedStringProcessor extends AudioWorkletProcessor {
           rB -= 0.018 * wolfDepth * (0.5 + 0.5 * Math.sin(wolfPhase));
         }
 
-        const vBridgeRefl = -rB * dispOut + polCouple * vpIn;
+        const vBridgeRefl = -rB * (cosPol * dispOut - sinPol * vpIn);
         writeDelay(this.vbMinus, vBridgeRefl);
 
-        // Companion perpendicular polarization reflection at bridge
-        vpLp = (1 - gPolLp) * (rPol * vpIn - polCouple * dispOut) + gPolLp * vpLp;
+        // Companion perpendicular polarization reflection at bridge (orthogonal rotation partner)
+        vpLp = (1 - gPolLp) * (rPol * (cosPol * vpIn + sinPol * dispOut)) + gPolLp * vpLp;
         writeDelay(this.vpLoop, Math.abs(vpLp) < 1e-24 ? 0 : vpLp);
 
         // 3. Nut / fingerboard reflection
@@ -459,8 +464,8 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         writeDelay(this.vbPlus, vToBridge);
         writeDelay(this.vnPlus, vToNut);
 
-        // Bridge transverse force proxy (normalized by beta / typical bow speed so level matches NativeBowedV7)
-        const rawBridge = (vAtBridge + 0.28 * vpIn) * (smoothBeta * 1.45);
+        // Bridge transverse force proxy (normalized by beta so dynamic bow velocity & pressure express naturally)
+        const rawBridge = (vAtBridge + 0.36 * vpIn) * (smoothBeta * 1.55);
         energyEnv = 0.9992 * energyEnv + 0.0008 * (rawBridge * rawBridge);
 
         // 2-stage lowpass before 2:1 decimation
