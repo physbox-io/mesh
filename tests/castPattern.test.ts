@@ -509,7 +509,8 @@ describe('where the feeder goes', () => {
       expect(side.summary.sprueAtSceneMm?.[0]).toBeGreaterThan(12);
       expect(Math.abs(side.summary.sprueAtSceneMm?.[1] ?? 99)).toBeLessThan(5);
       expect(side.warnings.some((w) => w.includes('from the parting-line edge'))).toBe(false);
-      const b = stlBounds(side.patternStl);
+      // The rig as rammed: loose pins on their stubs, not laid out beside it.
+      const b = stlBounds(side.rigStl ?? side.patternStl);
       const halfY = side.summary.patternSizeMm.y / 2;
       const halfX = side.summary.patternSizeMm.x / 2;
       expect(b.mxX).toBeGreaterThan(halfX + 5);
@@ -552,7 +553,7 @@ describe('where the feeder goes', () => {
     expect(sameSide.summary.sprueAtSceneMm?.[1]).toBeGreaterThan(20);
     expect(sameSide.summary.riserAtSceneMm?.[0]).toBeGreaterThan(12);
     expect(sameSide.summary.riserAtSceneMm?.[1]).toBeLessThan(-20);
-    const sb = stlBounds(sameSide.patternStl);
+    const sb = stlBounds(sameSide.rigStl ?? sameSide.patternStl);
     expect(sb.mnX).toBeGreaterThan(-sameSide.summary.patternSizeMm.x / 2 - 2);
     expect(sb.mxX).toBeGreaterThan(sameSide.summary.patternSizeMm.x / 2 + 5);
 
@@ -1165,8 +1166,9 @@ describe('cope + drag flask height', () => {
     // Parted at the base (0 mm): the 50 mm cope half gives a 50 mm sprue above the parting plane.
     expect(r.summary.partingFromBaseMm).toBeCloseTo(0, 1);
     expect(r.summary.sprueHeightMm).toBeCloseTo(50, 1);
-    // Verify the exported STL vertices actually reach z = 50 mm (flush with cope top).
-    const view = new DataView(r.patternStl.buffer, r.patternStl.byteOffset, r.patternStl.byteLength);
+    // Verify the rig's sprue, as rammed (a loose pin on its stub), reaches z = 50 mm (flush with cope top).
+    const rig = r.rigStl ?? r.patternStl;
+    const view = new DataView(rig.buffer, rig.byteOffset, rig.byteLength);
     const count = view.getUint32(80, true);
     let maxZ = -Infinity;
     for (let t = 0; t < count; t++) {

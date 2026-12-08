@@ -264,6 +264,19 @@ export const PatternPanel: React.FC<{
                   />
                 </Field>
               )}
+              {!lostPla && options.addGating && (
+                <Field
+                  className="lg:col-span-3"
+                  label="Sprue Pins"
+                  hint="Loose: the sprue (and an open riser) print beside the pattern and stand on a stub while you ram the cope; lift them out before the cope. Fused: one piece with the pattern, which tears the sand round them on the way out."
+                >
+                  <Segmented
+                    value={options.sandPins ?? 'loose'}
+                    onChange={(v) => set('sandPins', v)}
+                    options={[['loose', 'Loose'], ['fused', 'Fused']] as const}
+                  />
+                </Field>
+              )}
               <Field
                 label="Sprue Ø (mm)"
                 hint="Diameter of the pour column. 0 sizes it from the cast weight."

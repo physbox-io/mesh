@@ -89,7 +89,8 @@ describe('sand & lost-PLA pattern upgrades', () => {
       pouringCup: true,
     });
     expect(open.summary.gatingVolumeMm3).toBeGreaterThan(blind.summary.gatingVolumeMm3);
-    expect(stlMaxZ(open.patternStl)).toBeCloseTo(open.summary.sprueHeightMm, 0);
+    // Loose pins stand on their stubs in the rig as rammed.
+    expect(stlMaxZ(open.rigStl ?? open.patternStl)).toBeCloseTo(open.summary.sprueHeightMm, 0);
   });
 
   it('supports draftMode add/remove/centre on sand patterns', () => {

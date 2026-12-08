@@ -614,7 +614,8 @@ export async function metalChain(scene: SceneGraph, options: Partial<CastOptions
 
   const own = new Owned();
   try {
-    const P = own.take(solidOf(wasm, stlToMesh(withGating.patternStl)));
+    // Loose pins are poured round standing on their stubs, as they are rammed.
+    const P = own.take(solidOf(wasm, stlToMesh(withGating.rigStl ?? withGating.patternStl)));
     const part = own.take(solidOf(wasm, stlToMesh(partOnly.patternStl)));
     if (!P || !part) return { ok: false, error: 'The pattern did not come out as a solid; repair the model and try again.' };
     const { min, max } = P.boundingBox();

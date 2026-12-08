@@ -247,6 +247,13 @@ export const castCommands: McpCommands = {
       }
       riserType = msg.riserType;
     }
+    let sandPins: 'loose' | 'fused' | undefined;
+    if (msg.sandPins !== undefined && msg.sandPins !== null) {
+      if (msg.sandPins !== 'loose' && msg.sandPins !== 'fused') {
+        return { ok: false, error: "sandPins must be 'loose' or 'fused'." };
+      }
+      sandPins = msg.sandPins;
+    }
     if (msg.pullDirection !== undefined && msg.pullDirection !== null && !isCardinalPullDirection(msg.pullDirection)) {
       return { ok: false, error: "pullDirection must be '+z', '-z', '+x', '-x', '+y', or '-y'." };
     }
@@ -273,6 +280,7 @@ export const castCommands: McpCommands = {
       ...(riserType ? { riserType } : {}),
       ...(typeof msg.pouringCup === 'boolean' ? { pouringCup: msg.pouringCup } : {}),
       ...(typeof msg.splitPattern === 'boolean' ? { splitPattern: msg.splitPattern } : {}),
+      ...(sandPins ? { sandPins } : {}),
       ...(isCardinalPullDirection(msg.pullDirection) ? { pullDirection: msg.pullDirection } : {}),
       ...(typeof msg.includeVents === 'boolean' ? { includeVents: msg.includeVents } : {}),
       ...(ventDia.value !== undefined ? { ventDiaMm: ventDia.value } : {}),
@@ -307,6 +315,7 @@ export const castCommands: McpCommands = {
         { name: 'cast-pattern-drag.stl', bytes: result.dragStl },
       );
     }
+    if (result.pinsStl) outFiles.push({ name: 'cast-pattern-pins.stl', bytes: result.pinsStl });
     return {
       ok: true,
       molded: { label: subject.label, ids: subject.ids },

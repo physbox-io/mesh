@@ -133,6 +133,15 @@ export interface CastOptions {
   pouringCup?: boolean;
   /** Sand only: split a mid-parted pattern at the parting plane into cope & drag halves lying flat on Z = 0. */
   splitPattern?: boolean;
+  /**
+   * Sand only: how the downsprue and an open riser are printed. 'loose'
+   * (default): as pins laid out on the bed beside the pattern, each standing
+   * on a short stub left on the pattern while the cope is rammed and lifted
+   * out before the cope comes off. 'fused': in one piece with the pattern,
+   * which then cannot leave the cope without dragging each pin's wide top
+   * down through its own bore.
+   */
+  sandPins?: 'loose' | 'fused';
   /** Pull / pour axis (default '+z'). Rotates the part into the canonical +Z pull frame before planning. */
   pullDirection?: CardinalPullDirection;
   /** Lost PLA only: whether to add automatic air-vent rods (default true). */
@@ -245,6 +254,12 @@ export interface CastSummary {
   patternPlasticG: number;
   /** Sand: true when splitPattern split the pattern into cope and drag halves at the parting plane. */
   splitPattern?: boolean;
+  /**
+   * Sand with gating: the pins printed loose (laid out on the bed in
+   * patternStl and pinsStl), each with its height and widest diameter, mm.
+   * Empty when the sprue and riser are fused to the pattern.
+   */
+  loosePins?: { name: 'sprue' | 'riser'; heightMm: number; diaMm: number }[];
   /** Pull direction used for analysis & pattern orientation. */
   pullDirection?: CardinalPullDirection;
 }
@@ -259,6 +274,14 @@ export interface CastResult {
   copeStl?: Uint8Array;
   /** Sand with splitPattern=true: drag half flipped flat on Z = 0. */
   dragStl?: Uint8Array;
+  /** Sand with loose pins: the pins alone, upside down on Z = 0 in a row. */
+  pinsStl?: Uint8Array;
+  /**
+   * Sand with loose pins: the rig as it is rammed, the unsplit pattern with
+   * its pins standing on their stubs; what the flask and pour are simulated
+   * round. Absent when there are no loose pins: patternStl is that already.
+   */
+  rigStl?: Uint8Array;
   summary: CastSummary;
 }
 
@@ -439,6 +462,134 @@ function appendRevolutionStack(
   }
 }
 
+/**
+ * A closed solid of revolution about a vertical axis through a profile in the
+ * (r, z) half-plane that starts and ends on the axis (r = 0) and runs
+ * counter-clockwise (up the outside, back down any bore): unlike
+ * appendRevolutionStack, the profile may turn back on itself, so a socket or
+ * a spigot is part of the one shell.
+ */
+export function appendLathe(out: number[], cx: number, cy: number, profile: Array<{ z: number; r: number }>, seg = 24): void {
+  for (let i = 0; i < seg; i++) {
+    const a0 = (i / seg) * 2 * Math.PI, a1 = ((i + 1) / seg) * 2 * Math.PI;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+    for (let k = 0; k + 1 < profile.length; k++) {
+      const sA = profile[k], sB = profile[k + 1];
+      if (Math.abs(sB.z - sA.z) < 1e-9 && Math.abs(sB.r - sA.r) < 1e-9) continue;
+      const p0 = [cx + sA.r * c0, cy + sA.r * s0, sA.z], p1 = [cx + sA.r * c1, cy + sA.r * s1, sA.z];
+      const q0 = [cx + sB.r * c0, cy + sB.r * s0, sB.z], q1 = [cx + sB.r * c1, cy + sB.r * s1, sB.z];
+      // On the axis a quad closes to one triangle.
+      if (sA.r > 1e-9) pushTri(out, p0, p1, q1);
+      if (sB.r > 1e-9) pushTri(out, p0, q1, q0);
+    }
+  }
+}
+
+/** Volume of a monotonic `{ z, r }` stack, as frustums, mm³. */
+function stackVolumeMm3(stops: Array<{ z: number; r: number }>): number {
+  let v = 0;
+  for (let i = 0; i + 1 < stops.length; i++) {
+    const lo = stops[i], hi = stops[i + 1];
+    v += (Math.PI * (hi.z - lo.z) * (lo.r * lo.r + lo.r * hi.r + hi.r * hi.r)) / 3;
+  }
+  return v;
+}
+
+/** Radius of a monotonic `{ z, r }` stack at height z, read off its walls. */
+function stackRadiusAt(stops: Array<{ z: number; r: number }>, z: number): number {
+  if (z <= stops[0].z) return stops[0].r;
+  for (let i = 0; i + 1 < stops.length; i++) {
+    const lo = stops[i], hi = stops[i + 1];
+    if (z <= hi.z) return hi.z - lo.z < 1e-9 ? hi.r : lo.r + ((z - lo.z) / (hi.z - lo.z)) * (hi.r - lo.r);
+  }
+  return stops[stops.length - 1].r;
+}
+
+/** Height the stub of a loose pin stands above the runner or neck it rises from, mm. */
+const PIN_STUB_RISE_MM = 4;
+/** Taper of that stub, narrowing toward the cope so the cope lifts off it, degrees. */
+const PIN_STUB_DRAFT_DEG = 3;
+/** Depth of the socket a pin's spigot drops into, mm. */
+const PIN_SOCKET_DEPTH_MM = 3;
+/** Radial clearance between spigot and socket for a printed slip fit, mm. */
+const PIN_SOCKET_CLEARANCE_MM = 0.15;
+/** Least printed wall left round a socket, mm; thinner and the stub has no socket. */
+const PIN_SOCKET_WALL_MM = 1.2;
+
+interface LoosePin {
+  name: 'sprue' | 'riser';
+  x: number;
+  y: number;
+  /** The pin standing on its stub, as a lathe profile in rig coordinates. */
+  profile: Array<{ z: number; r: number }>;
+  heightMm: number;
+  maxR: number;
+}
+
+/**
+ * Splits a sand column (downsprue or open riser) at the parting plane into
+ * what stays on the pattern and a pin printed loose. The pattern keeps the
+ * column below the plane and a short stub above it, rising PIN_STUB_RISE_MM
+ * clear of the channel it feeds and narrowing upward, so the cope lifts off it
+ * (a stub widening upward holds sand as the cope comes away). The stub's top
+ * is the column's own radius there, so the pin goes on with the same bore and
+ * the choke is not narrowed. A socket in the stub takes a spigot on the pin
+ * foot; both are cut into the lathe profiles, so nothing blended afterwards
+ * can close the socket up. Returns null when the column is too short above
+ * the channel for a pin, in which case it stays fused.
+ */
+export function splitLooseColumn(
+  name: LoosePin['name'],
+  x: number,
+  y: number,
+  stops: Array<{ z: number; r: number }>,
+  partingZ: number,
+  channelTopZ: number,
+): { stay: Array<{ z: number; r: number }>; envelope: Array<{ z: number; r: number }>; pin: LoosePin } | null {
+  const top = stops[stops.length - 1].z;
+  const baseZ = Math.max(stops[0].z, partingZ);
+  const stubTop = Math.max(baseZ, channelTopZ) + PIN_STUB_RISE_MM;
+  if (stubTop > top - 2 * PIN_STUB_RISE_MM) return null;
+  const rTop = stackRadiusAt(stops, stubTop);
+  const rBase = Math.max(stackRadiusAt(stops, baseZ), rTop + (stubTop - baseZ) * Math.tan((PIN_STUB_DRAFT_DEG * Math.PI) / 180));
+  const below = stops.filter((s) => s.z < baseZ - 1e-9);
+  const above = stops.filter((s) => s.z > stubTop + 1e-9);
+  const spigotR = Math.min(4, Math.max(1.5, rTop * 0.45));
+  const socketR = spigotR + PIN_SOCKET_CLEARANCE_MM;
+  const socketDepth = Math.min(PIN_SOCKET_DEPTH_MM, stubTop - Math.max(baseZ, channelTopZ) - 1);
+  const socket = rTop - socketR >= PIN_SOCKET_WALL_MM && socketDepth >= 1;
+  const lower = [...below, ...(below.length ? [{ z: baseZ, r: stackRadiusAt(stops, baseZ) }] : [])];
+  const stay = [
+    { z: (lower[0] ?? { z: baseZ }).z, r: 0 },
+    ...lower,
+    { z: baseZ, r: rBase },
+    { z: stubTop, r: rTop },
+    ...(socket ? [{ z: stubTop, r: socketR }, { z: stubTop - socketDepth, r: socketR }, { z: stubTop - socketDepth, r: 0 }] : [{ z: stubTop, r: 0 }]),
+  ];
+  const spigotLen = socket ? socketDepth - 0.3 : 0;
+  const pinProfile = [
+    ...(socket
+      ? [{ z: stubTop - spigotLen, r: 0 }, { z: stubTop - spigotLen, r: spigotR }, { z: stubTop, r: spigotR }]
+      : [{ z: stubTop, r: 0 }]),
+    { z: stubTop, r: rTop },
+    ...above,
+    { z: top, r: 0 },
+  ];
+  return {
+    stay,
+    // What the sand is moulded round, for the metal it holds: no socket, no spigot.
+    envelope: [...lower, { z: baseZ, r: rBase }, { z: stubTop, r: rTop }, ...above],
+    pin: { name, x, y, profile: pinProfile, heightMm: top - (stubTop - spigotLen), maxR: Math.max(rTop, ...above.map((s) => s.r)) },
+  };
+}
+
+/** A pin upside down on Z = 0 at (x, y): its wide top on the bed, its spigot up. */
+function appendPinOnBed(out: number[], pin: LoosePin, x: number, y: number): void {
+  const top = pin.profile[pin.profile.length - 1].z;
+  // Mirrored in Z, and walked backwards so it still runs counter-clockwise.
+  appendLathe(out, x, y, pin.profile.map((s) => ({ z: top - s.z, r: s.r })).reverse(), 32);
+}
+
 /** A rectangular beam of width `w` running from (ax, ay) to (bx, by), between two heights. */
 function appendBeam(out: number[], ax: number, ay: number, bx: number, by: number, w: number, z0: number, z1: number): void {
   const dx = bx - ax, dy = by - ay;
@@ -616,6 +767,7 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     if (opts.riserType) ignoredSand.push('riser_type');
     if (opts.splitPattern) ignoredSand.push('split_pattern');
     if (opts.pouringCup) ignoredSand.push('pouring_cup');
+    if (opts.sandPins) ignoredSand.push('sand_pins');
     if (ignoredSand.length > 0) {
       warnings.push(`Ignored sand-only option(s) for lost-PLA: ${ignoredSand.join(', ')}.`);
     }
@@ -1231,6 +1383,9 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
   const ventsMm: CastSummary['ventsMm'] = [];
   /** Lost PLA: pockets left holding air because no vent fits clear of the sprue. */
   let unventedPockets = 0;
+  /** Sand: the sprue and open riser, printed loose rather than fused on. */
+  const loosePins: LoosePin[] = [];
+  const loosePinsWanted = !lostPla && opts.sandPins !== 'fused';
   if (opts.addGating && !lostPla) {
     // Everything below is laid out along the gate-to-riser line rather than
     // along X, so the rig follows the casting whichever way it lies.
@@ -1270,11 +1425,6 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     } else {
       sprueStopsSand.push({ z: sprueTop, r: sprueTaperR });
     }
-    appendRevolutionStack(pat, sprueG.x, sprueG.y, sprueStopsSand, 24);
-    for (let i = 0; i + 1 < sprueStopsSand.length; i++) {
-      const lo = sprueStopsSand[i], hi = sprueStopsSand[i + 1];
-      gatingVolumeMm3 += (Math.PI * (hi.z - lo.z) * (lo.r * lo.r + lo.r * hi.r + hi.r * hi.r)) / 3;
-    }
     rigTopZ = Math.max(rigTopZ, sprueTop);
     // Runner along the parting plane, from the sprue to the gate — with a short
     // overlap bite into the rim of the part so it fuses cleanly without an
@@ -1290,6 +1440,16 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     const gateZ0 = partCopeAtGate >= gateRunH ? partingZ : Math.max(0, partingZ + partCopeAtGate - gateRunH);
     appendBeam(pat, gateEndX, gateEndY, sprueG.x, sprueG.y, runnerH, gateZ0, gateZ0 + gateRunH);
     gatingVolumeMm3 += (runLen + gateBite) * runnerH * gateRunH;
+    // The downsprue is printed now the runner's top is known: a loose pin
+    // stands on a stub that rises clear of it.
+    const looseSprue = loosePinsWanted ? splitLooseColumn('sprue', sprueG.x, sprueG.y, sprueStopsSand, partingZ, gateZ0 + gateRunH) : null;
+    if (looseSprue) {
+      appendLathe(pat, sprueG.x, sprueG.y, looseSprue.stay, 24);
+      loosePins.push(looseSprue.pin);
+    } else {
+      appendRevolutionStack(pat, sprueG.x, sprueG.y, sprueStopsSand, 24);
+    }
+    gatingVolumeMm3 += stackVolumeMm3(looseSprue ? looseSprue.envelope : sprueStopsSand);
     let floatingRunner = gateZ0 > 0.5;
     if (riserWanted) {
       // Riser on the far side: a side feeder standing on the parting plane and
@@ -1338,11 +1498,19 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
         { z: neckZ0, r: riserR },
         { z: partingZ + riserH, r: riserR },
       ];
-      appendRevolutionStack(pat, riserG.x, riserG.y, stops, 32);
-      for (let i = 0; i + 1 < stops.length; i++) {
-        const lo = stops[i], hi = stops[i + 1];
-        gatingVolumeMm3 += (Math.PI * (hi.z - lo.z) * (lo.r * lo.r + lo.r * hi.r + hi.r * hi.r)) / 3;
+      // An open riser comes out through the cope top like the sprue, so it is
+      // a loose pin too; a blind one stays in the cope's underside and lifts
+      // off with it.
+      const looseRiser = loosePinsWanted && opts.riserType === 'open'
+        ? splitLooseColumn('riser', riserG.x, riserG.y, stops, partingZ, neckZ0 + neckRunH)
+        : null;
+      if (looseRiser) {
+        appendLathe(pat, riserG.x, riserG.y, looseRiser.stay, 32);
+        loosePins.push(looseRiser.pin);
+      } else {
+        appendRevolutionStack(pat, riserG.x, riserG.y, stops, 32);
       }
+      gatingVolumeMm3 += stackVolumeMm3(looseRiser ? looseRiser.envelope : stops);
       rigTopZ = Math.max(rigTopZ, partingZ + riserH);
     }
     if (floatingRunner && !opts.splitPattern) {
@@ -1724,6 +1892,33 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     }
   }
 
+  // Loose pins go on the same plate, upside down in a row clear of the
+  // pattern, so the one file prints the whole rig and a 3MF made from it keeps
+  // each pin its own object (footprints apart).
+  let pinsStl: Uint8Array | undefined;
+  let rigStl: Uint8Array | undefined;
+  if (loosePins.length) {
+    let maxX = -Infinity, minY = Infinity;
+    for (let i = 0; i < outPat.length; i += 3) {
+      maxX = Math.max(maxX, outPat[i]);
+      minY = Math.min(minY, outPat[i + 1]);
+    }
+    const pinsAlone: number[] = [];
+    const plate = outPat === pat ? [...pat] : outPat;
+    let y = minY;
+    for (const pin of loosePins) {
+      const px = maxX + 10 + pin.maxR;
+      appendPinOnBed(plate, pin, px, y + pin.maxR);
+      appendPinOnBed(pinsAlone, pin, 0, y - minY + pin.maxR);
+      y += 2 * pin.maxR + 8;
+    }
+    outPat = plate;
+    pinsStl = trisToBinaryStl(pinsAlone);
+    const rig = [...pat];
+    for (const pin of loosePins) appendLathe(rig, pin.x, pin.y, pin.profile, 32);
+    rigStl = trisToBinaryStl(rig);
+  }
+
   const patternStl = trisToBinaryStl(outPat);
 
   return {
@@ -1732,6 +1927,8 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     patternStl,
     ...(copeStl ? { copeStl } : {}),
     ...(dragStl ? { dragStl } : {}),
+    ...(pinsStl ? { pinsStl } : {}),
+    ...(rigStl ? { rigStl } : {}),
     summary: {
       method: opts.method,
       methodLabel,
@@ -1764,6 +1961,9 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
       investmentWaterG,
       patternPlasticG,
       ...(didSplitPattern ? { splitPattern: true } : {}),
+      ...(!lostPla && opts.addGating
+        ? { loosePins: loosePins.map((p) => ({ name: p.name, heightMm: Math.round(p.heightMm * 10) / 10, diaMm: Math.round(p.maxR * 20) / 10 })) }
+        : {}),
       ...(pullDirection !== '+z' ? { pullDirection } : {}),
     },
   };
