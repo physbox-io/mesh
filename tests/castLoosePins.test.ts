@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appendLathe, generateCastPattern, splitLooseColumn } from '../src/utils/castPatternExporter';
+import { metalChain } from '../src/utils/castChain';
 import type { SceneGraph } from '../src/types/scene';
 
 /** A block, metres, standing on z = 0. */
@@ -160,6 +161,15 @@ describe('loose sand pins', () => {
     expect(bounds(stlTris(loose.copeStl!)).hi[2]).toBeLessThan(bounds(stlTris(fused.copeStl!)).hi[2] - 10);
     expect(loose.pinsStl).toBeDefined();
   });
+
+  it('pours round loose pins standing on their stubs, an open riser too', async () => {
+    for (const partingFromBaseMm of ['auto', 10] as const) {
+      const r = await metalChain(block(0.06, 0.03, 0.02), {
+        method: 'sand', metalId: 'aluminium', riserDiaMm: 14, riserType: 'open', partingFromBaseMm,
+      });
+      expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    }
+  }, 60_000);
 
   it('is refused as a sand-only option on lost PLA', () => {
     const r = generateCastPattern(block(), { method: 'lost-pla', metalId: 'aluminium', sandPins: 'loose' });

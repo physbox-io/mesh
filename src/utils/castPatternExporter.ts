@@ -524,6 +524,10 @@ interface LoosePin {
   profile: Array<{ z: number; r: number }>;
   heightMm: number;
   maxR: number;
+  /** The channel the sand is moulded round, stub and pin as one: what the rig pours round. */
+  envelope: Array<{ z: number; r: number }>;
+  /** Where the stub's triangles sit in the pattern soup, as [start, end) offsets. */
+  stayRange?: [number, number];
 }
 
 /**
@@ -579,7 +583,10 @@ export function splitLooseColumn(
     stay,
     // What the sand is moulded round, for the metal it holds: no socket, no spigot.
     envelope: [...lower, { z: baseZ, r: rBase }, { z: stubTop, r: rTop }, ...above],
-    pin: { name, x, y, profile: pinProfile, heightMm: top - (stubTop - spigotLen), maxR: Math.max(rTop, ...above.map((s) => s.r)) },
+    pin: {
+      name, x, y, profile: pinProfile, heightMm: top - (stubTop - spigotLen), maxR: Math.max(rTop, ...above.map((s) => s.r)),
+      envelope: [...lower, { z: baseZ, r: rBase }, { z: stubTop, r: rTop }, ...above],
+    },
   };
 }
 
@@ -1444,8 +1451,9 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     // stands on a stub that rises clear of it.
     const looseSprue = loosePinsWanted ? splitLooseColumn('sprue', sprueG.x, sprueG.y, sprueStopsSand, partingZ, gateZ0 + gateRunH) : null;
     if (looseSprue) {
+      const start = pat.length;
       appendLathe(pat, sprueG.x, sprueG.y, looseSprue.stay, 24);
-      loosePins.push(looseSprue.pin);
+      loosePins.push({ ...looseSprue.pin, stayRange: [start, pat.length] });
     } else {
       appendRevolutionStack(pat, sprueG.x, sprueG.y, sprueStopsSand, 24);
     }
@@ -1505,8 +1513,9 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
         ? splitLooseColumn('riser', riserG.x, riserG.y, stops, partingZ, neckZ0 + neckRunH)
         : null;
       if (looseRiser) {
+        const start = pat.length;
         appendLathe(pat, riserG.x, riserG.y, looseRiser.stay, 32);
-        loosePins.push(looseRiser.pin);
+        loosePins.push({ ...looseRiser.pin, stayRange: [start, pat.length] });
       } else {
         appendRevolutionStack(pat, riserG.x, riserG.y, stops, 32);
       }
@@ -1914,8 +1923,17 @@ export function generateCastPattern(scene: SceneGraph, userOptions?: Partial<Cas
     }
     outPat = plate;
     pinsStl = trisToBinaryStl(pinsAlone);
-    const rig = [...pat];
-    for (const pin of loosePins) appendLathe(rig, pin.x, pin.y, pin.profile, 32);
+    // The rig as rammed is the pattern with each stub and its pin as one
+    // column: built as stub + pin, their shared rings make edges four faces
+    // meet at, and the socket a sealed void, which no solid takes.
+    const rig: number[] = [];
+    let at = 0;
+    for (const pin of [...loosePins].sort((a, b) => a.stayRange![0] - b.stayRange![0])) {
+      for (let i = at; i < pin.stayRange![0]; i++) rig.push(pat[i]);
+      at = pin.stayRange![1];
+    }
+    for (let i = at; i < pat.length; i++) rig.push(pat[i]);
+    for (const pin of loosePins) appendRevolutionStack(rig, pin.x, pin.y, pin.envelope, 32);
     rigStl = trisToBinaryStl(rig);
   }
 
