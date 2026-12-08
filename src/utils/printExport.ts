@@ -60,8 +60,11 @@ export interface PrintPart {
   turn?: Mat3;
   /** For a section: the bed and margin it was split for. */
   cutFor?: { bedMm: [number, number, number]; marginMm: number };
-  /** The body's `printApart`: its own object in a 3MF whatever it stands on. */
-  apart?: boolean;
+  /**
+   * The outermost body printing apart that this one is, or sits under: one
+   * object in a 3MF with the bodies nested under it, whatever it stands on.
+   */
+  apartRoot?: string;
 }
 
 export interface PrintExportOptions {
@@ -365,7 +368,8 @@ export function printableParts(scene: SceneGraph, ids?: string[], moldParts = fa
   const parts: PrintPart[] = [];
   const warnings: string[] = [];
 
-  const traverse = (node: SceneNode, parentMatrix: THREE.Matrix4 | undefined, chosen: boolean) => {
+  const traverse = (node: SceneNode, parentMatrix: THREE.Matrix4 | undefined, chosen: boolean, apartFrom?: string) => {
+    const apartRoot = apartFrom ?? (node.printApart ? node.id : undefined);
     const inside = chosen || !want || want.has(node.id);
     if (want?.has(node.id)) found.add(node.id);
     const bodyMatrix = getNodeWorldTransform(node, parentMatrix);
@@ -401,7 +405,7 @@ export function printableParts(scene: SceneGraph, ids?: string[], moldParts = fa
       }
       const volumes = [...byColour.values()];
       if (volumes.length) {
-        const part: PrintPart = { id: node.id, name: node.name || node.id, tris: volumes.flatMap((v) => v.tris), volumes, ...(node.printApart ? { apart: true } : {}) };
+        const part: PrintPart = { id: node.id, name: node.name || node.id, tris: volumes.flatMap((v) => v.tris), volumes, ...(apartRoot ? { apartRoot } : {}) };
         if (node.printPose) {
           // The pose is in the body's frame: undo the body's world turn first.
           // Row-major transpose of the rotation is three's column-major read as rows.
@@ -412,7 +416,7 @@ export function printableParts(scene: SceneGraph, ids?: string[], moldParts = fa
         parts.push(part);
       }
     }
-    for (const child of node.children || []) traverse(child, bodyMatrix, inside);
+    for (const child of node.children || []) traverse(child, bodyMatrix, inside, apartRoot);
   };
   for (const root of scene.nodes) traverse(root, undefined, false);
 
@@ -576,10 +580,11 @@ export function exportPrintFiles(scene: SceneGraph, options: PrintExportOptions)
       colors: v.colors,
       baseColor: v.colour,
       ...(v.filamentOrder !== undefined ? { filamentOrder: v.filamentOrder } : {}),
-      // A body is one object; its colours are its volumes.
-      object: p.id,
+      // A body is one object; its colours are its volumes. A body printed
+      // apart is one object with the bodies nested under it.
+      object: p.apartRoot ?? p.id,
       objectName: p.name,
-      ...(p.apart ? { apart: true } : {}),
+      ...(p.apartRoot ? { apart: true } : {}),
     })));
     const distinctBodyColours = new Set(meshes.map((m) => colourBucketKey(m.baseColor))).size;
     const maxExtruders = options.filaments !== undefined

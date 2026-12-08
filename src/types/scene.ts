@@ -1225,7 +1225,8 @@ export interface SceneNode {
   /**
    * Print this body as an object of its own in a 3MF, even where its
    * footprint overlaps another body's: a loose pin standing on a pattern, which
-   * would otherwise go in as a volume of the pattern's object.
+   * would otherwise go in as a volume of the pattern's object. Bodies nested
+   * under it print in its object.
    */
   printApart?: boolean;
   /**

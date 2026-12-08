@@ -65,11 +65,29 @@ function apartGroups(exportGroup: THREE.Object3D): { apart: number[]; joined: nu
   return { apart, joined: [...byBody.values()] };
 }
 
-/** What an exported mesh carries for the 3MF writer: its object's name, and whether its body prints apart. */
-function exportUserData(label: { objectName?: string }, node: SceneNode | undefined): Record<string, unknown> {
+/**
+ * For each body that prints apart, or sits under one that does, the id of the
+ * outermost such body: a pin and everything nested under it are one object.
+ */
+function apartRoots(nodesById: ReadonlyMap<string, SceneNode>): Map<string, string> {
+  const roots = new Map<string, string>();
+  const parentOf = new Map<string, string>();
+  for (const n of nodesById.values()) for (const c of n.children ?? []) parentOf.set(c.id, n.id);
+  for (const id of nodesById.keys()) {
+    let root: string | undefined;
+    for (let at: string | undefined = id; at; at = parentOf.get(at)) {
+      if (nodesById.get(at)?.printApart) root = at;
+    }
+    if (root) roots.set(id, root);
+  }
+  return roots;
+}
+
+/** What an exported mesh carries for the 3MF writer: its object's name, and the body it prints apart with. */
+function exportUserData(label: { objectName?: string }, apartRoot: string | undefined): Record<string, unknown> {
   return {
     ...(label.objectName ? { objectName: label.objectName } : {}),
-    ...(node?.printApart ? { apart: true, object: node.id } : {}),
+    ...(apartRoot ? { apart: true, object: apartRoot } : {}),
   };
 }
 
@@ -378,6 +396,7 @@ export function collectExportGroup(
   const meshBoxes: THREE.Box3[] = [];
   let ungroupedIdx = 0;
 
+  const apartRootOf = apartRoots(nodesById);
   scene.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
     if (isExcludedObj(obj)) return;
@@ -429,7 +448,7 @@ export function collectExportGroup(
           `part_${ungroupedIdx++}`,
         );
         exported.name = label.name;
-        exported.userData = exportUserData(label, instanceOwner ? nodesById.get(instanceOwner) : undefined);
+        exported.userData = exportUserData(label, instanceOwner ? apartRootOf.get(instanceOwner) : undefined);
         exportGroup.add(exported);
         meshBoxes.push(new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute));
       }
@@ -450,7 +469,7 @@ export function collectExportGroup(
       mesh.name || `part_${ungroupedIdx++}`,
     );
     exported.name = label.name;
-    exported.userData = exportUserData(label, owner ? nodesById.get(owner) : undefined);
+    exported.userData = exportUserData(label, owner ? apartRootOf.get(owner) : undefined);
     exportGroup.add(exported);
     meshBoxes.push(new THREE.Box3().setFromBufferAttribute(geo.attributes.position as THREE.BufferAttribute));
   });

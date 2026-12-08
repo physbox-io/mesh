@@ -822,3 +822,30 @@ describe('SPLIT_FOR_PRINT MCP metadata and naming', () => {
     expect(placed!.pos[0]).toBeGreaterThanOrEqual(0.47);
   });
 });
+
+describe('printApart', () => {
+  // A pattern with a pin standing on it, and a knob fixed under the pin.
+  const items = (pin: Partial<SceneNode>) => {
+    const scene: SceneGraph = {
+      nodes: [
+        body('pattern', [0, 0, 0.005], [0.02, 0.01, 0.005]),
+        body('pin', [0.005, 0, 0.03], [0.003, 0.003, 0.02], {
+          ...pin,
+          children: [body('knob', [0, 0, 0.022], [0.002, 0.002, 0.002])],
+        }),
+      ],
+    };
+    const files = unzipSync(exportPrintFiles(scene, { format: '3mf' }).files[0].bytes);
+    const model = new TextDecoder().decode(files['3D/3dmodel.model']);
+    return [...model.matchAll(/<object id="\d+" type="model" name="([^"]+)"><components>((?:<component [^>]+\/>)+)/g)]
+      .map((m) => [m[1], (m[2].match(/<component /g) ?? []).length] as const);
+  };
+
+  it('keeps a pin standing on its pattern in the pattern object unless marked', () => {
+    expect(items({})).toEqual([['pattern', 3]]);
+  });
+
+  it('prints a marked pin and the bodies under it as one object of their own', () => {
+    expect(items({ printApart: true })).toEqual([['pattern', 1], ['pin', 2]]);
+  });
+});
