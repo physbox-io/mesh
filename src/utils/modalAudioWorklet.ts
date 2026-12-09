@@ -27,6 +27,7 @@ import type { ModalVoice } from './modalAudio';
 import { resampleIrToContextRate } from './solidAcoustics3D';
 import { subscribeCoupledSoundboxIrHotSwap } from './stringAcoustics';
 import {
+  cancelParamHold,
   createSpatialSend,
   createSpatialStage,
   type SpatialAcousticParams,
@@ -254,6 +255,8 @@ interface NativeWindVoiceSlot {
 
 interface NativeWindBankState {
   masterGain: GainNode;
+  suspendGain: GainNode;
+  busSuspended: boolean;
   presenceShelf: BiquadFilterNode;
   dryGain: GainNode;
   wetGain: GainNode;
@@ -715,6 +718,21 @@ function buildSoftSatCurve(): Float32Array<ArrayBuffer> {
 }
 
 /**
+ * Transparent C^1 master ceiling curve: exact unity (`y = x`) for `|x| <= 0.80`,
+ * smoothly asymptoting to `±0.98` so <2 ms transients can never hard-clip at the DAC.
+ */
+function buildMasterCeilingCurve(): Float32Array<ArrayBuffer> {
+  const N = 2049;
+  const curve = new Float32Array(new ArrayBuffer(N * 4));
+  for (let i = 0; i < N; i++) {
+    const x = (i / (N - 1)) * 2 - 1;
+    const ax = Math.abs(x);
+    curve[i] = ax <= 0.80 ? x : Math.sign(x) * (0.80 + 0.18 * Math.tanh((ax - 0.80) / 0.18));
+  }
+  return curve;
+}
+
+/**
  * Synthesizes a tight, natural 0.68 s stereo studio-room impulse response
  * with sample-rate-invariant one-pole damping and tap scaling across 16..96 kHz.
  */
@@ -849,8 +867,20 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
   presenceShelf.Q.setValueAtTime(0.85, now);
   presenceShelf.gain.setValueAtTime(2.4, now);
 
+  // Final post-limiter mute/suspend fader (transparent 1.0 during playback; ramps to 0 before AudioContext.suspend)
+  const suspendGain = ctx.createGain();
+  suspendGain.gain.setValueAtTime(1.0, now);
+  suspendGain.connect(ctx.destination);
+
+  // Transparent C^1 soft-ceiling waveshaper right after the compressor so <2 ms stick-slip / pluck
+  // transients can never hard-clip past ±1.0 at the OS DAC (exact unity below 0.80).
+  const masterCeiling = ctx.createWaveShaper();
+  masterCeiling.curve = buildMasterCeilingCurve();
+  masterCeiling.oversample = '2x';
+  masterCeiling.connect(suspendGain);
+
   // Transparent safety limiter so rapid polyphonic marimba/glockenspiel/lyre strums never clip
-  let outputTarget: AudioNode = ctx.destination;
+  let outputTarget: AudioNode = masterCeiling;
   if (typeof ctx.createDynamicsCompressor === 'function') {
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.setValueAtTime(-3.0, now);
@@ -858,7 +888,7 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
     limiter.ratio.setValueAtTime(10.0, now);
     limiter.attack.setValueAtTime(0.002, now);
     limiter.release.setValueAtTime(0.12, now);
-    limiter.connect(ctx.destination);
+    limiter.connect(masterCeiling);
     outputTarget = limiter;
   }
 
@@ -1095,6 +1125,8 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
 
   const bank: NativeWindBankState = {
     masterGain,
+    suspendGain,
+    busSuspended: false,
     presenceShelf,
     dryGain,
     wetGain,
@@ -1156,6 +1188,28 @@ export function getSharedAcousticOutputBus(ctx: AudioContext): AudioNode {
   return ensureNativeWindBank(ctx)?.masterGain ?? ctx.destination;
 }
 
+/** Smoothly fades the post-reverb/post-limiter bus before AudioContext.suspend() or after resume(). */
+export function setSharedBusSuspended(
+  ctx: AudioContext | null,
+  suspended: boolean,
+  fadeSec = 0.025,
+): void {
+  if (!ctx) return;
+  const c = ctx as AudioContextWithWindGraph;
+  const bank = c.__physboxNativeWindV18;
+  if (!bank || bank.busSuspended === suspended) return;
+  bank.busSuspended = suspended;
+  const now = finiteOr(ctx.currentTime, 0);
+  cancelParamHold(bank.suspendGain.gain, now);
+  const target = suspended ? 0 : 1.0;
+  const tau = Math.max(0.004, fadeSec * 0.32);
+  if (typeof bank.suspendGain.gain.setTargetAtTime === 'function') {
+    bank.suspendGain.gain.setTargetAtTime(target, now, tau);
+  } else {
+    bank.suspendGain.gain.setValueAtTime(target, now);
+  }
+}
+
 /** Smoothly toggles the 0.68 s stereo studio-room convolver wet send on the master bus without touching 3D body FIRs. */
 export function setStudioReverbEnabled(ctx: AudioContext | null, enabled: boolean): void {
   if (!ctx) return;
@@ -1163,9 +1217,9 @@ export function setStudioReverbEnabled(ctx: AudioContext | null, enabled: boolea
   const bank = c.__physboxNativeWindV18;
   if (!bank) return;
   const now = finiteOr(ctx.currentTime, 0);
-  bank.wetGain.gain.cancelScheduledValues(now);
+  cancelParamHold(bank.wetGain.gain, now);
   bank.wetGain.gain.setTargetAtTime(enabled ? STUDIO_REVERB_WET_GAIN : 0, now, 0.018);
-  bank.dryGain.gain.cancelScheduledValues(now);
+  cancelParamHold(bank.dryGain.gain, now);
   bank.dryGain.gain.setTargetAtTime(enabled ? STUDIO_REVERB_DRY_ON : STUDIO_REVERB_DRY_OFF, now, 0.018);
 }
 
@@ -1260,7 +1314,7 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
 
     let warmStartHz = bellLp1Hz;
     if (isFreshAttack) {
-      slot.osc.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.osc.frequency, now);
       slot.osc.frequency.setValueAtTime(pitchHz, now);
       warmStartHz = clampAudioFreq(
         ctx,
@@ -1268,9 +1322,9 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         420,
         80,
       );
-      slot.bellLowpass1.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.bellLowpass1.frequency, now);
       slot.bellLowpass1.frequency.setValueAtTime(warmStartHz, now);
-      slot.bellLowpass2.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.bellLowpass2.frequency, now);
       slot.bellLowpass2.frequency.setValueAtTime(clampAudioFreq(ctx, warmStartHz * 1.35, 580, 100), now);
     } else {
       slot.osc.frequency.setTargetAtTime(pitchHz, now, 0.008);
@@ -1303,8 +1357,8 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
     if (useWindWg && slot.workletNode) {
       // Match NativeWindV18's normalized PeriodicWave + +4 dB bodyFormant bus level
       const wgLevel = v.exciter === 'reed' ? 2.1 : 1.85;
-      slot.oscPathGain.gain.cancelScheduledValues(now);
-      slot.wgGain.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.oscPathGain.gain, now);
+      cancelParamHold(slot.wgGain.gain, now);
       if (isFreshAttack) {
         slot.oscPathGain.gain.setValueAtTime(0, now);
         slot.wgGain.gain.setValueAtTime(wgLevel, now);
@@ -1343,8 +1397,8 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         slot.wgActive = false;
         slot.workletNode.port.postMessage({ type: 'RELEASE' });
       }
-      slot.oscPathGain.gain.cancelScheduledValues(now);
-      slot.wgGain.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.oscPathGain.gain, now);
+      cancelParamHold(slot.wgGain.gain, now);
       if (isFreshAttack) {
         slot.oscPathGain.gain.setValueAtTime(1.0, now);
         slot.wgGain.gain.setValueAtTime(0, now);
@@ -1367,11 +1421,11 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
 
     const noiseGainVal = safeClamp(solved.noiseGain, 0, 0, 0.8);
     if (isFreshAttack && v.exciter === 'brass_lip' && coh <= 0.2) {
-      slot.noiseGain.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.noiseGain.gain, now);
       slot.noiseGain.gain.setValueAtTime(Math.max(noiseGainVal, amp * 0.08), now);
       slot.noiseGain.gain.setTargetAtTime(noiseGainVal, now + 0.014, 0.016);
     } else {
-      slot.noiseGain.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.noiseGain.gain, now);
       slot.noiseGain.gain.setTargetAtTime(noiseGainVal, now, 0.012);
     }
 
@@ -1396,7 +1450,7 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
     const safeSquelchSweep = safeClamp(solved.squelchSweepHz, 0, 0, maxSafeSquelch);
     slot.squelchOsc.frequency.setTargetAtTime(squelchRate, now, 0.025);
     if (isFreshAttack) {
-      slot.squelchDepth.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.squelchDepth.gain, now);
       slot.squelchDepth.gain.setValueAtTime(safeSquelchSweep, now);
     } else {
       slot.squelchDepth.gain.setTargetAtTime(safeSquelchSweep, now, 0.020);
@@ -1454,7 +1508,7 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         slot.bellLowpass2.frequency.setTargetAtTime(clampAudioFreq(ctx, tuckHz * 1.25, 500, 100), now, 0.010);
         slot.driveGain.gain.setTargetAtTime(0.45, now, 0.010);
         slot.voiceGain.gain.setTargetAtTime(0, now, 0.010);
-        slot.noiseGain.gain.cancelScheduledValues(now);
+        cancelParamHold(slot.noiseGain.gain, now);
         slot.noiseGain.gain.setTargetAtTime(0, now, 0.008);
         slot.puffDepth.gain.setTargetAtTime(0, now, 0.008);
         slot.vibDepth.gain.setTargetAtTime(0, now, 0.012);
@@ -1479,17 +1533,17 @@ export function postWorkletWindSilence(ctx: AudioContext | null): void {
       slot.lastReflIr = null;
       slot.workletNode.port.postMessage({ type: 'SILENCE' });
     }
-    slot.wgGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.wgGain.gain, now);
     slot.wgGain.gain.setValueAtTime(0, now);
-    slot.voiceGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.voiceGain.gain, now);
     slot.voiceGain.gain.setValueAtTime(0, now);
-    slot.noiseGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.noiseGain.gain, now);
     slot.noiseGain.gain.setTargetAtTime(0, now, 0.009);
-    slot.puffDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.puffDepth.gain, now);
     slot.puffDepth.gain.setTargetAtTime(0, now, 0.009);
-    slot.vibDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.vibDepth.gain, now);
     slot.vibDepth.gain.setTargetAtTime(0, now, 0.010);
-    slot.squelchDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.squelchDepth.gain, now);
     slot.squelchDepth.gain.setTargetAtTime(0, now, 0.005);
     slot.wasActive = false;
   }
@@ -2015,13 +2069,13 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
 
     if (isFreshAttack) {
       slot.activeSinceTime = now;
-      slot.osc.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.osc.frequency, now);
       slot.osc.frequency.setValueAtTime(pitchHz, now);
-      slot.osc2.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.osc2.frequency, now);
       slot.osc2.frequency.setValueAtTime(pitchHz, now);
-      slot.osc3.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.osc3.frequency, now);
       slot.osc3.frequency.setValueAtTime(pitchHz, now);
-      slot.bowLowpass.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.bowLowpass.frequency, now);
       slot.bowLowpass.frequency.setValueAtTime(effBowLowpassHz, now);
     } else {
       if (isPitchStep) slot.activeSinceTime = now;
@@ -2038,14 +2092,16 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
     slot.vibDepth.gain.setTargetAtTime(pitchHz * 0.0052 * vibBloom, now, 0.035);
 
     if (useWorkletWg && slot.workletNode) {
-      slot.oscMixGain.gain.cancelScheduledValues(now);
-      slot.wgGain.gain.cancelScheduledValues(now);
+      // Calibrate bowed waveguide send to match PeriodicWave bus headroom through 3D bodyConvolver (wetBodyGain 2.35)
+      const bowedWgLevel = 0.68;
+      cancelParamHold(slot.oscMixGain.gain, now);
+      cancelParamHold(slot.wgGain.gain, now);
       if (isFreshAttack) {
         slot.oscMixGain.gain.setValueAtTime(0, now);
-        slot.wgGain.gain.setValueAtTime(1.0, now);
+        slot.wgGain.gain.setValueAtTime(bowedWgLevel, now);
       } else {
         slot.oscMixGain.gain.setTargetAtTime(0, now, 0.012);
-        slot.wgGain.gain.setTargetAtTime(1.0, now, 0.012);
+        slot.wgGain.gain.setTargetAtTime(bowedWgLevel, now, 0.012);
       }
       slot.workletNode.port.postMessage({
         type: 'UPDATE',
@@ -2065,8 +2121,8 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
         isFresh: isFreshAttack || isNewId,
       });
     } else {
-      slot.oscMixGain.gain.cancelScheduledValues(now);
-      slot.wgGain.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.oscMixGain.gain, now);
+      cancelParamHold(slot.wgGain.gain, now);
       if (isFreshAttack) {
         slot.oscMixGain.gain.setValueAtTime(1.0, now);
         slot.wgGain.gain.setValueAtTime(0, now);
@@ -2077,7 +2133,7 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
     }
 
     const gainTau = isFreshAttack ? (useWorkletWg ? 0.012 : 0.024) : 0.016;
-    slot.voiceGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.voiceGain.gain, now);
     // If stealing a slot still inside its release tail, zero voiceGain cleanly before ramping to the new note
     if (isFreshAttack && isNewId && now < slot.releaseUntilTime) {
       slot.voiceGain.gain.setValueAtTime(0, now);
@@ -2105,11 +2161,11 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
         }
         // Let the physical waveguide govern free-string decay (open strings sing via Q~355, finger-stopped damp via Q~160)
         const relTau = slot.workletNode && bank.workletState === 'ready' ? 0.75 : 0.115;
-        slot.voiceGain.gain.cancelScheduledValues(now);
+        cancelParamHold(slot.voiceGain.gain, now);
         slot.voiceGain.gain.setTargetAtTime(0, now, relTau);
-        slot.rosinGain.gain.cancelScheduledValues(now);
+        cancelParamHold(slot.rosinGain.gain, now);
         slot.rosinGain.gain.setTargetAtTime(0, now, 0.015);
-        slot.vibDepth.gain.cancelScheduledValues(now);
+        cancelParamHold(slot.vibDepth.gain, now);
         slot.vibDepth.gain.setTargetAtTime(0, now, 0.040);
         slot.releaseUntilTime = now + (slot.workletNode && bank.workletState === 'ready' ? 1.4 : 0.38);
         slot.wasActive = false;
@@ -2128,11 +2184,11 @@ export function postWorkletBowedSilence(ctx: AudioContext | null): void {
     if (slot.workletNode) {
       slot.workletNode.port.postMessage({ type: 'SILENCE' });
     }
-    slot.voiceGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.voiceGain.gain, now);
     slot.voiceGain.gain.setTargetAtTime(0, now, 0.010);
-    slot.rosinGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.rosinGain.gain, now);
     slot.rosinGain.gain.setTargetAtTime(0, now, 0.008);
-    slot.vibDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.vibDepth.gain, now);
     slot.vibDepth.gain.setTargetAtTime(0, now, 0.010);
     slot.releaseUntilTime = now + 0.03;
     slot.wasActive = false;
@@ -2307,28 +2363,37 @@ export function postWorkletPluckTrigger(
     }
   }
 
+  const isSlotRinging = now < slot.expiresAtTime;
   const hasIr = !!(wantIr && slot.bodyConvolver);
-  if (hasIr) {
-    slot.wetBodyGain.gain.cancelScheduledValues(now);
-    slot.wetBodyGain.gain.setValueAtTime(2.35, now);
-    slot.dryWireGain.gain.cancelScheduledValues(now);
-    slot.dryWireGain.gain.setValueAtTime(0.24, now);
+  const targetWet = hasIr ? 1.65 : 0;
+  const targetDry = hasIr ? 0.32 : 0.92;
+  cancelParamHold(slot.wetBodyGain.gain, now);
+  cancelParamHold(slot.dryWireGain.gain, now);
+  if (isSlotRinging && typeof slot.wetBodyGain.gain.setTargetAtTime === 'function') {
+    slot.wetBodyGain.gain.setTargetAtTime(targetWet, now, 0.004);
+    slot.dryWireGain.gain.setTargetAtTime(targetDry, now, 0.004);
   } else {
-    slot.wetBodyGain.gain.cancelScheduledValues(now);
-    slot.wetBodyGain.gain.setValueAtTime(0, now);
-    slot.dryWireGain.gain.cancelScheduledValues(now);
-    slot.dryWireGain.gain.setValueAtTime(0.92, now);
+    slot.wetBodyGain.gain.setValueAtTime(targetWet, now);
+    slot.dryWireGain.gain.setValueAtTime(targetDry, now);
   }
 
   const pitchHz = clampAudioFreq(ctx, payload.pitchHz, 220, 28);
   const bright = safeClamp(payload.materialBrightness, 0.78, 0.15, 1.0);
   const lpHz = clampAudioFreq(ctx, 4200 + bright * 9500, 11000, 300);
-  slot.pluckLowpass.frequency.cancelScheduledValues(now);
-  slot.pluckLowpass.frequency.setValueAtTime(lpHz, now);
+  cancelParamHold(slot.pluckLowpass.frequency, now);
+  if (isSlotRinging && typeof slot.pluckLowpass.frequency.setTargetAtTime === 'function') {
+    slot.pluckLowpass.frequency.setTargetAtTime(lpHz, now, 0.004);
+  } else {
+    slot.pluckLowpass.frequency.setValueAtTime(lpHz, now);
+  }
 
   const amp = safeClamp(payload.amplitude, 0.3, 0, 1.5);
-  slot.voiceGain.gain.cancelScheduledValues(now);
-  slot.voiceGain.gain.setValueAtTime(amp, now);
+  cancelParamHold(slot.voiceGain.gain, now);
+  if (isSlotRinging && typeof slot.voiceGain.gain.setTargetAtTime === 'function') {
+    slot.voiceGain.gain.setTargetAtTime(amp, now, 0.003);
+  } else {
+    slot.voiceGain.gain.setValueAtTime(amp, now);
+  }
 
   slot.spatial.apply(
     {
@@ -2338,7 +2403,7 @@ export function postWorkletPluckTrigger(
       itdSec: payload.itdSec,
     },
     now,
-    true,
+    !isSlotRinging,
   );
 
   // Estimate ring-out time for slot reclamation (~2..5 s depending on pitch & Q)
@@ -2376,7 +2441,7 @@ export function postWorkletPluckChoke(ctx: AudioContext | null, id: string): voi
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {
     if (slot.id === id) {
-      slot.voiceGain.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.voiceGain.gain, now);
       slot.voiceGain.gain.setTargetAtTime(0, now, 0.012);
       if (slot.workletNode) {
         slot.workletNode.port.postMessage({ type: 'SILENCE' });
@@ -2396,7 +2461,7 @@ export function postWorkletPluckSilence(ctx: AudioContext | null): void {
     if (slot.workletNode) {
       slot.workletNode.port.postMessage({ type: 'SILENCE' });
     }
-    slot.voiceGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.voiceGain.gain, now);
     slot.voiceGain.gain.setTargetAtTime(0, now, 0.010);
     slot.expiresAtTime = now + 0.03;
   }
@@ -2756,7 +2821,7 @@ export function postWorkletAeroUpdate(ctx: AudioContext, voices: SpatialAeroSynt
       const lpHz = clampAudioFreq(ctx, rawLpHz, 2800, 120);
       slot.aeolianDriftDepth.gain.setTargetAtTime(0, now, 0.015);
       if (isFresh) {
-        slot.propOsc.frequency.cancelScheduledValues(now);
+        cancelParamHold(slot.propOsc.frequency, now);
         slot.propOsc.frequency.setValueAtTime(bpfHz, now);
         slot.propLowpass.frequency.setValueAtTime(lpHz, now);
       } else {
@@ -2773,7 +2838,7 @@ export function postWorkletAeroUpdate(ctx: AudioContext, voices: SpatialAeroSynt
       const aeolLpHz = clampAudioFreq(ctx, aeolHz * 2.1, 350, 120);
       slot.aeolianDriftDepth.gain.setTargetAtTime(aeolHz * 0.035, now, 0.040);
       if (isFresh) {
-        slot.propOsc.frequency.cancelScheduledValues(now);
+        cancelParamHold(slot.propOsc.frequency, now);
         slot.propOsc.frequency.setValueAtTime(aeolHz, now);
         slot.propLowpass.frequency.setValueAtTime(aeolLpHz, now);
       } else {
@@ -2797,11 +2862,11 @@ export function postWorkletAeroUpdate(ctx: AudioContext, voices: SpatialAeroSynt
     );
     const noiseGainVal = safeClamp(v.noiseGain, 0, 0, 1.0);
     if (isFresh) {
-      slot.strouhalFilter.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.strouhalFilter.frequency, now);
       slot.strouhalFilter.frequency.setValueAtTime(strouhalHz, now);
-      slot.strouhalFilter.Q.cancelScheduledValues(now);
+      cancelParamHold(slot.strouhalFilter.Q, now);
       slot.strouhalFilter.Q.setValueAtTime(strouhalQ, now);
-      slot.aeroLowpass.frequency.cancelScheduledValues(now);
+      cancelParamHold(slot.aeroLowpass.frequency, now);
       slot.aeroLowpass.frequency.setValueAtTime(aeroLpHz, now);
     } else {
       slot.strouhalFilter.frequency.setTargetAtTime(strouhalHz, now, 0.028);
@@ -2850,9 +2915,9 @@ export function postWorkletAeroUpdate(ctx: AudioContext, voices: SpatialAeroSynt
     }
 
     if (isFresh) {
-      slot.amFreqDepth.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.amFreqDepth.gain, now);
       slot.amFreqDepth.gain.setValueAtTime(safeAmFreqDepth, now);
-      slot.gustFormantDepth.gain.cancelScheduledValues(now);
+      cancelParamHold(slot.gustFormantDepth.gain, now);
       slot.gustFormantDepth.gain.setValueAtTime(safeGustFormantDepth, now);
     } else {
       slot.amFreqDepth.gain.setTargetAtTime(safeAmFreqDepth, now, hasBillowAm ? 0.025 : 0.016);
@@ -3017,23 +3082,23 @@ export function postWorkletAeroSilence(ctx: AudioContext | null): void {
   if (!bank) return;
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {
-    slot.tonalGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.tonalGain.gain, now);
     slot.tonalGain.gain.setTargetAtTime(0, now, 0.010);
-    slot.aeolianDriftDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.aeolianDriftDepth.gain, now);
     slot.aeolianDriftDepth.gain.setTargetAtTime(0, now, 0.010);
-    slot.noiseGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.noiseGain.gain, now);
     slot.noiseGain.gain.setTargetAtTime(0, now, 0.010);
-    slot.amDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.amDepth.gain, now);
     slot.amDepth.gain.setTargetAtTime(0, now, 0.010);
-    slot.amFreqDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.amFreqDepth.gain, now);
     slot.amFreqDepth.gain.setTargetAtTime(0, now, 0.010);
-    slot.gustFormantDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.gustFormantDepth.gain, now);
     slot.gustFormantDepth.gain.setTargetAtTime(0, now, 0.010);
-    slot.gustGainDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.gustGainDepth.gain, now);
     slot.gustGainDepth.gain.setTargetAtTime(0, now, 0.010);
-    slot.rustleGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.rustleGain.gain, now);
     slot.rustleGain.gain.setTargetAtTime(0, now, 0.010);
-    slot.rustleAmDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.rustleAmDepth.gain, now);
     slot.rustleAmDepth.gain.setTargetAtTime(0, now, 0.010);
     slot.wasActive = false;
   }
@@ -3325,9 +3390,9 @@ export function postWorkletFrictionUpdate(
       slot.tonalOsc1.type = v.regime === 'stick_slip_squeal' ? 'sawtooth' : 'sine';
       slot.tonalOsc2.type = 'sine';
       if (isFresh) {
-        slot.tonalOsc1.frequency.cancelScheduledValues(now);
+        cancelParamHold(slot.tonalOsc1.frequency, now);
         slot.tonalOsc1.frequency.setValueAtTime(f1, now);
-        slot.tonalOsc2.frequency.cancelScheduledValues(now);
+        cancelParamHold(slot.tonalOsc2.frequency, now);
         slot.tonalOsc2.frequency.setValueAtTime(f2, now);
       } else {
         slot.tonalOsc1.frequency.setTargetAtTime(f1, now, 0.014);
@@ -3369,11 +3434,11 @@ export function postWorkletFrictionSilence(ctx: AudioContext | null): void {
   if (!bank) return;
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {
-    slot.noiseGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.noiseGain.gain, now);
     slot.noiseGain.gain.setTargetAtTime(0, now, 0.010);
-    slot.grainDepth.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.grainDepth.gain, now);
     slot.grainDepth.gain.setTargetAtTime(0, now, 0.008);
-    slot.tonalGain.gain.cancelScheduledValues(now);
+    cancelParamHold(slot.tonalGain.gain, now);
     slot.tonalGain.gain.setTargetAtTime(0, now, 0.012);
     slot.wasActive = false;
   }

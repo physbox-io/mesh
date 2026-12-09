@@ -50,6 +50,7 @@ import {
   postWorkletPluckTrigger,
   postWorkletWindSilence,
   postWorkletWindUpdate,
+  setSharedBusSuspended,
   setStudioReverbEnabled,
   type SpatialAeroSynthParams,
   type SpatialSnapSynthParams,
@@ -1472,6 +1473,7 @@ function clearPendingSuspend(): void {
 
 function scheduleIdleAudioSuspend(delayMs = 180): void {
   clearPendingSuspend();
+  setSharedBusSuspended(peekSharedAudioContext(), true, 0.025);
   pendingSuspendTimer = setTimeout(() => {
     pendingSuspendTimer = null;
     const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
@@ -1522,6 +1524,7 @@ function getAudioContext(): AudioContext | null {
     win.__physboxSharedAudioCtx = sharedAudioCtx;
   }
   getOrInitModalWorklet(sharedAudioCtx);
+  setSharedBusSuspended(sharedAudioCtx, false, 0.020);
   if (sharedAudioCtx.state === 'suspended') {
     void sharedAudioCtx.resume().catch(() => {});
   }
@@ -1557,8 +1560,10 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
       if (!useSoundStore.getState().soundEnabled) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+        setSharedBusSuspended(sharedAudioCtx, false, 0.020);
         void sharedAudioCtx.resume().catch(() => {});
       } else if (win.__physboxSharedAudioCtx && win.__physboxSharedAudioCtx.state === 'suspended') {
+        setSharedBusSuspended(win.__physboxSharedAudioCtx, false, 0.020);
         void win.__physboxSharedAudioCtx.resume().catch(() => {});
       }
     };
@@ -1578,7 +1583,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
         postWorkletFrictionSilence(ctx);
         scheduleIdleAudioSuspend(120);
       } else if (useSoundStore.getState().soundEnabled) {
+        clearPendingSuspend();
         const ctx = peekSharedAudioContext();
+        setSharedBusSuspended(ctx, false, 0.020);
         if (ctx && ctx.state === 'suspended') {
           void ctx.resume().catch(() => {});
         }
@@ -1601,6 +1608,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
       } else {
         clearPendingSuspend();
         const ctx = peekSharedAudioContext();
+        setSharedBusSuspended(ctx, false, 0.020);
         if (ctx && ctx.state === 'suspended' && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
           void ctx.resume().catch(() => {});
         }

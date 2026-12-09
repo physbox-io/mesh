@@ -281,12 +281,12 @@ function clampSafeFreq(freqHz: number, sampleRate: number, minHz = 18): number {
   return Math.max(minHz, Math.min(nyquistSafe, freqHz));
 }
 
-function cancelParam(param: AudioParam, now: number): void {
+function cancelParam(param: AudioParam, now: number): boolean {
   const p = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
   if (typeof p.cancelAndHoldAtTime === 'function') {
     try {
       p.cancelAndHoldAtTime(now);
-      return;
+      return true;
     } catch {
       // Fall back to cancelScheduledValues
     }
@@ -296,6 +296,7 @@ function cancelParam(param: AudioParam, now: number): void {
   } catch {
     // Ignore in minimal mock contexts
   }
+  return false;
 }
 
 /**
@@ -690,8 +691,10 @@ function scheduleModeEnvelopeAndPitch(
   const safeCur = Math.max(0.0001, curGain);
   const safeSurv = Math.max(0.0001, Math.min(safeCur, survivingGain));
 
-  cancelParam(state.env.gain, now);
-  state.env.gain.setValueAtTime(safeCur, now);
+  const heldGain = cancelParam(state.env.gain, now);
+  if (!heldGain) {
+    state.env.gain.setValueAtTime(safeCur, now);
+  }
   if (bloomDelay > 0.001) {
     state.env.gain.linearRampToValueAtTime(safeSurv, tStart);
   } else if (safeSurv < safeCur * 0.85 && atkDur >= 0.0012) {
@@ -1116,7 +1119,11 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
   // ---- PATH A: Mutate existing ringing group for `nodeId` in place! ---------
   if (existing && now < existing.expiresAtAudioTime) {
     cancelParam(existing.master.gain, now);
-    existing.master.gain.setValueAtTime(distScale, now);
+    if (typeof existing.master.gain.setTargetAtTime === 'function') {
+      existing.master.gain.setTargetAtTime(distScale, now, 0.008);
+    } else {
+      existing.master.gain.setValueAtTime(distScale, now);
+    }
     if (
       existing.spatialStage &&
       (opts.pan !== undefined || opts.airLowpassHz !== undefined || opts.itdSec !== undefined)
@@ -1178,8 +1185,10 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
         );
         const survG = curG * (1 - etaChoke * phiSq);
         if (survG < 0.0003) {
-          cancelParam(modeState.env.gain, now);
-          modeState.env.gain.setValueAtTime(Math.max(0.0001, curG), now);
+          const heldAbsent = cancelParam(modeState.env.gain, now);
+          if (!heldAbsent) {
+            modeState.env.gain.setValueAtTime(Math.max(0.0001, curG), now);
+          }
           modeState.env.gain.linearRampToValueAtTime(0, now + 0.012);
           modeState.peakGain = 0;
           modeState.attackEndTime = now;
@@ -1617,11 +1626,16 @@ export function chokeBodyVoice(
         nextTau = 1 / (1 / Math.max(0.005, m.tauSec) + deltaAlpha);
       }
 
-      cancelParam(m.env.gain, now);
-      m.env.gain.setValueAtTime(Math.max(0.0001, curG), now);
+      const heldMode = cancelParam(m.env.gain, now);
       const endDur = Math.max(0.014, nextTau * LN_10000);
-      m.env.gain.exponentialRampToValueAtTime(0.0001, now + endDur);
-      m.env.gain.linearRampToValueAtTime(0, now + endDur + 0.006);
+      if (heldMode && typeof m.env.gain.setTargetAtTime === 'function') {
+        m.env.gain.setTargetAtTime(0, now, Math.max(0.004, nextTau));
+        m.env.gain.setValueAtTime(0, now + endDur + 0.006);
+      } else {
+        m.env.gain.setValueAtTime(Math.max(0.0001, curG), now);
+        m.env.gain.exponentialRampToValueAtTime(0.0001, now + endDur);
+        m.env.gain.linearRampToValueAtTime(0, now + endDur + 0.006);
+      }
 
       m.anchorTime = now;
       m.anchorGain = curG;
@@ -1659,12 +1673,17 @@ export function chokeBodyVoice(
         nextAuxTau = 1 / (1 / Math.max(0.005, aux.tauSec) + deltaAlpha);
       }
 
-      cancelParam(aux.env.gain, now);
-      aux.env.gain.setValueAtTime(Math.max(0.0001, curAuxG), now);
+      const heldAux = cancelParam(aux.env.gain, now);
       const decayRatio = Math.max(1.0002, curAuxG / 0.0001);
       const auxEndDur = Math.max(0.014, nextAuxTau * Math.log(decayRatio));
-      aux.env.gain.exponentialRampToValueAtTime(0.0001, now + auxEndDur);
-      aux.env.gain.linearRampToValueAtTime(0, now + auxEndDur + 0.006);
+      if (heldAux && typeof aux.env.gain.setTargetAtTime === 'function') {
+        aux.env.gain.setTargetAtTime(0, now, Math.max(0.004, nextAuxTau));
+        aux.env.gain.setValueAtTime(0, now + auxEndDur + 0.006);
+      } else {
+        aux.env.gain.setValueAtTime(Math.max(0.0001, curAuxG), now);
+        aux.env.gain.exponentialRampToValueAtTime(0.0001, now + auxEndDur);
+        aux.env.gain.linearRampToValueAtTime(0, now + auxEndDur + 0.006);
+      }
 
       aux.anchorTime = now;
       aux.anchorGain = curAuxG;

@@ -214,7 +214,7 @@ describe('WindBoreProcessor (1D Kelly-Lochbaum bore + 2x-oversampled nonlinear w
 
     expect(fOpen, `open tonehole ${fOpen.toFixed(1)} Hz vs closed ${fClosed.toFixed(1)} Hz`).toBeGreaterThan(fClosed * 1.15);
 
-    // RELEASE decays cleanly and SILENCE zeros immediately
+    // RELEASE decays cleanly and SILENCE fades cleanly to exact zero (~8 ms de-click ramp)
     const t0 = performance.now();
     procOpen.port.onmessage?.({ data: { type: 'RELEASE' } });
     const tail = renderSamples(procOpen, Math.round(sr * 0.25));
@@ -223,6 +223,7 @@ describe('WindBoreProcessor (1D Kelly-Lochbaum bore + 2x-oversampled nonlinear w
     expect(endRms).toBeLessThan(bowRms * 0.25);
 
     procOpen.port.onmessage?.({ data: { type: 'SILENCE' } });
+    renderSamples(procOpen, 512);
     const silent = renderSamples(procOpen, 512);
     expect(rmsOf(silent, 0, silent.length)).toBe(0);
     expect(performance.now() - t0).toBeLessThan(200);

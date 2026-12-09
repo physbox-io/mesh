@@ -558,12 +558,13 @@ describe('WindBoreProcessor in Reflection-Function Mode', () => {
       expect(Math.abs(guarded[i])).toBeLessThanOrEqual(1.0);
     }
 
-    // RELEASE decays and SILENCE zeros immediately
+    // RELEASE decays and SILENCE fades cleanly to exact zero (~8 ms de-click ramp)
     proc.port.onmessage?.({ data: { type: 'RELEASE' } });
     const releaseTail = renderSamples(proc, Math.round(sr * 0.2));
     expect(rmsOf(releaseTail, Math.round(sr * 0.15), Math.round(sr * 0.04))).toBeLessThan(0.05);
 
     proc.port.onmessage?.({ data: { type: 'SILENCE' } });
+    renderSamples(proc, 512);
     const silent = renderSamples(proc, 512);
     expect(rmsOf(silent, 0, silent.length)).toBe(0);
   });

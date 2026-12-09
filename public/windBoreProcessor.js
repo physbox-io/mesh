@@ -90,6 +90,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.dcX1 = 0;
     this.dcY1 = 0;
     this.energyEnv = 0;
+    this.silencing = false;
+    this.silenceFade = 1.0;
 
     // Cached sample-rate constants
     this._cachedSr = 0;
@@ -98,6 +100,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this._embAlpha = 0.002;
     this._dcR = 0.997;
     this._vibInc = 0.00064;
+    this._silenceStep = 1 / 384;
 
     this.rng = 0x29c4a7b1;
     this.reportedRunning = false;
@@ -111,9 +114,15 @@ class WindBoreProcessor extends AudioWorkletProcessor {
         this.targetBreath = 0;
       } else if (msg.type === 'SILENCE') {
         this.targetBreath = 0;
-        this.breathEnv = 0;
-        this.active = false;
-        this.resetState();
+        if (!this.active && !this.silencing && this.breathEnv < 1e-4 && this.energyEnv < 1e-8) {
+          this.breathEnv = 0;
+          this.silencing = false;
+          this.silenceFade = 1.0;
+          this.resetState();
+        } else if (!this.silencing) {
+          this.silencing = true;
+          this.silenceFade = Math.min(1.0, this.silenceFade);
+        }
       }
     };
   }
@@ -129,6 +138,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       this._embAlpha = 1 - Math.exp(-1 / (0.010 * sr));
       this._dcR = Math.exp((-2 * Math.PI * 18) / sr);
       this._vibInc = (2 * Math.PI * 5.05) / sr;
+      this._silenceStep = 1 / Math.max(16, Math.round(0.008 * sr));
       this._srRatio = srRatio;
     }
     return sr;
@@ -160,11 +170,14 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.dcX1 = 0;
     this.dcY1 = 0;
     this.energyEnv = 0;
+    this.silencing = false;
+    this.silenceFade = 1.0;
   }
 
   applyUpdate(msg) {
     const sr = this.ensureRateConstants();
     const exc = msg.exciter === 'brass_lip' ? 1 : msg.exciter === 'flute_jet' ? 2 : 0;
+    this.silencing = false;
     const isFresh = msg.isFresh === true || (!this.active && this.energyEnv < 1e-6);
 
     if (isFresh) {
@@ -355,7 +368,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     if (!out) return true;
     const nFrames = out.length;
 
-    if (!this.active && this.breathEnv < 1e-4 && this.energyEnv < 1e-8) {
+    if (!this.active && !this.silencing && this.breathEnv < 1e-4 && this.energyEnv < 1e-8) {
       out.fill(0);
       return true;
     }
@@ -431,6 +444,9 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       let dcX1 = this.dcX1;
       let dcY1 = this.dcY1;
       let energyEnv = this.energyEnv;
+      const silencing = this.silencing;
+      const silenceStep = this._silenceStep;
+      let silenceFade = this.silenceFade;
 
       for (let i = 0; i < nFrames; i++) {
         breathEnv += envAlpha * (targetBreath - breathEnv);
@@ -568,8 +584,25 @@ class WindBoreProcessor extends AudioWorkletProcessor {
         const scaled = dcOut * outGain;
         energyEnv = 0.9985 * energyEnv + 0.0015 * (scaled * scaled);
         const absS = Math.abs(scaled);
-        out[i] = absS > 0.78 ? Math.sign(scaled) * (0.78 + 0.20 * Math.tanh((absS - 0.78) / 0.20)) : scaled;
+        let sampleOut = absS > 0.78 ? Math.sign(scaled) * (0.78 + 0.20 * Math.tanh((absS - 0.78) / 0.20)) : scaled;
+        if (silencing) {
+          silenceFade -= silenceStep;
+          if (silenceFade <= 0) {
+            out.fill(0, i);
+            this.breathEnv = 0;
+            this.active = false;
+            this.resetState();
+            return true;
+          }
+          sampleOut *= silenceFade;
+        } else if (silenceFade < 1.0) {
+          silenceFade = Math.min(1.0, silenceFade + silenceStep);
+          sampleOut *= silenceFade;
+        }
+        out[i] = sampleOut;
       }
+
+      this.silenceFade = silenceFade;
 
       this.pPlusHistIdx = histIdx;
       this.reflXfadeRem = reflXfadeRem;
@@ -617,6 +650,9 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     let dcX1 = this.dcX1;
     let dcY1 = this.dcY1;
     let energyEnv = this.energyEnv;
+    const silencing = this.silencing;
+    const silenceStep = this._silenceStep;
+    let silenceFade = this.silenceFade;
 
     for (let i = 0; i < nFrames; i++) {
       breathEnv += envAlpha * (targetBreath - breathEnv);
@@ -769,8 +805,26 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       const scaled = dcOut * outGain;
       energyEnv = 0.9985 * energyEnv + 0.0015 * (scaled * scaled);
       const absS = Math.abs(scaled);
-      out[i] = absS > 0.78 ? Math.sign(scaled) * (0.78 + 0.20 * Math.tanh((absS - 0.78) / 0.20)) : scaled;
+      let sampleOut = absS > 0.78 ? Math.sign(scaled) * (0.78 + 0.20 * Math.tanh((absS - 0.78) / 0.20)) : scaled;
+      if (silencing) {
+        silenceFade -= silenceStep;
+        if (silenceFade <= 0) {
+          this.pPlus = pPlus; this.pMinus = pMinus; this.nextPlus = nPlus; this.nextMinus = nMinus;
+          out.fill(0, i);
+          this.breathEnv = 0;
+          this.active = false;
+          this.resetState();
+          return true;
+        }
+        sampleOut *= silenceFade;
+      } else if (silenceFade < 1.0) {
+        silenceFade = Math.min(1.0, silenceFade + silenceStep);
+        sampleOut *= silenceFade;
+      }
+      out[i] = sampleOut;
     }
+
+    this.silenceFade = silenceFade;
 
     this.pPlus = pPlus;
     this.pMinus = pMinus;

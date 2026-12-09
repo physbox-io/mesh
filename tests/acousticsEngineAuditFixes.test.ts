@@ -54,7 +54,9 @@ function makeRecordingParam(init = 0): RecordingParam {
     cancelScheduledValues(time: number) {
       events.push({ op: 'cancel', time });
     },
-    cancelAndHoldAtTime() {},
+    cancelAndHoldAtTime(time: number) {
+      events.push({ op: 'cancel', time });
+    },
   };
 }
 

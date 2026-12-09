@@ -157,9 +157,17 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this._dsAlpha = 0.55;
     this._energyAlpha = 0.002;
     this._fretLeak = 0.999;
+    this._silenceStep = 1 / 384;
+    this._tailDecay = Math.exp(-1 / (0.0025 * REF_SAMPLE_RATE));
 
-    // Energy tracking so silent slots skip delay work
+    // Energy tracking & de-click attack/re-pluck smoothing
     this.energyEnv = 0;
+    this.silencing = false;
+    this.silenceFade = 1.0;
+    this.lastOut = 0;
+    this.prevTail = 0;
+    this.pluckRampPos = 0;
+    this.pluckRampLen = 72;
     this.rng = 0x51a7c3d9;
     this.reportedRunning = false;
 
@@ -176,12 +184,16 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         this.targetBowVel = 0;
       } else if (msg.type === 'SILENCE') {
         this.bowEngaged = false;
-        this.pluckActive = false;
         this.targetBowForce = 0;
         this.targetBowVel = 0;
-        this.smoothBowForce = 0;
-        this.smoothBowVel = 0;
-        this.resetState();
+        if (!this.pluckActive && !this.silencing && this.smoothBowForce < 1e-5 && this.energyEnv < 1e-9) {
+          this.smoothBowForce = 0;
+          this.smoothBowVel = 0;
+          this.resetState();
+        } else if (!this.silencing) {
+          this.silencing = true;
+          this.silenceFade = Math.min(1.0, this.silenceFade);
+        }
       }
     };
   }
@@ -203,6 +215,8 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       // ~4 ms energy tracker for Kirchhoff-Carrier tension modulation & 14 Hz leak for fretboard displacement
       this._energyAlpha = 1 - Math.exp(-1 / (0.004 * this._osRate));
       this._fretLeak = Math.exp((-2 * Math.PI * 14) / this._osRate);
+      this._silenceStep = 1 / Math.max(16, Math.round(0.008 * sr));
+      this._tailDecay = Math.exp(-1 / (0.0025 * sr));
     }
     return sr;
   }
@@ -227,11 +241,16 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.activeSec = 0;
     this.pluckEnergy = 0;
     this.fretDisp = 0;
+    this.silencing = false;
+    this.silenceFade = 1.0;
+    this.lastOut = 0;
+    this.prevTail = 0;
   }
 
   applyUpdate(msg) {
     this.mode = 'bow';
     this.pluckActive = false;
+    this.silencing = false;
     const pitch = clampFinite(msg.pitchHz, 28, 2600, 98.0);
     const beta = clampFinite(msg.bowBeta, 0.045, 0.48, 0.12);
     const vel = clampFinite(msg.bowVelocityMps, -2.5, 2.5, 0);
@@ -267,8 +286,12 @@ class BowedStringProcessor extends AudioWorkletProcessor {
   }
 
   applyPluck(msg) {
-    this.ensureRateConstants();
+    const sr = this.ensureRateConstants();
+    const prevSample = this.lastOut;
     this.resetState();
+    this.prevTail = Number.isFinite(prevSample) ? prevSample : 0;
+    this.pluckRampPos = 0;
+    this.pluckRampLen = Math.max(16, Math.round(0.0015 * sr));
 
     const pitch = clampFinite(msg.pitchHz, 28, 2600, 220.0);
     const beta = clampFinite(msg.pluckPos, 0.04, 0.5, 0.18);
@@ -443,8 +466,9 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const nFrames = out.length;
 
     // Fast path when completely idle and silent
-    if (!this.bowEngaged && !this.pluckActive && this.smoothBowForce < 1e-5 && this.energyEnv < 1e-9) {
+    if (!this.bowEngaged && !this.pluckActive && !this.silencing && this.smoothBowForce < 1e-5 && this.energyEnv < 1e-9 && this.prevTail === 0) {
       out.fill(0);
+      this.lastOut = 0;
       return true;
     }
 
@@ -564,6 +588,13 @@ class BowedStringProcessor extends AudioWorkletProcessor {
 
     // Update delay lengths once per control sub-block (every 16 output frames = 0.33 ms)
     let subCounter = 0;
+    const silencing = this.silencing;
+    const silenceStep = this._silenceStep;
+    let silenceFade = this.silenceFade;
+    let pluckRampPos = this.pluckRampPos;
+    const pluckRampLen = this.pluckRampLen;
+    let prevTail = this.prevTail;
+    const tailDecay = this._tailDecay;
 
     for (let i = 0; i < nFrames; i++) {
       let decimated = 0;
@@ -719,8 +750,39 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         return true;
       }
       const absS = Math.abs(dcOut);
-      out[i] = absS > 0.75 ? Math.sign(dcOut) * (0.75 + 0.45 * Math.tanh((absS - 0.75) / 0.45)) : dcOut;
+      // C^1-continuous soft-knee safety guard: exact unity up to 0.65, smooth asymptote at 0.90 (never > 1.0)
+      let sampleOut = absS > 0.65 ? Math.sign(dcOut) * (0.65 + 0.25 * Math.tanh((absS - 0.65) / 0.25)) : dcOut;
+      if (isPluckMode && pluckRampPos < pluckRampLen) {
+        sampleOut *= 0.5 - 0.5 * Math.cos((Math.PI * pluckRampPos) / pluckRampLen);
+        pluckRampPos++;
+      }
+      if (prevTail !== 0) {
+        prevTail *= tailDecay;
+        if (Math.abs(prevTail) < 1e-6) prevTail = 0;
+        sampleOut += prevTail;
+      }
+      if (silencing) {
+        silenceFade -= silenceStep;
+        if (silenceFade <= 0) {
+          out.fill(0, i);
+          this.pluckActive = false;
+          this.smoothBowForce = 0;
+          this.smoothBowVel = 0;
+          this.resetState();
+          return true;
+        }
+        sampleOut *= silenceFade;
+      } else if (silenceFade < 1.0) {
+        silenceFade = Math.min(1.0, silenceFade + silenceStep);
+        sampleOut *= silenceFade;
+      }
+      out[i] = sampleOut;
     }
+
+    this.silenceFade = silenceFade;
+    this.pluckRampPos = pluckRampPos;
+    this.prevTail = prevTail;
+    this.lastOut = nFrames > 0 ? out[nFrames - 1] : 0;
 
     this.smoothPitchHz = smoothPitch;
     this.smoothBeta = smoothBeta;

@@ -240,6 +240,29 @@ export function resolveItdEarDelays(itdSec: number | undefined): [number, number
   return clamped < 0 ? [-clamped, 0] : [0, clamped];
 }
 
+/**
+ * Cancels future automation on `param` while holding its exact live audio-thread
+ * value via `cancelAndHoldAtTime(now)` (falling back to `cancelScheduledValues(now)`
+ * in environments without `cancelAndHoldAtTime`), preventing Blink/Chromium step clicks.
+ */
+export function cancelParamHold(param: AudioParam, now: number): boolean {
+  const p = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+  if (typeof p.cancelAndHoldAtTime === 'function') {
+    try {
+      p.cancelAndHoldAtTime(now);
+      return true;
+    } catch {
+      // Fall back to cancelScheduledValues
+    }
+  }
+  if (typeof param.cancelScheduledValues === 'function') {
+    try {
+      param.cancelScheduledValues(now);
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
 function setParamSmooth(
   param: AudioParam,
   value: number,
@@ -248,9 +271,7 @@ function setParamSmooth(
   tauSec: number,
 ): void {
   try {
-    if (typeof param.cancelScheduledValues === 'function') {
-      param.cancelScheduledValues(now);
-    }
+    cancelParamHold(param, now);
     if (immediate || typeof param.setTargetAtTime !== 'function') {
       param.setValueAtTime(value, now);
     } else {
