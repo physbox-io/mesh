@@ -1918,8 +1918,7 @@ export function evaluateTetFemEligibility(
   if (
     isJoinedPanelBox ||
     node.acousticString !== undefined ||
-    node.acousticMembrane !== undefined ||
-    typeof node.tunedPitchHz === 'number'
+    node.acousticMembrane !== undefined
   ) {
     return INELIGIBLE_TET_FEM;
   }
@@ -1969,6 +1968,11 @@ export function evaluateTetFemEligibility(
 
   visit(node, true);
   if (positiveCount === 0 && meshCount === 0) {
+    return INELIGIBLE_TET_FEM;
+  }
+  // Single-bar tuned percussion (marimba, vibraphone, glockenspiel) uses the exact 1D arched-beam
+  // Rayleigh-Ritz solver; multi-geom tuned instruments (e.g. steel tuning forks) still solve in 3D Tet-FEM.
+  if (typeof node.tunedPitchHz === 'number' && positiveCount < 2) {
     return INELIGIBLE_TET_FEM;
   }
 

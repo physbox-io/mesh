@@ -43,7 +43,7 @@ export const ceramicOcarinaPreset: SceneGraph = (() => {
       name: `Finger Pad ${idx + 1}`,
       type: 'body',
       pos: [h.x, h.y, zTop + padHalfH - 0.0005],
-      deformMaterial: 'wood',
+      deformMaterial: 'softwood',
       joints: [
         {
           name: h.joint,

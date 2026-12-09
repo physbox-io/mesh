@@ -79,8 +79,9 @@ describe('MoldWorkerClient: GENERATE coalescing, dependent ordering, onmessageer
     vi.stubGlobal('Worker', FakeMoldWorker);
 
     const { MoldWorkerClient, MoldSupersededError } = await import('../src/utils/moldWorkerClient');
+    const before = FakeMoldWorker.instances.length;
     const client = new MoldWorkerClient();
-    const w = FakeMoldWorker.instances[0];
+    const w = FakeMoldWorker.instances[before];
     const s = emptyScene('mold');
 
     // Fire 3 rapid GENERATEs: #1 runs, #2 is superseded by #3 before ever reaching the worker.

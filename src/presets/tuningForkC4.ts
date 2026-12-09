@@ -53,6 +53,7 @@ export const tuningForkC4Preset: SceneGraph = (() => {
     type: 'body',
     pos: [0, 0, 0.065],
     deformMaterial: 'steel',
+    tunedPitchHz: 261.63,
     joints: [],
     geoms: [
       // Base foot & stem: z in [0.000, 0.038]
