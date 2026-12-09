@@ -19,10 +19,16 @@ import { solveClothSnapPulse, type SnapSynthParams } from './aeroAcoustics';
 import { deformMaterial, geomVolume } from './deformMaterials';
 import { resolveBestVibroAcousticIR } from './acoustics/fdtdBodyIrGpu';
 import {
+  computeTetFemCacheKey,
   evaluate3DTetModeParticipation,
-  solve3DTetFemModes,
+  evaluateTetFemEligibility,
+  getCachedTetFemModes,
+  type TetFemEligibilityReason,
+  type TetFemMaterialSpec,
+  type TetFemModalOptions,
   type TetFemModalResult,
 } from './acoustics/tetFemModal';
+import { hasTetFemWorker, requestTetFemModesOffThread } from './tetFemWorkerClient';
 import {
   analyze3DCavityAndPorts,
   analyze3DSolidCrossSections,
@@ -150,10 +156,14 @@ export interface BodyModalProfile {
   bodyIrSig?: string;
   /** Wet 3D Vibro-Acoustic FIR gain calibrated from physical FDTD radiation efficiency. */
   bodyIrGain?: number;
-  /** Cached 3D Tetrahedral FEM modal eigensolution for hollow shells, bells, and singing bowls. */
+  /** Cached 3D Tetrahedral FEM modal eigensolution for hollow shells, sculpted meshes, tuning forks & asymmetric plates. */
   tetFemResult?: TetFemModalResult | null;
-  /** Indices mapping `rawFreqsHz` entries back to `tetFemResult.modes` (undefined for air/non-FEM modes). */
+  /** Indices mapping `rawFreqsHz` entries back to `tetFemResult` modes (undefined for air/non-FEM modes). */
   tetFemModeIndices?: (number | undefined)[];
+  /** True while the off-thread 3D Tet-FEM worker is computing an upgrade for this body. */
+  tetFemPending?: boolean;
+  /** Classification reason when the body is eligible for 3D Tet-FEM modal solving. */
+  tetFemEligibility?: TetFemEligibilityReason;
 }
 
 export interface ExtractedModalProfile extends Omit<BodyModalProfile, 'regime'> {
@@ -178,6 +188,7 @@ export interface TwoBodyImpactOptions {
   selfGeomName?: string;
   strikerGeomName?: string;
   localPoint?: [number, number, number];
+  localNormal?: [number, number, number];
   isPluck?: boolean;
   sceneNodes?: SceneNode[];
   liveKinematics?: ResonatorLiveKinematics;
@@ -566,6 +577,46 @@ export function solveVariableBeamModes(
   return [f1, f2, f3];
 }
 
+function extractAudibleTetFemModes(
+  fem: TetFemModalResult,
+  fallbackQ: number,
+): {
+  freqs: number[];
+  gains: number[];
+  qs: number[];
+  indices: number[];
+} | null {
+  if (fem.frequenciesHz.length < 2) return null;
+  const audible: { freqHz: number; rad: number; q: number; idx: number }[] = [];
+  for (let idx = 0; idx < fem.frequenciesHz.length && audible.length < 10; idx++) {
+    const freqHz = fem.frequenciesHz[idx];
+    if (freqHz >= 45 && freqHz <= 16000) {
+      audible.push({
+        freqHz,
+        rad: fem.radiationEfficiency[idx] ?? 0.5,
+        q: fem.qualityFactors[idx] ?? fallbackQ,
+        idx,
+      });
+    }
+  }
+  if (audible.length < 2) return null;
+
+  let maxRad = 0;
+  for (const a of audible) {
+    const w = Math.max(0.08, a.rad);
+    if (w > maxRad) maxRad = w;
+  }
+  return {
+    freqs: audible.map((a) => a.freqHz),
+    gains: audible.map((a, i) => {
+      const radNorm = Math.max(0.12, a.rad) / Math.max(1e-4, maxRad);
+      return +(radNorm * Math.pow(i + 1, -0.35)).toFixed(4);
+    }),
+    qs: audible.map((a) => a.q),
+    indices: audible.map((a) => a.idx),
+  };
+}
+
 /**
  * Computes ANY 3D solid's vibration modes directly from its post-CSG / post-Sculpt
  * 3D cross-sectional area A(s), bending inertia I(s), shell wall thickness,
@@ -618,6 +669,9 @@ export function estimateBodyModes(
   let modeVectors: number[][] | undefined;
   let tetFemResult: TetFemModalResult | null = null;
   let tetFemModeIndices: (number | undefined)[] | undefined;
+  let tetFemPending = false;
+  let tetFemEligibility: TetFemEligibilityReason | undefined;
+  let airMode: { freqHz: number; gain: number; q: number } | undefined;
 
   const isCylOrTubeLike =
     node.isTube ||
@@ -704,74 +758,30 @@ export function estimateBodyModes(
     // Rayleigh flexural shell / bell ring fundamental fallback: f ∝ (h_wall / R_shell²) * c_L
     const fShell1 = Math.max(55, Math.min(6500, 0.21 * (hWall / Math.max(0.0016, rShell * rShell)) * cLong));
     const aspect = lMax / Math.max(1e-4, bMid);
-    let shellModes = [
+    const shellModes = [
       fShell1,
       fShell1 * (1.42 + 0.18 * Math.min(2, aspect)),
       fShell1 * 2.28,
       fShell1 * 3.35,
     ];
-    let shellGains = [1.0, 0.56, 0.30, 0.16];
-    let shellQs: number[] | undefined;
-    let shellFemIndices: (number | undefined)[] | undefined;
-
-    // True 3D Tet-FEM Modal Eigensolver for single-body hollow shells, bells, singing bowls & cups!
-    if (!isJoinedPanelBox && typeof node.tunedPitchHz !== 'number') {
-      const fem = solve3DTetFemModes(
-        node,
-        { modulusGPa: mat.modulusGPa, density: mat.density, qualityQ: mat.qualityQ },
-        { nModes: 14, maxVoxels: 220 },
-      );
-      if (fem && fem.frequenciesHz.length >= 2) {
-        const audible: { freqHz: number; rad: number; q: number; idx: number }[] = [];
-        for (let idx = 0; idx < fem.frequenciesHz.length && audible.length < 10; idx++) {
-          const freqHz = fem.frequenciesHz[idx];
-          if (freqHz >= 45 && freqHz <= 16000) {
-            audible.push({
-              freqHz,
-              rad: fem.radiationEfficiency[idx] ?? 0.5,
-              q: fem.qualityFactors[idx] ?? mat.qualityQ,
-              idx,
-            });
-          }
-        }
-        if (audible.length >= 2) {
-          tetFemResult = fem;
-          let maxRad = 0;
-          for (const a of audible) {
-            const w = Math.max(0.08, a.rad);
-            if (w > maxRad) maxRad = w;
-          }
-          shellModes = audible.map((a) => a.freqHz);
-          shellGains = audible.map((a, i) => {
-            const radNorm = Math.max(0.12, a.rad) / Math.max(1e-4, maxRad);
-            return +(radNorm * Math.pow(i + 1, -0.35)).toFixed(4);
-          });
-          shellQs = audible.map((a) => a.q);
-          shellFemIndices = audible.map((a) => a.idx);
-        }
-      }
-    }
-
-    gains = shellGains;
+    const shellGains = [1.0, 0.56, 0.30, 0.16];
 
     // Narrow-ported Helmholtz cavity or standing-wave λ/4 / λ/2 pipe air column (NOT wide open-front cups/boxes)!
     if (cav.hasHollowCavity && !cav.isOpenCupOrShell && (cav.airResonanceHz || (cav.totalConductanceM > 0 && cav.cavityVolumeM3 > 1e-6))) {
       const fAir = cav.airResonanceHz ?? ((343 / (2 * Math.PI)) * Math.sqrt(cav.totalConductanceM / cav.cavityVolumeM3));
       const airQ = cav.cavityRegime === 'quarter_wave_tube' || cav.cavityRegime === 'half_wave_tube' ? 24 : 11;
       if (fAir >= 35 && fAir <= 2400) {
+        airMode = { freqHz: fAir, gain: 0.88, q: airQ };
         freqs = [fAir, ...shellModes];
         gains = [0.88, ...shellGains];
-        rawModeQs = [airQ, ...(shellQs ?? shellModes.map(() => mat.qualityQ))];
-        if (shellFemIndices) tetFemModeIndices = [undefined, ...shellFemIndices];
+        rawModeQs = [airQ, ...shellModes.map(() => mat.qualityQ)];
       } else {
         freqs = shellModes;
-        rawModeQs = shellQs;
-        tetFemModeIndices = shellFemIndices;
+        gains = shellGains;
       }
     } else {
       freqs = shellModes;
-      rawModeQs = shellQs;
-      tetFemModeIndices = shellFemIndices;
+      gains = shellGains;
     }
   } else {
     // Compact 3D solid block / sphere / sculpted stone or metal piece:
@@ -804,6 +814,49 @@ export function estimateBodyModes(
         : 0.14 + 0.86 * Math.pow(Math.max(1, slenderness) / 10, 1.35);
       freqs = eig3D.frequenciesHz.slice(0, 4).map((f) => Math.max(45, f * blockCompliance));
       gains = [1.0, 0.46, 0.22, 0.10];
+    }
+  }
+
+  // Non-blocking 3D Tet-FEM upgrade for hollow shells, sculpted meshes, asymmetric CSG castings,
+  // tuning forks, and irregular plates: return the fast analytical estimate immediately while the
+  // Web Worker solves off-thread, then hot-upgrade on subsequent strikes via the shared cache.
+  const tetEligibility = evaluateTetFemEligibility(node, section, isJoinedPanelBox);
+  if (tetEligibility.eligible) {
+    tetFemEligibility = tetEligibility.reason;
+    const tetMat: TetFemMaterialSpec = {
+      modulusGPa: mat.modulusGPa,
+      density: mat.density,
+      qualityQ: mat.qualityQ,
+    };
+    const tetOpts: TetFemModalOptions = {
+      nModes: tetEligibility.nModes,
+      targetVoxels: tetEligibility.targetVoxels,
+      maxVoxels: tetEligibility.maxVoxels,
+    };
+    const tetCacheKey = computeTetFemCacheKey(node, tetMat, tetOpts);
+    const cachedFem = getCachedTetFemModes(tetCacheKey);
+    if (cachedFem) {
+      const extracted = extractAudibleTetFemModes(cachedFem, mat.qualityQ);
+      if (extracted) {
+        tetFemResult = cachedFem;
+        modeVectors = undefined;
+        if (airMode) {
+          freqs = [airMode.freqHz, ...extracted.freqs];
+          gains = [airMode.gain, ...extracted.gains];
+          rawModeQs = [airMode.q, ...extracted.qs];
+          tetFemModeIndices = [undefined, ...extracted.indices];
+        } else {
+          freqs = extracted.freqs;
+          gains = extracted.gains;
+          rawModeQs = extracted.qs;
+          tetFemModeIndices = extracted.indices;
+        }
+      }
+    } else {
+      tetFemPending = true;
+      if (hasTetFemWorker()) {
+        void requestTetFemModesOffThread(node, tetMat, tetOpts);
+      }
     }
   }
 
@@ -855,6 +908,8 @@ export function estimateBodyModes(
     rawBaseGains: gains,
     ...(rawModeQs ? { rawModeQs } : {}),
     ...(tetFemResult ? { tetFemResult, tetFemModeIndices } : {}),
+    ...(tetFemPending ? { tetFemPending: true } : {}),
+    ...(tetFemEligibility ? { tetFemEligibility } : {}),
     modeVectors,
     lenAxis,
     lenBounds: section.lenBounds,
@@ -1175,7 +1230,7 @@ export function resolveTwoBodyImpact(
     };
   }
 
-  // Apply true 3D Tet-FEM barycentric strike-position participation when striking a 3D hollow shell/bell/bowl
+  // Apply true 3D Tet-FEM barycentric strike-position participation for any Tet-FEM-solved solid
   let effBaseGains = targetProfile.rawBaseGains;
   if (
     effBaseGains &&
@@ -1183,7 +1238,11 @@ export function resolveTwoBodyImpact(
     targetProfile.tetFemModeIndices &&
     opts.localPoint
   ) {
-    const part = evaluate3DTetModeParticipation(targetProfile.tetFemResult, opts.localPoint);
+    const part = evaluate3DTetModeParticipation(
+      targetProfile.tetFemResult,
+      opts.localPoint,
+      opts.localNormal,
+    );
     effBaseGains = effBaseGains.map((g, i) => {
       const femIdx = targetProfile.tetFemModeIndices?.[i];
       if (femIdx === undefined) return g;

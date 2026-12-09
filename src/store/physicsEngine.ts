@@ -45,6 +45,7 @@ import { solveContactFrictionVoice } from '../utils/contactFrictionAcoustics';
 import { resolveExternalTubeResonator } from '../utils/resonatorAcoustics';
 import { type VibroAcousticIRResult } from '../utils/solidAcoustics3D';
 import { getHighResBodyIrVersion, resolveBestVibroAcousticIR } from '../utils/acoustics/fdtdBodyIrGpu';
+import { getTetFemCacheVersion } from '../utils/acoustics/tetFemModal';
 import {
   resolveBodyWorldPosMuJoCo,
   resolveSpatialAcousticParams,
@@ -110,7 +111,13 @@ const findNode = (nodes: SceneNode[], id: string): SceneNode | null => {
 
 const modalCache = new WeakMap<
   SceneNode,
-  { geomsRef: SceneNode['geoms']; sculptVer: number | undefined; irVer: number; profile: BodyModalProfile }
+  {
+    geomsRef: SceneNode['geoms'];
+    sculptVer: number | undefined;
+    irVer: number;
+    tetFemVer: number;
+    profile: BodyModalProfile;
+  }
 >();
 const windIrCache = new WeakMap<
   SceneNode,
@@ -155,12 +162,19 @@ const cachedModesFor = (
     return estimateBodyModes(node, true, sceneNodes);
   }
   const irVer = getHighResBodyIrVersion();
+  const tetFemVer = getTetFemCacheVersion();
   const hit = modalCache.get(node);
-  if (hit && hit.geomsRef === node.geoms && hit.sculptVer === node.sculptVersion && hit.irVer === irVer) {
+  if (
+    hit &&
+    hit.geomsRef === node.geoms &&
+    hit.sculptVer === node.sculptVersion &&
+    hit.irVer === irVer &&
+    hit.tetFemVer === tetFemVer
+  ) {
     return hit.profile;
   }
   const profile = estimateBodyModes(node, true, sceneNodes);
-  modalCache.set(node, { geomsRef: node.geoms, sculptVer: node.sculptVersion, irVer, profile });
+  modalCache.set(node, { geomsRef: node.geoms, sculptVer: node.sculptVersion, irVer, tetFemVer, profile });
   return profile;
 };
 import { garmentSettings } from '../utils/cloth/garments';

@@ -37,6 +37,7 @@ import {
   getZUpMeshVertices,
   type BodyRayScene,
   type Interval1D,
+  type Solid3DSectionAnalysis,
 } from '../solidAcoustics3D';
 
 const AIR_DENSITY = 1.225; // kg/m³
@@ -1822,11 +1823,175 @@ export function evaluate3DTetModeParticipation(
 // 9. High-Level Cached Entry Point
 // ---------------------------------------------------------------------------
 
-const MAX_CACHE_ENTRIES = 32;
+export type TetFemEligibilityReason =
+  | 'hollow_shell'
+  | 'sculpt_mesh'
+  | 'asymmetric_plate'
+  | 'csg_casting'
+  | 'multi_geom_solid'
+  | 'ineligible';
+
+export interface TetFemEligibility {
+  eligible: boolean;
+  reason: TetFemEligibilityReason;
+  targetVoxels: number;
+  maxVoxels: number;
+  nModes: number;
+}
+
+const MAX_CACHE_ENTRIES = 48;
 const tetModalCache = new Map<string, TetFemModalResult>();
+let tetFemCacheVersion = 0;
+
+/** Monotonic version counter bumped whenever the Tet-FEM modal cache updates or clears. */
+export function getTetFemCacheVersion(): number {
+  return tetFemCacheVersion;
+}
 
 export function clearTetFemModalCache(): void {
   tetModalCache.clear();
+  tetFemCacheVersion++;
+}
+
+/** Deterministic cache key for a (node geometry, material, solver options) tuple. */
+export function computeTetFemCacheKey(
+  node: SceneNode,
+  material: TetFemMaterialSpec,
+  opts: TetFemModalOptions = {},
+): string {
+  const nModes = Math.max(1, Math.min(64, Math.round(opts.nModes ?? 24)));
+  const modulusGPa = Math.max(1e-4, material.modulusGPa);
+  const density = Math.max(1, material.density);
+  const poissonRatio = Math.max(0, Math.min(0.48, material.poissonRatio ?? 0.3));
+  const qualityQ = Math.max(2, material.qualityQ ?? 400);
+  const geomSig = computeTetNodeSignature(node);
+  return `${geomSig}|E=${modulusGPa}|rho=${density}|nu=${poissonRatio}|Q=${qualityQ}|m=${nModes}|tv=${opts.targetVoxels ?? 220}|mv=${opts.maxVoxels ?? 450}|minA=${opts.minAxisCells ?? 2}|maxA=${opts.maxAxisCells ?? 28}|all=${opts.includeAllGeoms ? 1 : 0}`;
+}
+
+/** Synchronous LRU lookup in the 3D Tet-FEM modal cache. */
+export function getCachedTetFemModes(cacheKey: string): TetFemModalResult | null {
+  const cached = tetModalCache.get(cacheKey);
+  if (!cached) return null;
+  tetModalCache.delete(cacheKey);
+  tetModalCache.set(cacheKey, cached);
+  return cached;
+}
+
+/** Inserts a solved 3D Tet-FEM result into the LRU cache and bumps the cache version. */
+export function setCachedTetFemModes(cacheKey: string, result: TetFemModalResult): void {
+  if (tetModalCache.has(cacheKey)) {
+    tetModalCache.delete(cacheKey);
+  } else if (tetModalCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = tetModalCache.keys().next().value;
+    if (oldestKey !== undefined) tetModalCache.delete(oldestKey);
+  }
+  tetModalCache.set(cacheKey, result);
+  tetFemCacheVersion++;
+}
+
+const INELIGIBLE_TET_FEM: TetFemEligibility = {
+  eligible: false,
+  reason: 'ineligible',
+  targetVoxels: 0,
+  maxVoxels: 0,
+  nModes: 0,
+};
+
+/**
+ * Determines whether a body should be upgraded with the 3D Tet-FEM modal eigensolver.
+ *
+ * Skips trivial single-primitive axis-aligned solids (spheres, boxes, cylinders,
+ * capsules, ellipsoids) and explicitly tuned/string/membrane/joined-panel bodies
+ * where analytical closed-form or 1D Rayleigh-Ritz solutions are already exact,
+ * while enabling 3D Tet-FEM for:
+ * - Hollow shells, bells, singing bowls, cups & vessels (`hollow_shell`)
+ * - Arbitrary freehand Sculpt meshes & imported triangle meshes (`sculpt_mesh`)
+ * - Asymmetric / irregular / notched plates (`asymmetric_plate`)
+ * - CSG boolean castings & slotted solids (`csg_casting`)
+ * - Multi-geom welded solids & tuning forks (`multi_geom_solid`)
+ */
+export function evaluateTetFemEligibility(
+  node: SceneNode,
+  section: Solid3DSectionAnalysis,
+  isJoinedPanelBox = false,
+): TetFemEligibility {
+  if (
+    isJoinedPanelBox ||
+    node.acousticString !== undefined ||
+    node.acousticMembrane !== undefined ||
+    typeof node.tunedPitchHz === 'number'
+  ) {
+    return INELIGIBLE_TET_FEM;
+  }
+
+  let positiveCount = 0;
+  let meshCount = 0;
+  let nonArchCsgCount = 0;
+  let hasSculptFlag = Boolean(node.sculptEdited || (node.sculptVersion ?? 0) > 0);
+
+  const visit = (n: SceneNode, isRoot: boolean) => {
+    if (!isRoot && ((n.joints?.length ?? 0) > 0 || n.simulation || n.acousticString || n.acousticMembrane)) {
+      return;
+    }
+    if (n.sculptEdited || (n.sculptVersion ?? 0) > 0) hasSculptFlag = true;
+    const geoms = n.geoms ?? [];
+    const sourceGeoms = geoms.filter(
+      (g) => !g.csgDerived && g.role !== 'visual' && g.role !== 'collision' && g.type !== 'plane',
+    );
+    const chosen =
+      sourceGeoms.length > 0
+        ? sourceGeoms
+        : geoms.filter((g) => g.csgDerived === 'visual' && g.type === 'mesh');
+    const allowCsg = n.csgEnabled !== false;
+    const hasCollidingPos = chosen.some(
+      (g) =>
+        (!allowCsg || (g.csg !== 'difference' && g.csg !== 'intersection')) &&
+        !(g.contype === 0 && g.conaffinity === 0),
+    );
+
+    for (const g of chosen) {
+      const effectiveOp = allowCsg ? g.csg : undefined;
+      if (effectiveOp === 'difference' || effectiveOp === 'intersection') {
+        if (g.name !== 'luthier_arch' && g.name !== 'nodal_hole') {
+          nonArchCsgCount++;
+        }
+        continue;
+      }
+      if (hasCollidingPos && g.contype === 0 && g.conaffinity === 0) continue;
+      positiveCount++;
+      if (g.type === 'mesh') meshCount++;
+    }
+
+    for (const ch of n.children ?? []) {
+      visit(ch, false);
+    }
+  };
+
+  visit(node, true);
+  if (positiveCount === 0 && meshCount === 0) {
+    return INELIGIBLE_TET_FEM;
+  }
+
+  const [hMin, bMid, lMax] = section.dimsSortedAsc;
+  const isPlateAspect = bMid / Math.max(1e-5, hMin) >= 2.5 && lMax / Math.max(1e-5, bMid) < 1.85;
+
+  if (section.hollowFraction >= 0.18) {
+    return { eligible: true, reason: 'hollow_shell', targetVoxels: 180, maxVoxels: 240, nModes: 14 };
+  }
+  if (hasSculptFlag || meshCount > 0) {
+    return { eligible: true, reason: 'sculpt_mesh', targetVoxels: 200, maxVoxels: 280, nModes: 14 };
+  }
+  if (isPlateAspect && (nonArchCsgCount > 0 || positiveCount >= 2)) {
+    return { eligible: true, reason: 'asymmetric_plate', targetVoxels: 200, maxVoxels: 280, nModes: 14 };
+  }
+  if (nonArchCsgCount > 0) {
+    return { eligible: true, reason: 'csg_casting', targetVoxels: 200, maxVoxels: 280, nModes: 14 };
+  }
+  if (positiveCount >= 2) {
+    return { eligible: true, reason: 'multi_geom_solid', targetVoxels: 220, maxVoxels: 300, nModes: 14 };
+  }
+
+  return INELIGIBLE_TET_FEM;
 }
 
 export function solve3DTetFemModes(
@@ -1842,17 +2007,11 @@ export function solve3DTetFemModes(
     qualityQ: Math.max(2, material.qualityQ ?? 400),
   };
 
-  const geomSig = computeTetNodeSignature(node);
-  const cacheKey = `${geomSig}|E=${resolvedMat.modulusGPa}|rho=${resolvedMat.density}|nu=${resolvedMat.poissonRatio}|Q=${resolvedMat.qualityQ}|m=${nModes}|tv=${opts.targetVoxels ?? 220}|mv=${opts.maxVoxels ?? 450}|minA=${opts.minAxisCells ?? 2}|maxA=${opts.maxAxisCells ?? 28}|all=${opts.includeAllGeoms ? 1 : 0}`;
+  const cacheKey = computeTetFemCacheKey(node, resolvedMat, { ...opts, nModes });
 
   if (!opts.noCache) {
-    const cached = tetModalCache.get(cacheKey);
-    if (cached) {
-      // Refresh LRU order
-      tetModalCache.delete(cacheKey);
-      tetModalCache.set(cacheKey, cached);
-      return cached;
-    }
+    const cached = getCachedTetFemModes(cacheKey);
+    if (cached) return cached;
   }
 
   const t0 = performance.now();
@@ -1932,11 +2091,7 @@ export function solve3DTetFemModes(
   };
 
   if (!opts.noCache) {
-    if (tetModalCache.size >= MAX_CACHE_ENTRIES) {
-      const oldestKey = tetModalCache.keys().next().value;
-      if (oldestKey !== undefined) tetModalCache.delete(oldestKey);
-    }
-    tetModalCache.set(cacheKey, result);
+    setCachedTetFemModes(cacheKey, result);
   }
 
   return result;
