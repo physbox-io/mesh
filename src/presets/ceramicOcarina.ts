@@ -26,12 +26,12 @@ export const ceramicOcarinaPreset: SceneGraph = (() => {
   };
 
   // Musical soprano sweet-potato ocarina: graduated fingerholes so opening 0..4 holes
-  // steps smoothly through a bright musical pentatonic phrase (no weirdly deep root drop).
+  // steps smoothly through a bright musical scale (C5..G5) on the true Helmholtz mode.
   const holeSpecs = [
-    { id: 'oca_pad_1', joint: 'oca_hole_1', x: -0.020, y: 0.005, diaMm: 5.0, frac: (-0.020 + rx) / (2 * rx) },
-    { id: 'oca_pad_2', joint: 'oca_hole_2', x: -0.007, y: -0.004, diaMm: 5.6, frac: (-0.007 + rx) / (2 * rx) },
-    { id: 'oca_pad_3', joint: 'oca_hole_3', x: 0.007, y: 0.004, diaMm: 6.2, frac: (0.007 + rx) / (2 * rx) },
-    { id: 'oca_pad_4', joint: 'oca_hole_4', x: 0.020, y: -0.004, diaMm: 6.8, frac: (0.020 + rx) / (2 * rx) },
+    { id: 'oca_pad_1', joint: 'oca_hole_1', x: -0.020, y: 0.005, diaMm: 4.2, frac: (-0.020 + rx) / (2 * rx) },
+    { id: 'oca_pad_2', joint: 'oca_hole_2', x: -0.007, y: -0.004, diaMm: 4.6, frac: (-0.007 + rx) / (2 * rx) },
+    { id: 'oca_pad_3', joint: 'oca_hole_3', x: 0.007, y: 0.004, diaMm: 5.0, frac: (0.007 + rx) / (2 * rx) },
+    { id: 'oca_pad_4', joint: 'oca_hole_4', x: 0.020, y: -0.004, diaMm: 5.6, frac: (0.020 + rx) / (2 * rx) },
   ];
 
   // Articulated cork/wood finger pads sitting flush over each real CSG hole when closed,

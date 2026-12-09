@@ -1191,6 +1191,11 @@ function inspectNodeBoreGeometry(node: SceneNode): AxialBoreSlice {
   let transverseHoles: { axialFraction: number; radiusM: number; wallM: number }[] = [];
 
   for (const neg of negatives) {
+    // Windway / fipple / labium cuts are the primary excitation aperture (modeled by mouthRadiusM),
+    // not unpadded side breach toneholes.
+    if (neg.name && /windway|labium|mouthpiece|embouchure|fipple/i.test(neg.name)) {
+      continue;
+    }
     const [n0, n1] = geomSpanOnAxis(neg, boreAxis);
     const axialSpan = n1 - n0;
     const center = 0.5 * (n0 + n1);

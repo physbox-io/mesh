@@ -930,7 +930,7 @@ export function extractImpedanceResonancePeaks(
     const y0 = magNorm[m - 1];
     const y1 = magNorm[m];
     const y2 = magNorm[m + 1];
-    if (y1 > y0 && y1 >= y2 && y1 > magNorm[m - 2] * 1.01 && y1 > magNorm[m + 2] * 1.01 && y1 > 0.35) {
+    if (y1 > y0 && y1 >= y2 && y1 > magNorm[m - 2] * 1.005 && y1 > magNorm[m + 2] * 1.005 && y1 > 0.12) {
       const denom = y0 - 2 * y1 + y2;
       const delta = Math.abs(denom) > 1e-9 ? Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / denom)) : 0;
       const fPeak = fMin + (m + delta) * fStep;

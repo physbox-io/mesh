@@ -162,14 +162,27 @@ describe('Tier 1 Acoustics Showcase Presets', () => {
     expect(diffGeoms.filter((g) => g.name?.startsWith('fingerhole_')).length).toBe(4);
     expect(diffGeoms.some((g) => g.name === 'labium_window')).toBe(true);
 
-    const closedBore = extractBoreWaveguide(ocarina, {})!;
-    const oneOpenBore = extractBoreWaveguide(ocarina, { oca_hole_4: 0.0095 })!;
-    const openBore = extractBoreWaveguide(ocarina, {
-      oca_hole_1: 0.0095,
-      oca_hole_2: 0.0095,
-      oca_hole_3: 0.0095,
-      oca_hole_4: 0.0095,
-    })!;
+    // Check all 5 fingering states (0..4 open holes) for monotonic, accurate pitch (no weirdly deep drops)
+    const patterns = [
+      {},
+      { oca_hole_4: 0.0095 },
+      { oca_hole_3: 0.0095, oca_hole_4: 0.0095 },
+      { oca_hole_2: 0.0095, oca_hole_3: 0.0095, oca_hole_4: 0.0095 },
+      { oca_hole_1: 0.0095, oca_hole_2: 0.0095, oca_hole_3: 0.0095, oca_hole_4: 0.0095 },
+    ];
+    const bores = patterns.map((p) => extractBoreWaveguide(ocarina, p)!);
+    for (let i = 0; i < bores.length; i++) {
+      expect(bores[i].boreMode).toBe('reflection');
+      expect(bores[i].breachFactor ?? 0).toBe(0);
+      expect(bores[i].resonantModesHz[0]).toBeGreaterThanOrEqual(420);
+      expect(bores[i].resonantModesHz[0]).toBeLessThanOrEqual(1100);
+      if (i > 0) {
+        expect(bores[i].resonantModesHz[0]).toBeGreaterThan(bores[i - 1].resonantModesHz[0] * 1.03);
+      }
+    }
+    const closedBore = bores[0];
+    const oneOpenBore = bores[1];
+    const openBore = bores[4];
 
     expect(closedBore.boreMode).toBe('reflection');
     expect(closedBore.nonTubularKind).toBe('globular_cavity');
