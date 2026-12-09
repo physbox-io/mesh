@@ -45,12 +45,16 @@ import {
   postWorkletBowedUpdate,
   postWorkletFrictionSilence,
   postWorkletFrictionUpdate,
+  postWorkletPluckChoke,
+  postWorkletPluckSilence,
+  postWorkletPluckTrigger,
   postWorkletWindSilence,
   postWorkletWindUpdate,
   setStudioReverbEnabled,
   type SpatialAeroSynthParams,
   type SpatialSnapSynthParams,
   type WorkletBowedVoicePayload,
+  type WorkletPluckVoicePayload,
   type WorkletWindVoicePayload,
 } from './modalAudioWorklet';
 import type { WorkletFrictionVoicePayload } from './contactFrictionAcoustics';
@@ -109,6 +113,23 @@ export interface ModalVoice {
   decaySec: number;
 }
 
+export interface PluckedWaveguideParams {
+  pitchHz: number;
+  pluckPos: number;
+  polarizationAngleRad: number;
+  inharmonicityB: number;
+  intrinsicQ: number;
+  materialBrightness: number;
+  bridgeCoupling: number;
+  waveImpedanceZ0: number;
+  stoppedLengthFraction: number;
+  pitchDroopFrac: number;
+  pitchDroopScale: number;
+  actionHeightMm: number;
+  pickWidthFrac: number;
+  radiationGain: number;
+}
+
 export type AcousticModalRegime =
   | 'beam'
   | 'plate'
@@ -164,6 +185,8 @@ export interface BodyModalProfile {
   tetFemPending?: boolean;
   /** Classification reason when the body is eligible for 3D Tet-FEM modal solving. */
   tetFemEligibility?: TetFemEligibilityReason;
+  /** Physical parameters for the 2-polarization time-domain plucked string waveguide AudioWorklet. */
+  pluckWaveguide?: PluckedWaveguideParams;
 }
 
 export interface ExtractedModalProfile extends Omit<BodyModalProfile, 'regime'> {
@@ -214,6 +237,7 @@ export interface TwoBodyImpactResult {
   crashEnvelope?: NonlinearPlateCrashEnvelope | null;
   resonator?: CoupledTubeResonatorResult | null;
   tremolo?: TremoloModulationParams;
+  pluckWaveguide?: PluckedWaveguideParams;
 }
 
 /**
@@ -1183,6 +1207,16 @@ export function resolveTwoBodyImpact(
     let voices: ModalVoiceSpec[] = targetProfile.modes.map((m) => ({ ...m }));
     let rawIrVoices: ModalVoiceSpec[] | undefined = targetProfile.rawStringModes?.map((m) => ({ ...m }));
 
+    let pluckWaveguide: PluckedWaveguideParams | undefined = targetProfile.pluckWaveguide
+      ? {
+          ...targetProfile.pluckWaveguide,
+          ...(pluckBeta !== undefined ? { pluckPos: Math.max(0.04, Math.min(0.5, pluckBeta)) } : {}),
+          ...(opts.stoppedLengthFraction !== undefined && Number.isFinite(opts.stoppedLengthFraction)
+            ? { stoppedLengthFraction: Math.max(0.25, Math.min(1.0, opts.stoppedLengthFraction)) }
+            : {}),
+        }
+      : undefined;
+
     if (
       targetNode.acousticString &&
       safeImpulseNs > 0 &&
@@ -1201,6 +1235,9 @@ export function resolveTwoBodyImpact(
         voices[0].decaySec,
       );
       if (droop.pitchDroopFrac > 0) {
+        if (pluckWaveguide) {
+          pluckWaveguide = { ...pluckWaveguide, pitchDroopFrac: droop.pitchDroopFrac };
+        }
         voices = voices.map((m, idx) => ({
           ...m,
           pitchDroopFrac: +(droop.pitchDroopFrac / (1 + 0.04 * idx * idx)).toFixed(6),
@@ -1223,10 +1260,12 @@ export function resolveTwoBodyImpact(
       voices,
       ...(rawIrVoices ? { rawIrVoices } : {}),
       bodyIr: targetProfile.bodyIr ?? null,
+      bodyIrRight: targetProfile.bodyIrRight ?? null,
       bodyIrSig: targetProfile.bodyIrSig ?? '',
       pluckBeta,
       strikerMassKg: propsB.massKg,
       bodyMassKg: targetProfile.massKg ?? propsA.massKg,
+      ...(pluckWaveguide ? { pluckWaveguide } : {}),
     };
   }
 
@@ -1504,6 +1543,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
         silenceModalVoices(ctx);
         postWorkletWindSilence(ctx);
         postWorkletBowedSilence(ctx);
+        postWorkletPluckSilence(ctx);
         postWorkletAeroSilence(ctx);
         postWorkletFrictionSilence(ctx);
         scheduleIdleAudioSuspend(120);
@@ -1593,6 +1633,41 @@ export function playModalImpact(
   const activeIrSig = activeIr ? (twoBodyOverride?.bodyIrSig ?? profile.bodyIrSig ?? '') : '';
   const activeIrGain = activeIr ? (twoBodyOverride?.bodyIrGain ?? profile.bodyIrGain) : undefined;
 
+  // Route plucked string instruments to the 2-polarization time-domain waveguide AudioWorklet
+  // (with automatic clean fallback to the modal oscillator pool if AudioWorklet is unavailable or loading)
+  const pluckWg = twoBodyOverride?.pluckWaveguide ?? profile.pluckWaveguide;
+  if (isPluck && pluckWg) {
+    const pluckVelocity = Math.max(0.08, Math.min(2.0, 0.22 + 1.35 * Math.tanh(impulseNs * 1.4)));
+    const wgHandled = postWorkletPluckTrigger(ctx, {
+      id: twoBodyOverride?.nodeId ?? profile.nodeId ?? `pluck_${Math.round(pluckWg.pitchHz)}`,
+      pitchHz: pluckWg.pitchHz,
+      amplitude: level * Math.min(1.4, Math.max(0.45, pluckWg.radiationGain)),
+      pluckPos: twoBodyOverride?.pluckBeta ?? pluckWg.pluckPos,
+      pluckVelocity,
+      polarizationAngleRad: pluckWg.polarizationAngleRad,
+      inharmonicityB: pluckWg.inharmonicityB,
+      intrinsicQ: pluckWg.intrinsicQ,
+      materialBrightness: brightness,
+      bridgeCoupling: pluckWg.bridgeCoupling,
+      waveImpedanceZ0: pluckWg.waveImpedanceZ0,
+      stoppedLengthFraction: pluckWg.stoppedLengthFraction,
+      pitchDroopFrac: pluckWg.pitchDroopFrac,
+      pitchDroopScale: pluckWg.pitchDroopScale,
+      actionHeightMm: pluckWg.actionHeightMm,
+      pickWidthFrac: pluckWg.pickWidthFrac,
+      bodyIr: activeIr,
+      bodyIrRight: activeIrRight,
+      bodyIrSig: activeIrSig,
+      pan: twoBodyOverride?.pan,
+      distanceGain: twoBodyOverride?.distanceGain,
+      airLowpassHz: twoBodyOverride?.airLowpassHz,
+      itdSec: twoBodyOverride?.itdSec,
+    });
+    if (wgHandled) {
+      return null;
+    }
+  }
+
   const outputBus = getSharedAcousticOutputBus(ctx);
   return triggerOrMutateModalVoice({
     ctx,
@@ -1666,6 +1741,16 @@ export function silenceBowedVoices(): void {
   postWorkletBowedSilence(peekSharedAudioContext());
 }
 
+/** Immediately fades out all plucked-string waveguide voices (on Stop or Mute). */
+export function silencePluckedVoices(): void {
+  postWorkletPluckSilence(peekSharedAudioContext());
+}
+
+/** Chokes a single ringing plucked-string waveguide voice by `nodeId`. */
+export function chokePluckedVoice(nodeId: string): void {
+  postWorkletPluckChoke(peekSharedAudioContext(), nodeId);
+}
+
 /** Streams active rotor, wing, windmill, and cloth aeroacoustic voices to the native WebAudio engine. */
 export function updateLiveAeroVoices(voices: SpatialAeroSynthParams[]): void {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -1724,4 +1809,4 @@ export function silenceFrictionVoices(): void {
   postWorkletFrictionSilence(peekSharedAudioContext());
 }
 
-export type { WorkletBowedVoicePayload, WorkletFrictionVoicePayload };
+export type { WorkletBowedVoicePayload, WorkletFrictionVoicePayload, WorkletPluckVoicePayload };

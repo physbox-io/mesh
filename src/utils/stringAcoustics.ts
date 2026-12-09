@@ -1644,7 +1644,7 @@ export function evaluateTautString(
   let evalCacheKey: string | null = null;
   if (!impactCtx) {
     const geomSig = coupled.cacheKey ? '' : fastGeomListSig(node);
-    evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${sceneNodes?.length ? 1 : 0}`;
+    evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${spec.actionHeightMm ?? ''}|${spec.polarizationAngleDeg ?? ''}|${sceneNodes?.length ? 1 : 0}`;
     const cachedEval = baseStringEvalCache.get(evalCacheKey);
     if (cachedEval) {
       const currentIrSig = coupled.vibroIr?.signature ?? '';
@@ -1813,6 +1813,21 @@ export function evaluateTautString(
     });
   }
 
+  const polAngleRad =
+    typeof spec.polarizationAngleDeg === 'number' && Number.isFinite(spec.polarizationAngleDeg)
+      ? Math.max(0, Math.min(Math.PI * 0.5, (spec.polarizationAngleDeg * Math.PI) / 180))
+      : 0.62;
+  const droopScale =
+    spec.nonlinearPitchDroop === false || spec.nonlinearPitchDroop === 0
+      ? 0
+      : typeof spec.nonlinearPitchDroop === 'number' && Number.isFinite(spec.nonlinearPitchDroop)
+        ? Math.max(0, Math.min(4.0, spec.nonlinearPitchDroop))
+        : 1.0;
+  const actionHeightMm =
+    typeof spec.actionHeightMm === 'number' && Number.isFinite(spec.actionHeightMm)
+      ? Math.max(0.05, Math.min(25.0, spec.actionHeightMm))
+      : 3.5;
+
   const profile: BodyModalProfile & { rawStringModes?: PluckedModalVoice[] } = {
     fundamentalHz: +fundamentalHz.toFixed(2),
     overtoneRatio,
@@ -1831,6 +1846,22 @@ export function evaluateTautString(
     bodyIr: coupled.vibroIr?.irLeft ?? coupled.vibroIr?.ir ?? null,
     bodyIrRight: coupled.vibroIr?.irRight ?? null,
     bodyIrSig: coupled.vibroIr?.signature ?? '',
+    pluckWaveguide: {
+      pitchHz: +fundamentalHz.toFixed(2),
+      pluckPos,
+      polarizationAngleRad: +polAngleRad.toFixed(4),
+      inharmonicityB: +inharmonicityB.toExponential(3),
+      intrinsicQ: mat.intrinsicQ,
+      materialBrightness: +pickBrightness.toFixed(4),
+      bridgeCoupling: coupled.bridgeCoupling,
+      waveImpedanceZ0: +waveImpedanceZ0.toFixed(5),
+      stoppedLengthFraction: stopFrac,
+      pitchDroopFrac: pitchDroop.pitchDroopFrac,
+      pitchDroopScale: droopScale,
+      actionHeightMm,
+      pickWidthFrac: +Math.max(0.004, Math.min(0.10, pickWidthM / Math.max(0.02, lengthM))).toFixed(4),
+      radiationGain: radGain,
+    },
   };
 
   const result: StringEvaluation = {

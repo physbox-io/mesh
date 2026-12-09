@@ -20,6 +20,7 @@ import { noteWorkerFrame } from './modelProvenance';
 import { useSoundStore } from './soundStore';
 import {
   chokeBodyVoice,
+  chokePluckedVoice,
   estimateBodyModes,
   getSharedOutputBusForContext,
   inferAcousticMaterial,
@@ -31,6 +32,7 @@ import {
   silenceBowedVoices,
   silenceFrictionVoices,
   silenceModalVoices,
+  silencePluckedVoices,
   silenceWindVoices,
   triggerSympatheticStringPluck,
   updateLiveAeroVoices,
@@ -479,6 +481,7 @@ export function silenceAllLiveAcoustics(): void {
   silenceModalVoices();
   silenceWindVoices();
   silenceBowedVoices();
+  silencePluckedVoices();
   silenceAeroVoices();
   silenceFrictionVoices();
 }
@@ -1204,6 +1207,7 @@ setTimeout(() => {
       }
       if (state.draggedNodeId && state.draggedNodeId !== prev.draggedNodeId) {
         chokeBodyVoice(null, state.draggedNodeId, { mode: 'grab' });
+        chokePluckedVoice(state.draggedNodeId);
       }
     });
   } catch {

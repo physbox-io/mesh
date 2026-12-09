@@ -116,7 +116,8 @@ const WIND: UnitTable<WindInstrumentSpec> = {
   flareExponent: 'ratio', toneholeJoints: sub(() => TONE_HOLE), valveJoints: sub(() => VALVE),
 };
 const STRING: UnitTable<AcousticStringSpec> = {
-  material: 'text', diameterMm: 'named', tensionN: 'named', pluckPos: 'fraction', resonatorNodeId: 'refs', nonlinearPitchDroop: 'ratio',
+  material: 'text', diameterMm: 'named', tensionN: 'named', pluckPos: 'fraction', resonatorNodeId: 'refs',
+  nonlinearPitchDroop: 'ratio', actionHeightMm: 'named', polarizationAngleDeg: 'named',
 };
 const MEMBRANE: UnitTable<AcousticMembraneSpec> = {
   material: 'text', tensionNPerM: 'named', thicknessMm: 'named', shape: 'text', shellNodeId: 'refs', kettleCoupling: 'fraction',

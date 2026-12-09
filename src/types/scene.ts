@@ -644,6 +644,10 @@ export interface AcousticStringSpec {
   resonatorNodeId?: string;
   /** Optional Kirchhoff–Carrier nonlinear high-amplitude pluck pitch droop (false/0 = linear; true/1 = physical (A/L)^2 default; >1 = exaggerated). */
   nonlinearPitchDroop?: boolean | number;
+  /** Optional fretboard / fingerboard string action clearance in mm (low action e.g. 0.4–1.5 mm produces physical fret buzz on hard plucks; default 3.5 mm). */
+  actionHeightMm?: number;
+  /** Optional pluck polarization angle from soundboard normal in degrees (0° = pure vertical fast decay, 90° = pure horizontal slow decay; default ~35.5°). */
+  polarizationAngleDeg?: number;
 }
 
 /** Tensioned 2D drumhead / membrane specification (Bessel circular or rectangular head + kettle/snare coupling); see utils/membraneAcoustics.ts. */

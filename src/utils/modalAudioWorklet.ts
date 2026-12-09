@@ -116,6 +116,33 @@ export interface WorkletBowedVoicePayload {
   itdSec?: number;
 }
 
+export interface WorkletPluckVoicePayload {
+  id: string;
+  pitchHz: number;
+  amplitude: number;
+  pluckPos: number;
+  pluckVelocity: number;
+  polarizationAngleRad?: number;
+  inharmonicityB?: number;
+  intrinsicQ?: number;
+  materialBrightness?: number;
+  bridgeCoupling?: number;
+  waveImpedanceZ0?: number;
+  stoppedLengthFraction?: number;
+  pitchDroopFrac?: number;
+  pitchDroopScale?: number;
+  actionHeightMm?: number;
+  pickWidthFrac?: number;
+  detuneRatio?: number;
+  bodyIr?: Float32Array<ArrayBuffer> | null;
+  bodyIrRight?: Float32Array<ArrayBuffer> | null;
+  bodyIrSig?: string;
+  pan?: number;
+  distanceGain?: number;
+  airLowpassHz?: number;
+  itdSec?: number;
+}
+
 export type SpatialAeroSynthParams = AeroSynthParams & {
   pan?: number;
   distanceGain?: number;
@@ -164,6 +191,26 @@ interface NativeBowedVoiceSlot {
 
 interface NativeBowedBankState {
   slots: NativeBowedVoiceSlot[];
+  workletState: 'idle' | 'loading' | 'ready' | 'failed';
+}
+
+interface NativePluckedVoiceSlot {
+  id: string;
+  triggeredAtTime: number;
+  expiresAtTime: number;
+  lastIrSig: string;
+  workletNode: AudioWorkletNode | null;
+  wgGain: GainNode;
+  bodyConvolver: ConvolverNode | null;
+  wetBodyGain: GainNode;
+  dryWireGain: GainNode;
+  pluckLowpass: BiquadFilterNode;
+  voiceGain: GainNode;
+  spatial: SlotSpatialStage;
+}
+
+interface NativePluckedBankState {
+  slots: NativePluckedVoiceSlot[];
   workletState: 'idle' | 'loading' | 'ready' | 'failed';
 }
 
@@ -301,6 +348,8 @@ type AudioContextWithWindGraph = AudioContext & {
   __physboxNativeBowedV5?: { slots: { voiceGain: GainNode; rosinGain?: GainNode; osc?: OscillatorNode; osc2?: OscillatorNode; osc3?: OscillatorNode; vibOsc?: OscillatorNode }[] };
   __physboxNativeBowedV6?: NativeBowedBankState;
   __physboxNativeBowedV7?: NativeBowedBankState;
+  __physboxNativePluckedV1?: NativePluckedBankState;
+  __physboxStringWaveguideModPromise?: Promise<boolean>;
   __physboxNativeAeroV1?: {
     noiseSource?: AudioBufferSourceNode | null;
     slots: { propOsc?: OscillatorNode; amOsc?: OscillatorNode; spatial?: { input?: GainNode } }[];
@@ -1086,7 +1135,11 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
 }
 
 export function getOrInitModalWorklet(ctx: AudioContext): GainNode | null {
-  return ensureNativeWindBank(ctx)?.masterGain ?? null;
+  const master = ensureNativeWindBank(ctx)?.masterGain ?? null;
+  if (typeof ctx.audioWorklet?.addModule === 'function' && typeof AudioWorkletNode === 'function') {
+    ensureNativePluckedBank(ctx);
+  }
+  return master;
 }
 
 /** Shared studio-chamber output bus (presence + 0.68 s room convolver + safety limiter) for ALL acoustic instruments. */
@@ -1618,29 +1671,28 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
     typeof AudioWorkletNode === 'function'
   ) {
     bowedBank.workletState = 'loading';
-    void ctx.audioWorklet
-      .addModule('/bowedStringProcessor.js')
-      .then(() => {
-        for (const slot of bowedBank.slots) {
-          try {
-            const node = new AudioWorkletNode(ctx, 'physbox-bowed-string', {
-              numberOfInputs: 0,
-              numberOfOutputs: 1,
-              outputChannelCount: [1],
-            });
-            node.connect(slot.wgGain);
-            slot.workletNode = node;
-          } catch {
-            slot.workletNode = null;
-          }
-        }
-        bowedBank.workletState = bowedBank.slots.some((s) => s.workletNode !== null)
-          ? 'ready'
-          : 'failed';
-      })
-      .catch(() => {
+    void ensureStringWaveguideModule(ctx).then((ok) => {
+      if (!ok) {
         bowedBank.workletState = 'failed';
-      });
+        return;
+      }
+      for (const slot of bowedBank.slots) {
+        try {
+          const node = new AudioWorkletNode(ctx, 'physbox-bowed-string', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          });
+          node.connect(slot.wgGain);
+          slot.workletNode = node;
+        } catch {
+          slot.workletNode = null;
+        }
+      }
+      bowedBank.workletState = bowedBank.slots.some((s) => s.workletNode !== null)
+        ? 'ready'
+        : 'failed';
+    });
   } else {
     bowedBank.workletState = 'failed';
   }
@@ -1701,6 +1753,27 @@ export function hotSwapActiveBowedBodyIr(
     swapped++;
   }
   return swapped;
+}
+
+function ensureStringWaveguideModule(ctx: AudioContext): Promise<boolean> {
+  const c = ctx as AudioContextWithWindGraph;
+  if (c.__physboxStringWaveguideModPromise) {
+    return c.__physboxStringWaveguideModPromise;
+  }
+  if (
+    typeof ctx.audioWorklet?.addModule !== 'function' ||
+    typeof AudioWorkletNode !== 'function'
+  ) {
+    const p = Promise.resolve(false);
+    c.__physboxStringWaveguideModPromise = p;
+    return p;
+  }
+  const p = ctx.audioWorklet
+    .addModule('/bowedStringProcessor.js')
+    .then(() => true)
+    .catch(() => false);
+  c.__physboxStringWaveguideModPromise = p;
+  return p;
 }
 
 export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVoicePayload[]): void {
@@ -1995,6 +2068,267 @@ export function postWorkletBowedSilence(ctx: AudioContext | null): void {
     slot.vibDepth.gain.setTargetAtTime(0, now, 0.010);
     slot.releaseUntilTime = now + 0.03;
     slot.wasActive = false;
+  }
+}
+
+function ensureNativePluckedBank(ctx: AudioContext): NativePluckedBankState | null {
+  const c = ctx as AudioContextWithWindGraph;
+  if (c.__physboxNativePluckedV1) return c.__physboxNativePluckedV1;
+  if (
+    typeof ctx.audioWorklet?.addModule !== 'function' ||
+    typeof AudioWorkletNode !== 'function' ||
+    typeof ctx.createGain !== 'function' ||
+    typeof ctx.createBiquadFilter !== 'function'
+  ) {
+    return null;
+  }
+
+  const outputBus = getSharedAcousticOutputBus(ctx);
+  const now = finiteOr(ctx.currentTime, 0);
+  const slots: NativePluckedVoiceSlot[] = [];
+  const nSlots = 8;
+
+  for (let i = 0; i < nSlots; i++) {
+    const wgGain = ctx.createGain();
+    wgGain.gain.setValueAtTime(1.0, now);
+
+    const wetBodyGain = ctx.createGain();
+    wetBodyGain.gain.setValueAtTime(0, now);
+
+    const dryWireGain = ctx.createGain();
+    dryWireGain.gain.setValueAtTime(1.0, now);
+
+    const pluckLowpass = ctx.createBiquadFilter();
+    pluckLowpass.type = 'lowpass';
+    pluckLowpass.frequency.setValueAtTime(clampAudioFreq(ctx, 11000), now);
+    pluckLowpass.Q.setValueAtTime(0.52, now);
+
+    const voiceGain = ctx.createGain();
+    voiceGain.gain.setValueAtTime(0, now);
+
+    const spatial = createSlotSpatialStage(ctx, outputBus);
+
+    wgGain.connect(dryWireGain);
+    dryWireGain.connect(pluckLowpass);
+    wetBodyGain.connect(pluckLowpass);
+    pluckLowpass.connect(voiceGain);
+    voiceGain.connect(spatial.input);
+
+    slots.push({
+      id: '',
+      triggeredAtTime: 0,
+      expiresAtTime: 0,
+      lastIrSig: '',
+      workletNode: null,
+      wgGain,
+      bodyConvolver: null,
+      wetBodyGain,
+      dryWireGain,
+      pluckLowpass,
+      voiceGain,
+      spatial,
+    });
+  }
+
+  const bank: NativePluckedBankState = { slots, workletState: 'loading' };
+  c.__physboxNativePluckedV1 = bank;
+
+  void ensureStringWaveguideModule(ctx).then((ok) => {
+    if (!ok) {
+      bank.workletState = 'failed';
+      return;
+    }
+    for (const slot of bank.slots) {
+      try {
+        const node = new AudioWorkletNode(ctx, 'physbox-bowed-string', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+        });
+        node.connect(slot.wgGain);
+        slot.workletNode = node;
+      } catch {
+        slot.workletNode = null;
+      }
+    }
+    bank.workletState = bank.slots.some((s) => s.workletNode !== null)
+      ? 'ready'
+      : 'failed';
+  });
+
+  return bank;
+}
+
+/**
+ * Triggers a polyphonic 2-polarization time-domain plucked string waveguide voice
+ * (with coupled 3D soundbox FIR convolution & spatialization).
+ * Returns `true` if handled by the AudioWorklet, or `false` if unavailable / still
+ * loading so the caller can cleanly fall back to the modal oscillator pool.
+ */
+export function postWorkletPluckTrigger(
+  ctx: AudioContext,
+  payload: WorkletPluckVoicePayload,
+): boolean {
+  const bank = ensureNativePluckedBank(ctx);
+  if (!bank || bank.workletState !== 'ready') return false;
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  const now = finiteOr(ctx.currentTime, 0);
+  // 1. Reuse existing slot for same string ID (re-plucking replaces string vibration)
+  let slot: NativePluckedVoiceSlot | null = null;
+  if (payload.id) {
+    for (let i = 0; i < bank.slots.length; i++) {
+      const s = bank.slots[i];
+      if (s.workletNode && s.id === payload.id) {
+        slot = s;
+        break;
+      }
+    }
+  }
+  // 2. Otherwise pick an idle slot
+  if (!slot) {
+    for (let i = 0; i < bank.slots.length; i++) {
+      const s = bank.slots[i];
+      if (s.workletNode && now >= s.expiresAtTime) {
+        slot = s;
+        break;
+      }
+    }
+  }
+  // 3. Otherwise steal oldest active slot
+  if (!slot) {
+    let oldestTime = Infinity;
+    for (let i = 0; i < bank.slots.length; i++) {
+      const s = bank.slots[i];
+      if (s.workletNode && s.triggeredAtTime < oldestTime) {
+        oldestTime = s.triggeredAtTime;
+        slot = s;
+      }
+    }
+  }
+  if (!slot || !slot.workletNode) return false;
+
+  slot.id = payload.id;
+  slot.triggeredAtTime = now;
+
+  // Hot-swap 3D soundbox FIR convolver when IR signature changes
+  const wantIr = !!(payload.bodyIr && payload.bodyIr.length > 0 && payload.bodyIrSig);
+  if (!wantIr && slot.bodyConvolver) {
+    try { slot.wgGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
+    try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
+    slot.bodyConvolver = null;
+    slot.lastIrSig = '';
+  } else if (wantIr && payload.bodyIr && payload.bodyIrSig && slot.lastIrSig !== payload.bodyIrSig) {
+    if (slot.bodyConvolver) {
+      try { slot.wgGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
+      try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
+    }
+    const nextConv = createResampledConvolver(ctx, payload.bodyIr, 48000, payload.bodyIrRight ?? null);
+    slot.bodyConvolver = nextConv;
+    if (nextConv) {
+      slot.wgGain.connect(nextConv);
+      nextConv.connect(slot.wetBodyGain);
+      slot.lastIrSig = payload.bodyIrSig;
+    } else {
+      slot.lastIrSig = '';
+    }
+  }
+
+  const hasIr = !!(wantIr && slot.bodyConvolver);
+  if (hasIr) {
+    slot.wetBodyGain.gain.cancelScheduledValues(now);
+    slot.wetBodyGain.gain.setValueAtTime(2.35, now);
+    slot.dryWireGain.gain.cancelScheduledValues(now);
+    slot.dryWireGain.gain.setValueAtTime(0.24, now);
+  } else {
+    slot.wetBodyGain.gain.cancelScheduledValues(now);
+    slot.wetBodyGain.gain.setValueAtTime(0, now);
+    slot.dryWireGain.gain.cancelScheduledValues(now);
+    slot.dryWireGain.gain.setValueAtTime(0.92, now);
+  }
+
+  const pitchHz = clampAudioFreq(ctx, payload.pitchHz, 220, 28);
+  const bright = safeClamp(payload.materialBrightness, 0.78, 0.15, 1.0);
+  const lpHz = clampAudioFreq(ctx, 4200 + bright * 9500, 11000, 300);
+  slot.pluckLowpass.frequency.cancelScheduledValues(now);
+  slot.pluckLowpass.frequency.setValueAtTime(lpHz, now);
+
+  const amp = safeClamp(payload.amplitude, 0.3, 0, 1.5);
+  slot.voiceGain.gain.cancelScheduledValues(now);
+  slot.voiceGain.gain.setValueAtTime(amp, now);
+
+  slot.spatial.apply(
+    {
+      pan: payload.pan,
+      distanceGain: payload.distanceGain,
+      airLowpassHz: payload.airLowpassHz,
+      itdSec: payload.itdSec,
+    },
+    now,
+    true,
+  );
+
+  // Estimate ring-out time for slot reclamation (~2..5 s depending on pitch & Q)
+  const q = safeClamp(payload.intrinsicQ, 1150, 120, 3000);
+  const estRingSec = Math.max(1.2, Math.min(5.5, (q / (Math.PI * pitchHz)) * 3.0));
+  slot.expiresAtTime = now + estRingSec;
+
+  slot.workletNode.port.postMessage({
+    type: 'PLUCK',
+    pitchHz,
+    pluckPos: safeClamp(payload.pluckPos, 0.18, 0.04, 0.5),
+    pluckVelocity: safeClamp(payload.pluckVelocity, 0.55, 0.01, 2.5),
+    polarizationAngleRad: safeClamp(payload.polarizationAngleRad, 0.62, 0, Math.PI * 0.5),
+    inharmonicityB: safeClamp(payload.inharmonicityB, 0.00015, 0, 0.015),
+    intrinsicQ: q,
+    materialBrightness: bright,
+    bridgeCoupling: safeClamp(payload.bridgeCoupling, 0.85, 0, 1.0),
+    waveImpedanceZ0: safeClamp(payload.waveImpedanceZ0, 0.22, 0.04, 2.5),
+    stoppedLengthFraction: safeClamp(payload.stoppedLengthFraction, 1.0, 0.25, 1.0),
+    pitchDroopFrac: safeClamp(payload.pitchDroopFrac, 0, 0, 0.25),
+    pitchDroopScale: safeClamp(payload.pitchDroopScale, 1.0, 0, 4.0),
+    actionHeightMm: safeClamp(payload.actionHeightMm, 3.5, 0.05, 25.0),
+    pickWidthFrac: safeClamp(payload.pickWidthFrac, 0.014, 0.002, 0.12),
+    detuneRatio: safeClamp(payload.detuneRatio, 0.0014, 0.0002, 0.008),
+  });
+
+  return true;
+}
+
+export function postWorkletPluckChoke(ctx: AudioContext | null, id: string): void {
+  if (!ctx || !id) return;
+  const c = ctx as AudioContextWithWindGraph;
+  const bank = c.__physboxNativePluckedV1;
+  if (!bank) return;
+  const now = finiteOr(ctx.currentTime, 0);
+  for (const slot of bank.slots) {
+    if (slot.id === id) {
+      slot.voiceGain.gain.cancelScheduledValues(now);
+      slot.voiceGain.gain.setTargetAtTime(0, now, 0.012);
+      if (slot.workletNode) {
+        slot.workletNode.port.postMessage({ type: 'SILENCE' });
+      }
+      slot.expiresAtTime = now + 0.03;
+    }
+  }
+}
+
+export function postWorkletPluckSilence(ctx: AudioContext | null): void {
+  if (!ctx) return;
+  const c = ctx as AudioContextWithWindGraph;
+  const bank = c.__physboxNativePluckedV1;
+  if (!bank) return;
+  const now = finiteOr(ctx.currentTime, 0);
+  for (const slot of bank.slots) {
+    if (slot.workletNode) {
+      slot.workletNode.port.postMessage({ type: 'SILENCE' });
+    }
+    slot.voiceGain.gain.cancelScheduledValues(now);
+    slot.voiceGain.gain.setTargetAtTime(0, now, 0.010);
+    slot.expiresAtTime = now + 0.03;
   }
 }
 
