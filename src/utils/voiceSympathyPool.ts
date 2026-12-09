@@ -33,6 +33,7 @@ import { evaluateNormalizedModeShape } from './solidAcoustics3D';
 import {
   resolveStringBetaFromPoint,
   solveSympatheticStringCoupling,
+  subscribeCoupledSoundboxIrHotSwap,
 } from './stringAcoustics';
 
 export const MAX_ACTIVE_CONVOLVERS = 16;
@@ -243,9 +244,21 @@ interface ContextModalBank {
 
 const banksByContext = new WeakMap<AudioContext, ContextModalBank>();
 let lastKnownAudioCtx: AudioContext | null = null;
+let modalHotSwapSubscribed = false;
+
+function ensureModalHotSwapSubscription(): void {
+  if (modalHotSwapSubscribed) return;
+  modalHotSwapSubscribed = true;
+  subscribeCoupledSoundboxIrHotSwap((ev) => {
+    const irLeft = ev.vibroIr.irLeft ?? ev.vibroIr.ir;
+    if (!irLeft || irLeft.length === 0 || !ev.vibroIr.signature) return;
+    hotSwapActiveModalBodyIr(ev.stringNodeId, irLeft, ev.vibroIr.signature, ev.vibroIr.irRight ?? null);
+  });
+}
 
 function getBank(ctx: AudioContext): ContextModalBank {
   lastKnownAudioCtx = ctx;
+  ensureModalHotSwapSubscription();
   let bank = banksByContext.get(ctx);
   if (!bank) {
     bank = {
@@ -1923,6 +1936,50 @@ export function silenceModalVoices(ctx?: AudioContext | null, fadeSec = 0.015): 
     g.expiresAtAudioTime = now + fadeSec + 0.005;
   }
   ensureSweepTimer(targetCtx, bank);
+}
+
+/**
+ * Live hot-swap of an active ringing modal/plucked voice group's 3D body FIR ConvolverNode
+ * when a background WebGPU orthotropic stereo IR bake finishes mid-sustain.
+ */
+export function hotSwapActiveModalBodyIr(
+  nodeId: string,
+  bodyIr: Float32Array,
+  bodyIrSig: string,
+  bodyIrRight?: Float32Array | null,
+  ctx?: AudioContext | null,
+): number {
+  const targetCtx = ctx ?? lastKnownAudioCtx;
+  if (!targetCtx || !bodyIr.length || !bodyIrSig) return 0;
+  const bank = banksByContext.get(targetCtx);
+  if (!bank) return 0;
+  let swapped = 0;
+  for (const group of bank.groups.values()) {
+    if (group.nodeId !== nodeId) continue;
+    if (!group.irWetGain || group.irSig === bodyIrSig) continue;
+    const nextConv = createPooledConvolver(targetCtx, bank, bodyIr, bodyIrSig, bodyIrRight);
+    if (!nextConv) continue;
+    if (group.irConv) {
+      try {
+        if (group.isPluck) group.master.disconnect(group.irConv);
+      } catch {
+        /* ignore */
+      }
+      try {
+        group.irConv.disconnect();
+      } catch {
+        /* ignore */
+      }
+    }
+    group.irConv = nextConv;
+    group.irSig = bodyIrSig;
+    if (group.isPluck) {
+      group.master.connect(nextConv);
+    }
+    nextConv.connect(group.irWetGain);
+    swapped++;
+  }
+  return swapped;
 }
 
 /** Diagnostic snapshot of active voice groups, oscillators, convolvers, and cached IR buffers. */

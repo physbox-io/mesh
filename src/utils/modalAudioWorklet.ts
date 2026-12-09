@@ -25,6 +25,7 @@ import type { AeroSynthParams, SnapSynthParams } from './aeroAcoustics';
 import type { WorkletFrictionVoicePayload } from './contactFrictionAcoustics';
 import type { ModalVoice } from './modalAudio';
 import { resampleIrToContextRate } from './solidAcoustics3D';
+import { subscribeCoupledSoundboxIrHotSwap } from './stringAcoustics';
 import {
   createSpatialSend,
   createSpatialStage,
@@ -1440,7 +1441,11 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
       delete c[oldBowedKey];
     }
   }
-  if (c.__physboxNativeBowedV7) return c.__physboxNativeBowedV7;
+  if (c.__physboxNativeBowedV7) {
+    lastBowedAudioCtx = ctx;
+    ensureBowedHotSwapSubscription();
+    return c.__physboxNativeBowedV7;
+  }
   const windBank = ensureNativeWindBank(ctx);
   if (!windBank) return null;
 
@@ -1602,6 +1607,8 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
 
   const bowedBank: NativeBowedBankState = { slots, workletState: 'idle' };
   c.__physboxNativeBowedV7 = bowedBank;
+  lastBowedAudioCtx = ctx;
+  ensureBowedHotSwapSubscription();
 
   // Asynchronously upgrade bowed slots to the 2x-oversampled MSW digital waveguide AudioWorklet
   // when running in a browser context that supports `AudioWorklet`. Falls back seamlessly to the
@@ -1639,6 +1646,61 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
   }
 
   return bowedBank;
+}
+
+let lastBowedAudioCtx: AudioContext | null = null;
+let bowedHotSwapSubscribed = false;
+
+function ensureBowedHotSwapSubscription(): void {
+  if (bowedHotSwapSubscribed) return;
+  bowedHotSwapSubscribed = true;
+  subscribeCoupledSoundboxIrHotSwap((ev) => {
+    const irLeft = ev.vibroIr.irLeft ?? ev.vibroIr.ir;
+    if (!irLeft || irLeft.length === 0 || !ev.vibroIr.signature) return;
+    hotSwapActiveBowedBodyIr(ev.stringNodeId, irLeft, ev.vibroIr.signature, ev.vibroIr.irRight ?? null);
+  });
+}
+
+/**
+ * Live hot-swap of an active bowed-string slot's 3D body FIR ConvolverNode
+ * when a background WebGPU orthotropic stereo IR bake completes.
+ */
+export function hotSwapActiveBowedBodyIr(
+  stringNodeId: string,
+  bodyIr: Float32Array,
+  bodyIrSig: string,
+  bodyIrRight?: Float32Array | null,
+  ctx?: AudioContext | null,
+): number {
+  const targetCtx = ctx ?? lastBowedAudioCtx;
+  if (!targetCtx || !bodyIr.length || !bodyIrSig) return 0;
+  const c = targetCtx as AudioContextWithWindGraph;
+  const bank = c.__physboxNativeBowedV7;
+  if (!bank) return 0;
+  const now = finiteOr(targetCtx.currentTime, 0);
+  let swapped = 0;
+  for (let i = 0; i < bank.slots.length; i++) {
+    const slot = bank.slots[i];
+    if (slot.id !== stringNodeId) continue;
+    if (slot.lastIrSig === bodyIrSig) continue;
+    if (!slot.wasActive && now >= slot.releaseUntilTime) continue;
+    const nextConv = createResampledConvolver(targetCtx, bodyIr, 48000, bodyIrRight ?? null);
+    if (!nextConv) continue;
+    if (slot.bodyConvolver) {
+      try { slot.mixGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
+      try { slot.rosinGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
+      try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
+    }
+    slot.bodyConvolver = nextConv;
+    slot.mixGain.connect(nextConv);
+    slot.rosinGain.connect(nextConv);
+    nextConv.connect(slot.wetBodyGain);
+    slot.lastIrSig = bodyIrSig;
+    slot.wetBodyGain.gain.setTargetAtTime(2.35, now, 0.015);
+    slot.dryWireGain.gain.setTargetAtTime(0.24, now, 0.015);
+    swapped++;
+  }
+  return swapped;
 }
 
 export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVoicePayload[]): void {

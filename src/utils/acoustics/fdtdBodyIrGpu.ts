@@ -1864,12 +1864,96 @@ export async function bakeHighResStereoBodyIrGpu(
 }
 
 // ---------------------------------------------------------------------------
-// 7. Async Cache & In-Flight Deduplication Dispatcher
+// 7. Async Cache, Reactive Baking Status & In-Flight Deduplication Dispatcher
 // ---------------------------------------------------------------------------
+
+export interface AcousticsIrBakeStatus {
+  /** Number of high-res stereo body IR bakes currently in flight. */
+  bakingCount: number;
+  /** Display label of the body currently being baked (null when idle). */
+  activeBodyLabel: string | null;
+  /** Display label of the most recently completed body IR bake. */
+  lastBodyLabel: string | null;
+  /** Wall-clock duration (ms) of the most recently completed bake. */
+  lastBakeMs: number | null;
+  /** Backend used by the most recently completed bake ('gpu' or 'cpu'). */
+  lastBackend: 'gpu' | 'cpu' | null;
+  /** Monotonic count of completed high-res stereo IR bakes. */
+  completedCount: number;
+}
+
+export type AcousticsIrBakeStatusListener = (status: AcousticsIrBakeStatus) => void;
+export type HighResBodyIrReadyListener = (signature: string, result: VibroAcousticIRResult) => void;
 
 const highResIrCache = new Map<string, VibroAcousticIRResult>();
 const inFlightBakes = new Map<string, Promise<VibroAcousticIRResult | null>>();
+const activeBakeLabels = new Map<string, string>();
+const bakeStatusListeners = new Set<AcousticsIrBakeStatusListener>();
+const readyListeners = new Set<HighResBodyIrReadyListener>();
 let highResIrVersion = 0;
+
+let currentBakeStatus: AcousticsIrBakeStatus = Object.freeze({
+  bakingCount: 0,
+  activeBodyLabel: null,
+  lastBodyLabel: null,
+  lastBakeMs: null,
+  lastBackend: null,
+  completedCount: 0,
+});
+
+function emitBakeStatus(patch?: Partial<Omit<AcousticsIrBakeStatus, 'bakingCount' | 'activeBodyLabel'>>): void {
+  let activeBodyLabel: string | null = null;
+  for (const label of activeBakeLabels.values()) {
+    activeBodyLabel = label;
+  }
+  const next: AcousticsIrBakeStatus = Object.freeze({
+    bakingCount: activeBakeLabels.size,
+    activeBodyLabel,
+    lastBodyLabel: patch?.lastBodyLabel !== undefined ? patch.lastBodyLabel : currentBakeStatus.lastBodyLabel,
+    lastBakeMs: patch?.lastBakeMs !== undefined ? patch.lastBakeMs : currentBakeStatus.lastBakeMs,
+    lastBackend: patch?.lastBackend !== undefined ? patch.lastBackend : currentBakeStatus.lastBackend,
+    completedCount: patch?.completedCount !== undefined ? patch.completedCount : currentBakeStatus.completedCount,
+  });
+  currentBakeStatus = next;
+  for (const listener of bakeStatusListeners) {
+    try {
+      listener(next);
+    } catch {
+      /* isolate UI/subscriber exceptions */
+    }
+  }
+}
+
+function notifyHighResIrReady(signature: string, result: VibroAcousticIRResult): void {
+  for (const listener of readyListeners) {
+    try {
+      listener(signature, result);
+    } catch {
+      /* isolate subscriber exceptions */
+    }
+  }
+}
+
+/** Snapshot of current high-res stereo IR baking status (safe for `useSyncExternalStore`). */
+export function getAcousticsIrBakeStatus(): AcousticsIrBakeStatus {
+  return currentBakeStatus;
+}
+
+/** Subscribes to reactive high-res stereo IR baking status transitions (`idle -> baking -> idle`). */
+export function subscribeAcousticsIrBakeStatus(listener: AcousticsIrBakeStatusListener): () => void {
+  bakeStatusListeners.add(listener);
+  return () => {
+    bakeStatusListeners.delete(listener);
+  };
+}
+
+/** Subscribes to completed high-res stereo IR bakes so caches and live convolvers can hot-swap immediately. */
+export function subscribeHighResBodyIrReady(listener: HighResBodyIrReadyListener): () => void {
+  readyListeners.add(listener);
+  return () => {
+    readyListeners.delete(listener);
+  };
+}
 
 /** Monotonic counter bumped whenever a new high-res stereo IR finishes baking. */
 export function getHighResBodyIrVersion(): number {
@@ -1885,7 +1969,23 @@ export function getCachedHighResStereoBodyIr(signature: string): VibroAcousticIR
 export function clearHighResStereoBodyIrCache(): void {
   highResIrCache.clear();
   inFlightBakes.clear();
+  activeBakeLabels.clear();
+  if (!gpuDevice) {
+    gpuInitPromise = null;
+  }
   highResIrVersion++;
+  emitBakeStatus({
+    lastBodyLabel: null,
+    lastBakeMs: null,
+    lastBackend: null,
+    completedCount: 0,
+  });
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
 }
 
 /**
@@ -1921,6 +2021,14 @@ export function requestHighResStereoBodyIr(
   const existing = inFlightBakes.get(sig);
   if (existing) return existing;
 
+  const bodyLabel = (hostNode.name || hostNode.id || 'Body').trim() || 'Body';
+  const startedAt = nowMs();
+  activeBakeLabels.set(sig, bodyLabel);
+  emitBakeStatus();
+
+  let backendUsed: 'gpu' | 'cpu' | null = null;
+  let completedResult: VibroAcousticIRResult | null = null;
+
   const task = (async (): Promise<VibroAcousticIRResult | null> => {
     let result: VibroAcousticIRResult | null = null;
     if (!options?.forceCpu) {
@@ -1933,20 +2041,27 @@ export function requestHighResStereoBodyIr(
           drivePointHostLocal,
           options,
         );
+        if (result) backendUsed = 'gpu';
       } catch {
         result = null;
       }
     }
     if (!result) {
-      result = simulateOrthotropicStereoBodyIrCpu(
-        hostNode,
-        hostMat,
-        bridgeNode,
-        bridgeMat,
-        drivePointHostLocal,
-        options,
-      );
+      try {
+        result = simulateOrthotropicStereoBodyIrCpu(
+          hostNode,
+          hostMat,
+          bridgeNode,
+          bridgeMat,
+          drivePointHostLocal,
+          options,
+        );
+        if (result) backendUsed = 'cpu';
+      } catch {
+        result = null;
+      }
     }
+    completedResult = result;
     if (result) {
       if (highResIrCache.size >= 64) {
         const oldest = highResIrCache.keys().next().value;
@@ -1954,10 +2069,23 @@ export function requestHighResStereoBodyIr(
       }
       highResIrCache.set(sig, result);
       highResIrVersion++;
+      notifyHighResIrReady(sig, result);
     }
     return result;
   })().finally(() => {
     inFlightBakes.delete(sig);
+    activeBakeLabels.delete(sig);
+    const elapsedMs = Math.max(0, Math.round(nowMs() - startedAt));
+    if (completedResult) {
+      emitBakeStatus({
+        lastBodyLabel: bodyLabel,
+        lastBakeMs: elapsedMs,
+        lastBackend: backendUsed,
+        completedCount: currentBakeStatus.completedCount + 1,
+      });
+    } else {
+      emitBakeStatus();
+    }
   });
 
   inFlightBakes.set(sig, task);

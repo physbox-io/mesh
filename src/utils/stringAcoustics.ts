@@ -38,7 +38,12 @@ import {
   type BodyModalProfile,
   type ModalVoice,
 } from './modalAudio';
-import { getHighResBodyIrVersion, resolveBestVibroAcousticIR } from './acoustics/fdtdBodyIrGpu';
+import {
+  computeHighResBodyIrSignature,
+  getCachedHighResStereoBodyIr,
+  resolveBestVibroAcousticIR,
+  subscribeHighResBodyIrReady,
+} from './acoustics/fdtdBodyIrGpu';
 import {
   analyze3DCavityAndPorts,
   analyze3DSolidCrossSections,
@@ -1002,8 +1007,95 @@ interface CoupledSoundboxResult {
   vibroIr: VibroAcousticIRResult | null;
 }
 
+export interface CoupledSoundboxIrHotSwapEvent {
+  cacheKey: string;
+  stringNodeId: string;
+  resonatorNodeId: string;
+  vibroIr: VibroAcousticIRResult;
+}
+
+export type CoupledSoundboxIrHotSwapListener = (ev: CoupledSoundboxIrHotSwapEvent) => void;
+
+interface CoupledSoundboxCacheMeta {
+  highResIrSig: string;
+  stringNodeId: string;
+  resonatorNodeId: string;
+}
+
 const coupledSoundboxCache = new Map<string, CoupledSoundboxResult>();
+const coupledSoundboxMeta = new Map<string, CoupledSoundboxCacheMeta>();
+const latestCoupledKeyByStringId = new Map<string, string>();
+const coupledHotSwapListeners = new Set<CoupledSoundboxIrHotSwapListener>();
 const MAX_COUPLED_SOUNDBOX_CACHE = 128;
+
+function evictOldestCoupledSoundboxIfFull(): void {
+  if (coupledSoundboxCache.size >= MAX_COUPLED_SOUNDBOX_CACHE) {
+    const oldest = coupledSoundboxCache.keys().next().value;
+    if (oldest !== undefined) {
+      coupledSoundboxCache.delete(oldest);
+      coupledSoundboxMeta.delete(oldest);
+    }
+  }
+}
+
+/** Subscribes to live WebGPU high-res stereo IR hot-swaps for cached string/soundbox entries. */
+export function subscribeCoupledSoundboxIrHotSwap(listener: CoupledSoundboxIrHotSwapListener): () => void {
+  coupledHotSwapListeners.add(listener);
+  return () => {
+    coupledHotSwapListeners.delete(listener);
+  };
+}
+
+/** Clears the cached coupled soundbox resolutions (useful in tests). */
+export function clearCoupledSoundboxCache(): void {
+  coupledSoundboxCache.clear();
+  coupledSoundboxMeta.clear();
+  latestCoupledKeyByStringId.clear();
+  baseStringEvalCache.clear();
+}
+
+// Automatically hot-swap cached `vibroIr` entries in-place when background WebGPU stereo IR bakes finish,
+// guarding against stale completions for superseded geometry/bridge/soundpost keys.
+subscribeHighResBodyIrReady((completedSig, highResIr) => {
+  const matches: Array<[string, CoupledSoundboxCacheMeta]> = [];
+  for (const [cacheKey, meta] of coupledSoundboxMeta) {
+    if (meta.highResIrSig === completedSig) {
+      matches.push([cacheKey, meta]);
+    }
+  }
+  for (const [cacheKey, meta] of matches) {
+    if (latestCoupledKeyByStringId.get(meta.stringNodeId) !== cacheKey) {
+      // Geometry or support pose for this string moved on while the GPU bake was in flight.
+      coupledSoundboxCache.delete(cacheKey);
+      coupledSoundboxMeta.delete(cacheKey);
+      continue;
+    }
+    const existing = coupledSoundboxCache.get(cacheKey);
+    if (!existing) {
+      coupledSoundboxMeta.delete(cacheKey);
+      continue;
+    }
+    if (existing.vibroIr === highResIr) continue;
+    const upgraded: CoupledSoundboxResult = {
+      ...existing,
+      vibroIr: highResIr,
+    };
+    coupledSoundboxCache.set(cacheKey, upgraded);
+    const ev: CoupledSoundboxIrHotSwapEvent = {
+      cacheKey,
+      stringNodeId: meta.stringNodeId,
+      resonatorNodeId: meta.resonatorNodeId,
+      vibroIr: highResIr,
+    };
+    for (const listener of coupledHotSwapListeners) {
+      try {
+        listener(ev);
+      } catch {
+        /* isolate subscriber exceptions */
+      }
+    }
+  }
+});
 
 function fastGeomListSig(n: SceneNode): string {
   let out = `${n.id}|${n.pos?.[0] ?? 0},${n.pos?.[1] ?? 0},${n.pos?.[2] ?? 0}|${n.quat ? n.quat.join(',') : ''}|${n.euler ? n.euler.join(',') : ''}|${n.deformMaterial ?? ''}|${n.density ?? ''}|${n.mass ?? ''}|${n.sculptVersion ?? 0}|${n.sculptEdited ? 1 : 0}|${n.csgEnabled === false ? 0 : 1}`;
@@ -1069,22 +1161,29 @@ function resolveCoupledSoundboxAndSpan(
   const resonatorNode = resolveResonatorHost(node, sceneNodes);
   if (!resonatorNode) return EMPTY_COUPLED_SOUNDBOX;
 
-  const cacheKey = `${buildCoupledSoundboxCacheKey(node, resonatorNode, sceneNodes)}|irv${getHighResBodyIrVersion()}`;
+  const cacheKey = buildCoupledSoundboxCacheKey(node, resonatorNode, sceneNodes);
+  latestCoupledKeyByStringId.set(node.id, cacheKey);
   const cached = coupledSoundboxCache.get(cacheKey);
   if (cached) {
+    let resolved = cached;
+    const meta = coupledSoundboxMeta.get(cacheKey);
+    if (meta && !cached.vibroIr?.isHighRes) {
+      const readyHi = getCachedHighResStereoBodyIr(meta.highResIrSig);
+      if (readyHi) {
+        resolved = { ...cached, vibroIr: readyHi };
+      }
+    }
     coupledSoundboxCache.delete(cacheKey);
-    coupledSoundboxCache.set(cacheKey, cached);
-    return cached;
+    coupledSoundboxCache.set(cacheKey, resolved);
+    return resolved;
   }
 
   const support = measurePhysicalStringSupport(node, resonatorNode, sceneNodes);
   if (support.bridgeCoupling <= 0.02) {
     // Floating string disconnected from bridge/nut: zero mechanical coupling to soundbox!
-    if (coupledSoundboxCache.size >= MAX_COUPLED_SOUNDBOX_CACHE) {
-      const oldest = coupledSoundboxCache.keys().next().value;
-      if (oldest !== undefined) coupledSoundboxCache.delete(oldest);
-    }
+    evictOldestCoupledSoundboxIfFull();
     coupledSoundboxCache.set(cacheKey, EMPTY_COUPLED_SOUNDBOX);
+    coupledSoundboxMeta.delete(cacheKey);
     return EMPTY_COUPLED_SOUNDBOX;
   }
 
@@ -1100,6 +1199,13 @@ function resolveCoupledSoundboxAndSpan(
   // Run fast synchronous 3D FDTD IR immediately AND kick off async WebGPU orthotropic stereo bake in browsers
   const hostMat = inferAcousticMaterial(resonatorNode);
   const bMat = support.bridgeNode ? inferAcousticMaterial(support.bridgeNode) : null;
+  const highResIrSig = computeHighResBodyIrSignature(
+    resonatorNode,
+    hostMat,
+    support.bridgeNode,
+    bMat,
+    support.bridgeDrivePoint,
+  );
   const vibroIr = resolveBestVibroAcousticIR(
     resonatorNode,
     hostMat,
@@ -1129,11 +1235,13 @@ function resolveCoupledSoundboxAndSpan(
     vibroIr,
   };
 
-  if (coupledSoundboxCache.size >= MAX_COUPLED_SOUNDBOX_CACHE) {
-    const oldest = coupledSoundboxCache.keys().next().value;
-    if (oldest !== undefined) coupledSoundboxCache.delete(oldest);
-  }
+  evictOldestCoupledSoundboxIfFull();
   coupledSoundboxCache.set(cacheKey, result);
+  coupledSoundboxMeta.set(cacheKey, {
+    highResIrSig,
+    stringNodeId: node.id,
+    resonatorNodeId: resonatorNode.id,
+  });
   return result;
 }
 
@@ -1539,9 +1647,22 @@ export function evaluateTautString(
     evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${sceneNodes?.length ? 1 : 0}`;
     const cachedEval = baseStringEvalCache.get(evalCacheKey);
     if (cachedEval) {
+      const currentIrSig = coupled.vibroIr?.signature ?? '';
+      const resolvedEval =
+        cachedEval.profile.bodyIrSig === currentIrSig
+          ? cachedEval
+          : {
+              ...cachedEval,
+              profile: {
+                ...cachedEval.profile,
+                bodyIr: coupled.vibroIr?.irLeft ?? coupled.vibroIr?.ir ?? null,
+                bodyIrRight: coupled.vibroIr?.irRight ?? null,
+                bodyIrSig: currentIrSig,
+              },
+            };
       baseStringEvalCache.delete(evalCacheKey);
-      baseStringEvalCache.set(evalCacheKey, cachedEval);
-      return cachedEval;
+      baseStringEvalCache.set(evalCacheKey, resolvedEval);
+      return resolvedEval;
     }
   }
 
