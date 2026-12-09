@@ -17,11 +17,16 @@ import type { SceneGeom, SceneNode } from '../types/scene';
 import { useSoundStore } from '../store/soundStore';
 import { solveClothSnapPulse, type SnapSynthParams } from './aeroAcoustics';
 import { deformMaterial, geomVolume } from './deformMaterials';
+import { resolveBestVibroAcousticIR } from './acoustics/fdtdBodyIrGpu';
+import {
+  evaluate3DTetModeParticipation,
+  solve3DTetFemModes,
+  type TetFemModalResult,
+} from './acoustics/tetFemModal';
 import {
   analyze3DCavityAndPorts,
   analyze3DSolidCrossSections,
   evaluateNormalizedModeShape,
-  simulate3DVibroAcousticIR,
   solveGeneralSectionBeamModes,
 } from './solidAcoustics3D';
 import {
@@ -141,9 +146,14 @@ export interface BodyModalProfile {
   hasAcousticCavity?: boolean;
   /** Simulated 48 kHz 3D vibro-acoustic impulse response of this hollow soundbox/shell (null on solid cavity-free bars/plates)! */
   bodyIr?: Float32Array<ArrayBuffer> | null;
+  bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
   /** Wet 3D Vibro-Acoustic FIR gain calibrated from physical FDTD radiation efficiency. */
   bodyIrGain?: number;
+  /** Cached 3D Tetrahedral FEM modal eigensolution for hollow shells, bells, and singing bowls. */
+  tetFemResult?: TetFemModalResult | null;
+  /** Indices mapping `rawFreqsHz` entries back to `tetFemResult.modes` (undefined for air/non-FEM modes). */
+  tetFemModeIndices?: (number | undefined)[];
 }
 
 export interface ExtractedModalProfile extends Omit<BodyModalProfile, 'regime'> {
@@ -181,6 +191,7 @@ export interface TwoBodyImpactResult {
   voices: ModalVoiceSpec[];
   rawIrVoices?: ModalVoiceSpec[];
   bodyIr?: Float32Array<ArrayBuffer> | null;
+  bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
   bodyIrGain?: number;
   strikeXi?: number;
@@ -605,6 +616,8 @@ export function estimateBodyModes(
   let gains: number[];
   let rawModeQs: number[] | undefined;
   let modeVectors: number[][] | undefined;
+  let tetFemResult: TetFemModalResult | null = null;
+  let tetFemModeIndices: (number | undefined)[] | undefined;
 
   const isCylOrTubeLike =
     node.isTube ||
@@ -688,30 +701,77 @@ export function estimateBodyModes(
     const cav = analyze3DCavityAndPorts(node);
     cachedCav = cav;
     const rShell = 0.25 * (lMax + bMid);
-    // Rayleigh flexural shell / bell ring fundamental: f ∝ (h_wall / R_shell²) * c_L
+    // Rayleigh flexural shell / bell ring fundamental fallback: f ∝ (h_wall / R_shell²) * c_L
     const fShell1 = Math.max(55, Math.min(6500, 0.21 * (hWall / Math.max(0.0016, rShell * rShell)) * cLong));
     const aspect = lMax / Math.max(1e-4, bMid);
-    const shellModes = [
+    let shellModes = [
       fShell1,
       fShell1 * (1.42 + 0.18 * Math.min(2, aspect)),
       fShell1 * 2.28,
       fShell1 * 3.35,
     ];
-    gains = [1.0, 0.56, 0.30, 0.16];
+    let shellGains = [1.0, 0.56, 0.30, 0.16];
+    let shellQs: number[] | undefined;
+    let shellFemIndices: (number | undefined)[] | undefined;
+
+    // True 3D Tet-FEM Modal Eigensolver for single-body hollow shells, bells, singing bowls & cups!
+    if (!isJoinedPanelBox && typeof node.tunedPitchHz !== 'number') {
+      const fem = solve3DTetFemModes(
+        node,
+        { modulusGPa: mat.modulusGPa, density: mat.density, qualityQ: mat.qualityQ },
+        { nModes: 14, maxVoxels: 220 },
+      );
+      if (fem && fem.frequenciesHz.length >= 2) {
+        const audible: { freqHz: number; rad: number; q: number; idx: number }[] = [];
+        for (let idx = 0; idx < fem.frequenciesHz.length && audible.length < 10; idx++) {
+          const freqHz = fem.frequenciesHz[idx];
+          if (freqHz >= 45 && freqHz <= 16000) {
+            audible.push({
+              freqHz,
+              rad: fem.radiationEfficiency[idx] ?? 0.5,
+              q: fem.qualityFactors[idx] ?? mat.qualityQ,
+              idx,
+            });
+          }
+        }
+        if (audible.length >= 2) {
+          tetFemResult = fem;
+          let maxRad = 0;
+          for (const a of audible) {
+            const w = Math.max(0.08, a.rad);
+            if (w > maxRad) maxRad = w;
+          }
+          shellModes = audible.map((a) => a.freqHz);
+          shellGains = audible.map((a, i) => {
+            const radNorm = Math.max(0.12, a.rad) / Math.max(1e-4, maxRad);
+            return +(radNorm * Math.pow(i + 1, -0.35)).toFixed(4);
+          });
+          shellQs = audible.map((a) => a.q);
+          shellFemIndices = audible.map((a) => a.idx);
+        }
+      }
+    }
+
+    gains = shellGains;
 
     // Narrow-ported Helmholtz cavity or standing-wave λ/4 / λ/2 pipe air column (NOT wide open-front cups/boxes)!
     if (cav.hasHollowCavity && !cav.isOpenCupOrShell && (cav.airResonanceHz || (cav.totalConductanceM > 0 && cav.cavityVolumeM3 > 1e-6))) {
       const fAir = cav.airResonanceHz ?? ((343 / (2 * Math.PI)) * Math.sqrt(cav.totalConductanceM / cav.cavityVolumeM3));
       const airQ = cav.cavityRegime === 'quarter_wave_tube' || cav.cavityRegime === 'half_wave_tube' ? 24 : 11;
       if (fAir >= 35 && fAir <= 2400) {
-        freqs = [fAir, ...shellModes.slice(0, 3)];
-        gains = [0.88, 1.0, 0.52, 0.26];
-        rawModeQs = [airQ, mat.qualityQ, mat.qualityQ, mat.qualityQ];
+        freqs = [fAir, ...shellModes];
+        gains = [0.88, ...shellGains];
+        rawModeQs = [airQ, ...(shellQs ?? shellModes.map(() => mat.qualityQ))];
+        if (shellFemIndices) tetFemModeIndices = [undefined, ...shellFemIndices];
       } else {
         freqs = shellModes;
+        rawModeQs = shellQs;
+        tetFemModeIndices = shellFemIndices;
       }
     } else {
       freqs = shellModes;
+      rawModeQs = shellQs;
+      tetFemModeIndices = shellFemIndices;
     }
   } else {
     // Compact 3D solid block / sphere / sculpted stone or metal piece:
@@ -779,7 +839,7 @@ export function estimateBodyModes(
   const modes = buildWeightedModalVoices(freqs, gains, mat.qualityQ, contactDurationSec, modeVectors, undefined, rawModeQs);
   // 3D FDTD air-cavity convolution ONLY applies to hollow soundboxes, open shells/cups, or joined panel carcasses!
   // Solid cavity-free beams, marimba/vibraphone bars, rods, plates, and blocks radiate directly via their pure structural modes.
-  const vibroIr = includeIr ? (hasAcousticCavity ? simulate3DVibroAcousticIR(node, mat) : null) : undefined;
+  const vibroIr = includeIr ? (hasAcousticCavity ? resolveBestVibroAcousticIR(node, mat) : null) : undefined;
   const baseIrWeight = 0.52 + 0.38 * (1 - Math.min(1, mat.qualityQ / 700));
   const bodyIrGain = vibroIr ? +(baseIrWeight * vibroIr.radiationGain).toFixed(4) : undefined;
 
@@ -794,6 +854,7 @@ export function estimateBodyModes(
     rawFreqsHz: freqs,
     rawBaseGains: gains,
     ...(rawModeQs ? { rawModeQs } : {}),
+    ...(tetFemResult ? { tetFemResult, tetFemModeIndices } : {}),
     modeVectors,
     lenAxis,
     lenBounds: section.lenBounds,
@@ -804,7 +865,8 @@ export function estimateBodyModes(
     hasAcousticCavity,
     ...(vibroIr !== undefined
       ? {
-          bodyIr: vibroIr?.ir ?? null,
+          bodyIr: vibroIr?.irLeft ?? vibroIr?.ir ?? null,
+          bodyIrRight: vibroIr?.irRight ?? null,
           bodyIrSig: vibroIr?.signature ?? '',
           ...(bodyIrGain !== undefined ? { bodyIrGain } : {}),
         }
@@ -1113,10 +1175,27 @@ export function resolveTwoBodyImpact(
     };
   }
 
-  let baseVoices: ModalVoice[] = targetProfile.rawFreqsHz && targetProfile.rawBaseGains
+  // Apply true 3D Tet-FEM barycentric strike-position participation when striking a 3D hollow shell/bell/bowl
+  let effBaseGains = targetProfile.rawBaseGains;
+  if (
+    effBaseGains &&
+    targetProfile.tetFemResult &&
+    targetProfile.tetFemModeIndices &&
+    opts.localPoint
+  ) {
+    const part = evaluate3DTetModeParticipation(targetProfile.tetFemResult, opts.localPoint);
+    effBaseGains = effBaseGains.map((g, i) => {
+      const femIdx = targetProfile.tetFemModeIndices?.[i];
+      if (femIdx === undefined) return g;
+      const w = part.weights[femIdx] ?? 1.0;
+      return g * (0.12 + 0.92 * w);
+    });
+  }
+
+  let baseVoices: ModalVoice[] = targetProfile.rawFreqsHz && effBaseGains
     ? buildWeightedModalVoices(
         targetProfile.rawFreqsHz,
-        targetProfile.rawBaseGains,
+        effBaseGains,
         targetProfile.material.qualityQ,
         tauC,
         targetProfile.modeVectors,
@@ -1195,14 +1274,20 @@ export function resolveTwoBodyImpact(
   // Solid cavity-free bars/beams/plates/blocks (`hasAcousticCavity === false`) radiate purely through their structural modes.
   const computedVibroIr =
     targetProfile.bodyIr === undefined && targetProfile.hasAcousticCavity === true
-      ? simulate3DVibroAcousticIR(targetNode, targetProfile.material)
+      ? resolveBestVibroAcousticIR(targetNode, targetProfile.material)
       : undefined;
   const localIr =
     targetProfile.hasAcousticCavity === false
       ? null
       : targetProfile.bodyIr !== undefined
         ? targetProfile.bodyIr
-        : (computedVibroIr?.ir ?? null);
+        : (computedVibroIr?.irLeft ?? computedVibroIr?.ir ?? null);
+  const localIrRight =
+    targetProfile.hasAcousticCavity === false
+      ? null
+      : targetProfile.bodyIrRight !== undefined
+        ? targetProfile.bodyIrRight
+        : (computedVibroIr?.irRight ?? null);
   const localIrSig =
     localIr
       ? (targetProfile.bodyIrSig !== undefined ? targetProfile.bodyIrSig : (computedVibroIr?.signature ?? ''))
@@ -1223,6 +1308,7 @@ export function resolveTwoBodyImpact(
     radiationScale,
     voices,
     bodyIr: localIr ?? null,
+    bodyIrRight: localIrRight ?? null,
     bodyIrSig: localIrSig,
     ...(localIrGain !== undefined ? { bodyIrGain: localIrGain } : {}),
     strikeXi,
@@ -1442,6 +1528,9 @@ export function playModalImpact(
       : twoBodyOverride?.bodyIr !== undefined
         ? twoBodyOverride.bodyIr
         : profile.bodyIr;
+  const activeIrRight = activeIr
+    ? (twoBodyOverride?.bodyIrRight !== undefined ? twoBodyOverride.bodyIrRight : profile.bodyIrRight)
+    : null;
   const activeIrSig = activeIr ? (twoBodyOverride?.bodyIrSig ?? profile.bodyIrSig ?? '') : '';
   const activeIrGain = activeIr ? (twoBodyOverride?.bodyIrGain ?? profile.bodyIrGain) : undefined;
 
@@ -1457,6 +1546,7 @@ export function playModalImpact(
     voices,
     rawIrVoices,
     bodyIr: activeIr,
+    bodyIrRight: activeIrRight,
     bodyIrSig: activeIrSig,
     bodyIrGain: activeIrGain,
     materialQ: profile.material.qualityQ,

@@ -38,12 +38,12 @@ import {
   type BodyModalProfile,
   type ModalVoice,
 } from './modalAudio';
+import { getHighResBodyIrVersion, resolveBestVibroAcousticIR } from './acoustics/fdtdBodyIrGpu';
 import {
   analyze3DCavityAndPorts,
   analyze3DSolidCrossSections,
   buildBodyRayScene,
   castSceneRay,
-  simulate3DVibroAcousticIR,
   type BodyRayScene,
   type VibroAcousticIRResult,
 } from './solidAcoustics3D';
@@ -201,6 +201,7 @@ export interface SympatheticStringTarget {
   modes: PluckedModalVoice[];
   rawStringModes: PluckedModalVoice[];
   bodyIr: Float32Array<ArrayBuffer> | null;
+  bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig: string;
 }
 
@@ -228,6 +229,7 @@ export interface BowedStringVoice {
   stringHarmonicWeights: number[];
   /** Simulated 48 kHz 3D vibro-acoustic impulse response of the coupled body + cavity + bridge! */
   bodyIr: Float32Array<ArrayBuffer> | null;
+  bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig: string;
   bodyFormantHz: number;
   bodyFormantGainDb: number;
@@ -1067,7 +1069,7 @@ function resolveCoupledSoundboxAndSpan(
   const resonatorNode = resolveResonatorHost(node, sceneNodes);
   if (!resonatorNode) return EMPTY_COUPLED_SOUNDBOX;
 
-  const cacheKey = buildCoupledSoundboxCacheKey(node, resonatorNode, sceneNodes);
+  const cacheKey = `${buildCoupledSoundboxCacheKey(node, resonatorNode, sceneNodes)}|irv${getHighResBodyIrVersion()}`;
   const cached = coupledSoundboxCache.get(cacheKey);
   if (cached) {
     coupledSoundboxCache.delete(cacheKey);
@@ -1095,11 +1097,10 @@ function resolveCoupledSoundboxAndSpan(
     bridgeHillGainDb = roundN(Math.min(5.2, 1.2 + 7.5 * bridgeModes.material.brightness) * support.bridgeCoupling, 100);
   }
 
-  // Run (cached ~4 ms) 3D coupled FDTD air-cavity + Kirchhoff shell impulse-response simulation
-  // injecting force right at this string's 3D bridge bearing point!
+  // Run fast synchronous 3D FDTD IR immediately AND kick off async WebGPU orthotropic stereo bake in browsers
   const hostMat = inferAcousticMaterial(resonatorNode);
   const bMat = support.bridgeNode ? inferAcousticMaterial(support.bridgeNode) : null;
-  const vibroIr = simulate3DVibroAcousticIR(
+  const vibroIr = resolveBestVibroAcousticIR(
     resonatorNode,
     hostMat,
     support.bridgeNode,
@@ -1412,8 +1413,9 @@ export function solveBowedStringVoice(input: BowedStringContactInput): BowedStri
     amplitude,
     harmonicWeights,
     stringHarmonicWeights,
-    bodyIr,
-    bodyIrSig,
+    bodyIr: vibroIr?.irLeft ?? vibroIr?.ir ?? null,
+    bodyIrRight: vibroIr?.irRight ?? null,
+    bodyIrSig: vibroIr?.signature ?? '',
     bodyFormantHz,
     bodyFormantGainDb,
     bodyFormantQ,
@@ -1705,7 +1707,8 @@ export function evaluateTautString(
     modes,
     rawStringModes,
     radiatingWidthM: soundbox ? 0.12 : 0.016,
-    bodyIr: coupled.vibroIr?.ir ?? null,
+    bodyIr: coupled.vibroIr?.irLeft ?? coupled.vibroIr?.ir ?? null,
+    bodyIrRight: coupled.vibroIr?.irRight ?? null,
     bodyIrSig: coupled.vibroIr?.signature ?? '',
   };
 
@@ -1909,6 +1912,7 @@ export function solveSympatheticStringCoupling(
         modes: sympModes,
         rawStringModes: sympRawModes,
         bodyIr: candEval.profile.bodyIr ?? null,
+        bodyIrRight: candEval.profile.bodyIrRight ?? null,
         bodyIrSig: candEval.profile.bodyIrSig ?? '',
       });
     }

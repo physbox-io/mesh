@@ -109,6 +109,7 @@ export interface TriggerModalImpactOptions {
   /** Pure un-colored string modes routed through `bodyIr` on plucks to avoid double soundbox filtering! */
   rawIrVoices?: ModalVoiceSpec[];
   bodyIr?: Float32Array | null;
+  bodyIrRight?: Float32Array | null;
   bodyIrSig?: string;
   /** Optional wet FIR gain multiplier override. */
   bodyIrGain?: number;
@@ -348,10 +349,12 @@ function getOrCreateCachedIrBuffer(
   bank: ContextModalBank,
   ir48k: Float32Array,
   irSig?: string,
+  irRight48k?: Float32Array | null,
 ): AudioBuffer | null {
   if (typeof ctx.createBuffer !== 'function') return null;
   const sr = ctx.sampleRate || 48000;
-  const cacheKey = irSig ? `${sr}:${irSig}` : '';
+  const isStereo = !!(irRight48k && irRight48k.length > 0);
+  const cacheKey = irSig ? `${sr}:${isStereo ? '2ch:' : ''}${irSig}` : '';
   if (cacheKey) {
     const cached = bank.irBufferCache.get(cacheKey);
     if (cached) {
@@ -362,12 +365,17 @@ function getOrCreateCachedIrBuffer(
     }
   }
 
-  const samples = sanitizeAndResampleIrSamples(ir48k, sr, 48000);
-  if (!samples) return null;
+  const samplesL = sanitizeAndResampleIrSamples(ir48k, sr, 48000);
+  if (!samplesL) return null;
+  const samplesR = isStereo && irRight48k ? sanitizeAndResampleIrSamples(irRight48k, sr, 48000) : null;
 
   try {
-    const buf = ctx.createBuffer(1, samples.length, sr);
-    buf.getChannelData(0).set(samples);
+    const useStereo = !!(samplesR && samplesR.length === samplesL.length);
+    const buf = ctx.createBuffer(useStereo ? 2 : 1, samplesL.length, sr);
+    buf.getChannelData(0).set(samplesL);
+    if (useStereo && samplesR) {
+      buf.getChannelData(1).set(samplesR);
+    }
     if (cacheKey) {
       if (bank.irBufferCache.size >= MAX_CACHED_IR_BUFFERS) {
         const oldest = bank.irBufferCache.keys().next().value;
@@ -386,9 +394,10 @@ function createPooledConvolver(
   bank: ContextModalBank,
   ir48k: Float32Array,
   irSig?: string,
+  irRight48k?: Float32Array | null,
 ): ConvolverNode | null {
   if (typeof ctx.createConvolver !== 'function') return null;
-  const buf = getOrCreateCachedIrBuffer(ctx, bank, ir48k, irSig);
+  const buf = getOrCreateCachedIrBuffer(ctx, bank, ir48k, irSig, irRight48k);
   if (!buf) return null;
   try {
     const conv = ctx.createConvolver();
@@ -1123,7 +1132,7 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
 
     // Hot-swap body IR only if geometry/sculpt signature actually changed
     if (wantIr && opts.bodyIr && opts.bodyIrSig && existing.irSig !== opts.bodyIrSig) {
-      const nextConv = createPooledConvolver(ctx, bank, opts.bodyIr, opts.bodyIrSig);
+      const nextConv = createPooledConvolver(ctx, bank, opts.bodyIr, opts.bodyIrSig, opts.bodyIrRight);
       if (nextConv) {
         try { existing.irConv?.disconnect(); } catch { /* ignore */ }
         existing.irConv = nextConv;
@@ -1266,7 +1275,7 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
   if (validSpecs.length > 0 && maxModesThisVoice === 0) return null;
 
   const canAttachConv = wantIr && convCount < MAX_ACTIVE_CONVOLVERS;
-  const irConv = canAttachConv && opts.bodyIr ? createPooledConvolver(ctx, bank, opts.bodyIr, opts.bodyIrSig) : null;
+  const irConv = canAttachConv && opts.bodyIr ? createPooledConvolver(ctx, bank, opts.bodyIr, opts.bodyIrSig, opts.bodyIrRight) : null;
 
   const master = ctx.createGain();
   master.gain.setValueAtTime(distScale, now);
@@ -1799,6 +1808,7 @@ export function triggerSympatheticStringPluck(
       voices: t.modes,
       rawIrVoices: t.rawStringModes,
       bodyIr: t.bodyIr,
+      bodyIrRight: t.bodyIrRight ?? null,
       bodyIrSig: t.bodyIrSig,
       pan: opts?.pan,
       distanceGain: opts?.distanceGain,
@@ -1875,6 +1885,7 @@ export function updateSympatheticBowedVoices(
         voices: t.modes,
         rawIrVoices: t.rawStringModes,
         bodyIr: t.bodyIr,
+        bodyIrRight: t.bodyIrRight ?? null,
         bodyIrSig: t.bodyIrSig,
       });
       if (g) bank.activeSympatheticKeys.add(sympKey);

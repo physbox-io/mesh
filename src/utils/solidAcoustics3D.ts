@@ -1146,7 +1146,7 @@ export function evaluateNormalizedModeShape(coeffs: number[], xi: number): numbe
 // Caching Infrastructure (Zero Steady-State Frame Overhead, Instant on Edits)
 // ---------------------------------------------------------------------------
 
-function computeNodeGeomSignature(node: SceneNode): string {
+export function computeNodeGeomSignature(node: SceneNode): string {
   const parts: string[] = [
     node.id,
     String(node.deformMaterial ?? ''),
@@ -2176,14 +2176,24 @@ export interface VibroAcousticMaterialSpec {
   modulusGPa: number;
   density: number;
   qualityQ: number;
+  /** Optional material kind/label (e.g. 'softwood', 'hardwood', 'steel') used to infer orthotropy. */
+  label?: string;
+  /** Optional explicit longitudinal-to-transverse Young's modulus ratio E_L / E_T (1 = isotropic). */
+  orthotropicRatio?: number;
 }
 
 export interface VibroAcousticIRResult {
   signature: string;
   sampleRate: number;
   ir: Float32Array<ArrayBuffer>;
+  /** Optional stereo left-microphone impulse response (same sampleRate & length as `ir`). */
+  irLeft?: Float32Array<ArrayBuffer>;
+  /** Optional stereo right-microphone impulse response (same sampleRate & length as `ir`). */
+  irRight?: Float32Array<ArrayBuffer>;
   rawRmsPa: number;
   radiationGain: number;
+  /** True when produced by the high-resolution orthotropic stereo FDTD solver. */
+  isHighRes?: boolean;
 }
 
 const vibroIrCache = new Map<string, VibroAcousticIRResult>();

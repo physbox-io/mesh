@@ -57,6 +57,7 @@ export interface WorkletWindVoicePayload {
   junctionK?: number[];
   shunts?: { cell: number; coeff: number }[];
   bodyIr?: Float32Array<ArrayBuffer> | null;
+  bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
   pan?: number;
   distanceGain?: number;
@@ -81,6 +82,7 @@ export interface WorkletBowedVoicePayload {
   harmonicWeights: number[];
   stringHarmonicWeights?: number[];
   bodyIr?: Float32Array<ArrayBuffer> | null;
+  bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
   bodyFormantHz: number;
   bodyFormantGainDb: number;
@@ -167,6 +169,7 @@ interface NativeBowedBankState {
 interface NativeWindVoiceSlot {
   id: string;
   wasActive: boolean;
+  wgActive: boolean;
   lastPitchHz: number;
   lastWaveSig: string;
   lastIrSig: string;
@@ -413,17 +416,67 @@ function createSlotSpatialStage(ctx: AudioContext, target: AudioNode): SlotSpati
  * slot switches never allocate duplicate resampled buffers.
  */
 const resampledIrBufferCache = new WeakMap<Float32Array, Map<string, AudioBuffer | null>>();
+const resampledStereoIrBufferCache = new WeakMap<
+  Float32Array,
+  WeakMap<Float32Array, Map<string, AudioBuffer | null>>
+>();
+
+function sanitizeAndResampleIrChannel(
+  input: Float32Array,
+  targetSr: number,
+  sourceSr: number,
+): { safe: Float32Array; inSq: number; outSq: number; maxAbs: number } | null {
+  let cleanInput = input;
+  let inSq = 0;
+  let inCount = 0;
+  let hadBadInput = false;
+  for (let i = 0; i < input.length; i++) {
+    const v = input[i];
+    if (!Number.isFinite(v)) {
+      hadBadInput = true;
+    } else {
+      inSq += v * v;
+      inCount++;
+    }
+  }
+  if (inCount === 0 || inSq < 1e-20) return null;
+  if (hadBadInput) {
+    const sanitized = new Float32Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      sanitized[i] = Number.isFinite(input[i]) ? input[i] : 0;
+    }
+    cleanInput = sanitized;
+  }
+
+  const rawSamples = resampleIrToContextRate(cleanInput, targetSr, sourceSr);
+  const safe = new Float32Array(rawSamples.length);
+  let outSq = 0;
+  let maxAbs = 0;
+  for (let i = 0; i < rawSamples.length; i++) {
+    const s = Number.isFinite(rawSamples[i]) ? rawSamples[i] : 0;
+    safe[i] = s;
+    outSq += s * s;
+    const a = Math.abs(s);
+    if (a > maxAbs) maxAbs = a;
+  }
+  if (maxAbs < 1e-8) return null;
+  return { safe, inSq, outSq, maxAbs };
+}
 
 /**
  * Instantiates a fresh write-once `ConvolverNode` whose `AudioBuffer` is resampled to
  * `ctx.sampleRate`, gain-scaled for discrete convolution invariance (`sourceRate / targetRate`),
  * and strictly sanitized against `NaN` / `Infinity` so a bad IR sample can NEVER poison
  * the shared Studio Chamber output bus!
+ *
+ * When `irRight48k` is provided and non-empty, builds a true 2-channel stereo `AudioBuffer`
+ * preserving inter-channel balance; otherwise falls back seamlessly to a 1-channel mono buffer.
  */
 export function createResampledConvolver(
   ctx: AudioContext,
   ir48k: Float32Array,
   sourceSampleRate = 48000,
+  irRight48k?: Float32Array | null,
 ): ConvolverNode | null {
   if (
     !ir48k ||
@@ -438,53 +491,101 @@ export function createResampledConvolver(
   try {
     const sr = ctx.sampleRate && Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 48000;
     const rateKey = `${Math.round(sr)}:${Math.round(sourceSampleRate)}`;
+    const hasStereoRight = !!(irRight48k && irRight48k.length > 0);
+
+    if (hasStereoRight && irRight48k) {
+      let byRight = resampledStereoIrBufferCache.get(ir48k);
+      let byRate = byRight?.get(irRight48k);
+      let cachedBuf = byRate?.get(rateKey);
+
+      if (cachedBuf === undefined) {
+        const leftPrep = sanitizeAndResampleIrChannel(ir48k, sr, sourceSampleRate);
+        const rightPrep = sanitizeAndResampleIrChannel(irRight48k, sr, sourceSampleRate);
+        if (!leftPrep && !rightPrep) {
+          cachedBuf = null;
+        } else if (leftPrep && rightPrep) {
+          let tapScale = 1.0;
+          if (Math.abs(sr - sourceSampleRate) >= 1 && leftPrep.safe.length > 0) {
+            const inRms = Math.sqrt(0.5 * (leftPrep.inSq / ir48k.length + rightPrep.inSq / irRight48k.length));
+            const outRms = Math.sqrt(0.5 * (leftPrep.outSq / leftPrep.safe.length + rightPrep.outSq / rightPrep.safe.length));
+            const targetRatio = sourceSampleRate / sr;
+            if (inRms > 1e-9 && outRms > 1e-9) {
+              const actualRatio = outRms / inRms;
+              if (Math.abs(actualRatio - 1.0) < Math.abs(actualRatio - targetRatio)) {
+                tapScale = targetRatio;
+              }
+            }
+          }
+          const combinedMaxAbs = Math.max(leftPrep.maxAbs, rightPrep.maxAbs);
+          const peakAfterScale = combinedMaxAbs * tapScale;
+          const safetyCeil = peakAfterScale > 1.0 ? 1.0 / peakAfterScale : 1.0;
+          const finalGain = tapScale * safetyCeil;
+          if (Math.abs(finalGain - 1.0) > 1e-6 || combinedMaxAbs > 1.0) {
+            for (let i = 0; i < leftPrep.safe.length; i++) {
+              leftPrep.safe[i] = safeClamp(leftPrep.safe[i] * finalGain, 0, -1, 1);
+            }
+            for (let i = 0; i < rightPrep.safe.length; i++) {
+              rightPrep.safe[i] = safeClamp(rightPrep.safe[i] * finalGain, 0, -1, 1);
+            }
+          }
+          const outLen = Math.max(leftPrep.safe.length, rightPrep.safe.length);
+          const buf = ctx.createBuffer(2, outLen, sr);
+          buf.getChannelData(0).set(leftPrep.safe);
+          buf.getChannelData(1).set(rightPrep.safe);
+          cachedBuf = buf;
+        } else {
+          // One channel was silent/bad — fall back to mono using whichever channel is valid
+          const valid = leftPrep ?? rightPrep!;
+          const validSrcLen = leftPrep ? ir48k.length : irRight48k.length;
+          let tapScale = 1.0;
+          if (Math.abs(sr - sourceSampleRate) >= 1 && valid.safe.length > 0) {
+            const inRms = Math.sqrt(valid.inSq / validSrcLen);
+            const outRms = Math.sqrt(valid.outSq / valid.safe.length);
+            const targetRatio = sourceSampleRate / sr;
+            if (inRms > 1e-9 && outRms > 1e-9) {
+              const actualRatio = outRms / inRms;
+              if (Math.abs(actualRatio - 1.0) < Math.abs(actualRatio - targetRatio)) {
+                tapScale = targetRatio;
+              }
+            }
+          }
+          const peakAfterScale = valid.maxAbs * tapScale;
+          const safetyCeil = peakAfterScale > 1.0 ? 1.0 / peakAfterScale : 1.0;
+          const finalGain = tapScale * safetyCeil;
+          if (Math.abs(finalGain - 1.0) > 1e-6 || valid.maxAbs > 1.0) {
+            for (let i = 0; i < valid.safe.length; i++) {
+              valid.safe[i] = safeClamp(valid.safe[i] * finalGain, 0, -1, 1);
+            }
+          }
+          const buf = ctx.createBuffer(1, valid.safe.length, sr);
+          buf.getChannelData(0).set(valid.safe);
+          cachedBuf = buf;
+        }
+
+        if (!byRight) {
+          byRight = new WeakMap();
+          resampledStereoIrBufferCache.set(ir48k, byRight);
+        }
+        if (!byRate) {
+          byRate = new Map();
+          byRight.set(irRight48k, byRate);
+        }
+        byRate.set(rateKey, cachedBuf);
+      }
+
+      if (!cachedBuf) return null;
+      const conv = ctx.createConvolver();
+      conv.normalize = false;
+      conv.buffer = cachedBuf;
+      return conv;
+    }
+
     let byRate = resampledIrBufferCache.get(ir48k);
     let cachedBuf = byRate?.get(rateKey);
 
     if (cachedBuf === undefined) {
-      // Sanitize a working copy if `ir48k` contains any non-finite samples before interpolation
-      let cleanInput = ir48k;
-      let inSq = 0;
-      let inCount = 0;
-      let hadBadInput = false;
-      for (let i = 0; i < ir48k.length; i++) {
-        const v = ir48k[i];
-        if (!Number.isFinite(v)) {
-          hadBadInput = true;
-        } else {
-          inSq += v * v;
-          inCount++;
-        }
-      }
-      if (inCount === 0 || inSq < 1e-20) {
-        if (!byRate) {
-          byRate = new Map();
-          resampledIrBufferCache.set(ir48k, byRate);
-        }
-        byRate.set(rateKey, null);
-        return null;
-      }
-      if (hadBadInput) {
-        const sanitized = new Float32Array(ir48k.length);
-        for (let i = 0; i < ir48k.length; i++) {
-          sanitized[i] = Number.isFinite(ir48k[i]) ? ir48k[i] : 0;
-        }
-        cleanInput = sanitized;
-      }
-
-      const rawSamples = resampleIrToContextRate(cleanInput, sr, sourceSampleRate);
-      const safeSamples = new Float32Array(rawSamples.length);
-      let outSq = 0;
-      let maxAbs = 0;
-      for (let i = 0; i < rawSamples.length; i++) {
-        const s = Number.isFinite(rawSamples[i]) ? rawSamples[i] : 0;
-        safeSamples[i] = s;
-        outSq += s * s;
-        const a = Math.abs(s);
-        if (a > maxAbs) maxAbs = a;
-      }
-
-      if (maxAbs < 1e-8) {
+      const prep = sanitizeAndResampleIrChannel(ir48k, sr, sourceSampleRate);
+      if (!prep) {
         cachedBuf = null;
       } else {
         // Idempotent discrete-time convolution tap scaling:
@@ -492,9 +593,9 @@ export function createResampledConvolver(
         // so doubling sampleRate (96 kHz) doesn't double (+6 dB) convolution output amplitude!
         // Check RMS ratio so if `resampleIrToContextRate` already applied `sourceRate / sr`, we don't double-scale.
         let tapScale = 1.0;
-        if (Math.abs(sr - sourceSampleRate) >= 1 && rawSamples.length > 0) {
-          const inRms = Math.sqrt(inSq / ir48k.length);
-          const outRms = Math.sqrt(outSq / rawSamples.length);
+        if (Math.abs(sr - sourceSampleRate) >= 1 && prep.safe.length > 0) {
+          const inRms = Math.sqrt(prep.inSq / ir48k.length);
+          const outRms = Math.sqrt(prep.outSq / prep.safe.length);
           const targetRatio = sourceSampleRate / sr;
           if (inRms > 1e-9 && outRms > 1e-9) {
             const actualRatio = outRms / inRms;
@@ -504,17 +605,17 @@ export function createResampledConvolver(
           }
         }
 
-        const peakAfterScale = maxAbs * tapScale;
+        const peakAfterScale = prep.maxAbs * tapScale;
         const safetyCeil = peakAfterScale > 1.0 ? 1.0 / peakAfterScale : 1.0;
         const finalGain = tapScale * safetyCeil;
-        if (Math.abs(finalGain - 1.0) > 1e-6 || maxAbs > 1.0) {
-          for (let i = 0; i < safeSamples.length; i++) {
-            safeSamples[i] = safeClamp(safeSamples[i] * finalGain, 0, -1, 1);
+        if (Math.abs(finalGain - 1.0) > 1e-6 || prep.maxAbs > 1.0) {
+          for (let i = 0; i < prep.safe.length; i++) {
+            prep.safe[i] = safeClamp(prep.safe[i] * finalGain, 0, -1, 1);
           }
         }
 
-        const buf = ctx.createBuffer(1, safeSamples.length, sr);
-        buf.getChannelData(0).set(safeSamples);
+        const buf = ctx.createBuffer(1, prep.safe.length, sr);
+        buf.getChannelData(0).set(prep.safe);
         cachedBuf = buf;
       }
 
@@ -904,6 +1005,7 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
     slots.push({
       id: '',
       wasActive: false,
+      wgActive: false,
       lastPitchHz: 261.63,
       lastWaveSig: '',
       lastIrSig: '',
@@ -1142,6 +1244,7 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         slot.oscPathGain.gain.setTargetAtTime(0, now, 0.014);
         slot.wgGain.gain.setTargetAtTime(wgLevel, now, 0.014);
       }
+      slot.wgActive = true;
       slot.workletNode.port.postMessage({
         type: 'UPDATE',
         exciter: v.exciter,
@@ -1160,6 +1263,10 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         isFresh: isFreshAttack,
       });
     } else {
+      if (slot.wgActive && slot.workletNode) {
+        slot.wgActive = false;
+        slot.workletNode.port.postMessage({ type: 'RELEASE' });
+      }
       slot.oscPathGain.gain.cancelScheduledValues(now);
       slot.wgGain.gain.cancelScheduledValues(now);
       if (isFreshAttack) {
@@ -1231,7 +1338,7 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         try { slot.bellLowpass2.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
         try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
       }
-      const nextConv = createResampledConvolver(ctx, v.bodyIr);
+      const nextConv = createResampledConvolver(ctx, v.bodyIr, 48000, v.bodyIrRight ?? null);
       slot.bodyConvolver = nextConv;
       if (nextConv) {
         slot.bellLowpass2.connect(nextConv);
@@ -1263,6 +1370,7 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
       const slot = bank.slots[i];
       if (slot.wasActive) {
         if (slot.workletNode) {
+          slot.wgActive = false;
           slot.workletNode.port.postMessage({ type: 'RELEASE' });
         }
         const tuckHz = clampAudioFreq(ctx, Math.max(320, slot.lastPitchHz * 1.35), 400, 80);
@@ -1291,6 +1399,7 @@ export function postWorkletWindSilence(ctx: AudioContext | null): void {
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {
     if (slot.workletNode) {
+      slot.wgActive = false;
       slot.workletNode.port.postMessage({ type: 'SILENCE' });
     }
     slot.voiceGain.gain.cancelScheduledValues(now);
@@ -1609,7 +1718,7 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
         try { slot.rosinGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
         try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
       }
-      const nextConv = createResampledConvolver(ctx, v.bodyIr);
+      const nextConv = createResampledConvolver(ctx, v.bodyIr, 48000, v.bodyIrRight ?? null);
       slot.bodyConvolver = nextConv;
       if (nextConv) {
         slot.mixGain.connect(nextConv);
@@ -2677,7 +2786,7 @@ export function postWorkletFrictionUpdate(
         try { slot.exciterMix.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
         try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
       }
-      const nextConv = createResampledConvolver(ctx, v.bodyIr);
+      const nextConv = createResampledConvolver(ctx, v.bodyIr, 48000, v.bodyIrRight ?? null);
       slot.bodyConvolver = nextConv;
       if (nextConv) {
         slot.exciterMix.connect(nextConv);

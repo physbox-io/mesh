@@ -26,7 +26,7 @@
 //      when the bow lifts off (`RELEASE`).
 // ---------------------------------------------------------------------------
 
-const MAX_DELAY_SAMPLES = 4096; // supports down to ~24 Hz at 96 kHz oversampled rate
+const MAX_DELAY_SAMPLES = 8192; // supports down to ~24 Hz even at 96 kHz AudioContext (192 kHz oversampled)
 const DELAY_MASK = MAX_DELAY_SAMPLES - 1;
 const REF_SAMPLE_RATE = 48000;
 

@@ -43,7 +43,8 @@ import {
 import { solveAeroAcousticVoice, solveClothSnapPulse } from '../utils/aeroAcoustics';
 import { solveContactFrictionVoice } from '../utils/contactFrictionAcoustics';
 import { resolveExternalTubeResonator } from '../utils/resonatorAcoustics';
-import { simulate3DVibroAcousticIR, type VibroAcousticIRResult } from '../utils/solidAcoustics3D';
+import { type VibroAcousticIRResult } from '../utils/solidAcoustics3D';
+import { getHighResBodyIrVersion, resolveBestVibroAcousticIR } from '../utils/acoustics/fdtdBodyIrGpu';
 import {
   resolveBodyWorldPosMuJoCo,
   resolveSpatialAcousticParams,
@@ -109,28 +110,31 @@ const findNode = (nodes: SceneNode[], id: string): SceneNode | null => {
 
 const modalCache = new WeakMap<
   SceneNode,
-  { geomsRef: SceneNode['geoms']; sculptVer: number | undefined; profile: BodyModalProfile }
+  { geomsRef: SceneNode['geoms']; sculptVer: number | undefined; irVer: number; profile: BodyModalProfile }
 >();
 const windIrCache = new WeakMap<
   SceneNode,
-  { geomsRef: SceneNode['geoms']; deformMat: string | undefined; sculptVer: number | undefined; result: VibroAcousticIRResult | null }
+  { geomsRef: SceneNode['geoms']; deformMat: string | undefined; sculptVer: number | undefined; irVer: number; result: VibroAcousticIRResult | null }
 >();
 
 function getCachedWindIr(wn: SceneNode): VibroAcousticIRResult | null {
+  const irVer = getHighResBodyIrVersion();
   const hit = windIrCache.get(wn);
   if (
     hit &&
     hit.geomsRef === wn.geoms &&
     hit.deformMat === wn.deformMaterial &&
-    hit.sculptVer === wn.sculptVersion
+    hit.sculptVer === wn.sculptVersion &&
+    hit.irVer === irVer
   ) {
     return hit.result;
   }
-  const result = simulate3DVibroAcousticIR(wn, inferAcousticMaterial(wn)) ?? null;
+  const result = resolveBestVibroAcousticIR(wn, inferAcousticMaterial(wn)) ?? null;
   windIrCache.set(wn, {
     geomsRef: wn.geoms,
     deformMat: wn.deformMaterial,
     sculptVer: wn.sculptVersion,
+    irVer,
     result,
   });
   return result;
@@ -150,12 +154,13 @@ const cachedModesFor = (
   if (node.acousticMembrane) {
     return estimateBodyModes(node, true, sceneNodes);
   }
+  const irVer = getHighResBodyIrVersion();
   const hit = modalCache.get(node);
-  if (hit && hit.geomsRef === node.geoms && hit.sculptVer === node.sculptVersion) {
+  if (hit && hit.geomsRef === node.geoms && hit.sculptVer === node.sculptVersion && hit.irVer === irVer) {
     return hit.profile;
   }
   const profile = estimateBodyModes(node, true, sceneNodes);
-  modalCache.set(node, { geomsRef: node.geoms, sculptVer: node.sculptVersion, profile });
+  modalCache.set(node, { geomsRef: node.geoms, sculptVer: node.sculptVersion, irVer, profile });
   return profile;
 };
 import { garmentSettings } from '../utils/cloth/garments';
@@ -660,7 +665,8 @@ function syncLiveWindAudio() {
       exciter: spec.exciter,
       breathKPa: Math.max(0, Math.min(8, breathKPa)),
       embouchureHz: Math.max(16, Math.min(2200, embouchureHz)),
-      bodyIr: windIr?.ir ?? null,
+      bodyIr: windIr?.irLeft ?? windIr?.ir ?? null,
+      bodyIrRight: windIr?.irRight ?? null,
       bodyIrSig: windIr?.signature ?? '',
       boreShape: bore?.boreShape,
       resonantModesHz: bore?.resonantModesHz,
@@ -983,6 +989,7 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           harmonicWeights: solved.harmonicWeights,
           stringHarmonicWeights: solved.stringHarmonicWeights,
           bodyIr: solved.bodyIr,
+          bodyIrRight: solved.bodyIrRight ?? null,
           bodyIrSig: solved.bodyIrSig,
           bodyFormantHz: solved.bodyFormantHz,
           bodyFormantGainDb: solved.bodyFormantGainDb,
