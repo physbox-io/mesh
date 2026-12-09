@@ -227,6 +227,7 @@ describe('scaling acoustic bodies', () => {
       ...clarinet.windInstrument!, boreLengthM: 0.6, mouthRadiusM: 0.01, bellRadiusM: 0.04,
     };
     clarinet.tunedPitchHz = 196;
+    const origHoleDiamMm = clarinet.windInstrument!.toneholeJoints![0].diameterMm!;
     const cornet = at(wind.nodes, 'brass_bugle_horn');
     cornet.children[0].joints[0].pos = [0.1, 0.2, 0.3];
     load(wind);
@@ -236,7 +237,7 @@ describe('scaling acoustic bodies', () => {
     expect(c.windInstrument!.boreLengthM).toBeCloseTo(1.2, 9);
     expect(c.windInstrument!.mouthRadiusM).toBeCloseTo(0.02, 9);
     expect(c.windInstrument!.bellRadiusM).toBeCloseTo(0.08, 9);
-    expect(c.windInstrument!.toneholeJoints![0].diameterMm).toBeCloseTo(24, 9);
+    expect(c.windInstrument!.toneholeJoints![0].diameterMm).toBeCloseTo(origHoleDiamMm * 2, 9);
     expect(c.tunedPitchHz).toBeUndefined();
 
     scaleNodeTree('brass_bugle_horn', 2, 3, 4);
