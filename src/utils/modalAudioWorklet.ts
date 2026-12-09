@@ -1476,10 +1476,13 @@ export function postWorkletWindSilence(ctx: AudioContext | null): void {
   for (const slot of bank.slots) {
     if (slot.workletNode) {
       slot.wgActive = false;
+      slot.lastReflIr = null;
       slot.workletNode.port.postMessage({ type: 'SILENCE' });
     }
+    slot.wgGain.gain.cancelScheduledValues(now);
+    slot.wgGain.gain.setValueAtTime(0, now);
     slot.voiceGain.gain.cancelScheduledValues(now);
-    slot.voiceGain.gain.setTargetAtTime(0, now, 0.010);
+    slot.voiceGain.gain.setValueAtTime(0, now);
     slot.noiseGain.gain.cancelScheduledValues(now);
     slot.noiseGain.gain.setTargetAtTime(0, now, 0.009);
     slot.puffDepth.gain.cancelScheduledValues(now);

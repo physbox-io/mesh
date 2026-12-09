@@ -124,6 +124,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
         // Something in this scene can break: have the cutter loaded before it does.
         if (anyNode(state.sceneGraph.nodes, canShatter)) prewarmFractureWorker();
       } else {
+        silenceAllLiveAcoustics();
         getPhysicsWorkerClient().setPlaying(false);
       }
       return { isPlaying };

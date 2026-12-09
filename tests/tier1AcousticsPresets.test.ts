@@ -163,6 +163,7 @@ describe('Tier 1 Acoustics Showcase Presets', () => {
     expect(diffGeoms.some((g) => g.name === 'labium_window')).toBe(true);
 
     const closedBore = extractBoreWaveguide(ocarina, {})!;
+    const oneOpenBore = extractBoreWaveguide(ocarina, { oca_hole_4: 0.0095 })!;
     const openBore = extractBoreWaveguide(ocarina, {
       oca_hole_1: 0.0095,
       oca_hole_2: 0.0095,
@@ -174,8 +175,12 @@ describe('Tier 1 Acoustics Showcase Presets', () => {
     expect(closedBore.nonTubularKind).toBe('globular_cavity');
     expect(closedBore.reflectionIr).toBeInstanceOf(Float32Array);
     expect(closedBore.reflectionIr!.length).toBe(512);
+    // All-closed root must sit cleanly in soprano ocarina register (>= 420 Hz) with smooth step to 1st open hole
+    expect(closedBore.resonantModesHz[0]).toBeGreaterThanOrEqual(420);
+    expect(oneOpenBore.resonantModesHz[0]).toBeGreaterThan(closedBore.resonantModesHz[0] * 1.05);
+    expect(oneOpenBore.resonantModesHz[0]).toBeLessThan(closedBore.resonantModesHz[0] * 1.45);
     expect(openBore.boreMode).toBe('reflection');
-    expect(openBore.resonantModesHz[0]).toBeGreaterThan(closedBore.resonantModesHz[0] * 1.25);
+    expect(openBore.resonantModesHz[0]).toBeGreaterThan(closedBore.resonantModesHz[0] * 1.35);
 
     const sim = await simulate(ceramicOcarinaPreset);
     try {

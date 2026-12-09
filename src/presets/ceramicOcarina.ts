@@ -14,10 +14,10 @@ import type { SceneGraph, SceneNode } from '../types/scene';
  *   passive reflection IR r[n] inside `windBoreProcessor.js`.
  */
 export const ceramicOcarinaPreset: SceneGraph = (() => {
-  const rx = 0.052;
-  const ry = 0.034;
-  const rz = 0.029;
-  const padHalfH = 0.0022;
+  const rx = 0.044;
+  const ry = 0.028;
+  const rz = 0.024;
+  const padHalfH = 0.0020;
 
   // Compute exact outer ellipsoid surface z at each fingerhole (x, y)
   const surfZ = (x: number, y: number): number => {
@@ -25,11 +25,13 @@ export const ceramicOcarinaPreset: SceneGraph = (() => {
     return rz * Math.sqrt(Math.max(0.08, 1 - u));
   };
 
+  // Musical soprano sweet-potato ocarina: graduated fingerholes so opening 0..4 holes
+  // steps smoothly through a bright musical pentatonic phrase (no weirdly deep root drop).
   const holeSpecs = [
-    { id: 'oca_pad_1', joint: 'oca_hole_1', x: -0.024, y: 0.006, diaMm: 7.4, frac: (-0.024 + rx) / (2 * rx) },
-    { id: 'oca_pad_2', joint: 'oca_hole_2', x: -0.008, y: -0.004, diaMm: 7.8, frac: (-0.008 + rx) / (2 * rx) },
-    { id: 'oca_pad_3', joint: 'oca_hole_3', x: 0.008, y: 0.005, diaMm: 8.2, frac: (0.008 + rx) / (2 * rx) },
-    { id: 'oca_pad_4', joint: 'oca_hole_4', x: 0.024, y: -0.004, diaMm: 8.8, frac: (0.024 + rx) / (2 * rx) },
+    { id: 'oca_pad_1', joint: 'oca_hole_1', x: -0.020, y: 0.005, diaMm: 5.0, frac: (-0.020 + rx) / (2 * rx) },
+    { id: 'oca_pad_2', joint: 'oca_hole_2', x: -0.007, y: -0.004, diaMm: 5.6, frac: (-0.007 + rx) / (2 * rx) },
+    { id: 'oca_pad_3', joint: 'oca_hole_3', x: 0.007, y: 0.004, diaMm: 6.2, frac: (0.007 + rx) / (2 * rx) },
+    { id: 'oca_pad_4', joint: 'oca_hole_4', x: 0.020, y: -0.004, diaMm: 6.8, frac: (0.020 + rx) / (2 * rx) },
   ];
 
   // Articulated cork/wood finger pads sitting flush over each real CSG hole when closed,
@@ -124,16 +126,16 @@ for (let i = 0; i < 4; i++) {
       {
         name: 'mouthpiece_spout',
         type: 'box',
-        size: [0.0095, 0.017, 0.0075],
-        pos: [-0.015, -0.036, 0.001],
+        size: [0.0085, 0.015, 0.0068],
+        pos: [-0.012, -0.030, 0.001],
         csg: 'union',
         rgba: [0.14, 0.33, 0.54, 1],
       },
-      // Hollow interior Helmholtz air cavity (~112 cm^3)
+      // Hollow interior Helmholtz air cavity (~68 cm^3 soprano ocarina)
       {
         name: 'ocarina_air_cavity',
         type: 'ellipsoid',
-        size: [rx - 0.006, ry - 0.006, rz - 0.006],
+        size: [rx - 0.005, ry - 0.005, rz - 0.005],
         pos: [0, 0, 0],
         csg: 'difference',
         rgba: [0.06, 0.10, 0.16, 1],
@@ -142,8 +144,8 @@ for (let i = 0; i < 4; i++) {
       {
         name: 'mouthpiece_windway',
         type: 'box',
-        size: [0.0045, 0.022, 0.0022],
-        pos: [-0.015, -0.037, 0.001],
+        size: [0.0042, 0.020, 0.0020],
+        pos: [-0.012, -0.031, 0.001],
         csg: 'difference',
         rgba: [0.05, 0.08, 0.12, 1],
       },
@@ -151,8 +153,8 @@ for (let i = 0; i < 4; i++) {
       {
         name: 'labium_window',
         type: 'box',
-        size: [0.0052, 0.0042, 0.012],
-        pos: [-0.015, -0.021, 0.019],
+        size: [0.0050, 0.0042, 0.011],
+        pos: [-0.012, -0.017, 0.016],
         csg: 'difference',
         rgba: [0.05, 0.08, 0.12, 1],
       },
@@ -162,7 +164,8 @@ for (let i = 0; i < 4; i++) {
     windInstrument: {
       exciter: 'flute_jet',
       breathKPa: 1.9,
-      embouchureHz: 523.25,
+      mouthRadiusM: 0.0072,
+      embouchureHz: 587.33,
       toneholeJoints: holeSpecs.map((h) => ({
         jointName: h.joint,
         axialFraction: h.frac,
