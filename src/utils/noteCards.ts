@@ -806,6 +806,41 @@ Six arch-tuned **6061 aluminum vibraphone bars** (**C4–D4–E4–G4–A4–C5*
 - Turn on **Sound** in **⚙️ Environment** and press **Run**
 - Select **Rotating Butterfly Tremolo Fans** (\`tremolo_motor_shaft\`) and vary \`vibe_tremolo_shaft\`'s actuator speed — or stop it at 0 rad/s to compare open vs closed tube sustain!`,
 
+  tuning_fork_c4: `# 🎵 Middle C Tuning Fork & Spruce Soundbox
+
+A machined **4140 steel U-shaped tuning fork** physically tuned to **Middle C (C4 = 261.63 Hz)** mounted over an open-ended **spruce Helmholtz resonance box**:
+
+1. **Off-Thread 3D Tet-FEM Modal Solver**: the multi-part steel fork is solved asynchronously in a Web Worker for genuine 3D flexural tine modes, Rayleigh radiation efficiency, frequency-dependent Q_k(ω_k), and 3D barycentric strike-position weighting.
+2. **Live WebGPU Stereo Body IR**: the hollow spruce soundbox bakes a 250 ms orthotropic stereo FDTD impulse response in the background and hot-swaps automatically.
+3. **Periodic Rubber Mallet Tap**: the pivoted rubber striker taps the upper tine every 2.8 s and retracts clear so the pure C4 fundamental rings out undamped.
+
+## Try it
+- Turn on **Sound** in **⚙️ Environment** and press **Run**
+- Change the fork's material (e.g. **Steel → Aluminum** or **Brass**) or resize the tines to hear the 3D Tet-FEM pitch shift immediately!`,
+
+  concert_guitar: `# 🎸 Acoustic Concert Guitar
+
+Six phosphor-bronze strings in **standard guitar tuning (E2–A2–D3–G3–B3–E4)** driven by the **2-polarization time-domain plucked string waveguide** through a **live WebGPU stereo FDTD spruce soundbox**:
+
+1. **Two-Stage Decay**: each string propagates coupled vertical (fast soundboard radiation) and horizontal (long sustaining) polarizations with subtle beating.
+2. **Kirchhoff–Carrier Pitch Droop**: strong plucks sharpen the initial transient pitch proportionally to string deflection energy before relaxing cleanly to nominal pitch.
+3. **Low-Action Fretboard Buzz**: the bass **E2/A2** strings use lower action height (\`actionHeightMm\`), adding subtle authentic fret buzz on forte sweeps.
+
+## Try it
+- Turn on **Sound** in **⚙️ Environment** and press **Run**
+- Watch the subtle **Baking stereo IR** pill as the WebGPU orthotropic body IR upgrades live mid-strum, or pluck individual strings directly in the viewport!`,
+
+  ceramic_ocarina: `# 🪈 Ceramic Ocarina (3D Reflection-Function Wind)
+
+A globular **glazed ceramic sweet-potato ocarina** synthesized via a **512-tap causal passive 3D reflection impulse response** r[n] = IFFT((Z_in(ω) - Z_0)/(Z_in(ω) + Z_0)) coupled sample-by-sample to a flute/labium jet exciter:
+
+1. **Non-Tubular 3D Cavity Acoustics**: unlike 1D flutes or clarinets, a globular ocarina resonates as a 3D Helmholtz chamber whose pitch depends on total open fingerhole area rather than bore length.
+2. **Live Crossfaded Fingerholes**: four articulated finger pads open and close sequentially through a melody phrase, smoothly crossfading r[n] inside \`windBoreProcessor.js\`.
+
+## Try it
+- Turn on **Sound** in **⚙️ Environment** and press **Run**
+- Lift or close individual **Finger Pads** (\`oca_hole_1\`–\`oca_hole_4\`) with your mouse to play custom Helmholtz intervals live!`,
+
   hydrostatic_flotation: `# ⛵ Self-Righting Buoy, Skiff & Flooding Cup
 
 Four demonstrations of **exact clipped-triangle Archimedes hydrostatics** and **inverse auto-balance (\`Stand / Spin / Float\`)** inside a bounded **Glass Aquarium Tank** (80% water fill):

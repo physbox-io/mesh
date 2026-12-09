@@ -30,6 +30,9 @@ import { windInstrumentsPreset } from './windInstruments';
 import { percussionKitPreset } from './percussionKit';
 import { singingBowlFrictionPreset } from './singingBowlFriction';
 import { vibraphoneResonatorsPreset } from './vibraphoneResonators';
+import { tuningForkC4Preset } from './tuningForkC4';
+import { concertGuitarPreset } from './concertGuitar';
+import { ceramicOcarinaPreset } from './ceramicOcarina';
 import { hydrostaticFlotationPreset } from './hydrostaticFlotation';
 import { flagInWindPreset } from './flagInWind';
 import { spaghettiBridgePreset, spaghettiTowersPreset } from './spaghetti';
@@ -3627,6 +3630,27 @@ export const PRESETS = {
     scene: vibraphoneResonatorsPreset,
     sound: true,
     camera: { position: [0.28, -0.58, 0.46], target: [0, -0.02, 0.24] } satisfies PresetCamera,
+  },
+  tuning_fork_c4: {
+    name: 'Middle C Tuning Fork & Soundbox',
+    emoji: '🎵',
+    scene: tuningForkC4Preset,
+    sound: true,
+    camera: { position: [0.16, -0.26, 0.20], target: [0.01, 0, 0.10] } satisfies PresetCamera,
+  },
+  concert_guitar: {
+    name: 'Acoustic Concert Guitar',
+    emoji: '🎸',
+    scene: concertGuitarPreset,
+    sound: true,
+    camera: { position: [0.28, -0.38, 0.28], target: [0, 0, 0.05] } satisfies PresetCamera,
+  },
+  ceramic_ocarina: {
+    name: 'Ceramic Ocarina (3D Cavity Wind)',
+    emoji: '🪈',
+    scene: ceramicOcarinaPreset,
+    sound: true,
+    camera: { position: [0.14, -0.20, 0.16], target: [0, 0, 0.055] } satisfies PresetCamera,
   },
   hydrostatic_flotation: {
     name: 'Self-Righting Buoy, Skiff & Flooding Cup',
