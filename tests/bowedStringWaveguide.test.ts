@@ -169,8 +169,9 @@ describe('BowedStringProcessor (2x-oversampled MSW + Friedlander-Keller waveguid
     expect(earlyTailRms).toBeGreaterThan(bowRms * 0.10);
     expect(lateTailRms).toBeLessThan(earlyTailRms);
 
-    // SILENCE immediately zeros state
+    // SILENCE fades cleanly to exact zero (~8 ms de-click ramp)
     proc.port.onmessage?.({ data: { type: 'SILENCE' } });
+    renderSamples(proc, 512);
     const silentPcm = renderSamples(proc, 512);
     expect(rmsOf(silentPcm, 0, silentPcm.length)).toBe(0);
 
