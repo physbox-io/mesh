@@ -19,6 +19,19 @@
 // ---------------------------------------------------------------------------
 
 import type { SceneGeom, SceneJoint, SceneNode, WindExciterKind, WindInstrumentSpec } from '../types/scene';
+import {
+  cavityReferenceImpedance,
+  characteristicImpedance,
+  computeBranchedHornImpedance,
+  computeHelmholtzCavityImpedance,
+  computeReflectionIrFromImpedance,
+  computeTmmReflectionIr,
+  DEFAULT_REFLECTION_TAPS,
+  extractImpedanceResonancePeaks,
+  type BranchedHornBranch,
+  type BranchedHornParams,
+  type HelmholtzCavityParams,
+} from './acoustics/boreReflectionIr';
 import { PairMemo } from './arrayMemo';
 
 const SPEED_OF_SOUND_WARM_AIR = 349; // m/s at ~28 °C breath temperature
@@ -86,6 +99,14 @@ export interface BoreWaveguideModel {
   muteFactor?: number;
   /** Acoustic air-leak fraction from unpadded sculpted/cut side breaches [0..1]. */
   breachFactor?: number;
+  /** Waveguide solver mode: 'kl_ladder' for 1D tubular bores, 'reflection' for non-tubular 3D cavities. */
+  boreMode?: 'kl_ladder' | 'reflection';
+  /** Classification of non-tubular 3D cavity when `boreMode === 'reflection'`. */
+  nonTubularKind?: 'globular_cavity' | 'branched_horn' | 'sculpted_chamber';
+  /** Causal, passivity-verified reflection impulse response r[n] (256-512 taps) for non-tubular 3D cavities. */
+  reflectionIr?: Float32Array;
+  /** Mouthpiece characteristic wave impedance Z_0 = rho * c / S_mouth (Pa*s/m^3). */
+  characteristicImpedanceZ0?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1003,6 +1024,8 @@ interface AxialBoreSlice {
   maxCoord: number;
   lengthM: number;
   hasHollowFoldedMesh: boolean;
+  hasGlobularPrimitive: boolean;
+  branchSegments: { lengthM: number; radiusM: number; axis: [number, number, number] }[];
   muteFactor: number;
   radiiAtStations: (nStations: number) => number[];
   transverseHoles: { axialFraction: number; radiusM: number; wallM: number }[];
@@ -1238,6 +1261,22 @@ function inspectNodeBoreGeometry(node: SceneNode): AxialBoreSlice {
     }
   }
 
+  const hasGlobularPrimitive = positives.some((g) => g.type === 'sphere' || g.type === 'ellipsoid');
+  const branchSegments: { lengthM: number; radiusM: number; axis: [number, number, number] }[] = [];
+  for (const g of positives) {
+    if (g.type === 'cylinder' || g.type === 'capsule') {
+      const axis = cylinderUnitAxis(g);
+      const len = g.fromto && g.fromto.length >= 6
+        ? Math.hypot(g.fromto[3] - g.fromto[0], g.fromto[4] - g.fromto[1], g.fromto[5] - g.fromto[2])
+        : 2 * Math.abs(g.size[1] ?? 0.05);
+      const rOuter = Math.max(0.003, Math.abs(g.size[0] ?? 0.01));
+      const rInner = Math.max(0.0025, rOuter - Math.min(0.0022, rOuter * 0.22));
+      if (len > 0.03) {
+        branchSegments.push({ lengthM: len, radiusM: rInner, axis });
+      }
+    }
+  }
+
   if (primaryMeshAnalysis) {
     const prof = primaryMeshAnalysis.profileRadii;
     const meshSlice: AxialBoreSlice = {
@@ -1246,6 +1285,8 @@ function inspectNodeBoreGeometry(node: SceneNode): AxialBoreSlice {
       maxCoord: primaryMeshAnalysis.maxCoord,
       lengthM: primaryMeshAnalysis.unfoldedLengthM,
       hasHollowFoldedMesh: primaryMeshAnalysis.unfoldedLengthM > bboxLengthM * 1.35,
+      hasGlobularPrimitive,
+      branchSegments,
       muteFactor,
       radiiAtStations: (nStations: number) => {
         const out = new Array<number>(nStations);
@@ -1368,6 +1409,8 @@ function inspectNodeBoreGeometry(node: SceneNode): AxialBoreSlice {
     maxCoord,
     lengthM: bboxLengthM,
     hasHollowFoldedMesh: false,
+    hasGlobularPrimitive,
+    branchSegments,
     muteFactor,
     radiiAtStations,
     transverseHoles,
@@ -1919,7 +1962,162 @@ export function extractBoreWaveguide(
     slice.muteFactor,
   );
 
-  let resonantModesHz = tmm.peaksHz;
+  // Detect non-tubular 3D cavities (ocarinas, globular whistles, branched horns, asymmetric sculpted chambers)
+  // while keeping all standard 1D tubular bores (cylinders, cones, flared/folded brass horns) on the KL ladder.
+  const z0Mouth = characteristicImpedance(mouthRadiusM);
+  let boreMode: 'kl_ladder' | 'reflection' = 'kl_ladder';
+  let nonTubularKind: BoreWaveguideModel['nonTubularKind'];
+  let reflectionIr: Float32Array | undefined;
+  let characteristicImpedanceZ0 = z0Mouth;
+  let effectiveTmm = tmm;
+
+  const isExplicitTubular =
+    spec.exciter === 'flap_valve' ||
+    !!node.isTube ||
+    slice.hasHollowFoldedMesh ||
+    (!node.sculptEdited &&
+      spec.boreLengthM !== undefined &&
+      spec.mouthRadiusM !== undefined &&
+      spec.bellRadiusM !== undefined);
+
+  if (!isExplicitTubular) {
+    // 1. Check for diverging multi-branch horn (2+ non-coaxial branches separated by > 22 deg)
+    let hasDivergingBranches = false;
+    if (slice.branchSegments.length >= 2) {
+      for (let i = 0; i < slice.branchSegments.length && !hasDivergingBranches; i++) {
+        const a = slice.branchSegments[i].axis;
+        for (let j = i + 1; j < slice.branchSegments.length; j++) {
+          const b = slice.branchSegments[j].axis;
+          const absDot = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
+          if (absDot < 0.927) {
+            hasDivergingBranches = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // 2. Check for globular / ocarina / Helmholtz cavity (sphere/ellipsoid, compact aspect, or strong interior bulge)
+    let maxInteriorR = 0;
+    let minInteriorR = Infinity;
+    let maxOverallR = 0;
+    for (let k = 0; k < rawRadii.length; k++) {
+      const r = rawRadii[k];
+      if (r > maxOverallR) maxOverallR = r;
+      if (k >= Math.floor(rawRadii.length * 0.2) && k <= Math.floor(rawRadii.length * 0.8)) {
+        if (r > maxInteriorR) maxInteriorR = r;
+        if (r < minInteriorR) minInteriorR = r;
+      }
+    }
+    const endMaxR = Math.max(mouthRadiusM, bellRadiusM);
+    const hasInteriorBulge = maxInteriorR > endMaxR * 1.45 && maxInteriorR >= 0.012;
+    const isCompactCavity =
+      baseBoreLengthM / Math.max(1e-4, 2 * maxOverallR) < 2.8 &&
+      maxOverallR >= 0.014 &&
+      (slice.hasGlobularPrimitive || hasInteriorBulge);
+
+    // 3. Check for non-monotonic sculpted chamber (bulge + constriction inside a sculpted mesh)
+    const isNonMonotonicSculpted =
+      !!node.sculptEdited &&
+      maxInteriorR > Math.max(1e-4, minInteriorR) * 1.45 &&
+      maxInteriorR > endMaxR * 1.25;
+
+    if (hasDivergingBranches) {
+      boreMode = 'reflection';
+      nonTubularKind = 'branched_horn';
+      // Partition segments into a common stem (longest or first) + parallel branches
+      const segs = slice.branchSegments.slice().sort((a, b) => a.radiusM - b.radiusM);
+      const stemSeg = segs[0];
+      const stemLen = Math.max(0.03, stemSeg.lengthM * 0.6);
+      const branches: BranchedHornBranch[] = segs.slice(1).map((s) => ({
+        lengthM: Math.max(0.04, s.lengthM),
+        entryRadiusM: Math.max(0.003, stemSeg.radiusM),
+        exitRadiusM: Math.max(0.004, s.radiusM),
+        closedEnd: false,
+      }));
+      if (branches.length === 1) {
+        // Two diverging cylinders form a Y-junction: split the stem remainder as the second branch
+        branches.push({
+          lengthM: Math.max(0.04, stemSeg.lengthM * 0.55),
+          entryRadiusM: Math.max(0.003, stemSeg.radiusM),
+          exitRadiusM: Math.max(0.004, bellRadiusM),
+          closedEnd: false,
+        });
+      }
+      const brParams: BranchedHornParams = {
+        stemLengthM: stemLen,
+        mouthRadiusM,
+        junctionRadiusM: Math.max(mouthRadiusM, stemSeg.radiusM),
+        branches,
+        stemHoles: toneholes
+          .filter((th) => th.openAmount > 0.02)
+          .map((th) => ({
+            axialFraction: th.axialFraction,
+            radiusM: th.radiusMm / 1000,
+            openAmount: th.openAmount,
+          })),
+        muteFactor: slice.muteFactor,
+      };
+      const evalBr = (omega: number) => computeBranchedHornImpedance(omega, brParams);
+      const refl = computeReflectionIrFromImpedance(evalBr, z0Mouth, {
+        sampleRate: sr,
+        tapCount: DEFAULT_REFLECTION_TAPS,
+      });
+      reflectionIr = refl.ir;
+      characteristicImpedanceZ0 = refl.z0;
+      effectiveTmm = extractImpedanceResonancePeaks(evalBr, z0Mouth, spec.exciter === 'flute_jet');
+    } else if (slice.hasGlobularPrimitive || hasInteriorBulge || isCompactCavity) {
+      boreMode = 'reflection';
+      nonTubularKind = 'globular_cavity';
+      // Integrate internal cavity volume V = integral_0^L pi * r(s)^2 ds
+      const ds = baseBoreLengthM / Math.max(1, rawRadii.length - 1);
+      let volumeM3 = 0;
+      for (let k = 0; k + 1 < rawRadii.length; k++) {
+        const r0 = rawRadii[k];
+        const r1 = rawRadii[k + 1];
+        volumeM3 += (Math.PI * ds / 3) * (r0 * r0 + r0 * r1 + r1 * r1);
+      }
+      const effMouthR = spec.mouthRadiusM ?? Math.min(mouthRadiusM, Math.max(0.004, maxOverallR * 0.28));
+      const cavParams: HelmholtzCavityParams = {
+        volumeM3: Math.max(1e-5, volumeM3),
+        mouthRadiusM: effMouthR,
+        cavitySpanM: baseBoreLengthM,
+        exciter: spec.exciter,
+        holes: toneholes
+          .filter((th) => th.openAmount > 0.02)
+          .map((th) => ({
+            radiusM: th.radiusMm / 1000,
+            openAmount: th.openAmount,
+          })),
+        exitRadiusM: bellRadiusM,
+        muteFactor: slice.muteFactor,
+      };
+      const z0Cav = cavityReferenceImpedance(cavParams);
+      const evalCav = (omega: number) => computeHelmholtzCavityImpedance(omega, cavParams);
+      const refl = computeReflectionIrFromImpedance(evalCav, z0Cav, {
+        sampleRate: sr,
+        tapCount: DEFAULT_REFLECTION_TAPS,
+      });
+      reflectionIr = refl.ir;
+      characteristicImpedanceZ0 = refl.z0;
+      effectiveTmm = extractImpedanceResonancePeaks(evalCav, z0Cav, spec.exciter === 'flute_jet');
+    } else if (isNonMonotonicSculpted) {
+      boreMode = 'reflection';
+      nonTubularKind = 'sculpted_chamber';
+      const refl = computeTmmReflectionIr(
+        rawRadii,
+        baseBoreLengthM,
+        toneholes,
+        spec.exciter === 'flute_jet',
+        slice.muteFactor,
+        { sampleRate: sr, tapCount: DEFAULT_REFLECTION_TAPS },
+      );
+      reflectionIr = refl.ir;
+      characteristicImpedanceZ0 = refl.z0;
+    }
+  }
+
+  let resonantModesHz = effectiveTmm.peaksHz;
   if (resonantModesHz.length === 0) {
     const f1 = SPEED_OF_SOUND_WARM_AIR / ((boreShape === 'cylindrical' && spec.exciter !== 'flute_jet' ? 4 : 2) * acousticLengthM);
     resonantModesHz = boreShape === 'cylindrical' && spec.exciter !== 'flute_jet'
@@ -1946,10 +2144,14 @@ export function extractBoreWaveguide(
     boreShape,
     toneholes,
     resonantModesHz,
-    modeImpedancePeaks: tmm.peaksMag,
-    impedanceGrid: { fMin: tmm.fMin, fStep: tmm.fStep, magNorm: tmm.magNorm },
+    modeImpedancePeaks: effectiveTmm.peaksMag,
+    impedanceGrid: { fMin: effectiveTmm.fMin, fStep: effectiveTmm.fStep, magNorm: effectiveTmm.magNorm },
     muteFactor: slice.muteFactor,
     breachFactor: roundN(breachFactor, 1000),
+    boreMode,
+    nonTubularKind,
+    reflectionIr,
+    characteristicImpedanceZ0: roundN(characteristicImpedanceZ0, 100),
   };
 
   if (boreWaveguideCache.size >= MAX_BORE_WAVEGUIDE_CACHE) {

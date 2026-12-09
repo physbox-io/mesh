@@ -57,6 +57,9 @@ export interface WorkletWindVoicePayload {
   exactCells?: number;
   junctionK?: number[];
   shunts?: { cell: number; coeff: number }[];
+  boreMode?: 'kl_ladder' | 'reflection';
+  reflectionIr?: Float32Array;
+  characteristicImpedanceZ0?: number;
   bodyIr?: Float32Array<ArrayBuffer> | null;
   bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
@@ -168,6 +171,8 @@ interface NativeBowedVoiceSlot {
   lastAmplitude: number;
   lastWaveSig: string;
   lastIrSig: string;
+  lastBoreMode: 'kl_ladder' | 'reflection';
+  lastReflIr: Float32Array | null;
   osc: OscillatorNode;
   osc2: OscillatorNode;
   osc3: OscillatorNode;
@@ -221,6 +226,8 @@ interface NativeWindVoiceSlot {
   lastPitchHz: number;
   lastWaveSig: string;
   lastIrSig: string;
+  lastBoreMode: 'kl_ladder' | 'reflection';
+  lastReflIr: Float32Array | null;
   osc: OscillatorNode;
   oscPathGain: GainNode;
   wgGain: GainNode;
@@ -1059,6 +1066,8 @@ function ensureNativeWindBank(ctx: AudioContext): NativeWindBankState | null {
       lastPitchHz: 261.63,
       lastWaveSig: '',
       lastIrSig: '',
+      lastBoreMode: 'kl_ladder',
+      lastReflIr: null,
       osc,
       oscPathGain,
       wgGain,
@@ -1267,12 +1276,17 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
       slot.osc.frequency.setTargetAtTime(pitchHz, now, 0.008);
     }
 
+    const boreMode: 'kl_ladder' | 'reflection' =
+      v.boreMode === 'reflection' && (v.reflectionIr?.length ?? 0) >= 16
+        ? 'reflection'
+        : 'kl_ladder';
+
     const useWindWg =
       bank.workletState === 'ready' &&
       slot.workletNode !== null &&
       v.exciter !== 'flap_valve' &&
       coh <= 0.2 &&
-      (v.cellCount ?? 0) >= 6;
+      ((v.cellCount ?? 0) >= 6 || boreMode === 'reflection');
 
     const effBellLp2Hz = useWindWg
       ? clampAudioFreq(ctx, Math.max(bellLp2Hz * 2.5, 9500), 9500, 100)
@@ -1299,6 +1313,11 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         slot.wgGain.gain.setTargetAtTime(wgLevel, now, 0.014);
       }
       slot.wgActive = true;
+      const sendReflIr =
+        boreMode === 'reflection' &&
+        (isFreshAttack || slot.lastBoreMode !== boreMode || slot.lastReflIr !== (v.reflectionIr ?? null));
+      slot.lastBoreMode = boreMode;
+      slot.lastReflIr = boreMode === 'reflection' ? (v.reflectionIr ?? null) : null;
       slot.workletNode.port.postMessage({
         type: 'UPDATE',
         exciter: v.exciter,
@@ -1314,6 +1333,9 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         sampleRate: 48000,
         junctionK: v.junctionK ?? [],
         shunts: v.shunts ?? [],
+        boreMode,
+        ...(sendReflIr && v.reflectionIr ? { reflectionIr: v.reflectionIr } : {}),
+        ...(v.characteristicImpedanceZ0 !== undefined ? { characteristicImpedanceZ0: v.characteristicImpedanceZ0 } : {}),
         isFresh: isFreshAttack,
       });
     } else {
@@ -1636,6 +1658,8 @@ function ensureNativeBowedBank(ctx: AudioContext): NativeBowedBankState | null {
       lastAmplitude: 0,
       lastWaveSig: '',
       lastIrSig: '',
+      lastBoreMode: 'kl_ladder',
+      lastReflIr: null,
       osc,
       osc2,
       osc3,

@@ -14,6 +14,9 @@
 const MAX_BORE_CELLS = 1024;
 const MAX_JET_DELAY = 256;
 const JET_MASK = MAX_JET_DELAY - 1;
+const MAX_REFLECTION_TAPS = 512;
+const REFL_HIST_SIZE = 512;
+const REFL_HIST_MASK = REFL_HIST_SIZE - 1;
 const REF_SAMPLE_RATE = 48000;
 
 function clampFinite(v, lo, hi, fallback) {
@@ -38,6 +41,18 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     // Flute air-jet transit delay line (for authentic edge-tone / overblowing physics)
     this.jetBuf = new Float64Array(MAX_JET_DELAY);
     this.jetIdx = 0;
+
+    // Reflection-function bore mode (non-tubular 3D cavities: ocarinas, sculpted whistles, branched horns)
+    this.boreMode = 0; // 0 = kl_ladder (1D tubular), 1 = reflection (causal FIR r[n])
+    this.reflIr = new Float64Array(MAX_REFLECTION_TAPS);
+    this.reflPrevIr = new Float64Array(MAX_REFLECTION_TAPS);
+    this.reflTaps = 0;
+    this.reflPrevTaps = 0;
+    this.reflXfadeRem = 0;
+    this.reflXfadeLen = 1;
+    this.pPlusHist = new Float64Array(REFL_HIST_SIZE);
+    this.pPlusHistIdx = 0;
+    this.reflRadLp = 0;
 
     // Exciter & bore configuration
     this.active = false;
@@ -127,6 +142,10 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.shuntLp.fill(0);
     this.jetBuf.fill(0);
     this.jetIdx = 0;
+    this.pPlusHist.fill(0);
+    this.pPlusHistIdx = 0;
+    this.reflRadLp = 0;
+    this.reflXfadeRem = 0;
     this.apS1 = 0;
     this.apS2 = 0;
     this.wallLp = 0;
@@ -269,6 +288,51 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       addShuntAdmittance(c0 + 1, yTotal * frac);
     }
     this.hasShunts = anyShunt;
+
+    // Optional reflection-function bore mode for non-tubular 3D cavities (ocarinas, sculpted whistles, branched horns)
+    const wantReflection = msg.boreMode === 'reflection';
+    if (wantReflection) {
+      const srcIr = msg.reflectionIr;
+      const hasNewIr = srcIr && typeof srcIr.length === 'number' && srcIr.length >= 16;
+      if (hasNewIr) {
+        const nTaps = Math.min(MAX_REFLECTION_TAPS, srcIr.length);
+        const shouldXfade = !isFresh && this.boreMode === 1 && this.reflTaps > 0;
+        if (shouldXfade) {
+          this.reflPrevIr.set(this.reflIr.subarray(0, this.reflTaps));
+          this.reflPrevTaps = this.reflTaps;
+          this.reflXfadeLen = Math.max(32, Math.round(sr * 0.008));
+          this.reflXfadeRem = this.reflXfadeLen;
+        } else {
+          this.reflXfadeRem = 0;
+        }
+        // Strict causality (r[0] = 0) + Parseval L2 energy passivity guard (sum r[n]^2 <= 0.99)
+        this.reflIr[0] = 0;
+        let l2Sum = 0;
+        let lastActive = 1;
+        for (let m = 1; m < nTaps; m++) {
+          const v = Number.isFinite(srcIr[m]) ? srcIr[m] : 0;
+          this.reflIr[m] = v;
+          l2Sum += v * v;
+          if (Math.abs(v) > 1e-6) lastActive = m + 1;
+        }
+        if (l2Sum > 0.99) {
+          const scale = Math.sqrt(0.99 / l2Sum);
+          for (let m = 1; m < lastActive; m++) {
+            this.reflIr[m] *= scale;
+          }
+        }
+        this.reflTaps = lastActive;
+      }
+      if (this.reflTaps >= 2) {
+        this.boreMode = 1;
+      } else {
+        this.boreMode = 0;
+      }
+    } else {
+      this.boreMode = 0;
+      this.reflXfadeRem = 0;
+    }
+
     this.active = true;
   }
 
@@ -331,15 +395,205 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     const bellReflGain = -(0.955 - 0.055 * this.muteFactor);
 
     const fOpenEst = sr / Math.max(8, 2 * this.exactCellsScaled);
-    const reedCut =
-      exc === 0
+    const isReflMode = this.boreMode === 1 && this.reflTaps >= 2;
+    const reedCut = isReflMode
+      ? Math.min(sr * 0.38, 6500)
+      : exc === 0
         ? Math.min(sr * 0.32, 1550)
         : exc === 2
           ? Math.min(sr * 0.42, Math.max(750, Math.max(embouchureHz * 2.5, fOpenEst * 2.8)))
           : Math.min(sr * 0.35, Math.max(550, embouchureHz * 2.4));
     const alphaReed = dt / (1 / (2 * Math.PI * reedCut) + dt);
-    const alphaJetHp = Math.min(0.25, 2 * Math.PI * Math.max(45, fOpenEst * 0.35) * dt);
+    const alphaJetHp = Math.min(0.25, 2 * Math.PI * Math.max(45, (isReflMode ? embouchureHz : fOpenEst) * 0.35) * dt);
     const noiseScale = exc === 2 ? 0.048 : exc === 1 ? 0.014 : 0.012;
+
+    if (isReflMode) {
+      const reflIr = this.reflIr;
+      const reflPrevIr = this.reflPrevIr;
+      const reflTaps = this.reflTaps;
+      const reflPrevTaps = this.reflPrevTaps;
+      const pPlusHist = this.pPlusHist;
+      let histIdx = this.pPlusHistIdx;
+      let reflXfadeRem = this.reflXfadeRem;
+      const reflXfadeLen = Math.max(1, this.reflXfadeLen);
+      let reflRadLp = this.reflRadLp;
+      let breathEnv = this.breathEnv;
+      let smoothEmbHz = this.smoothEmbHz;
+      let vibPhase = this.vibPhase;
+      let reedLp = this.reedLp;
+      let cupLp = this.cupLp;
+      let lipY = this.lipY;
+      let lipV = this.lipV;
+      let prevBack = this.prevBack;
+      let lipSubLp = this.lipSubLp;
+      let jetHp = this.jetHp;
+      let jetIdx = this.jetIdx;
+      let dcX1 = this.dcX1;
+      let dcY1 = this.dcY1;
+      let energyEnv = this.energyEnv;
+
+      for (let i = 0; i < nFrames; i++) {
+        breathEnv += envAlpha * (targetBreath - breathEnv);
+        smoothEmbHz += embAlpha * (embouchureHz - smoothEmbHz);
+        vibPhase += vibInc;
+        if (vibPhase > 6.283185307179586) vibPhase -= 6.283185307179586;
+        const vib = 1 + 0.014 * Math.sin(vibPhase);
+        const pMouth = breathEnv * vib * (1 + noiseScale * this.nextNoise());
+
+        // 1. Sample-by-sample causal reflection convolution: p^-[n] = sum_{m=1}^{L-1} r[m] * p^+[n - m]
+        let pMinusNow = 0;
+        for (let m = 1; m < reflTaps; m++) {
+          pMinusNow += reflIr[m] * pPlusHist[(histIdx - m) & REFL_HIST_MASK];
+        }
+        if (reflXfadeRem > 0) {
+          let pMinusPrev = 0;
+          for (let m = 1; m < reflPrevTaps; m++) {
+            pMinusPrev += reflPrevIr[m] * pPlusHist[(histIdx - m) & REFL_HIST_MASK];
+          }
+          const xAlpha = reflXfadeRem / reflXfadeLen;
+          pMinusNow = xAlpha * pMinusPrev + (1 - xAlpha) * pMinusNow;
+          reflXfadeRem--;
+        }
+        if (!Number.isFinite(pMinusNow)) {
+          this.resetState();
+          out.fill(0, i);
+          return true;
+        }
+        if (pMinusNow > 2.0) pMinusNow = 2.0;
+        else if (pMinusNow < -2.0) pMinusNow = -2.0;
+
+        // 2. Couple p^-[n] directly to nonlinear reed / brass lip / flute jet exciter
+        reedLp += alphaReed * (pMinusNow - reedLp);
+        let pIn0 = 0;
+        let radiated = 0;
+
+        if (exc === 0) {
+          const dp = pMouth - reedLp;
+          let rReed = -0.42 + 1.95 * dp;
+          if (rReed < -0.95) rReed = -0.95;
+          else if (rReed > 0.98) rReed = 0.98;
+          pIn0 = pMouth - rReed * dp;
+          const pCav = 0.5 * (pIn0 + pMinusNow);
+          reflRadLp += bellAlpha * (pCav - reflRadLp);
+          radiated = (pCav - reflRadLp) * 1.15 + 0.58 * reflRadLp;
+        } else if (exc === 1) {
+          const omegaLip = 2 * Math.PI * (smoothEmbHz * 0.94);
+          const omegaLipSq = omegaLip * omegaLip;
+          const dampLip = omegaLip / 14.0;
+          const alphaSubHp = Math.min(0.30, dt * 2 * Math.PI * (smoothEmbHz * 0.45));
+          lipSubLp += alphaSubHp * (reedLp - lipSubLp);
+          const lipBack = reedLp - 0.52 * lipSubLp;
+          const dBackRate = (lipBack - prevBack) / Math.max(1e-5, omegaLip * dt);
+          prevBack = lipBack;
+
+          let flowSum = 0;
+          for (let sub = 0; sub < 2; sub++) {
+            const vNorm = lipV / Math.max(50, omegaLip);
+            const drive =
+              0.22 * pMouth +
+              0.34 * lipBack +
+              0.24 * vNorm * pMouth * (1 - 0.85 * lipY * lipY) +
+              0.06 * dBackRate;
+            const acc =
+              omegaLipSq * (drive - lipY) -
+              dampLip * lipV -
+              omegaLipSq * 0.12 * lipY * lipY * lipY;
+            lipV += dtHalf * acc;
+            lipY += dtHalf * lipV;
+            if (lipY < -1.2) {
+              lipY = -1.2;
+              lipV *= -0.15;
+            } else if (lipY > 1.3) {
+              lipY = 1.3;
+              lipV *= -0.15;
+            }
+            const lipOpen = Math.max(0, 0.24 + 0.85 * lipY);
+            const dp = pMouth - 0.58 * lipBack;
+            flowSum += 0.5 * lipOpen * Math.tanh(dp * 1.65) * 0.82;
+          }
+          pIn0 = 0.84 * lipBack + flowSum;
+          const pCav = 0.5 * (pIn0 + pMinusNow);
+          reflRadLp += bellAlpha * (pCav - reflRadLp);
+          const rawRad = (pCav - reflRadLp) * 1.15 + 0.58 * reflRadLp;
+          const alphaCup = Math.min(0.45, dt * 2 * Math.PI * (smoothEmbHz * 4.5));
+          cupLp += alphaCup * (rawRad + 0.36 * flowSum - cupLp);
+          radiated = cupLp;
+        } else {
+          // Ocarina / sculpted whistle air-jet across a short labium coupled to 3D cavity reflection function.
+          // Phase-balanced highpass (0.22 * f_emb, +12.4 deg lead) + short labium jet transit (~1/16 period,
+          // weighted -11 deg lag) suppresses DC/sub-Helmholtz fingerhole blow-through with ~0 deg net phase shift!
+          const alphaReflJetHp = Math.min(0.18, 2 * Math.PI * Math.max(40, smoothEmbHz * 0.22) * dt);
+          jetHp += alphaReflJetHp * (pMinusNow - jetHp);
+          const acBore = pMinusNow - jetHp;
+          const jetDelaySamples = Math.max(
+            2,
+            Math.min(24, Math.round(sr / Math.max(120, smoothEmbHz * 14))),
+          );
+          this.jetBuf[jetIdx] = acBore;
+          const delayedAc = this.jetBuf[(jetIdx - jetDelaySamples) & JET_MASK];
+          jetIdx = (jetIdx + 1) & JET_MASK;
+
+          const uJet = (0.62 * acBore + 0.38 * delayedAc) * (1.85 + 0.85 * pMouth) + 0.065 * pMouth * this.nextNoise();
+          const jet = -pMouth * 0.74 * Math.tanh(uJet * 1.45);
+          pIn0 = -0.78 * acBore + jet;
+          // At labium/cavity resonance R(w0) ~ -1, volume velocity p^+ - p^- is the antinode that radiates!
+          const uFlow = 0.5 * (pIn0 - pMinusNow);
+          reflRadLp += bellAlpha * (uFlow - reflRadLp);
+          radiated = (uFlow - reflRadLp) * 0.85 + 0.72 * reflRadLp;
+        }
+
+        if (!Number.isFinite(pIn0)) {
+          this.resetState();
+          out.fill(0, i);
+          return true;
+        }
+        if (pIn0 > 1.6) pIn0 = 1.6;
+        else if (pIn0 < -1.6) pIn0 = -1.6;
+
+        // 3. Push outgoing wave p^+[n] into ring buffer
+        pPlusHist[histIdx] = pIn0;
+        histIdx = (histIdx + 1) & REFL_HIST_MASK;
+
+        // 4. DC blocker + C^1 soft-knee limiter
+        const dcOut = radiated - dcX1 + dcR * dcY1;
+        dcX1 = radiated;
+        dcY1 = Math.abs(dcOut) < 1e-20 ? 0 : dcOut;
+        if (!Number.isFinite(dcOut)) {
+          this.resetState();
+          out.fill(0, i);
+          return true;
+        }
+
+        const outGain = exc === 0 ? 3.2 : exc === 1 ? 3.4 : 1.5;
+        const scaled = dcOut * outGain;
+        energyEnv = 0.9985 * energyEnv + 0.0015 * (scaled * scaled);
+        const absS = Math.abs(scaled);
+        out[i] = absS > 0.78 ? Math.sign(scaled) * (0.78 + 0.20 * Math.tanh((absS - 0.78) / 0.20)) : scaled;
+      }
+
+      this.pPlusHistIdx = histIdx;
+      this.reflXfadeRem = reflXfadeRem;
+      this.reflRadLp = reflRadLp;
+      this.breathEnv = breathEnv;
+      this.smoothEmbHz = smoothEmbHz;
+      this.vibPhase = vibPhase;
+      this.reedLp = reedLp;
+      this.cupLp = cupLp;
+      this.lipY = lipY;
+      this.lipV = lipV;
+      this.prevBack = prevBack;
+      this.lipSubLp = lipSubLp;
+      this.jetHp = jetHp;
+      this.jetIdx = jetIdx;
+      this.dcX1 = dcX1;
+      this.dcY1 = dcY1;
+      this.energyEnv = energyEnv;
+
+      if (this.targetBreath < 0.001 && this.breathEnv < 0.0005 && this.energyEnv < 1e-8) {
+        this.active = false;
+      }
+      return true;
+    }
 
     let pPlus = this.pPlus;
     let pMinus = this.pMinus;

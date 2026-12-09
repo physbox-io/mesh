@@ -697,6 +697,9 @@ function syncLiveWindAudio() {
       exactCells: bore?.exactCells,
       junctionK: bore?.junctionK ?? [],
       bellCutoffHz: bore?.bellCutoffHz ?? 1500,
+      boreMode: bore?.boreMode,
+      reflectionIr: bore?.reflectionIr,
+      characteristicImpedanceZ0: bore?.characteristicImpedanceZ0,
       shunts: (bore?.toneholes ?? [])
         .filter((th) => th.openAmount > 0.05)
         .map((th) => ({ cell: th.cellIndex, coeff: th.shuntCoeff * th.openAmount })),

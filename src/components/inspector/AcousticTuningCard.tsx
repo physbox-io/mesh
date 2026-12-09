@@ -341,6 +341,9 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
         exactCells: windBore.exactCells,
         junctionK: windBore.junctionK,
         bellCutoffHz: windBore.bellCutoffHz,
+        boreMode: windBore.boreMode,
+        reflectionIr: windBore.reflectionIr,
+        characteristicImpedanceZ0: windBore.characteristicImpedanceZ0,
         shunts: windBore.toneholes
           .filter((t) => t.openAmount > 0.05)
           .map((t) => ({ cell: t.cellIndex, coeff: t.shuntCoeff * t.openAmount })),
