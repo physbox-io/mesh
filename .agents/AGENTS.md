@@ -39,3 +39,13 @@
 - **Guard User-Placed Features Against Overlaps & Disabled-State Side Effects**:
   - When two user-placed features can collide (e.g. `sprue_at_mm` and `riser_at_mm`), check clearance and warn if they overlap or leave an unprintable/unrammable wall.
   - Gate optional feature overrides behind their enable flag (e.g. `riserWanted`) so disabled features never silently steer other geometry.
+
+## 6. Acoustics, instrument presets & audio lifecycle
+- **Never Fake Instrument Geometry**: Every acoustic instrument preset must use real physical 3D geometry — hollow CSG chambers (`csgEnabled: true`), real CSG fingerholes/soundholes/windways/labium windows, and finger pads/keys aligned to the exact CSG hole coordinates (never solid primitives with decorative floating pucks). Exclude mouthpiece/windway/labium CSG cuts from side-breach detection and keep padded-hole deduplication tight (`~0.035` axial tolerance) so genuine unpadded breaches still leak.
+- **Verify Actual Audio Parameters Across All Playing States**: When authoring or modifying acoustic presets or solvers, write tests that assert real synthesis outputs — not just compilation:
+  - For struck/Tet-FEM resonators, verify `resolveTwoBodyImpact` yields audible fundamental gain, physical RT80 `decaySec`, `radiationScale`, and coupled `bodyIr` (watch for $\sqrt{\sigma_k}$ pressure vs $\sigma_k$ power normalization, downstream `decaySec` clamps in `voiceSympathyPool.ts` / `modalAudioProcessor.js`, and soft spherical `plastic` mallet `tauC` spectral zeros).
+  - For wind instruments, measure `extractBoreWaveguide` across **every** fingering/key state (`0..N` open holes) to confirm `breachFactor === 0`, monotonic pitch progression, and no accidental octave jump to a higher chamber mode.
+- **Gate Play-Start on Acoustic Bakes & Silence Synchronously on Stop**:
+  - Do not start stepping physics in `togglePlay()` (or worker-recycle resume paths) while WebGPU stereo IR bakes or off-thread 3D Tet-FEM jobs are still pending (`hasPendingAcousticBakes()`).
+  - Stopping or pausing the simulation must call `silenceAllLiveAcoustics()` synchronously and immediately zero both `wgGain` and `voiceGain` (never rely solely on async store subscribers or slow `setTargetAtTime` ramps for continuous wind/bowed voices).
+- **Parallel Adversarial Review Before Push**: For multi-file physics/acoustics changes, run a read-only reviewer subagent in parallel with tests to catch cross-module integration gaps (e.g., new voice banks missing live IR hot-swap or play-gate bypasses).
