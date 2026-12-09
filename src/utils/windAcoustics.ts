@@ -1936,6 +1936,12 @@ export function extractBoreWaveguide(
 
   let breachFactor = 0;
   for (const h of slice.transverseHoles) {
+    // If a carved CSG fingerhole is directly covered by an authored padded key / fingerpad,
+    // let the pad's live `openAmount` govern it instead of double-counting as an unpadded leak.
+    const coveredByPad = toneholes.some(
+      (th) => !th.fromGeometry && Math.abs(th.axialFraction - h.axialFraction) < 0.035,
+    );
+    if (coveredByPad) continue;
     const cellIdx = Math.max(1, Math.min(cellCount - 2, Math.round(h.axialFraction * (cellCount - 1))));
     const rBore = cellRadii[cellIdx] ?? 0.0075;
     const tEff = h.wallM + 1.5 * h.radiusM;

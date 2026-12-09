@@ -46,8 +46,14 @@ import { solveAeroAcousticVoice, solveClothSnapPulse } from '../utils/aeroAcoust
 import { solveContactFrictionVoice } from '../utils/contactFrictionAcoustics';
 import { resolveExternalTubeResonator } from '../utils/resonatorAcoustics';
 import { type VibroAcousticIRResult } from '../utils/solidAcoustics3D';
-import { getHighResBodyIrVersion, resolveBestVibroAcousticIR } from '../utils/acoustics/fdtdBodyIrGpu';
+import {
+  getHighResBodyIrVersion,
+  hasPendingAcousticsIrBakes,
+  resolveBestVibroAcousticIR,
+  waitForPendingAcousticsIrBakes,
+} from '../utils/acoustics/fdtdBodyIrGpu';
 import { getTetFemCacheVersion } from '../utils/acoustics/tetFemModal';
+import { tetFemJobsPending, waitForPendingTetFemJobs } from '../utils/tetFemWorkerClient';
 import {
   resolveBodyWorldPosMuJoCo,
   resolveSpatialAcousticParams,
@@ -199,7 +205,19 @@ function cancelDeferredPrewarm(): void {
  * first and deferring generic rigid bodies across 6 ms idle slices so Play and
  * mid-play Sound-ON never stall the main thread).
  */
-export function prewarmSceneAcousticIRs(nodes: SceneNode[]): void {
+export function hasPendingAcousticBakes(): boolean {
+  return hasPendingAcousticsIrBakes() || tetFemJobsPending() > 0;
+}
+
+export async function waitForPendingAcousticBakes(timeoutMs = 8000): Promise<void> {
+  if (!hasPendingAcousticBakes()) return;
+  await Promise.all([
+    waitForPendingAcousticsIrBakes(timeoutMs),
+    waitForPendingTetFemJobs(timeoutMs),
+  ]);
+}
+
+export function prewarmSceneAcousticIRs(nodes: SceneNode[], kickAllNow = false): void {
   cancelDeferredPrewarm();
   if (!useSoundStore.getState().soundEnabled || !nodes?.length) return;
   let hasDynamicOrInstrument = false;
@@ -267,7 +285,7 @@ export function prewarmSceneAcousticIRs(nodes: SceneNode[]): void {
   let cursor = 0;
   while (cursor < allTasks.length) {
     allTasks[cursor++]();
-    if (cursor < allTasks.length && performance.now() - tStart >= SYNC_PREWARM_BUDGET_MS) {
+    if (!kickAllNow && cursor < allTasks.length && performance.now() - tStart >= SYNC_PREWARM_BUDGET_MS) {
       break;
     }
   }
@@ -860,7 +878,8 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           !!n.acousticString ||
           !!n.acousticMembrane ||
           !!n.nonlinearPlate ||
-          !!n.resonatorTube);
+          !!n.resonatorTube ||
+          inferAcousticMaterial(n).qualityQ >= 400);
 
       const keyNoiseEnabled = useSoundStore.getState().keyNoiseEnabled;
       for (const ev of events) {

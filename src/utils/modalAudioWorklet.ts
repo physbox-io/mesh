@@ -1734,6 +1734,7 @@ function ensureBowedHotSwapSubscription(): void {
     const irLeft = ev.vibroIr.irLeft ?? ev.vibroIr.ir;
     if (!irLeft || irLeft.length === 0 || !ev.vibroIr.signature) return;
     hotSwapActiveBowedBodyIr(ev.stringNodeId, irLeft, ev.vibroIr.signature, ev.vibroIr.irRight ?? null);
+    hotSwapActivePluckedBodyIr(ev.stringNodeId, irLeft, ev.vibroIr.signature, ev.vibroIr.irRight ?? null);
   });
 }
 
@@ -1774,6 +1775,46 @@ export function hotSwapActiveBowedBodyIr(
     slot.lastIrSig = bodyIrSig;
     slot.wetBodyGain.gain.setTargetAtTime(2.35, now, 0.015);
     slot.dryWireGain.gain.setTargetAtTime(0.24, now, 0.015);
+    swapped++;
+  }
+  return swapped;
+}
+
+/**
+ * Live hot-swap of an active plucked-string waveguide slot's 3D body FIR ConvolverNode
+ * when a background WebGPU orthotropic stereo IR bake completes mid-sustain.
+ */
+export function hotSwapActivePluckedBodyIr(
+  stringNodeId: string,
+  bodyIr: Float32Array,
+  bodyIrSig: string,
+  bodyIrRight?: Float32Array | null,
+  ctx?: AudioContext | null,
+): number {
+  const targetCtx = ctx ?? lastBowedAudioCtx;
+  if (!targetCtx || !bodyIr.length || !bodyIrSig) return 0;
+  const c = targetCtx as AudioContextWithWindGraph;
+  const bank = c.__physboxNativePluckedV1;
+  if (!bank) return 0;
+  const now = finiteOr(targetCtx.currentTime, 0);
+  let swapped = 0;
+  for (let i = 0; i < bank.slots.length; i++) {
+    const slot = bank.slots[i];
+    if (slot.id !== stringNodeId) continue;
+    if (slot.lastIrSig === bodyIrSig) continue;
+    if (now >= slot.expiresAtTime) continue;
+    const nextConv = createResampledConvolver(targetCtx, bodyIr, 48000, bodyIrRight ?? null);
+    if (!nextConv) continue;
+    if (slot.bodyConvolver) {
+      try { slot.wgGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
+      try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
+    }
+    slot.bodyConvolver = nextConv;
+    slot.wgGain.connect(nextConv);
+    nextConv.connect(slot.wetBodyGain);
+    slot.lastIrSig = bodyIrSig;
+    slot.wetBodyGain.gain.setTargetAtTime(1.65, now, 0.015);
+    slot.dryWireGain.gain.setTargetAtTime(0.32, now, 0.015);
     swapped++;
   }
   return swapped;
@@ -2193,6 +2234,8 @@ export function postWorkletPluckTrigger(
   ctx: AudioContext,
   payload: WorkletPluckVoicePayload,
 ): boolean {
+  lastBowedAudioCtx = ctx;
+  ensureBowedHotSwapSubscription();
   const bank = ensureNativePluckedBank(ctx);
   if (!bank || bank.workletState !== 'ready') return false;
 

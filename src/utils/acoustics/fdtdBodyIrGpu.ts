@@ -2136,3 +2136,26 @@ export function resolveBestVibroAcousticIR(
     drivePointHostLocal,
   );
 }
+
+/** Returns true if one or more async WebGPU/CPU high-res stereo IR bakes are currently in flight. */
+export function hasPendingAcousticsIrBakes(): boolean {
+  return inFlightBakes.size > 0;
+}
+
+/**
+ * Resolves once all currently in-flight high-res stereo body IR bakes complete
+ * (including any chained bakes started before the queue drains), bounded by `timeoutMs`.
+ */
+export async function waitForPendingAcousticsIrBakes(timeoutMs = 8000): Promise<void> {
+  if (inFlightBakes.size === 0) return;
+  const deadline = nowMs() + Math.max(100, timeoutMs);
+  while (inFlightBakes.size > 0) {
+    const remaining = deadline - nowMs();
+    if (remaining <= 0) break;
+    const pending = Array.from(inFlightBakes.values());
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise<void>((resolve) => setTimeout(resolve, remaining)),
+    ]);
+  }
+}

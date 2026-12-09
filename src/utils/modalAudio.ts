@@ -625,17 +625,20 @@ function extractAudibleTetFemModes(
   }
   if (audible.length < 2) return null;
 
-  let maxRad = 0;
-  for (const a of audible) {
-    const w = Math.max(0.08, a.rad);
-    if (w > maxRad) maxRad = w;
+  // Sound pressure amplitude scales with sqrt(sigma_k) (radiation efficiency sigma_k is acoustic POWER).
+  // Combine with natural modal rolloff and normalize to unit peak so low-frequency fundamentals
+  // (tuning forks, bells, bowls) are never crushed by high-frequency ka >> 1 modes.
+  const rawGains = audible.map((a, i) => {
+    const radAmp = Math.sqrt(Math.max(0.08, a.rad));
+    return radAmp * Math.pow(i + 1, -0.55);
+  });
+  let maxGain = 1e-4;
+  for (const g of rawGains) {
+    if (g > maxGain) maxGain = g;
   }
   return {
     freqs: audible.map((a) => a.freqHz),
-    gains: audible.map((a, i) => {
-      const radNorm = Math.max(0.12, a.rad) / Math.max(1e-4, maxRad);
-      return +(radNorm * Math.pow(i + 1, -0.35)).toFixed(4);
-    }),
+    gains: rawGains.map((g) => +(g / maxGain).toFixed(4)),
     qs: audible.map((a) => a.q),
     indices: audible.map((a) => a.idx),
   };
@@ -895,10 +898,17 @@ export function estimateBodyModes(
   const contactDurationSec = Math.max(0.00038, Math.min(0.0055, 5.2 * idealHertzTau));
 
   const massKg = Math.max(0.002, section.solidVolumeM3 * rho);
-  // Effective acoustic dipole radiating width is governed by MEAN cross-sectional width along the span
+  // Effective acoustic dipole radiating width is governed by MEAN cross-sectional width along the span.
+  // For 3D Tet-FEM multi-geom solids (e.g. tuning forks), per-mode Rayleigh radiation efficiency is
+  // already folded into the mode gains, so avoid crushing overall level below 22 mm dipole width.
   const meanArea = section.solidVolumeM3 / Math.max(0.004, lMax);
   const meanWidthM = Math.min(bMid, Math.max(0.002, meanArea / Math.max(0.001, section.meanWallThicknessM * 0.85)));
-  const radiatingWidthM = section.hollowFraction >= 0.18 ? bMid : meanWidthM;
+  const radiatingWidthM =
+    section.hollowFraction >= 0.18
+      ? bMid
+      : tetFemEligibility === 'multi_geom_solid'
+        ? Math.max(0.024, bMid * 0.65, meanWidthM)
+        : meanWidthM;
 
   const mightHaveCavity =
     isJoinedPanelBox ||
@@ -914,10 +924,29 @@ export function estimateBodyModes(
     cavityCheck?.hasHollowCavity === true ||
     cavityCheck?.isOpenCupOrShell === true;
   const modes = buildWeightedModalVoices(freqs, gains, mat.qualityQ, contactDurationSec, modeVectors, undefined, rawModeQs);
-  // 3D FDTD air-cavity convolution ONLY applies to hollow soundboxes, open shells/cups, or joined panel carcasses!
-  // Solid cavity-free beams, marimba/vibraphone bars, rods, plates, and blocks radiate directly via their pure structural modes.
-  const vibroIr = includeIr ? (hasAcousticCavity ? resolveBestVibroAcousticIR(node, mat) : null) : undefined;
-  const baseIrWeight = 0.52 + 0.38 * (1 - Math.min(1, mat.qualityQ / 700));
+  // 3D FDTD air-cavity convolution applies to hollow soundboxes, open shells/cups, joined panel carcasses,
+  // OR a solid resonator (e.g. tuning fork) mounted directly atop a hollow resonance box in the scene!
+  let coupledSoundboxNode: SceneNode | null = null;
+  if (includeIr && !hasAcousticCavity && sceneNodes?.length && tetFemEligibility === 'multi_geom_solid') {
+    const nx = node.pos?.[0] ?? 0;
+    const ny = node.pos?.[1] ?? 0;
+    const nz = node.pos?.[2] ?? 0;
+    for (const cand of sceneNodes) {
+      if (cand.id === node.id || !cand.csgEnabled) continue;
+      if (!(cand.geoms ?? []).some((g) => g.csg === 'difference')) continue;
+      const cx = cand.pos?.[0] ?? 0;
+      const cy = cand.pos?.[1] ?? 0;
+      const cz = cand.pos?.[2] ?? 0;
+      if (Math.hypot(nx - cx, ny - cy) <= 0.12 && nz >= cz && nz - cz <= 0.12) {
+        coupledSoundboxNode = cand;
+        break;
+      }
+    }
+  }
+  const irHostNode = hasAcousticCavity ? node : coupledSoundboxNode;
+  const irHostMat = irHostNode === node ? mat : irHostNode ? inferAcousticMaterial(irHostNode) : mat;
+  const vibroIr = includeIr ? (irHostNode ? resolveBestVibroAcousticIR(irHostNode, irHostMat) : null) : undefined;
+  const baseIrWeight = 0.52 + 0.38 * (1 - Math.min(1, irHostMat.qualityQ / 700));
   const bodyIrGain = vibroIr ? +(baseIrWeight * vibroIr.radiationGain).toFixed(4) : undefined;
 
   return {
@@ -941,7 +970,7 @@ export function estimateBodyModes(
     ...(section.principalOrigin ? { principalOrigin: section.principalOrigin } : {}),
     massKg,
     radiatingWidthM,
-    hasAcousticCavity,
+    hasAcousticCavity: hasAcousticCavity || !!coupledSoundboxNode,
     ...(vibroIr !== undefined
       ? {
           bodyIr: vibroIr?.irLeft ?? vibroIr?.ir ?? null,
@@ -1055,9 +1084,10 @@ function buildWeightedModalVoices(
       typeof rawModeQ === 'number' && Number.isFinite(rawModeQ) && rawModeQ > 0
         ? rawModeQ
         : safeQualityQ;
-    const modeQ = baseModeQ / (1 + (modeQs ? 1.2 : 1.85) * idx * idx);
-    const rawDecay = (modeQ / (Math.PI * rawHz)) * (modeQs ? 2.8 : 6.91);
-    const decaySec = Number.isFinite(rawDecay) ? Math.max(0.016, Math.min(4.2, rawDecay)) : 0.05;
+    const isDampedSeamOrAirMode = !!modeQs && baseModeQ < 120;
+    const modeQ = baseModeQ / (1 + (isDampedSeamOrAirMode ? 1.2 : modeQs ? 0.45 : 1.85) * idx * idx);
+    const rawDecay = (modeQ / (Math.PI * rawHz)) * (isDampedSeamOrAirMode ? 2.8 : 6.91);
+    const decaySec = Number.isFinite(rawDecay) ? Math.max(0.016, Math.min(10.0, rawDecay)) : 0.05;
 
     modes.push({
       freqHz: +rawHz.toFixed(2),

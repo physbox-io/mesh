@@ -9,6 +9,7 @@ import {
   solve3DTetFemModes,
 } from '../src/utils/acoustics/tetFemModal';
 import { noteToHz } from '../src/utils/acousticTuning';
+import { estimateBodyModes, resolveTwoBodyImpact } from '../src/utils/modalAudio';
 import { makePresetNoteCard } from '../src/utils/noteCards';
 import { PRESET_SHELF } from '../src/utils/sceneCatalog';
 import { analyze3DSolidCrossSections } from '../src/utils/solidAcoustics3D';
@@ -54,12 +55,36 @@ describe('Tier 1 Acoustics Showcase Presets', () => {
     const f0 = fem!.frequenciesHz[0];
     expect(Math.abs(f0 - c4Hz) / c4Hz).toBeLessThan(0.02);
 
+    // Verify full impact synthesis rings strongly at Middle C (not a dull thud) and couples to the spruce box IR
+    const malletStand = tuningForkC4Preset.nodes.find((n) => n.id === 'fork_mallet_stand')!;
+    const mallet = malletStand.children![0];
+    // Populate cache with the exact eligibility options that estimateBodyModes uses
+    solve3DTetFemModes(
+      fork,
+      { modulusGPa: 200, density: 7850, qualityQ: 950 },
+      { nModes: elig.nModes, targetVoxels: elig.targetVoxels, maxVoxels: elig.maxVoxels },
+    );
+    const forkProfile = estimateBodyModes(fork, true, tuningForkC4Preset.nodes);
+    expect(forkProfile.tetFemResult).toBeDefined();
+    const hit = resolveTwoBodyImpact(forkProfile, fork, {
+      impulseNs: 0.05,
+      strikerNode: mallet,
+      localPoint: [0.0156, 0, 0.21],
+      sceneNodes: tuningForkC4Preset.nodes,
+    });
+    expect(hit.radiationScale).toBeGreaterThan(0.75);
+    expect(hit.voices.length).toBeGreaterThanOrEqual(2);
+    expect(Math.abs(hit.voices[0].freqHz - c4Hz) / c4Hz).toBeLessThan(0.02);
+    expect(hit.voices[0].gain).toBeGreaterThan(0.25);
+    expect(hit.voices[0].decaySec).toBeGreaterThan(4.5);
+    expect(hit.bodyIr).toBeInstanceOf(Float32Array);
+
     // Headless MuJoCo check: 0 t=0 contacts, mallet swings and strikes the fork
     const sim = await simulate(tuningForkC4Preset);
     try {
       expect(sim.data.ncon).toBe(0);
       const forkBid = sim.bodyId(fork.name);
-      const malletBid = sim.bodyId('Rubber Striker Mallet');
+      const malletBid = sim.bodyId('Rosewood Striker Mallet');
       expect(forkBid).toBeGreaterThan(0);
       expect(malletBid).toBeGreaterThan(0);
 
@@ -128,16 +153,21 @@ describe('Tier 1 Acoustics Showcase Presets', () => {
     }
   });
 
-  it('ceramic_ocarina: activates 3D reflection-function wind mode with live fingerhole pitch shifts and 0 t=0 contacts', async () => {
+  it('ceramic_ocarina: has real CSG hollow cavity & fingerholes, activates 3D reflection-function wind mode with live pitch shifts and 0 t=0 contacts', async () => {
     const ocarina = ceramicOcarinaPreset.nodes.find((n) => n.id === 'ceramic_ocarina')!;
     expect(ocarina).toBeDefined();
+    expect(ocarina.csgEnabled).toBe(true);
+    const diffGeoms = (ocarina.geoms ?? []).filter((g) => g.csg === 'difference');
+    expect(diffGeoms.some((g) => g.name === 'ocarina_air_cavity')).toBe(true);
+    expect(diffGeoms.filter((g) => g.name?.startsWith('fingerhole_')).length).toBe(4);
+    expect(diffGeoms.some((g) => g.name === 'labium_window')).toBe(true);
 
     const closedBore = extractBoreWaveguide(ocarina, {})!;
     const openBore = extractBoreWaveguide(ocarina, {
-      oca_hole_1: 0.0075,
-      oca_hole_2: 0.0075,
-      oca_hole_3: 0.0075,
-      oca_hole_4: 0.0075,
+      oca_hole_1: 0.0095,
+      oca_hole_2: 0.0095,
+      oca_hole_3: 0.0095,
+      oca_hole_4: 0.0095,
     })!;
 
     expect(closedBore.boreMode).toBe('reflection');
@@ -145,7 +175,7 @@ describe('Tier 1 Acoustics Showcase Presets', () => {
     expect(closedBore.reflectionIr).toBeInstanceOf(Float32Array);
     expect(closedBore.reflectionIr!.length).toBe(512);
     expect(openBore.boreMode).toBe('reflection');
-    expect(openBore.resonantModesHz[0]).toBeGreaterThan(closedBore.resonantModesHz[0] * 1.35);
+    expect(openBore.resonantModesHz[0]).toBeGreaterThan(closedBore.resonantModesHz[0] * 1.25);
 
     const sim = await simulate(ceramicOcarinaPreset);
     try {

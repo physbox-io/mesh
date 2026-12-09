@@ -10,7 +10,7 @@ import type { SceneGraph, SceneNode } from '../types/scene';
  * - Item 1 (Live WebGPU Stereo IR Hot-Swap): hollow open-ended spruce Helmholtz
  *   resonance box bakes an orthotropic stereo FDTD body IR in the background.
  *
- * A pivoted rubber striker mallet taps the +X tine cleanly every 2.8 s and rebounds
+ * A pivoted rosewood striker mallet taps the +X tine cleanly every 4.2 s and rebounds
  * immediately so the pure 261.63 Hz C4 fundamental rings out undamped.
  */
 export const tuningForkC4Preset: SceneGraph = (() => {
@@ -99,16 +99,16 @@ export const tuningForkC4Preset: SceneGraph = (() => {
     type: 'body',
     pos: [0.112, 0, 0.055],
     deformMaterial: 'hardwood',
-    script: `// Crisp periodic tap on the +X tine every 2.8 s, then pull well clear for pure undamped sustain
+    script: `// Crisp periodic tap on the +X tine every 4.2 s, then pull well clear for long undamped sustain
 const t = api.getTime();
-const phase = t % 2.8;
-// Brief 110 ms forward strike pulse starting at t = 0.22 s, then retract to -0.25 rad
-const strike = phase >= 0.22 && phase < 0.36;
-const target = strike ? 0.36 : -0.26;
+const phase = t % 4.2;
+// Brief 95 ms forward strike pulse starting at t = 0.22 s, then retract well clear to -0.32 rad
+const strike = phase >= 0.22 && phase < 0.315;
+const target = strike ? 0.38 : -0.32;
 const q = api.getJointPosition('mallet_swing');
 const qd = api.getJointVelocity('mallet_swing');
-const kp = strike ? 1.8 : 0.9;
-const kd = strike ? 0.012 : 0.03;
+const kp = strike ? 3.8 : 1.1;
+const kd = strike ? 0.008 : 0.04;
 api.applyJointForce('mallet_swing', kp * (target - q) - kd * qd);
 `,
     joints: [],
@@ -126,16 +126,16 @@ api.applyJointForce('mallet_swing', kp * (target - q) - kd * qd);
     children: [
       {
         id: 'fork_mallet',
-        name: 'Rubber Striker Mallet',
+        name: 'Rosewood Striker Mallet',
         type: 'body',
         pos: [0, 0, 0.055],
-        deformMaterial: 'rubber',
+        deformMaterial: 'hardwood',
         joints: [
           {
             name: 'mallet_swing',
             type: 'hinge',
             axis: [0, -1, 0],
-            damping: 0.005,
+            damping: 0.004,
             limited: true,
             range: [-35, 35],
           },
@@ -152,13 +152,15 @@ api.applyJointForce('mallet_swing', kp * (target - q) - kd * qd);
             conaffinity: 0,
           },
           {
-            // Rubber mallet head: at q=0 sits at x = 0.088 - 0.055 = +0.033 (13 mm clear of tine at +0.020)
+            // Rosewood striker mallet head: crisp ~0.7 ms contact maximally excites the 261.6 Hz C4
+            // tuning-fork fundamental while giving a natural gentle metallic attack.
             name: 'mallet_head',
             type: 'sphere',
             size: [0.011],
             pos: [-0.055, 0, 0.135],
-            mass: 0.028,
-            rgba: [0.16, 0.17, 0.19, 1],
+            mass: 0.042,
+            solref: [0.003, 0.35],
+            rgba: [0.38, 0.19, 0.11, 1],
           },
         ],
         children: [],

@@ -308,7 +308,7 @@ class ModalResonatorProcessor extends AudioWorkletProcessor {
       if (!v) continue;
       const f = v.freqHz;
       if (!(Number.isFinite(f) && f >= 20 && f < nyquist)) continue;
-      const dur = clampFinite(v.decaySec, 0.012, 6.0, 0.15);
+      const dur = clampFinite(v.decaySec, 0.012, 10.0, 0.15);
       const r = Math.exp(-9.21034037 / (dur * sr));
       const omega = (2 * Math.PI * f) / sr;
       const sinW = Math.sin(omega);

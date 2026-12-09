@@ -25,12 +25,15 @@ import {
   lastHeapBytes, setLastHeapBytes, lastScriptState, lastClothState, setLastClothState,
   onNextPaint, liveModelGraph, recycleWorker, refreshClothStateForRecycle,
   getPhysicsWorkerClient, endVoltLink, prewarmSceneAcousticIRs, silenceAllLiveAcoustics,
+  hasPendingAcousticBakes, waitForPendingAcousticBakes,
 } from './physicsEngine';
 import type { PhysicsState } from './useStore';
 import type { SliceDeps } from './sliceDeps';
 
 /** Orders recompiles so a superseded one can bow out instead of building stale state. */
 let recompileToken = 0;
+/** Cancels a pending play-start bake gate if the user pauses or resets before IR baking finishes. */
+let playGateToken = 0;
 
 /**
  * How many recompiles have been asked for and not yet landed.
@@ -103,15 +106,31 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
       // Playing hands the clock back from Volt: the two cannot both drive it.
       if (state.voltLink) endVoltLink();
       const isPlaying = !state.isPlaying;
-      // Hold simulation start until all 3D Vibro-Acoustic FIRs are ready so the first seconds never stutter.
-      if (isPlaying) prewarmSceneAcousticIRs(liveModelGraph(state).graph.nodes);
-      getPhysicsWorkerClient().setPlaying(isPlaying);
-      // Something in this scene can break: have the cutter loaded before it does.
-      if (isPlaying && anyNode(state.sceneGraph.nodes, canShatter)) prewarmFractureWorker();
+      const gateToken = ++playGateToken;
+      if (isPlaying) {
+        // Kick off all 3D stereo IR bakes & off-thread Tet-FEM jobs, and hold physics stepping
+        // until baking finishes so frame 1 plays with the full high-res IR & 3D modal solution.
+        prewarmSceneAcousticIRs(liveModelGraph(state).graph.nodes, true);
+        if (hasPendingAcousticBakes()) {
+          getPhysicsWorkerClient().setPlaying(false);
+          void waitForPendingAcousticBakes().then(() => {
+            if (playGateToken === gateToken && get().isPlaying) {
+              getPhysicsWorkerClient().setPlaying(true);
+            }
+          });
+        } else {
+          getPhysicsWorkerClient().setPlaying(true);
+        }
+        // Something in this scene can break: have the cutter loaded before it does.
+        if (anyNode(state.sceneGraph.nodes, canShatter)) prewarmFractureWorker();
+      } else {
+        getPhysicsWorkerClient().setPlaying(false);
+      }
       return { isPlaying };
     }),
 
     resetSimulation: () => {
+      playGateToken++;
       silenceAllLiveAcoustics();
       getPhysicsWorkerClient().setPlaying(false);
       // Clearing all of this before the rebuild is what puts a broken object back
@@ -453,7 +472,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
         applyBuilt(built);
         // A fresh worker starts paused. The other two recycles tell it to play;
         // this one didn't, so the simulation froze while the UI still said Play.
-        if (recycled && get().isPlaying) client.setPlaying(true);
+        if (recycled && get().isPlaying && !hasPendingAcousticBakes()) client.setPlaying(true);
       } catch (e) {
         heldClient?.resume();
         heldClient = null;
@@ -503,7 +522,7 @@ export function simulationActions({ set, get }: SliceDeps): SimulationActions {
             }
             if (!built.ok) throw new Error(explainCompileError(built.error || 'Unknown physics worker build error', xml), { cause: e });
             applyBuilt(built);
-            if (get().isPlaying) freshClient.setPlaying(true);
+            if (get().isPlaying && !hasPendingAcousticBakes()) freshClient.setPlaying(true);
             return;
           } catch (recoveryError) {
             heldClient?.resume();

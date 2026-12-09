@@ -327,6 +327,24 @@ export function requestTetFemModesOffThread(
 }
 
 /**
+ * Resolves once all currently queued/running off-thread 3D Tet-FEM jobs finish,
+ * bounded by `timeoutMs` so callers (such as play-start gating) never stall indefinitely.
+ */
+export async function waitForPendingTetFemJobs(timeoutMs = 8000): Promise<void> {
+  if (inFlightByKey.size === 0) return;
+  const deadline = Date.now() + Math.max(100, timeoutMs);
+  while (inFlightByKey.size > 0) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const pending = Array.from(inFlightByKey.values()).map((j) => j.promise);
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise<void>((resolve) => setTimeout(resolve, remaining)),
+    ]);
+  }
+}
+
+/**
  * For tests: injects a custom worker factory (or `null` to restore the default).
  * Resets any active worker, queue, and pending requests.
  */

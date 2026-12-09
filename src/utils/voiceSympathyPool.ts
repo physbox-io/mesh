@@ -683,7 +683,7 @@ function scheduleModeEnvelopeAndPitch(
   const atkDur = Math.max(0.0008, spec.bloomAttackSec ?? defaultAttackSec);
   const tStart = now + bloomDelay;
   const tAtk = tStart + atkDur;
-  const rawDur = Math.min(4.2, Math.max(atkDur + 0.018, spec.decaySec));
+  const rawDur = Math.min(10.0, Math.max(atkDur + 0.018, spec.decaySec));
   const tEnd = tStart + rawDur;
   const tauSec = Math.max(0.005, (rawDur - atkDur) / LN_10000);
   const safePeak = Math.max(0.0002, Math.min(1.35, targetPeakGain));
