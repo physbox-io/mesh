@@ -25,8 +25,10 @@
 import type { SceneNode } from '../types/scene';
 import {
   createSpatialStage,
+  type SpatialAcousticParams,
   type SpatialAudioStage,
 } from './spatialAcoustics';
+import { dampCoupledDrumVoice, dampVkPlateVoice } from './modalAudioWorklet';
 import type { AudioDampingEvent } from '../workers/physicsWorkerProtocol';
 import type { ModalVoice } from './modalAudio';
 import { evaluateNormalizedModeShape } from './solidAcoustics3D';
@@ -135,6 +137,11 @@ export interface TriggerModalImpactOptions {
   airLowpassHz?: number;
   /** Woodworth–Schlosberg interaural time difference (s; + delays right ear). */
   itdSec?: number;
+  directivityGain?: number;
+  directivityLowpassHz?: number;
+  earlyReflectionDelaySec?: number;
+  earlyReflectionGain?: number;
+  earlyReflectionLowpassHz?: number;
   /** Bottom-head snare wire rattle envelope (Starter #1). */
   snare?: SnareRattleParams;
   /** von Kármán nonlinear plate/gong crash cascade wash (Starter #4a). */
@@ -1106,7 +1113,7 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
     opts.attackTimeSec ??
     (opts.isPluck ? 0.0014 : Math.max(minMalletAttack, Math.min(0.0040, opts.tauC * 1.45)));
   const distScale = opts.distanceGain !== undefined && Number.isFinite(opts.distanceGain)
-    ? Math.max(0.02, Math.min(1.5, opts.distanceGain))
+    ? Math.max(0.005, Math.min(1.5, opts.distanceGain))
     : 1.0;
 
   // Striker-to-body contact absorption ratio η_choke in [0.25, 0.92] (0 for pure sympathetic energy injection!)
@@ -1331,7 +1338,9 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
   const wantsSpatialStage =
     (opts.pan !== undefined && Number.isFinite(opts.pan)) ||
     (opts.airLowpassHz !== undefined && Number.isFinite(opts.airLowpassHz)) ||
-    (opts.itdSec !== undefined && Number.isFinite(opts.itdSec));
+    (opts.itdSec !== undefined && Number.isFinite(opts.itdSec)) ||
+    (opts.directivityLowpassHz !== undefined && Number.isFinite(opts.directivityLowpassHz)) ||
+    (opts.earlyReflectionGain !== undefined && Number.isFinite(opts.earlyReflectionGain));
   const spatialStage: SpatialAudioStage | null = wantsSpatialStage
     ? createSpatialStage(ctx, outputBus, {
         includeGain: false,
@@ -1340,6 +1349,11 @@ export function triggerOrMutateModalVoice(opts: TriggerModalImpactOptions): Acti
           pan: opts.pan,
           airLowpassHz: opts.airLowpassHz,
           itdSec: opts.itdSec,
+          directivityGain: opts.directivityGain,
+          directivityLowpassHz: opts.directivityLowpassHz,
+          earlyReflectionDelaySec: opts.earlyReflectionDelaySec,
+          earlyReflectionGain: opts.earlyReflectionGain,
+          earlyReflectionLowpassHz: opts.earlyReflectionLowpassHz,
         },
       })
     : null;
@@ -1546,18 +1560,25 @@ export function chokeBodyVoice(
   nodeId: string,
   opts: ChokeVoiceOptions = {},
 ): boolean {
-  const targetCtx = ctx ?? lastKnownAudioCtx;
-  if (!targetCtx || !nodeId) return false;
-  const bank = banksByContext.get(targetCtx);
-  if (!bank || bank.groups.size === 0) return false;
-
-  const now = targetCtx.currentTime;
-  let chokedAny = false;
-
+  if (!nodeId) return false;
   const isGrab = (opts.mode ?? 'grab') === 'grab';
   if (!isGrab && opts.softness !== undefined && opts.softness < 0.28) {
     return false;
   }
+  const vkStrength = isGrab
+    ? 0.92
+    : Math.max(0.25, Math.min(1.0, (opts.softness ?? 0.65) * Math.tanh((opts.normalForceN ?? 1.0) * 0.8 + 0.35)));
+  const guardOpts = { isGrab, contactDurationSec: opts.contactDurationSec };
+  const targetCtx = ctx ?? lastKnownAudioCtx;
+  const vkChoked = dampVkPlateVoice(targetCtx, nodeId, vkStrength, isGrab ? 0.22 : 0.09, guardOpts);
+  const drumChoked = dampCoupledDrumVoice(targetCtx, nodeId, vkStrength, isGrab ? 0.22 : 0.09, guardOpts);
+
+  if (!targetCtx) return vkChoked || drumChoked;
+  const bank = banksByContext.get(targetCtx);
+  if (!bank || bank.groups.size === 0) return vkChoked || drumChoked;
+
+  const now = targetCtx.currentTime;
+  let chokedAny = vkChoked || drumChoked;
 
   let touchBeta: number | undefined;
   const tNode = opts.targetNode;
@@ -1722,14 +1743,21 @@ export function applyAudioDampingEvents(
   currentSimTime?: number,
 ): void {
   const targetCtx = ctx ?? lastKnownAudioCtx;
-  if (!targetCtx || !events?.length) return;
-  const bank = banksByContext.get(targetCtx);
-  if (!bank || bank.groups.size === 0) return;
+  if (!events?.length) return;
+  const bank = targetCtx ? banksByContext.get(targetCtx) : undefined;
 
   for (const ev of events) {
     if (!ev.nodeId || !(ev.dampingRate > 0) || !(ev.normalForce > 0)) continue;
     if (ev.softness !== undefined && ev.softness < 0.28) continue;
-    if (!bank.groups.has(ev.nodeId) && !bank.groups.has(`${ev.nodeId}:symp`)) continue;
+    const hasModalGroup = !!bank && (bank.groups.has(ev.nodeId) || bank.groups.has(`${ev.nodeId}:symp`));
+    if (!hasModalGroup) {
+      // Choke any active VK-Modal cymbal/gong or coupled FDTD drum worklet slot (with 60 ms resting-contact guard)
+      const vkStrength = Math.max(0.25, Math.min(1.0, (ev.softness ?? 0.65) * Math.tanh(ev.normalForce * 0.8 + 0.35)));
+      const guardOpts = { isGrab: false, contactDurationSec: ev.contactDurationSec };
+      dampVkPlateVoice(targetCtx, ev.nodeId, vkStrength, 0.09, guardOpts);
+      dampCoupledDrumVoice(targetCtx, ev.nodeId, vkStrength, 0.09, guardOpts);
+      continue;
+    }
     const targetNode = findNodeInTree(sceneNodes, ev.nodeId);
     chokeBodyVoice(targetCtx, ev.nodeId, {
       mode: 'contact',
@@ -1745,7 +1773,7 @@ export function applyAudioDampingEvents(
   }
 }
 
-/** Updates spatial pan, distance attenuation, air-absorption lowpass & ITD live on a ringing `nodeId` (Starter #6c). */
+/** Updates spatial pan, distance attenuation, air-absorption lowpass, ITD, directivity & early reflections live on a ringing `nodeId`. */
 export function updateVoiceSpatialPan(
   ctx: AudioContext | null | undefined,
   nodeId: string,
@@ -1753,6 +1781,7 @@ export function updateVoiceSpatialPan(
   distanceGain?: number,
   airLowpassHz?: number,
   itdSec?: number,
+  extra?: Partial<SpatialAcousticParams>,
 ): void {
   const targetCtx = ctx ?? lastKnownAudioCtx;
   if (!targetCtx || !nodeId) return;
@@ -1766,6 +1795,9 @@ export function updateVoiceSpatialPan(
         pan: Number.isFinite(pan) ? pan : undefined,
         airLowpassHz,
         itdSec,
+        directivityLowpassHz: extra?.directivityLowpassHz,
+        earlyReflectionDelaySec: extra?.earlyReflectionDelaySec,
+        earlyReflectionGain: extra?.earlyReflectionGain,
       },
       now,
       false,
@@ -1775,9 +1807,31 @@ export function updateVoiceSpatialPan(
     group.panner.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), now, 0.016);
   }
   if (distanceGain !== undefined && Number.isFinite(distanceGain)) {
+    const dirGain =
+      extra?.directivityGain !== undefined && Number.isFinite(extra.directivityGain)
+        ? Math.max(0.05, Math.min(1.5, extra.directivityGain))
+        : 1.0;
     cancelParam(group.master.gain, now);
-    group.master.gain.setTargetAtTime(Math.max(0.02, Math.min(1.5, distanceGain)), now, 0.016);
+    group.master.gain.setTargetAtTime(Math.max(0.005, Math.min(1.5, distanceGain * dirGain)), now, 0.016);
   }
+}
+
+/** Returns nodeIds of all currently active ringing modal voice groups for live camera spatial sync. */
+export function listActiveModalVoiceNodeIds(
+  ctx?: AudioContext | null,
+): string[] {
+  const targetCtx = ctx ?? lastKnownAudioCtx;
+  if (!targetCtx) return [];
+  const bank = banksByContext.get(targetCtx);
+  if (!bank || bank.groups.size === 0) return [];
+  const now = targetCtx.currentTime;
+  const out: string[] = [];
+  for (const [key, group] of bank.groups.entries()) {
+    if (group.expiresAtAudioTime > now) {
+      out.push(group.nodeId || key);
+    }
+  }
+  return out;
 }
 
 /** Updates rotating-vane vibraphone tremolo LFO rate/depth/occlusion live on a ringing `nodeId` (Starter #5). */

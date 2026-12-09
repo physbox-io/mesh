@@ -33,6 +33,8 @@ import {
   type SpatialAcousticParams,
   type SpatialAudioStage,
 } from './spatialAcoustics';
+import type { VkPlateWorkletPayload } from './acoustics/vkModalPlate';
+import type { CoupledDrumConfig } from './acoustics/coupledDrumFdtd';
 import { solvePlayableWindVoice } from './windAcoustics';
 
 const STUDIO_REVERB_WET_GAIN = 0.13;
@@ -3441,5 +3443,496 @@ export function postWorkletFrictionSilence(ctx: AudioContext | null): void {
     cancelParamHold(slot.tonalGain.gain, now);
     slot.tonalGain.gain.setTargetAtTime(0, now, 0.012);
     slot.wasActive = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// VK-Modal (von Kármán Cubic-Coupled Modal ODEs) AudioWorklet Pool
+// ---------------------------------------------------------------------------
+
+interface VkPlateSlot {
+  id: string;
+  worklet: AudioWorkletNode;
+  voiceGain: GainNode;
+  spatial: SpatialAudioStage;
+  lastTriggeredAtAudioTime: number;
+  expiresAtAudioTime: number;
+}
+
+interface VkPlateBank {
+  state: 'idle' | 'loading' | 'ready' | 'failed';
+  slots: Map<string, VkPlateSlot>;
+  loadPromise: Promise<boolean> | null;
+}
+
+const vkPlateBanks = new WeakMap<AudioContext, VkPlateBank>();
+let lastKnownVkAudioCtx: AudioContext | null = null;
+const MAX_VK_PLATE_SLOTS = 6;
+
+function getOrCreateVkPlateBank(ctx: AudioContext): VkPlateBank {
+  let bank = vkPlateBanks.get(ctx);
+  if (!bank) {
+    bank = { state: 'idle', slots: new Map(), loadPromise: null };
+    vkPlateBanks.set(ctx, bank);
+  }
+  return bank;
+}
+
+/** Preloads `/vkPlateProcessor.js` asynchronously so the first cymbal/gong strike uses VK-Modal. */
+export function preloadVkPlateWorklet(ctx: AudioContext | null | undefined): Promise<boolean> {
+  if (!ctx) return Promise.resolve(false);
+  lastKnownVkAudioCtx = ctx;
+  const bank = getOrCreateVkPlateBank(ctx);
+  if (bank.state === 'ready') return Promise.resolve(true);
+  if (bank.state === 'failed') return Promise.resolve(false);
+  if (bank.loadPromise) return bank.loadPromise;
+  if (
+    typeof ctx.audioWorklet?.addModule !== 'function' ||
+    typeof AudioWorkletNode !== 'function'
+  ) {
+    bank.state = 'failed';
+    return Promise.resolve(false);
+  }
+
+  bank.state = 'loading';
+  bank.loadPromise = ctx.audioWorklet
+    .addModule('/vkPlateProcessor.js')
+    .then(() => {
+      bank.state = 'ready';
+      return true;
+    })
+    .catch(() => {
+      bank.state = 'failed';
+      return false;
+    });
+  return bank.loadPromise;
+}
+
+/**
+ * Triggers a VK-Modal von Kármán plate/cymbal/gong strike on `payload.id`.
+ * Returns `true` when dispatched to the real-time SAV AudioWorklet, or `false`
+ * when the worklet is unavailable/still loading (caller falls back cleanly).
+ */
+export function triggerVkPlateStrike(
+  ctx: AudioContext | null | undefined,
+  payload: VkPlateWorkletPayload,
+  sustainSec = 4.5,
+): boolean {
+  if (!ctx || !payload?.id) return false;
+  lastKnownVkAudioCtx = ctx;
+  const bank = getOrCreateVkPlateBank(ctx);
+  if (bank.state !== 'ready') {
+    void preloadVkPlateWorklet(ctx);
+    return false;
+  }
+
+  const now = finiteOr(ctx.currentTime, 0);
+  let slot = bank.slots.get(payload.id);
+  const isFresh = !slot;
+
+  if (!slot) {
+    // Evict oldest expired (or oldest overall) slot if pool is full
+    if (bank.slots.size >= MAX_VK_PLATE_SLOTS) {
+      let evictKey: string | null = null;
+      let earliestExp = Infinity;
+      for (const [k, s] of bank.slots.entries()) {
+        if (s.expiresAtAudioTime < earliestExp) {
+          earliestExp = s.expiresAtAudioTime;
+          evictKey = k;
+        }
+      }
+      if (evictKey) {
+        const old = bank.slots.get(evictKey);
+        if (old) {
+          try { old.worklet.port.postMessage({ type: 'SILENCE' }); } catch { /* ignore */ }
+          try { old.worklet.disconnect(); } catch { /* ignore */ }
+          try { old.voiceGain.disconnect(); } catch { /* ignore */ }
+          old.spatial.disconnect();
+        }
+        bank.slots.delete(evictKey);
+      }
+    }
+
+    try {
+      const worklet = new AudioWorkletNode(ctx, 'physbox-vk-plate', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+      });
+      const voiceGain = ctx.createGain();
+      voiceGain.gain.setValueAtTime(1.0, now);
+      const bus = getSharedAcousticOutputBus(ctx);
+      const spatial = createSpatialStage(ctx, bus, {
+        includeGain: true,
+        smoothingTauSec: 0.018,
+        initial: {
+          pan: payload.pan,
+          distanceGain: payload.distanceGain,
+          airLowpassHz: payload.airLowpassHz,
+          itdSec: payload.itdSec,
+          directivityGain: payload.directivityGain,
+          directivityLowpassHz: payload.directivityLowpassHz,
+          earlyReflectionDelaySec: payload.earlyReflectionDelaySec,
+          earlyReflectionGain: payload.earlyReflectionGain,
+          earlyReflectionLowpassHz: payload.earlyReflectionLowpassHz,
+        },
+      });
+      worklet.connect(voiceGain);
+      voiceGain.connect(spatial.input);
+      slot = {
+        id: payload.id,
+        worklet,
+        voiceGain,
+        spatial,
+        lastTriggeredAtAudioTime: now,
+        expiresAtAudioTime: now + Math.max(0.6, Math.min(8.0, sustainSec)),
+      };
+      bank.slots.set(payload.id, slot);
+    } catch {
+      return false;
+    }
+  }
+
+  // Ensure voiceGain is unmuted (in case previously silenced on pause/stop)
+  cancelParamHold(slot.voiceGain.gain, now);
+  slot.voiceGain.gain.setValueAtTime(1.0, now);
+  slot.spatial.apply(
+    {
+      pan: payload.pan,
+      distanceGain: payload.distanceGain,
+      airLowpassHz: payload.airLowpassHz,
+      itdSec: payload.itdSec,
+      directivityGain: payload.directivityGain,
+      directivityLowpassHz: payload.directivityLowpassHz,
+      earlyReflectionDelaySec: payload.earlyReflectionDelaySec,
+      earlyReflectionGain: payload.earlyReflectionGain,
+      earlyReflectionLowpassHz: payload.earlyReflectionLowpassHz,
+    },
+    now,
+    isFresh,
+  );
+  slot.lastTriggeredAtAudioTime = now;
+  slot.expiresAtAudioTime = now + Math.max(0.6, Math.min(8.0, sustainSec));
+
+  try {
+    slot.worklet.port.postMessage({
+      type: 'STRIKE',
+      ...payload,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Applies physical viscoelastic choking (e.g. felt damper arm or hand grab) to a ringing VK-Modal plate. */
+export function dampVkPlateVoice(
+  ctx: AudioContext | null | undefined,
+  nodeId: string,
+  strength: number,
+  holdSec = 0.09,
+  guardOpts?: { isGrab?: boolean; contactDurationSec?: number },
+): boolean {
+  const targetCtx = ctx ?? lastKnownVkAudioCtx;
+  if (!targetCtx || !nodeId) return false;
+  const bank = vkPlateBanks.get(targetCtx);
+  const slot = bank?.slots.get(nodeId);
+  if (!slot) return false;
+  if (!guardOpts?.isGrab && guardOpts?.contactDurationSec !== undefined) {
+    const now = finiteOr(targetCtx.currentTime, 0);
+    if (now - guardOpts.contactDurationSec <= slot.lastTriggeredAtAudioTime + 0.060) {
+      return false;
+    }
+  }
+  try {
+    slot.worklet.port.postMessage({
+      type: 'DAMP',
+      strength: Math.max(0.05, Math.min(1.0, Number.isFinite(strength) ? strength : 0.65)),
+      holdSec,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Updates live camera spatialization (distance attenuation, air lowpass, pan, ITD) on a VK-Modal plate. */
+export function updateVkPlateSpatial(
+  ctx: AudioContext | null | undefined,
+  nodeId: string,
+  spatial: Partial<SpatialAcousticParams>,
+): void {
+  const targetCtx = ctx ?? lastKnownVkAudioCtx;
+  if (!targetCtx || !nodeId) return;
+  const bank = vkPlateBanks.get(targetCtx);
+  const slot = bank?.slots.get(nodeId);
+  if (!slot) return;
+  const now = finiteOr(targetCtx.currentTime, 0);
+  slot.spatial.apply(spatial, now, false);
+}
+
+/** Returns nodeIds of all currently active ringing VK-Modal plates for live spatial sync. */
+export function listActiveVkPlateNodeIds(ctx?: AudioContext | null): string[] {
+  const targetCtx = ctx ?? lastKnownVkAudioCtx;
+  if (!targetCtx) return [];
+  const bank = vkPlateBanks.get(targetCtx);
+  if (!bank || bank.slots.size === 0) return [];
+  const now = finiteOr(targetCtx.currentTime, 0);
+  const out: string[] = [];
+  for (const [id, slot] of bank.slots.entries()) {
+    if (slot.expiresAtAudioTime > now) out.push(id);
+  }
+  return out;
+}
+
+/** Synchronously silences all VK-Modal plates immediately on pause/stop/scene swap. */
+export function silenceVkPlateVoices(ctx?: AudioContext | null): void {
+  const targetCtx = ctx ?? lastKnownVkAudioCtx;
+  if (!targetCtx) return;
+  const bank = vkPlateBanks.get(targetCtx);
+  if (!bank) return;
+  const now = finiteOr(targetCtx.currentTime, 0);
+  for (const slot of bank.slots.values()) {
+    cancelParamHold(slot.voiceGain.gain, now);
+    slot.voiceGain.gain.setValueAtTime(0, now);
+    slot.expiresAtAudioTime = now;
+    try {
+      slot.worklet.port.postMessage({ type: 'SILENCE' });
+    } catch { /* ignore */ }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Two-Way Coupled 2D Membrane + 3D Cavity FDTD Drum/Timpani AudioWorklet Pool
+// ---------------------------------------------------------------------------
+
+interface CoupledDrumSlot {
+  id: string;
+  worklet: AudioWorkletNode;
+  voiceGain: GainNode;
+  spatial: SpatialAudioStage;
+  lastTriggeredAtAudioTime: number;
+  expiresAtAudioTime: number;
+}
+
+interface CoupledDrumBank {
+  state: 'idle' | 'loading' | 'ready' | 'failed';
+  slots: Map<string, CoupledDrumSlot>;
+  loadPromise: Promise<boolean> | null;
+}
+
+const coupledDrumBanks = new WeakMap<AudioContext, CoupledDrumBank>();
+let lastKnownDrumAudioCtx: AudioContext | null = null;
+const MAX_COUPLED_DRUM_SLOTS = 8;
+
+function getOrCreateCoupledDrumBank(ctx: AudioContext): CoupledDrumBank {
+  let bank = coupledDrumBanks.get(ctx);
+  if (!bank) {
+    bank = { state: 'idle', slots: new Map(), loadPromise: null };
+    coupledDrumBanks.set(ctx, bank);
+  }
+  return bank;
+}
+
+/** Preloads `/coupledDrumProcessor.js` asynchronously so the first drum/timpani hit uses coupled FDTD. */
+export function preloadCoupledDrumWorklet(ctx: AudioContext | null | undefined): Promise<boolean> {
+  if (!ctx) return Promise.resolve(false);
+  lastKnownDrumAudioCtx = ctx;
+  const bank = getOrCreateCoupledDrumBank(ctx);
+  if (bank.state === 'ready') return Promise.resolve(true);
+  if (bank.state === 'failed') return Promise.resolve(false);
+  if (bank.loadPromise) return bank.loadPromise;
+  if (
+    typeof ctx.audioWorklet?.addModule !== 'function' ||
+    typeof AudioWorkletNode !== 'function'
+  ) {
+    bank.state = 'failed';
+    return Promise.resolve(false);
+  }
+
+  bank.state = 'loading';
+  bank.loadPromise = ctx.audioWorklet
+    .addModule('/coupledDrumProcessor.js')
+    .then(() => {
+      bank.state = 'ready';
+      return true;
+    })
+    .catch(() => {
+      bank.state = 'failed';
+      return false;
+    });
+  return bank.loadPromise;
+}
+
+/**
+ * Triggers a two-way coupled membrane + 3D cavity FDTD drum/timpani strike on `nodeId`.
+ * Returns `true` when dispatched to the AudioWorklet, or `false` to fall back cleanly.
+ */
+export function triggerCoupledDrumStrike(
+  ctx: AudioContext | null | undefined,
+  nodeId: string,
+  config: CoupledDrumConfig,
+  level: number,
+  spatial?: Partial<SpatialAcousticParams>,
+  sustainSec = 3.2,
+): boolean {
+  if (!ctx || !nodeId || !config) return false;
+  lastKnownDrumAudioCtx = ctx;
+  const bank = getOrCreateCoupledDrumBank(ctx);
+  if (bank.state !== 'ready') {
+    void preloadCoupledDrumWorklet(ctx);
+    return false;
+  }
+
+  const now = finiteOr(ctx.currentTime, 0);
+  let slot = bank.slots.get(nodeId);
+  const isFresh = !slot;
+
+  if (!slot) {
+    if (bank.slots.size >= MAX_COUPLED_DRUM_SLOTS) {
+      let evictKey: string | null = null;
+      let earliestExp = Infinity;
+      for (const [k, s] of bank.slots.entries()) {
+        if (s.expiresAtAudioTime < earliestExp) {
+          earliestExp = s.expiresAtAudioTime;
+          evictKey = k;
+        }
+      }
+      if (evictKey) {
+        const old = bank.slots.get(evictKey);
+        if (old) {
+          try { old.worklet.port.postMessage({ type: 'SILENCE' }); } catch { /* ignore */ }
+          try { old.worklet.disconnect(); } catch { /* ignore */ }
+          try { old.voiceGain.disconnect(); } catch { /* ignore */ }
+          old.spatial.disconnect();
+        }
+        bank.slots.delete(evictKey);
+      }
+    }
+
+    try {
+      const worklet = new AudioWorkletNode(ctx, 'physbox-coupled-drum', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+      });
+      const voiceGain = ctx.createGain();
+      voiceGain.gain.setValueAtTime(1.0, now);
+      const bus = getSharedAcousticOutputBus(ctx);
+      const stage = createSpatialStage(ctx, bus, {
+        includeGain: true,
+        smoothingTauSec: 0.018,
+        initial: spatial ?? null,
+      });
+      worklet.connect(voiceGain);
+      voiceGain.connect(stage.input);
+      slot = {
+        id: nodeId,
+        worklet,
+        voiceGain,
+        spatial: stage,
+        lastTriggeredAtAudioTime: now,
+        expiresAtAudioTime: now + Math.max(0.5, Math.min(6.5, sustainSec)),
+      };
+      bank.slots.set(nodeId, slot);
+    } catch {
+      return false;
+    }
+  }
+
+  cancelParamHold(slot.voiceGain.gain, now);
+  slot.voiceGain.gain.setValueAtTime(1.0, now);
+  if (spatial) {
+    slot.spatial.apply(spatial, now, isFresh);
+  }
+  slot.lastTriggeredAtAudioTime = now;
+  slot.expiresAtAudioTime = now + Math.max(0.5, Math.min(6.5, sustainSec));
+
+  try {
+    slot.worklet.port.postMessage({
+      type: 'STRIKE',
+      config,
+      level: Math.max(0.01, Math.min(2.0, Number.isFinite(level) ? level : 0.7)),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Applies physical hand/felt muting to a ringing coupled FDTD drum/timpani. */
+export function dampCoupledDrumVoice(
+  ctx: AudioContext | null | undefined,
+  nodeId: string,
+  strength: number,
+  holdSec = 0.09,
+  guardOpts?: { isGrab?: boolean; contactDurationSec?: number },
+): boolean {
+  const targetCtx = ctx ?? lastKnownDrumAudioCtx;
+  if (!targetCtx || !nodeId) return false;
+  const bank = coupledDrumBanks.get(targetCtx);
+  const slot = bank?.slots.get(nodeId);
+  if (!slot) return false;
+  if (!guardOpts?.isGrab && guardOpts?.contactDurationSec !== undefined) {
+    const now = finiteOr(targetCtx.currentTime, 0);
+    if (now - guardOpts.contactDurationSec <= slot.lastTriggeredAtAudioTime + 0.060) {
+      return false;
+    }
+  }
+  try {
+    slot.worklet.port.postMessage({
+      type: 'DAMP',
+      strength: Math.max(0.05, Math.min(1.0, Number.isFinite(strength) ? strength : 0.65)),
+      holdSec,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Updates live camera spatialization (distance, directivity, early reflections, pan, ITD) on a coupled drum. */
+export function updateCoupledDrumSpatial(
+  ctx: AudioContext | null | undefined,
+  nodeId: string,
+  spatial: Partial<SpatialAcousticParams>,
+): void {
+  const targetCtx = ctx ?? lastKnownDrumAudioCtx;
+  if (!targetCtx || !nodeId) return;
+  const bank = coupledDrumBanks.get(targetCtx);
+  const slot = bank?.slots.get(nodeId);
+  if (!slot) return;
+  const now = finiteOr(targetCtx.currentTime, 0);
+  slot.spatial.apply(spatial, now, false);
+}
+
+/** Returns nodeIds of all currently active ringing coupled FDTD drums for live spatial sync. */
+export function listActiveCoupledDrumNodeIds(ctx?: AudioContext | null): string[] {
+  const targetCtx = ctx ?? lastKnownDrumAudioCtx;
+  if (!targetCtx) return [];
+  const bank = coupledDrumBanks.get(targetCtx);
+  if (!bank || bank.slots.size === 0) return [];
+  const now = finiteOr(targetCtx.currentTime, 0);
+  const out: string[] = [];
+  for (const [id, slot] of bank.slots.entries()) {
+    if (slot.expiresAtAudioTime > now) out.push(id);
+  }
+  return out;
+}
+
+/** Synchronously silences all coupled FDTD drums immediately on pause/stop/scene swap. */
+export function silenceCoupledDrumVoices(ctx?: AudioContext | null): void {
+  const targetCtx = ctx ?? lastKnownDrumAudioCtx;
+  if (!targetCtx) return;
+  const bank = coupledDrumBanks.get(targetCtx);
+  if (!bank) return;
+  const now = finiteOr(targetCtx.currentTime, 0);
+  for (const slot of bank.slots.values()) {
+    cancelParamHold(slot.voiceGain.gain, now);
+    slot.voiceGain.gain.setValueAtTime(0, now);
+    slot.expiresAtAudioTime = now;
+    try {
+      slot.worklet.port.postMessage({ type: 'SILENCE' });
+    } catch { /* ignore */ }
   }
 }

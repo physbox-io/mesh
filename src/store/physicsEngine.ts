@@ -30,9 +30,11 @@ import {
   resolveTwoBodyImpact,
   silenceAeroVoices,
   silenceBowedVoices,
+  silenceCoupledDrumVoices,
   silenceFrictionVoices,
   silenceModalVoices,
   silencePluckedVoices,
+  silenceVkPlateVoices,
   silenceWindVoices,
   triggerSympatheticStringPluck,
   updateLiveAeroVoices,
@@ -47,6 +49,12 @@ import { solveContactFrictionVoice } from '../utils/contactFrictionAcoustics';
 import { resolveExternalTubeResonator } from '../utils/resonatorAcoustics';
 import { type VibroAcousticIRResult } from '../utils/solidAcoustics3D';
 import {
+  listActiveCoupledDrumNodeIds,
+  listActiveVkPlateNodeIds,
+  updateCoupledDrumSpatial,
+  updateVkPlateSpatial,
+} from '../utils/modalAudioWorklet';
+import {
   getHighResBodyIrVersion,
   hasPendingAcousticsIrBakes,
   resolveBestVibroAcousticIR,
@@ -54,6 +62,10 @@ import {
 } from '../utils/acoustics/fdtdBodyIrGpu';
 import { getTetFemCacheVersion } from '../utils/acoustics/tetFemModal';
 import { tetFemJobsPending, waitForPendingTetFemJobs } from '../utils/tetFemWorkerClient';
+import {
+  inferSceneFloorZ,
+  inferSourceDirectivityProfile,
+} from '../utils/acoustics/roomDirectivity';
 import {
   resolveBodyWorldPosMuJoCo,
   resolveSpatialAcousticParams,
@@ -68,6 +80,7 @@ import {
 } from '../utils/stringAcoustics';
 import {
   applyAudioDampingEvents,
+  listActiveModalVoiceNodeIds,
   updateSympatheticBowedVoices,
   updateVoiceSpatialPan,
   updateVoiceTremolo,
@@ -497,6 +510,8 @@ export function silenceAllLiveAcoustics(): void {
   hadActiveBowedSympathy = false;
   activeTremoloBars.clear();
   silenceModalVoices();
+  silenceVkPlateVoices();
+  silenceCoupledDrumVoices();
   silenceWindVoices();
   silenceBowedVoices();
   silencePluckedVoices();
@@ -530,6 +545,44 @@ export const recycleWorker = () => {
  * draws on demand would otherwise miss one that arrives while the simulation
  * is stopped — a joint slider's SET_QPOS, say. See RenderOnChange in App.
  */
+let cachedSpatialRefNodes: SceneNode[] | null = null;
+let cachedSpatialRefDistM = 1.0;
+let cachedSpatialFloorZ = 0;
+
+function resolveSceneSpatialMetrics(nodes: SceneNode[]): { refDistM: number; floorZ: number } {
+  if (nodes === cachedSpatialRefNodes) {
+    return { refDistM: cachedSpatialRefDistM, floorZ: cachedSpatialFloorZ };
+  }
+  cachedSpatialRefNodes = nodes;
+  cachedSpatialFloorZ = inferSceneFloorZ(nodes);
+  if (!nodes || nodes.length === 0) {
+    cachedSpatialRefDistM = 1.0;
+    return { refDistM: 1.0, floorZ: cachedSpatialFloorZ };
+  }
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  let count = 0;
+  for (const n of nodes) {
+    const p = n.pos;
+    if (!p || p.length < 3) continue;
+    const x = Number(p[0]), y = Number(p[1]), z = Number(p[2]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    count++;
+  }
+  if (count === 0) {
+    cachedSpatialRefDistM = 1.0;
+    return { refDistM: 1.0, floorZ: cachedSpatialFloorZ };
+  }
+  const span = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+  // Typical camera framing distance is ~1.25x scene span, floored at 0.85 m so benchtop scenes
+  // sit near 1.0 m reference and zooming out immediately decays volume.
+  cachedSpatialRefDistM = Math.max(0.85, Math.min(4.0, span > 0.1 ? span * 1.25 : 1.0));
+  return { refDistM: cachedSpatialRefDistM, floorZ: cachedSpatialFloorZ };
+}
+
 function resolveNodeSpatial(
   nodeId: string,
   node?: SceneNode | null,
@@ -539,16 +592,23 @@ function resolveNodeSpatial(
   const s = store().getState();
   const camera =
     typeof window !== 'undefined' ? ((window as unknown as PhysicsWindow)._physics_camera ?? null) : null;
+  const modelLike = s.model as unknown as ModelIdMapsLike | null;
   const mjPos =
     explicitWorldPos ??
     resolveBodyWorldPosMuJoCo(
       nodeId,
-      s.model as unknown as ModelIdMapsLike | null,
+      modelLike,
       s.data,
       localPoint ?? null,
       node?.pos ?? null,
     );
-  return resolveSpatialAcousticParams(mjPos, camera);
+  const nodes = liveModelGraph(s).graph.nodes;
+  const { refDistM, floorZ } = resolveSceneSpatialMetrics(nodes);
+  const directivity = node ? inferSourceDirectivityProfile(node, s.data, modelLike) : null;
+  return resolveSpatialAcousticParams(mjPos, camera, refDistM, {
+    directivity,
+    floorZ,
+  });
 }
 
 function isWindSubtreeOrNonColliding(node: SceneNode, roots: SceneNode[]): boolean {
@@ -722,8 +782,8 @@ function syncLiveWindAudio() {
         .filter((th) => th.openAmount > 0.05)
         .map((th) => ({ cell: th.cellIndex, coeff: th.shuntCoeff * th.openAmount })),
       pan: spatial.pan,
-      distanceGain: spatial.distanceGain,
-      airLowpassHz: spatial.airLowpassHz,
+      distanceGain: spatial.distanceGain * (spatial.directivityGain ?? 1),
+      airLowpassHz: Math.min(spatial.airLowpassHz, spatial.directivityLowpassHz ?? spatial.airLowpassHz),
       itdSec: spatial.itdSec,
     });
   }
@@ -784,7 +844,56 @@ function syncLiveTremoloVoices() {
       spatial.distanceGain,
       spatial.airLowpassHz,
       spatial.itdSec,
+      spatial,
     );
+  }
+}
+
+let lastSpatialSyncMs = 0;
+
+/** Updates live camera distance attenuation, air absorption, pan, and ITD on all ringing voices. */
+function syncLiveSpatialVoices() {
+  if (!useSoundStore.getState().soundEnabled) return;
+  const now = performance.now();
+  if (now - lastSpatialSyncMs < 24) return;
+  lastSpatialSyncMs = now;
+
+  const ctx = peekSharedAudioContext();
+  const activeModalIds = listActiveModalVoiceNodeIds(ctx);
+  const activeVkIds = listActiveVkPlateNodeIds(ctx);
+  const activeDrumIds = listActiveCoupledDrumNodeIds(ctx);
+  if (activeModalIds.length === 0 && activeVkIds.length === 0 && activeDrumIds.length === 0) return;
+
+  const s = store().getState();
+  if (!s.isPlaying || !s.model || !s.data) return;
+  const nodes = liveModelGraph(s).graph.nodes;
+
+  for (const nodeId of activeModalIds) {
+    if (activeTremoloBars.has(nodeId)) continue; // already synced in syncLiveTremoloVoices
+    const node = findNode(nodes, nodeId);
+    if (!node) continue;
+    const spatial = resolveNodeSpatial(nodeId, node);
+    updateVoiceSpatialPan(
+      ctx,
+      nodeId,
+      spatial.pan,
+      spatial.distanceGain,
+      spatial.airLowpassHz,
+      spatial.itdSec,
+      spatial,
+    );
+  }
+  for (const nodeId of activeVkIds) {
+    const node = findNode(nodes, nodeId);
+    if (!node) continue;
+    const spatial = resolveNodeSpatial(nodeId, node);
+    updateVkPlateSpatial(ctx, nodeId, spatial);
+  }
+  for (const nodeId of activeDrumIds) {
+    const node = findNode(nodes, nodeId);
+    if (!node) continue;
+    const spatial = resolveNodeSpatial(nodeId, node);
+    updateCoupledDrumSpatial(ctx, nodeId, spatial);
   }
 }
 
@@ -825,6 +934,7 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
       physicsFrameListener?.();
       syncLiveWindAudio();
       syncLiveTremoloVoices();
+      syncLiveSpatialVoices();
     };
     client.onBreak = (event) => {
       // Append rather than replace: several welds can go in the same step, and
@@ -856,6 +966,11 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
             distanceGain: spatial.distanceGain,
             airLowpassHz: spatial.airLowpassHz,
             itdSec: spatial.itdSec,
+            directivityGain: spatial.directivityGain,
+            directivityLowpassHz: spatial.directivityLowpassHz,
+            earlyReflectionDelaySec: spatial.earlyReflectionDelaySec,
+            earlyReflectionGain: spatial.earlyReflectionGain,
+            earlyReflectionLowpassHz: spatial.earlyReflectionLowpassHz,
           });
         }
       }
@@ -929,6 +1044,11 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           distanceGain: spatial.distanceGain,
           airLowpassHz: spatial.airLowpassHz,
           itdSec: spatial.itdSec,
+          directivityGain: spatial.directivityGain,
+          directivityLowpassHz: spatial.directivityLowpassHz,
+          earlyReflectionDelaySec: spatial.earlyReflectionDelaySec,
+          earlyReflectionGain: spatial.earlyReflectionGain,
+          earlyReflectionLowpassHz: spatial.earlyReflectionLowpassHz,
           simTime: s.data?.time,
         });
 
@@ -1228,7 +1348,7 @@ setTimeout(() => {
         silenceAllLiveAcoustics();
       }
       if (state.draggedNodeId && state.draggedNodeId !== prev.draggedNodeId) {
-        chokeBodyVoice(null, state.draggedNodeId, { mode: 'grab' });
+        chokeBodyVoice(peekSharedAudioContext(), state.draggedNodeId, { mode: 'grab' });
         chokePluckedVoice(state.draggedNodeId);
       }
     });

@@ -963,6 +963,15 @@ export function solveMembraneImpact(
   };
 }
 
+export {
+  buildCoupledDrumConfig,
+  type CoupledDrumBuildOptions,
+  type CoupledDrumConfig,
+  type CoupledDrumWorkletDampMessage,
+  type CoupledDrumWorkletSilenceMessage,
+  type CoupledDrumWorkletStrikeMessage,
+} from './acoustics/coupledDrumFdtd';
+
 /**
  * Tunes a tensioned 2D membrane (`node.acousticMembrane`, or initializes a default mylar head
  * when called on an untagged drumhead disk) to `targetHz` by solving for isotropic line tension

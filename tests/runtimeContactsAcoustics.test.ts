@@ -769,8 +769,25 @@ describe('Slice 4 DSP Safety, Contact/Friction Excitation & Spatial Audio', () =
     // Distant source experiences inverse-distance attenuation & HF air absorption
     const farSrc = resolveSpatialAcousticParams([0.0, 9.0, 0.4], mockCamera);
     expect(farSrc.distanceGain).toBeLessThan(centerSrc.distanceGain);
-    expect(farSrc.distanceGain).toBeGreaterThanOrEqual(0.18);
+    expect(farSrc.distanceGain).toBeGreaterThanOrEqual(0.005);
+    expect(farSrc.distanceGain).toBeLessThan(0.18);
     expect(farSrc.airLowpassHz).toBeLessThan(12000);
+
+    // Zooming the camera away from a scene at the origin monotonically decays audio with distance
+    const camAt = (zM: number) => ({
+      matrixWorld: {
+        elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0.4, zM, 1],
+      },
+    });
+    const zoom1m = resolveSpatialAcousticParams([0, 0, 0.4], camAt(1.0));
+    const zoom3m = resolveSpatialAcousticParams([0, 0, 0.4], camAt(3.0));
+    const zoom10m = resolveSpatialAcousticParams([0, 0, 0.4], camAt(10.0));
+    const zoom50m = resolveSpatialAcousticParams([0, 0, 0.4], camAt(50.0));
+    expect(zoom1m.distanceGain).toBeCloseTo(1.0, 3);
+    expect(zoom3m.distanceGain).toBeLessThan(zoom1m.distanceGain * 0.45);
+    expect(zoom10m.distanceGain).toBeLessThan(zoom3m.distanceGain * 0.45);
+    expect(zoom50m.distanceGain).toBeLessThan(0.03);
+    expect(zoom50m.airLowpassHz).toBeLessThan(zoom10m.airLowpassHz);
 
     // Missing camera or NaN coordinates safely return DEFAULT_SPATIAL_PARAMS
     expect(resolveSpatialAcousticParams([0.2, 0.3, 0.4], null)).toEqual(DEFAULT_SPATIAL_PARAMS);

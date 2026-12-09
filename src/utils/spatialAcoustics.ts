@@ -16,17 +16,44 @@
 // or WebAudio StereoPannerNode is present.
 // ---------------------------------------------------------------------------
 
+import {
+  EARLY_REFLECTION_MAX_DELAY_SEC,
+  computeEarlyReflection,
+  computeSourceDirectivity,
+  type RoomEnclosureBounds,
+  type SourceDirectivityProfile,
+} from './acoustics/roomDirectivity';
+
 export interface SpatialAcousticParams {
   /** Equal-power stereo pan in [-0.78, +0.78] (- = Left, + = Right). */
   pan: number;
-  /** Scale-invariant inverse-distance amplitude multiplier in [0.18, 1.25]. */
+  /** Inverse-distance amplitude multiplier in [0.005, 1.35] (1.0 at reference distance). */
   distanceGain: number;
-  /** High-frequency air-absorption lowpass cutoff in [2800, 18000] Hz. */
+  /** High-frequency air-absorption lowpass cutoff in [1200, 18000] Hz. */
   airLowpassHz: number;
   /** Woodworth–Schlosberg spherical-head ITD in seconds (+ delays right ear for left-side source). */
   itdSec: number;
   /** Euclidean camera-to-source distance in metres. */
   distanceM: number;
+  /** Optional frequency-dependent source directivity gain multiplier. */
+  directivityGain?: number;
+  /** Optional source directivity HF beaming lowpass cutoff in Hz. */
+  directivityLowpassHz?: number;
+  /** Optional first-order image-source early-reflection delay in seconds. */
+  earlyReflectionDelaySec?: number;
+  /** Optional first-order image-source early-reflection relative gain in [0, 0.78]. */
+  earlyReflectionGain?: number;
+  /** Optional first-order early-reflection surface lowpass cutoff in Hz. */
+  earlyReflectionLowpassHz?: number;
+}
+
+export interface SpatialAcousticOptions {
+  /** Optional frequency-dependent source directivity profile. */
+  directivity?: SourceDirectivityProfile | null;
+  /** Optional MuJoCo Z height of the scene floor plane (m) for image-source early reflections. */
+  floorZ?: number;
+  /** Optional enclosing room/tabletop bounds & surface material for early reflections. */
+  enclosure?: RoomEnclosureBounds | null;
 }
 
 export interface CameraPoseLike {
@@ -51,6 +78,7 @@ const AIR_LOWPASS_MIN_HZ = 200;
 const AIR_LOWPASS_Q = 0.55;
 const ITD_MAX_DELAY_NODE_SEC = 0.01;
 const ITD_EPSILON_SEC = 1e-5;
+const EARLY_REFLECTION_GAIN_THRESHOLD = 0.01;
 
 export const DEFAULT_SPATIAL_PARAMS: Readonly<SpatialAcousticParams> = Object.freeze({
   pan: 0,
@@ -149,6 +177,8 @@ export function resolveBodyWorldPosMuJoCo(
 export function resolveSpatialAcousticParams(
   mjWorldPos: ArrayLike<number> | null | undefined,
   camera?: CameraPoseLike | null,
+  referenceDistanceM?: number,
+  options?: SpatialAcousticOptions | null,
 ): SpatialAcousticParams {
   if (!mjWorldPos || mjWorldPos.length < 3) return DEFAULT_SPATIAL_PARAMS;
   const xm = Number(mjWorldPos[0]);
@@ -203,21 +233,49 @@ export function resolveSpatialAcousticParams(
   const signSin = sinTheta > 0 ? 1 : sinTheta < 0 ? -1 : 0;
   const itdSec = Math.round(clamp(-signSin * rawItd, -0.00048, 0.00048) * 1e6) / 1e6;
 
-  // Adaptive reference distance scaled to camera framing radius (supports both 160 mm bench parts & 15 m scenes)
-  const camOriginDist = clamp(Math.sqrt(cx * cx + cy * cy + cz * cz), 0.18, 6.0);
-  const rawGain = Math.pow(camOriginDist / Math.max(0.35 * camOriginDist, distM), 0.65);
-  const distanceGain = Math.round(clamp(rawGain, 0.18, 1.25) * 10000) / 10000;
+  // Fixed scene-scale reference distance (defaults to 1.0 m; never tracks live camera-to-origin
+  // distance so zooming the camera out physically attenuates audio with 1/r inverse-distance rolloff).
+  const refDist =
+    referenceDistanceM !== undefined && Number.isFinite(referenceDistanceM) && referenceDistanceM > 0
+      ? clamp(referenceDistanceM, 0.18, 6.0)
+      : 1.0;
+  const rawGain = refDist / Math.max(refDist / 1.35, distM);
+  const distanceGain = Math.round(clamp(rawGain, 0.005, 1.35) * 10000) / 10000;
 
-  const excessDist = distM > camOriginDist ? distM - camOriginDist : 0;
-  const airLowpassHz = Math.round(clamp(18000 / (1 + 0.12 * excessDist), 2800, 18000) * 10) / 10;
+  const excessDist = distM > refDist ? distM - refDist : 0;
+  const airLowpassHz = Math.round(clamp(18000 / (1 + 0.22 * excessDist), 1200, 18000) * 10) / 10;
 
-  return {
+  const result: SpatialAcousticParams = {
     pan,
     distanceGain,
     airLowpassHz,
     itdSec,
     distanceM: Math.round(distM * 10000) / 10000,
   };
+
+  if (options) {
+    // Camera Three.js Y-up (cx, cy, cz) -> MuJoCo Z-up (cx, -cz, cy)
+    const camMj: [number, number, number] = [cx, -cz, cy];
+    const srcMj: [number, number, number] = [xm, ym, zm];
+
+    if (options.directivity) {
+      const dir = computeSourceDirectivity(srcMj, camMj, options.directivity);
+      result.directivityGain = dir.directivityGain;
+      result.directivityLowpassHz = dir.directivityLowpassHz;
+    }
+
+    if (options.floorZ !== undefined || options.enclosure) {
+      const bounds: RoomEnclosureBounds = options.enclosure
+        ? { floorZ: options.floorZ, ...options.enclosure }
+        : { floorZ: options.floorZ };
+      const er = computeEarlyReflection(srcMj, camMj, bounds);
+      result.earlyReflectionDelaySec = er.earlyDelaySec;
+      result.earlyReflectionGain = er.earlyGain;
+      result.earlyReflectionLowpassHz = er.earlyLowpassHz;
+    }
+  }
+
+  return result;
 }
 
 function safeSampleRate(ctx: AudioContext): number {
@@ -228,6 +286,33 @@ function clampAirLowpassHz(hz: number | undefined, sr: number): number {
   const maxHz = Math.max(AIR_LOWPASS_MIN_HZ, Math.min(AIR_LOWPASS_NEUTRAL_HZ, sr * 0.45));
   if (hz === undefined || !Number.isFinite(hz)) return maxHz;
   return clamp(hz, AIR_LOWPASS_MIN_HZ, maxHz);
+}
+
+function resolveCombinedGain(
+  spatial: Partial<SpatialAcousticParams> | null | undefined,
+  maxGain: number,
+): number {
+  const dGain =
+    spatial?.distanceGain !== undefined && Number.isFinite(spatial.distanceGain)
+      ? clamp(spatial.distanceGain, 0.005, maxGain)
+      : 1.0;
+  const dirGain =
+    spatial?.directivityGain !== undefined && Number.isFinite(spatial.directivityGain)
+      ? clamp(spatial.directivityGain, 0.05, 1.5)
+      : 1.0;
+  return clamp(dGain * dirGain, 0.002, maxGain);
+}
+
+function resolveCombinedLowpassHz(
+  spatial: Partial<SpatialAcousticParams> | null | undefined,
+  sr: number,
+): number {
+  const airHz = clampAirLowpassHz(spatial?.airLowpassHz, sr);
+  if (spatial?.directivityLowpassHz !== undefined && Number.isFinite(spatial.directivityLowpassHz)) {
+    const dirHz = clampAirLowpassHz(spatial.directivityLowpassHz, sr);
+    return Math.min(airHz, dirHz);
+  }
+  return airHz;
 }
 
 /**
@@ -345,16 +430,31 @@ export function createSpatialSend(
   }
   const sr = safeSampleRate(ctx);
   const pan = Number.isFinite(spatial.pan) ? clamp(spatial.pan!, -1, 1) : 0;
-  const distGain = Number.isFinite(spatial.distanceGain) ? clamp(spatial.distanceGain!, 0.05, 2.0) : 1.0;
-  const airLpHz = clampAirLowpassHz(spatial.airLowpassHz, sr);
+  const combinedGain = resolveCombinedGain(spatial, 2.0);
+  const combinedLpHz = resolveCombinedLowpassHz(spatial, sr);
+  const hasExplicitLp =
+    (spatial.airLowpassHz !== undefined && Number.isFinite(spatial.airLowpassHz)) ||
+    (spatial.directivityLowpassHz !== undefined && Number.isFinite(spatial.directivityLowpassHz));
   const airLpBypassHz = Math.min(AIR_LOWPASS_NEUTRAL_HZ - 500, sr * 0.44);
   const itdSec = Number.isFinite(spatial.itdSec) ? clamp(spatial.itdSec!, -MAX_ITD_SEC, MAX_ITD_SEC) : 0;
+  const earlyGain =
+    spatial.earlyReflectionGain !== undefined && Number.isFinite(spatial.earlyReflectionGain)
+      ? clamp(spatial.earlyReflectionGain, 0, 0.85)
+      : 0;
+  const earlyDelay =
+    spatial.earlyReflectionDelaySec !== undefined && Number.isFinite(spatial.earlyReflectionDelaySec)
+      ? clamp(spatial.earlyReflectionDelaySec, 0, EARLY_REFLECTION_MAX_DELAY_SEC)
+      : 0;
 
-  const needsGain = Math.abs(distGain - 1.0) >= 0.005 && typeof ctx.createGain === 'function';
+  const needsEarly =
+    earlyGain > EARLY_REFLECTION_GAIN_THRESHOLD &&
+    typeof ctx.createDelay === 'function' &&
+    typeof ctx.createGain === 'function';
+  const needsGain =
+    (Math.abs(combinedGain - 1.0) >= 0.005 || needsEarly) && typeof ctx.createGain === 'function';
   const needsAirLp =
-    spatial.airLowpassHz !== undefined &&
-    Number.isFinite(spatial.airLowpassHz) &&
-    airLpHz < airLpBypassHz &&
+    hasExplicitLp &&
+    combinedLpHz < airLpBypassHz &&
     typeof ctx.createBiquadFilter === 'function';
   const needsPan = Math.abs(pan) >= 0.005 && typeof ctx.createStereoPanner === 'function';
   const needsItd =
@@ -363,7 +463,7 @@ export function createSpatialSend(
     typeof ctx.createChannelSplitter === 'function' &&
     typeof ctx.createChannelMerger === 'function';
 
-  if (!needsGain && !needsAirLp && !needsPan && !needsItd) {
+  if (!needsGain && !needsAirLp && !needsPan && !needsItd && !needsEarly) {
     return { input: destination, disconnect: () => {} };
   }
 
@@ -373,6 +473,8 @@ export function createSpatialSend(
   let pannerNode: StereoPannerNode | null = null;
   let airLpNode: BiquadFilterNode | null = null;
   let gainNode: GainNode | null = null;
+  let earlyDelayNode: DelayNode | null = null;
+  let earlyGainNode: GainNode | null = null;
 
   if (needsItd) {
     itdNodes = createItdStage(ctx, head, now, itdSec);
@@ -390,11 +492,12 @@ export function createSpatialSend(
       pannerNode = null;
     }
   }
+  const postFilterHead = head;
   if (needsAirLp) {
     try {
       airLpNode = ctx.createBiquadFilter();
       airLpNode.type = 'lowpass';
-      airLpNode.frequency.setValueAtTime(airLpHz, now);
+      airLpNode.frequency.setValueAtTime(combinedLpHz, now);
       airLpNode.Q.setValueAtTime(AIR_LOWPASS_Q, now);
       airLpNode.connect(head);
       head = airLpNode;
@@ -404,8 +507,24 @@ export function createSpatialSend(
   }
   if (needsGain) {
     gainNode = ctx.createGain();
-    gainNode.gain.setValueAtTime(distGain, now);
+    gainNode.gain.setValueAtTime(combinedGain, now);
     gainNode.connect(head);
+    if (needsEarly) {
+      try {
+        earlyDelayNode = ctx.createDelay(EARLY_REFLECTION_MAX_DELAY_SEC);
+        earlyDelayNode.delayTime.setValueAtTime(earlyDelay, now);
+        earlyGainNode = ctx.createGain();
+        earlyGainNode.gain.setValueAtTime(earlyGain, now);
+        gainNode.connect(earlyDelayNode);
+        earlyDelayNode.connect(earlyGainNode);
+        earlyGainNode.connect(postFilterHead);
+      } catch {
+        try { earlyDelayNode?.disconnect(); } catch { /* ignore */ }
+        try { earlyGainNode?.disconnect(); } catch { /* ignore */ }
+        earlyDelayNode = null;
+        earlyGainNode = null;
+      }
+    }
     head = gainNode;
   }
 
@@ -413,6 +532,8 @@ export function createSpatialSend(
     input: head,
     disconnect: () => {
       try { gainNode?.disconnect(); } catch { /* ignore */ }
+      try { earlyDelayNode?.disconnect(); } catch { /* ignore */ }
+      try { earlyGainNode?.disconnect(); } catch { /* ignore */ }
       try { airLpNode?.disconnect(); } catch { /* ignore */ }
       try { pannerNode?.disconnect(); } catch { /* ignore */ }
       try { itdNodes?.splitter.disconnect(); } catch { /* ignore */ }
@@ -430,6 +551,8 @@ export interface SpatialAudioStage {
   panner: StereoPannerNode | null;
   delayL: DelayNode | null;
   delayR: DelayNode | null;
+  earlyDelay: DelayNode | null;
+  earlyGain: GainNode | null;
   apply: (
     spatial: Partial<SpatialAcousticParams>,
     now: number,
@@ -441,6 +564,7 @@ export interface SpatialAudioStage {
 /**
  * Persistent WebAudio spatialization stage
  * (`[GainNode] -> [AirLowpass] -> [StereoPannerNode] -> [ITD Split/Delay/Merge] -> target`)
+ * plus an optional parallel first-order early-reflection tap (`DelayNode -> GainNode -> head`)
  * for continuous or long-ringing voices (wind, bowed, aero, friction, modal groups).
  * Smoothly tracks live camera movement without clicks or graph reconnection.
  */
@@ -459,8 +583,8 @@ export function createSpatialStage(
   const tau = opts?.smoothingTauSec ?? 0.020;
   const init = opts?.initial ?? null;
 
-  const initGain = init && Number.isFinite(init.distanceGain) ? clamp(init.distanceGain!, 0.12, 1.6) : 1.0;
-  const initAirLp = clampAirLowpassHz(init?.airLowpassHz, sr);
+  const initGain = resolveCombinedGain(init, 1.6);
+  const initAirLp = resolveCombinedLowpassHz(init, sr);
   const initPan = init && Number.isFinite(init.pan) ? clamp(init.pan!, -1, 1) : 0;
   const initItd = init && Number.isFinite(init.itdSec) ? clamp(init.itdSec!, -MAX_ITD_SEC, MAX_ITD_SEC) : 0;
 
@@ -481,6 +605,8 @@ export function createSpatialStage(
       panner = null;
     }
   }
+
+  const postFilterHead = head;
 
   let airLowpass: BiquadFilterNode | null = null;
   if (typeof ctx.createBiquadFilter === 'function') {
@@ -504,6 +630,46 @@ export function createSpatialStage(
     head = gain;
   }
 
+  let earlyDelay: DelayNode | null = null;
+  let earlyGain: GainNode | null = null;
+  // Tap after airLowpass when present so early reflections inherit HF air/surface damping
+  const earlyTapSource: AudioNode | null = airLowpass ?? gain;
+
+  const ensureEarlyTap = (delaySec: number, tapGain: number, t: number, immediate: boolean): boolean => {
+    if (earlyDelay && earlyGain) return true;
+    if (
+      !earlyTapSource ||
+      typeof ctx.createDelay !== 'function' ||
+      typeof ctx.createGain !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      const d = ctx.createDelay(EARLY_REFLECTION_MAX_DELAY_SEC);
+      d.delayTime.setValueAtTime(clamp(delaySec, 0, EARLY_REFLECTION_MAX_DELAY_SEC), t);
+      const g = ctx.createGain();
+      // Start at 0 when lazily created mid-sustain (!immediate) so setParamSmooth ramps cleanly without a click
+      g.gain.setValueAtTime(immediate ? clamp(tapGain, 0, 0.85) : 0, t);
+      earlyTapSource.connect(d);
+      d.connect(g);
+      g.connect(postFilterHead);
+      earlyDelay = d;
+      earlyGain = g;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (
+    init &&
+    init.earlyReflectionGain !== undefined &&
+    Number.isFinite(init.earlyReflectionGain) &&
+    init.earlyReflectionGain > EARLY_REFLECTION_GAIN_THRESHOLD
+  ) {
+    ensureEarlyTap(init.earlyReflectionDelaySec ?? 0, init.earlyReflectionGain, now, true);
+  }
+
   return {
     input: head,
     gain,
@@ -511,14 +677,19 @@ export function createSpatialStage(
     panner,
     delayL: itdNodes?.delayL ?? null,
     delayR: itdNodes?.delayR ?? null,
+    get earlyDelay() {
+      return earlyDelay;
+    },
+    get earlyGain() {
+      return earlyGain;
+    },
     apply: (spatial, t, immediate = false) => {
-      if (gain && spatial.distanceGain !== undefined && Number.isFinite(spatial.distanceGain)) {
-        setParamSmooth(gain.gain, clamp(spatial.distanceGain, 0.12, 1.6), t, immediate, tau);
-      } else if (gain && spatial.distanceGain === undefined) {
-        setParamSmooth(gain.gain, 1.0, t, immediate, tau);
+      if (gain) {
+        const gVal = resolveCombinedGain(spatial, 1.6);
+        setParamSmooth(gain.gain, gVal, t, immediate, tau);
       }
       if (airLowpass) {
-        const hz = clampAirLowpassHz(spatial.airLowpassHz, sr);
+        const hz = resolveCombinedLowpassHz(spatial, sr);
         setParamSmooth(airLowpass.frequency, hz, t, immediate, tau);
       }
       if (panner) {
@@ -531,9 +702,27 @@ export function createSpatialStage(
         setParamSmooth(itdNodes.delayL.delayTime, dL, t, immediate, itdTau);
         setParamSmooth(itdNodes.delayR.delayTime, dR, t, immediate, itdTau);
       }
+      const reqEarlyGain =
+        spatial.earlyReflectionGain !== undefined && Number.isFinite(spatial.earlyReflectionGain)
+          ? clamp(spatial.earlyReflectionGain, 0, 0.85)
+          : 0;
+      const reqEarlyDelay =
+        spatial.earlyReflectionDelaySec !== undefined && Number.isFinite(spatial.earlyReflectionDelaySec)
+          ? clamp(spatial.earlyReflectionDelaySec, 0, EARLY_REFLECTION_MAX_DELAY_SEC)
+          : 0;
+      if (reqEarlyGain > EARLY_REFLECTION_GAIN_THRESHOLD) {
+        if (ensureEarlyTap(reqEarlyDelay, reqEarlyGain, t, immediate) && earlyDelay && earlyGain) {
+          setParamSmooth(earlyDelay.delayTime, reqEarlyDelay, t, immediate, Math.max(tau, 0.024));
+          setParamSmooth(earlyGain.gain, reqEarlyGain, t, immediate, tau);
+        }
+      } else if (earlyGain) {
+        setParamSmooth(earlyGain.gain, 0, t, immediate, tau);
+      }
     },
     disconnect: () => {
       try { gain?.disconnect(); } catch { /* ignore */ }
+      try { earlyDelay?.disconnect(); } catch { /* ignore */ }
+      try { earlyGain?.disconnect(); } catch { /* ignore */ }
       try { airLowpass?.disconnect(); } catch { /* ignore */ }
       try { panner?.disconnect(); } catch { /* ignore */ }
       try { itdNodes?.splitter.disconnect(); } catch { /* ignore */ }

@@ -50,8 +50,14 @@ import {
   postWorkletPluckTrigger,
   postWorkletWindSilence,
   postWorkletWindUpdate,
+  preloadCoupledDrumWorklet,
+  preloadVkPlateWorklet,
   setSharedBusSuspended,
   setStudioReverbEnabled,
+  silenceCoupledDrumVoices as silenceCoupledDrumVoicesWorklet,
+  silenceVkPlateVoices as silenceVkPlateVoicesWorklet,
+  triggerCoupledDrumStrike,
+  triggerVkPlateStrike,
   type SpatialAeroSynthParams,
   type SpatialSnapSynthParams,
   type WorkletBowedVoicePayload,
@@ -60,14 +66,20 @@ import {
 } from './modalAudioWorklet';
 import type { WorkletFrictionVoicePayload } from './contactFrictionAcoustics';
 import {
+  buildCoupledDrumConfig,
   evaluateTensionedMembrane,
   isMembraneCandidate,
   solveMembraneImpact,
+  type CoupledDrumConfig,
 } from './membraneAcoustics';
 import {
   solveVonKarmanPlateImpact,
   type NonlinearPlateCrashEnvelope,
 } from './nonlinearPlateAcoustics';
+import {
+  buildVkModalPlatePayload,
+  type VkPlateSynthesisResult,
+} from './acoustics/vkModalPlate';
 import {
   resolveExternalTubeResonator,
   type CoupledTubeResonatorResult,
@@ -236,6 +248,8 @@ export interface TwoBodyImpactResult {
   snare?: SnareRattleParams;
   crashShimmer?: CrashShimmerParams;
   crashEnvelope?: NonlinearPlateCrashEnvelope | null;
+  vkPlate?: VkPlateSynthesisResult | null;
+  coupledDrum?: CoupledDrumConfig | null;
   resonator?: CoupledTubeResonatorResult | null;
   tremolo?: TremoloModulationParams;
   pluckWaveguide?: PluckedWaveguideParams;
@@ -1141,6 +1155,13 @@ export function resolveTwoBodyImpact(
       strikerGeomName: opts.strikerGeomName,
     });
     if (mem) {
+      const coupledDrum = buildCoupledDrumConfig(targetNode, targetProfile, safeImpulseNs, {
+        sceneNodes: opts.sceneNodes,
+        localPoint: safeLocalPoint,
+        strikerNode: opts.strikerNode,
+        strikerGeomName: opts.strikerGeomName,
+        sampleRate: peekSharedAudioContext()?.sampleRate,
+      });
       const glideFrac = mem.pitchGlide.initialRatio > 0.0004 ? mem.pitchGlide.initialRatio : undefined;
       const glideTau = glideFrac ? mem.pitchGlide.glideTauSec : undefined;
       const memVoices: ModalVoiceSpec[] = mem.voices.map((v) => ({
@@ -1156,6 +1177,7 @@ export function resolveTwoBodyImpact(
         bodyIrSig: mem.bodyIrSig,
         strikerMassKg: propsB.massKg,
         bodyMassKg: mem.evaluation.profile.massKg ?? propsA.massKg,
+        ...(coupledDrum ? { coupledDrum } : {}),
         ...(mem.snareRattle
           ? {
               snare: {
@@ -1359,9 +1381,13 @@ export function resolveTwoBodyImpact(
     }
   }
 
-  // Starter #4a: von Kármán geometric nonlinearity on thin plates / cymbals / gongs
+  // Starter #4a + Item 5 VK-Modal: von Kármán geometric nonlinearity on thin plates / cymbals / gongs
   let voices: ModalVoiceSpec[] = baseVoices.map((v) => ({ ...v }));
   let crashShimmer: CrashShimmerParams | undefined;
+  const vkPlate = buildVkModalPlatePayload(targetProfile, targetNode, safeImpulseNs, {
+    tauC,
+    strikeLocalPoint: safeLocalPoint ?? null,
+  });
   const crashEnvelope = solveVonKarmanPlateImpact(targetProfile, targetNode, safeImpulseNs, tauC);
   if (crashEnvelope?.active) {
     voices = voices.map((v) => ({
@@ -1445,6 +1471,7 @@ export function resolveTwoBodyImpact(
     bodyMassKg: targetProfile.massKg ?? propsA.massKg,
     ...(crashShimmer ? { crashShimmer } : {}),
     ...(crashEnvelope ? { crashEnvelope } : {}),
+    ...(vkPlate ? { vkPlate } : {}),
     ...(resonator ? { resonator } : {}),
     ...(tremolo ? { tremolo } : {}),
   };
@@ -1524,6 +1551,8 @@ function getAudioContext(): AudioContext | null {
     win.__physboxSharedAudioCtx = sharedAudioCtx;
   }
   getOrInitModalWorklet(sharedAudioCtx);
+  void preloadVkPlateWorklet(sharedAudioCtx);
+  void preloadCoupledDrumWorklet(sharedAudioCtx);
   setSharedBusSuspended(sharedAudioCtx, false, 0.020);
   if (sharedAudioCtx.state === 'suspended') {
     void sharedAudioCtx.resume().catch(() => {});
@@ -1576,6 +1605,8 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
       if (document.visibilityState === 'hidden') {
         const ctx = peekSharedAudioContext();
         silenceModalVoices(ctx);
+        silenceVkPlateVoicesWorklet(ctx);
+        silenceCoupledDrumVoicesWorklet(ctx);
         postWorkletWindSilence(ctx);
         postWorkletBowedSilence(ctx);
         postWorkletPluckSilence(ctx);
@@ -1635,6 +1666,11 @@ export function playModalImpact(
     distanceGain?: number;
     airLowpassHz?: number;
     itdSec?: number;
+    directivityGain?: number;
+    directivityLowpassHz?: number;
+    earlyReflectionDelaySec?: number;
+    earlyReflectionGain?: number;
+    earlyReflectionLowpassHz?: number;
     simTime?: number;
   },
 ): ActiveModalVoiceGroup | null {
@@ -1706,6 +1742,59 @@ export function playModalImpact(
     }
   }
 
+  // Route nonlinear plates, cymbals & gongs to the real-time VK-Modal SAV AudioWorklet
+  // (with automatic clean fallback to the modal oscillator pool if AudioWorklet is unavailable or loading)
+  if (!isPluck && twoBodyOverride?.vkPlate) {
+    const vkHandled = triggerVkPlateStrike(
+      ctx,
+      {
+        ...twoBodyOverride.vkPlate.payload,
+        id: twoBodyOverride.nodeId ?? profile.nodeId ?? twoBodyOverride.vkPlate.payload.id,
+        level: Math.min(1.2, level * 1.45),
+        pan: twoBodyOverride.pan,
+        distanceGain: twoBodyOverride.distanceGain,
+        airLowpassHz: twoBodyOverride.airLowpassHz,
+        itdSec: twoBodyOverride.itdSec,
+        directivityGain: twoBodyOverride.directivityGain,
+        directivityLowpassHz: twoBodyOverride.directivityLowpassHz,
+        earlyReflectionDelaySec: twoBodyOverride.earlyReflectionDelaySec,
+        earlyReflectionGain: twoBodyOverride.earlyReflectionGain,
+        earlyReflectionLowpassHz: twoBodyOverride.earlyReflectionLowpassHz,
+      },
+      twoBodyOverride.vkPlate.sustainSec,
+    );
+    if (vkHandled) {
+      return null;
+    }
+  }
+
+  // Route tensioned drums & timpani to the Two-Way Coupled 2D Membrane + 3D Cavity FDTD AudioWorklet
+  // (with automatic clean fallback to the modal oscillator pool if AudioWorklet is unavailable or loading)
+  if (!isPluck && twoBodyOverride?.coupledDrum) {
+    const drumId = twoBodyOverride.nodeId ?? profile.nodeId ?? 'coupled_drum';
+    const drumHandled = triggerCoupledDrumStrike(
+      ctx,
+      drumId,
+      twoBodyOverride.coupledDrum,
+      Math.min(1.6, level * 1.55),
+      {
+        pan: twoBodyOverride.pan,
+        distanceGain: twoBodyOverride.distanceGain,
+        airLowpassHz: twoBodyOverride.airLowpassHz,
+        itdSec: twoBodyOverride.itdSec,
+        directivityGain: twoBodyOverride.directivityGain,
+        directivityLowpassHz: twoBodyOverride.directivityLowpassHz,
+        earlyReflectionDelaySec: twoBodyOverride.earlyReflectionDelaySec,
+        earlyReflectionGain: twoBodyOverride.earlyReflectionGain,
+        earlyReflectionLowpassHz: twoBodyOverride.earlyReflectionLowpassHz,
+      },
+      3.5,
+    );
+    if (drumHandled) {
+      return null;
+    }
+  }
+
   const outputBus = getSharedAcousticOutputBus(ctx);
   return triggerOrMutateModalVoice({
     ctx,
@@ -1735,6 +1824,11 @@ export function playModalImpact(
     distanceGain: twoBodyOverride?.distanceGain,
     airLowpassHz: twoBodyOverride?.airLowpassHz,
     itdSec: twoBodyOverride?.itdSec,
+    directivityGain: twoBodyOverride?.directivityGain,
+    directivityLowpassHz: twoBodyOverride?.directivityLowpassHz,
+    earlyReflectionDelaySec: twoBodyOverride?.earlyReflectionDelaySec,
+    earlyReflectionGain: twoBodyOverride?.earlyReflectionGain,
+    earlyReflectionLowpassHz: twoBodyOverride?.earlyReflectionLowpassHz,
     snare: twoBodyOverride?.snare,
     crashShimmer: twoBodyOverride?.crashShimmer,
     tremolo: twoBodyOverride?.tremolo,
@@ -1845,6 +1939,16 @@ export function updateLiveFrictionVoices(voices: WorkletFrictionVoicePayload[]):
 /** Immediately fades out all continuous contact-friction voices (on Stop, Reset, or Mute). */
 export function silenceFrictionVoices(): void {
   postWorkletFrictionSilence(peekSharedAudioContext());
+}
+
+/** Immediately silences all VK-Modal plate/cymbal/gong voices (on Stop, Reset, or Mute). */
+export function silenceVkPlateVoices(): void {
+  silenceVkPlateVoicesWorklet(peekSharedAudioContext());
+}
+
+/** Immediately silences all coupled FDTD drum/timpani voices (on Stop, Reset, or Mute). */
+export function silenceCoupledDrumVoices(): void {
+  silenceCoupledDrumVoicesWorklet(peekSharedAudioContext());
 }
 
 export type { WorkletBowedVoicePayload, WorkletFrictionVoicePayload, WorkletPluckVoicePayload };
