@@ -62,10 +62,9 @@ const physicalAttrs = (geom: SceneGeom, massless: boolean): string => {
   if (geom.mass !== undefined) attrs += ` mass="${geom.mass}"`;
   else if (massless) attrs += ` mass="0"`;
   else if (geom.density !== undefined) attrs += ` density="${geom.density}"`;
-  if (geom.role === 'visual') {
-    // A visual-only geom is drawn but must not take part in contact — the body's
-    // real colliders are elsewhere (see resolveCsgGeoms). Overrides any authored
-    // contype/conaffinity rather than merging with it: "visual" is unambiguous.
+  if (geom.role === 'visual' || geom.role === 'acoustic') {
+    // A visual-only or acoustic-exciter geom is drawn but must not take part in rigid-body
+    // contact — the body's real colliders are elsewhere (see resolveCsgGeoms).
     attrs += ` contype="0" conaffinity="0"`;
   } else {
     if (geom.contype !== undefined) attrs += ` contype="${geom.contype}"`;
@@ -364,9 +363,9 @@ export const buildNode = (node: SceneNode, worldPositions?: WorldPosMap): string
   // otherwise, so a decorative shell the size of a jar arrives as a real 27kg
   // bolted to that body. Only when something else in the body carries the mass,
   // though: MuJoCo will not accept a moving body that ends up with none at all.
-  const hasSolid = (node.geoms || []).some(g => g.role !== 'visual');
+  const hasSolid = (node.geoms || []).some(g => g.role !== 'visual' && g.role !== 'acoustic');
   const isFixed = !(node.joints && node.joints.length > 0);
-  (node.geoms || []).forEach(g => innerXml += buildGeom(g, (hasSolid || isFixed) && g.role === 'visual'));
+  (node.geoms || []).forEach(g => innerXml += buildGeom(g, (hasSolid || isFixed) && (g.role === 'visual' || g.role === 'acoustic')));
   (node.children || []).forEach(c => innerXml += buildNode(c, worldPositions));
   
   let frame = ` pos="${posStr}"`;

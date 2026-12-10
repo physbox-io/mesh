@@ -445,7 +445,7 @@ if (tCycle < 6.40) {
     geoms: [
       // Tapered ebonite mouthpiece + blonde cane reed + twin silver ligature rings
       { name: 'clar_mouthpiece', type: 'capsule', fromto: [-0.2342, 0, 0.002, -0.198, 0, 0], size: [0.0115], rgba: [0.10, 0.09, 0.10, 1] },
-      { name: 'cane_reed', type: 'box', size: [0.024, 0.0055, 0.0012], pos: [-0.222, 0, -0.0115], rgba: [0.87, 0.73, 0.40, 1], role: 'visual' },
+      { name: 'cane_reed', type: 'box', size: [0.024, 0.0055, 0.0012], pos: [-0.222, 0, -0.0115], rgba: [0.87, 0.73, 0.40, 1], role: 'acoustic' },
       { name: 'silver_ligature_1', type: 'cylinder', size: [0.0128, 0.0022], pos: [-0.214, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
       { name: 'silver_ligature_2', type: 'cylinder', size: [0.0128, 0.0022], pos: [-0.205, 0, 0], euler: [0, 90, 0], rgba: [0.88, 0.90, 0.95, 1], role: 'visual' },
       // Rich Grenadilla wood barrel + upper/lower body (true ~15 mm orchestral cylindrical clarinet bore)
@@ -567,9 +567,9 @@ if (tCycle >= 6.50 && tCycle < 12.90) {
         rgba: [0.92, 0.74, 0.25, 1],
       },
       // Turned silver-plated brass cup mouthpiece & shank seated into the leadpipe
-      { name: 'silver_mp_shank', type: 'cylinder', size: [0.0056, 0.018], pos: [-0.160, -0.014, 0.018], euler: [0, 90, 0], rgba: [0.89, 0.91, 0.95, 1], role: 'visual' },
-      { name: 'silver_mp_cup', type: 'cylinder', size: [0.0112, 0.0085], pos: [-0.182, -0.014, 0.018], euler: [0, 90, 0], rgba: [0.91, 0.93, 0.97, 1], role: 'visual' },
-      { name: 'silver_mp_rim', type: 'cylinder', size: [0.0136, 0.0025], pos: [-0.191, -0.014, 0.018], euler: [0, 90, 0], rgba: [0.93, 0.95, 0.98, 1], role: 'visual' },
+      { name: 'silver_mp_shank', type: 'cylinder', size: [0.0056, 0.018], pos: [-0.160, -0.014, 0.018], euler: [0, 90, 0], rgba: [0.89, 0.91, 0.95, 1], role: 'acoustic' },
+      { name: 'silver_mp_cup', type: 'cylinder', size: [0.0112, 0.0085], pos: [-0.182, -0.014, 0.018], euler: [0, 90, 0], rgba: [0.91, 0.93, 0.97, 1], role: 'acoustic' },
+      { name: 'silver_mp_rim', type: 'cylinder', size: [0.0136, 0.0025], pos: [-0.191, -0.014, 0.018], euler: [0, 90, 0], rgba: [0.93, 0.95, 0.98, 1], role: 'acoustic' },
       // Three vertical brass piston valve casings + valve ports + cross-braces
       { name: 'valve_casing_1', type: 'cylinder', size: [0.0092, 0.032], pos: [-0.026, -0.006, 0.000], rgba: [0.88, 0.70, 0.22, 1], role: 'visual' },
       { name: 'valve_casing_2', type: 'cylinder', size: [0.0092, 0.032], pos: [0.000, -0.006, 0.000], rgba: [0.88, 0.70, 0.22, 1], role: 'visual' },

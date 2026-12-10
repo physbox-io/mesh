@@ -184,7 +184,7 @@ function computeTetNodeSignature(node: SceneNode): string {
   ];
   const visit = (n: SceneNode, prefix: string) => {
     for (const g of n.geoms ?? []) {
-      if (g.csgDerived || g.role === 'visual' || g.role === 'collision' || g.type === 'plane') continue;
+      if (g.csgDerived || g.role === 'visual' || g.role === 'acoustic' || g.role === 'collision' || g.type === 'plane') continue;
       const rv = g.type === 'mesh' ? getZUpMeshVertices(g) : (g.renderVertices ?? g.vertices);
       let meshHash = '';
       if (rv && rv.length > 0) {

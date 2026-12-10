@@ -440,7 +440,7 @@ export function extractGeomMembraneThicknessMm(node: SceneNode): number | null {
   if (!geoms || geoms.length === 0) return null;
   for (let i = 0; i < geoms.length; i++) {
     const g = geoms[i];
-    if (g.role === 'visual' || g.csg === 'difference' || !g.size) continue;
+    if (g.role === 'visual' || g.role === 'acoustic' || g.csg === 'difference' || !g.size) continue;
     if (g.type === 'cylinder' && g.size.length >= 2) {
       const thickMm = Math.abs(g.size[1]) * 2 * 1000;
       if (thickMm >= 0.04 && thickMm <= 4.0) return thickMm;

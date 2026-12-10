@@ -257,7 +257,7 @@ function shellGeomFastSig(shellNode: SceneNode, normalAxis: 0 | 1 | 2): string {
   if (geoms) {
     for (let i = 0; i < geoms.length; i++) {
       const g = geoms[i];
-      if (g.csgDerived || g.role === 'visual' || g.type === 'plane') continue;
+      if (g.csgDerived || g.role === 'visual' || g.role === 'acoustic' || g.type === 'plane') continue;
       sig += `;${g.type}:${g.csg ?? ''}:${g.size ? g.size.join(',') : ''}:${g.pos ? g.pos.join(',') : ''}:${g.renderVertices?.length ?? g.vertices?.length ?? 0}`;
     }
   }

@@ -1153,8 +1153,8 @@ function computeBoreGeomSig(node: SceneNode): string {
     for (let i = 0; i < geoms.length; i++) {
       const g = geoms[i];
       if (g.type === 'plane') continue;
-      if (g.role === 'visual') {
-        if (g.name && /reed|mp_cup|mouthpiece_cup|mp_shank|throat/i.test(g.name) && g.size) {
+      if (g.role === 'visual' || g.role === 'acoustic') {
+        if ((g.role === 'acoustic' || (g.name && /reed|mp_cup|mouthpiece_cup|mp_shank|throat/i.test(g.name))) && g.size) {
           sig += `;exc:${g.name}:${g.size.join(',')}`;
         }
         continue;
@@ -1184,7 +1184,7 @@ function inspectNodeBoreGeometry(node: SceneNode): AxialBoreSlice {
   const geoms = node.geoms ?? [];
   // Keep `!csgDerived` authored positives primary; fall back to `csgDerived === 'visual'` ONLY when `rawPositives.length === 0`!
   const rawPositives = geoms.filter(
-    (g) => !g.csgDerived && g.csg !== 'difference' && g.csg !== 'intersection' && g.role !== 'visual' && g.type !== 'plane',
+    (g) => !g.csgDerived && g.csg !== 'difference' && g.csg !== 'intersection' && g.role !== 'visual' && g.role !== 'acoustic' && g.type !== 'plane',
   );
   const positives = rawPositives.length > 0
     ? rawPositives

@@ -16,8 +16,9 @@ export type CsgOp = 'union' | 'difference' | 'intersection';
 // What a geom is FOR. Undefined (the default, and every pre-CSG geom) means
 // both: it renders and it collides, as geoms always have.
 //   'visual'    — drawn, but contype/conaffinity forced to 0 and carries no mass
+//   'acoustic'  — drawn, non-colliding & massless in MuJoCo, but actively read by acoustic solvers (reeds, mouthpieces, snare wires)
 //   'collision' — simulated, never drawn
-export type GeomRole = 'visual' | 'collision';
+export type GeomRole = 'visual' | 'collision' | 'acoustic';
 
 // How a body's geometry reaches MuJoCo's contact solver. See SceneNode.collision.
 export type CollisionMode = 'auto' | 'hull' | 'decompose' | 'primitives' | 'hfield';

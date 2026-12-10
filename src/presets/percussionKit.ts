@@ -338,7 +338,7 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
     fromto: [wx, -0.160, -0.0022, wx, 0.160, -0.0022],
     size: [0.0009],
     rgba: [0.84, 0.86, 0.92, 1] as [number, number, number, number],
-    role: 'visual' as const,
+    role: 'acoustic' as const,
   }));
 
   const rawSnareReso: SceneNode = {
