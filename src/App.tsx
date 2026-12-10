@@ -44,6 +44,9 @@ const ShareReportPortal = lazy(() =>
 const SavePresetModal = lazy(() =>
   import('./components/SavePresetModal').then((m) => ({ default: m.SavePresetModal })),
 );
+const ExportVstModal = lazy(() =>
+  import('./components/ExportVstModal').then((m) => ({ default: m.ExportVstModal })),
+);
 const WelcomeTourOverlay = lazy(() =>
   import('./components/WelcomeTourOverlay').then((m) => ({ default: m.WelcomeTourOverlay })),
 );
@@ -180,6 +183,7 @@ function App() {
   const setCopilotOpen = usePanels((s) => s.setCopilotOpen);
   const isSceneBrowserOpen = usePanels((s) => s.sceneBrowser !== null);
   const [mountMcpBridge, setMountMcpBridge] = useState(false);
+  const [isVstExportOpen, setIsVstExportOpen] = useState(false);
 
   const doc = useSceneDocument();
   const { noteCards, setNoteCards, copilotMessages, setCopilotMessages, setEditingCardId, hasUnsavedWork } = doc;
@@ -240,6 +244,7 @@ function App() {
       <AppHeader
         presets={presets}
         onExportJson={exportJson}
+        onExportVst={() => setIsVstExportOpen(true)}
         onImportJson={importJson}
         onShare={shareState.handleShare}
         darkMode={darkMode}
@@ -292,6 +297,16 @@ function App() {
       {presets.saveModal.isOpen && (
         <Suspense fallback={null}>
           <SavePresetModal {...presets.saveModal} />
+        </Suspense>
+      )}
+
+      {isVstExportOpen && (
+        <Suspense fallback={null}>
+          <ExportVstModal
+            isOpen={isVstExportOpen}
+            onClose={() => setIsVstExportOpen(false)}
+            noteCards={noteCards}
+          />
         </Suspense>
       )}
 

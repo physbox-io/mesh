@@ -60,3 +60,26 @@ export function captureViewportThumb(width = 240): string | null {
     return null;
   }
 }
+
+/**
+ * Center-cropped RGBA PNG snapshot of the viewport (default 384×224 to match
+ * `.meshvst` preview dimensions), returned as a `data:image/png;base64,...` URL.
+ */
+export function captureViewportPng(width = 384, height = 224): string | null {
+  const src = renderViewportNow();
+  if (!src || !src.width || !src.height) return null;
+  const out = document.createElement('canvas');
+  out.width = width;
+  out.height = height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return null;
+  const scale = Math.min(src.width / width, src.height / height);
+  const sw = width * scale;
+  const sh = height * scale;
+  try {
+    ctx.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh, 0, 0, width, height);
+    return out.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}

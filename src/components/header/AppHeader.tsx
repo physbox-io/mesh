@@ -1,4 +1,6 @@
-import { Play, Square, Settings, X, RotateCcw, Trash2, CopyPlus, Info, Menu, Save, Download, Upload, Undo, Redo, PanelRight, Hammer, Sparkles, Sun, Moon, Image as ImageIcon, Share2, Braces, Cpu, Shapes } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Play, Square, Settings, X, RotateCcw, Trash2, CopyPlus, Info, Menu, Save, Download, Upload, Undo, Redo, PanelRight, Hammer, Sparkles, Sun, Moon, Image as ImageIcon, Share2, Braces, Cpu, Shapes, ChevronDown, AudioWaveform } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/useStore';
 import { getPhysicsWorkerClient } from '../../store/physicsEngine';
@@ -16,15 +18,55 @@ import { PresetPicker } from './PresetPicker';
 
 /** The top bar: presets, Run/Reset, files and history, and the app's switches. */
 export function AppHeader({
-  presets, onExportJson, onImportJson, onShare, darkMode, onToggleDarkMode,
+  presets, onExportJson, onExportVst, onImportJson, onShare, darkMode, onToggleDarkMode,
 }: {
   presets: PresetActions;
   onExportJson: () => void;
+  onExportVst: () => void;
   onImportJson: () => void;
   onShare: () => void;
   darkMode: boolean;
   onToggleDarkMode: () => void;
 }) {
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportMenuPos, setExportMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const exportBtnRef = useRef<HTMLButtonElement>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (exportBtnRef.current?.contains(target) || exportMenuRef.current?.contains(target)) return;
+      setExportMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    const onScrollOrResize = () => setExportMenuOpen(false);
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onScrollOrResize);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [exportMenuOpen]);
+
+  const toggleExportMenu = () => {
+    if (exportMenuOpen) {
+      setExportMenuOpen(false);
+      return;
+    }
+    const rect = exportBtnRef.current?.getBoundingClientRect();
+    if (rect) {
+      const menuWidth = 236;
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+      setExportMenuPos({ top: rect.bottom + 6, left });
+    }
+    setExportMenuOpen(true);
+  };
   const { handleSavePresetClick } = presets;
   const {
     isLeftSidebarOpen, setLeftSidebarOpen: setIsLeftSidebarOpen,
@@ -173,12 +215,68 @@ export function AppHeader({
             </button>
 
             <button
-              onClick={onExportJson}
-              className="flex items-center justify-center p-1 rounded-md hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors focus:outline-none cursor-pointer"
-              title="JSON"
+              ref={exportBtnRef}
+              onClick={toggleExportMenu}
+              aria-haspopup="menu"
+              aria-expanded={exportMenuOpen}
+              className={`flex items-center justify-center gap-0.5 px-1.5 py-1 rounded-md text-xs font-medium transition-colors focus:outline-none cursor-pointer ${
+                exportMenuOpen
+                  ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-slate-100'
+                  : 'hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
+              title="Export (JSON, VST)"
             >
               <Download className="w-3.5 h-3.5" />
+              <ChevronDown className="w-2.5 h-2.5 opacity-70" />
             </button>
+
+            {exportMenuOpen && exportMenuPos && createPortal(
+              <div
+                ref={exportMenuRef}
+                role="menu"
+                aria-label="Export options"
+                style={{ top: exportMenuPos.top, left: exportMenuPos.left }}
+                className="fixed z-50 w-[236px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 shadow-xl p-1.5 flex flex-col gap-0.5 animate-in fade-in zoom-in-95 duration-150"
+              >
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    onExportJson();
+                  }}
+                  className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <Braces className="w-4 h-4 mt-0.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      JSON <span className="font-mono font-normal text-slate-400">.json</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Scene graph, notes &amp; chat
+                    </div>
+                  </div>
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    onExportVst();
+                  }}
+                  className="w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer"
+                >
+                  <AudioWaveform className="w-4 h-4 mt-0.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      VST Instrument <span className="font-mono font-normal text-slate-400">.meshvst</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Physical-modeling preset &amp; 3D IR
+                    </div>
+                  </div>
+                </button>
+              </div>,
+              document.body,
+            )}
 
             {/* Share: a link with the scene inside it. Next to the JSON
                 download because it is one — the same scene, addressed to a
