@@ -824,11 +824,22 @@ Six phosphor-bronze strings in **standard guitar tuning (E2–A2–D3–G3–B3�
 
 1. **Two-Stage Decay**: each string propagates coupled vertical (fast soundboard radiation) and horizontal (long sustaining) polarizations with subtle beating.
 2. **Kirchhoff–Carrier Pitch Droop**: strong plucks sharpen the initial transient pitch proportionally to string deflection energy before relaxing cleanly to nominal pitch.
-3. **Low-Action Fretboard Buzz**: the bass **E2/A2** strings use lower action height (\`actionHeightMm\`), adding subtle authentic fret buzz on forte sweeps.
+3. **3D Fretboard Action Height**: each string measures its real 3D clearance above \`guitar_fretboard\` (\`actionHeightMm\`), adding subtle authentic fret buzz on forte sweeps.
 
 ## Try it
 - Turn on **Sound** in **⚙️ Environment** and press **Run**
 - Watch the subtle **Baking stereo IR** pill as the WebGPU orthotropic body IR upgrades live mid-strum, or pluck individual strings directly in the viewport!`,
+
+  grand_piano: `# 🎹 Concert Grand Piano (Trichord Felt-Hammer Waveguide)
+
+A life-size **Sitka spruce concert grand piano** with **8 trichord/bichord steel string courses**, **2-way coupled bridge admittance**, and **8 hinged wool-felt hammers** driven by a single-shot let-off escapement:
+
+1. **Coupled Felt-Hammer Interaction**: each hinged felt hammer collides physically with its unison strings using a nonlinear Hunt–Crossley felt contact law (\`feltHardness\`, \`feltHysteresis\`).
+2. **2-Way Bridge & Sympathetic Coupling**: all ringing strings couple live through a shared bridge velocity bus and shared stereo Sitka spruce soundboard convolver.
+3. **VST Voicing Controls**: select any string to dial in **Felt hardness**, **Soundboard bloom (ms)**, and **Hammer knock** directly in the Acoustic Tuning sidebar.
+
+## Try it
+- Turn on **Sound** in **⚙️ Environment** and press **Run** to hear the Cmaj9 concert-grand arpeggio and rolled chord!`,
 
   ceramic_ocarina: `# 🪈 Ceramic Ocarina (3D Reflection-Function Wind)
 

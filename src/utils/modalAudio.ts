@@ -150,6 +150,10 @@ export interface PluckedWaveguideParams {
   radiationGain: number;
   excitationType?: 'pluck' | 'hammer';
   hammerContactSec?: number;
+  feltHardness?: number;
+  feltHysteresis?: number;
+  soundboardBloomMs?: number;
+  hammerKnockGain?: number;
   bridgeModes?: BridgeAdmittanceMode[];
   bridgeBodyId?: string;
 }
@@ -1797,6 +1801,10 @@ export function playModalImpact(
       pickWidthFrac: pluckWg.pickWidthFrac,
       excitationType: pluckWg.excitationType,
       hammerContactSec: pluckWg.hammerContactSec,
+      feltHardness: pluckWg.feltHardness,
+      feltHysteresis: pluckWg.feltHysteresis,
+      soundboardBloomMs: pluckWg.soundboardBloomMs,
+      hammerKnockGain: pluckWg.hammerKnockGain,
       bridgeModes: pluckWg.bridgeModes ?? profile.bridgeModes,
       bodyId: pluckWg.bridgeBodyId ?? profile.bridgeBodyId,
       bodyIr: activeIr,

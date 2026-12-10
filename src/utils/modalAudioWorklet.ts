@@ -158,6 +158,10 @@ export interface WorkletPluckVoicePayload {
   detuneRatio?: number;
   excitationType?: 'pluck' | 'hammer';
   hammerContactSec?: number;
+  feltHardness?: number;
+  feltHysteresis?: number;
+  soundboardBloomMs?: number;
+  hammerKnockGain?: number;
   bridgeModes?: BridgeAdmittanceMode[] | Float32Array;
   bodyId?: string;
   bodyIr?: Float32Array<ArrayBuffer> | null;
@@ -2562,6 +2566,10 @@ export function postWorkletPluckTrigger(
     detuneRatio: safeClamp(payload.detuneRatio, isHammer ? 0.00095 : 0.0014, 0.0002, 0.008),
     excitationType: isHammer ? 'hammer' : 'pluck',
     hammerContactSec: payload.hammerContactSec,
+    ...(payload.feltHardness !== undefined ? { feltHardness: safeClamp(payload.feltHardness, 1.0, 0.3, 2.2) } : {}),
+    ...(payload.feltHysteresis !== undefined ? { feltHysteresis: safeClamp(payload.feltHysteresis, 0.0005, 0, 0.003) } : {}),
+    ...(payload.soundboardBloomMs !== undefined ? { soundboardBloomMs: safeClamp(payload.soundboardBloomMs, 20, 2, 45) } : {}),
+    ...(payload.hammerKnockGain !== undefined ? { hammerKnockGain: safeClamp(payload.hammerKnockGain, 0.007, 0, 0.05) } : {}),
     bridgeModes: payload.bridgeModes,
     bodyId: payload.bodyId ?? '',
   });

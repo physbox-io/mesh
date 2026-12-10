@@ -1810,7 +1810,7 @@ export function evaluateTautString(
   let evalCacheKey: string | null = null;
   if (!impactCtx) {
     const geomSig = coupled.cacheKey ? '' : fastGeomListSig(node);
-    evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${spec.actionHeightMm ?? geomActionMm ?? ''}|${spec.polarizationAngleDeg ?? ''}|${sceneNodes?.length ? 1 : 0}`;
+    evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${spec.actionHeightMm ?? geomActionMm ?? ''}|${spec.polarizationAngleDeg ?? ''}|${spec.feltHardness ?? ''}|${spec.feltHysteresis ?? ''}|${spec.soundboardBloomMs ?? ''}|${spec.hammerKnockGain ?? ''}|${sceneNodes?.length ? 1 : 0}`;
     const cachedEval = baseStringEvalCache.get(evalCacheKey);
     if (cachedEval) {
       const currentIrSig = coupled.vibroIr?.signature ?? '';
@@ -2047,6 +2047,10 @@ export function evaluateTautString(
       actionHeightMm,
       pickWidthFrac: +Math.max(0.004, Math.min(0.10, pickWidthM / Math.max(0.02, lengthM))).toFixed(4),
       radiationGain: radGain,
+      ...(typeof spec.feltHardness === 'number' && Number.isFinite(spec.feltHardness) ? { feltHardness: Math.max(0.3, Math.min(2.2, spec.feltHardness)) } : {}),
+      ...(typeof spec.feltHysteresis === 'number' && Number.isFinite(spec.feltHysteresis) ? { feltHysteresis: Math.max(0, Math.min(0.003, spec.feltHysteresis)) } : {}),
+      ...(typeof spec.soundboardBloomMs === 'number' && Number.isFinite(spec.soundboardBloomMs) ? { soundboardBloomMs: Math.max(2, Math.min(45, spec.soundboardBloomMs)) } : {}),
+      ...(typeof spec.hammerKnockGain === 'number' && Number.isFinite(spec.hammerKnockGain) ? { hammerKnockGain: Math.max(0, Math.min(0.05, spec.hammerKnockGain)) } : {}),
       bridgeModes,
       bridgeBodyId,
     },

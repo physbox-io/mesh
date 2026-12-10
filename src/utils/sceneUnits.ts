@@ -118,6 +118,7 @@ const WIND: UnitTable<WindInstrumentSpec> = {
 const STRING: UnitTable<AcousticStringSpec> = {
   material: 'text', diameterMm: 'named', tensionN: 'named', pluckPos: 'fraction', resonatorNodeId: 'refs',
   nonlinearPitchDroop: 'ratio', actionHeightMm: 'named', polarizationAngleDeg: 'named',
+  feltHardness: 'ratio', feltHysteresis: 'ratio', soundboardBloomMs: 'named', hammerKnockGain: 'ratio',
 };
 const MEMBRANE: UnitTable<AcousticMembraneSpec> = {
   material: 'text', tensionNPerM: 'named', thicknessMm: 'named', shape: 'text', shellNodeId: 'refs', kettleCoupling: 'fraction',

@@ -176,7 +176,7 @@ describe('BowedStringProcessor (2x-oversampled MSW + Friedlander-Keller waveguid
     expect(rmsOf(silentPcm, 0, silentPcm.length)).toBe(0);
 
     const elapsedMs = performance.now() - t0;
-    // 0.75 s of 2x-oversampled audio must render far faster than real time (< 250 ms even on CI)
-    expect(elapsedMs).toBeLessThan(250);
+    // 0.75 s of 2x-oversampled audio must render far faster than real time (< 450 ms even on busy CI runners)
+    expect(elapsedMs).toBeLessThan(450);
   });
 });

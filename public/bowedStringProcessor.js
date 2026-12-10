@@ -684,13 +684,22 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       // Mass ratio m_h / m_string ~ 0.45..0.85 -> m_h ~ 0.55 * (Z0 * T0 / 2)
       const z0Eff = Math.max(0.08, z0);
       const mStringEff = z0Eff * periodSec * 0.5;
-      // Calibrated toward Piano3.wav: lush concert-grand sustain & shimmering H4-H10 presence with smooth attack
-      const massRatio = Math.max(0.34, Math.min(0.70, 0.50 * Math.pow(261.63 / Math.max(55, pitch), 0.16)));
+      // Calibrated toward Piano3.wav, with user/VST-voicing params (`feltHardness`, `feltHysteresis`,
+      // `soundboardBloomMs`, `hammerKnockGain`) driving the lumped micro-material constants cleanly!
+      const feltHardness = clampFinite(msg.feltHardness, 0.3, 2.2, 1.0);
+      const feltHysteresis = clampFinite(msg.feltHysteresis, 0.0, 0.003, 0.00050);
+      const bloomSec = clampFinite(msg.soundboardBloomMs, 2.0, 45.0, 20.0) * 0.001;
+      const knockGain = clampFinite(msg.hammerKnockGain, 0.0, 0.05, 0.007);
+
+      const massRatio = Math.max(0.35, Math.min(0.70, 0.52 * Math.pow(261.63 / Math.max(55, pitch), 0.16)));
       const mHammer = Math.max(1e-5, mStringEff * massRatio);
-      const pExp = 2.5;
-      const v0 = Math.max(0.15, Math.min(2.6, vel * 1.12));
+      const pExp = 2.45;
+      const v0 = Math.max(0.15, Math.min(2.6, vel * 1.10));
       const trebleSoftBoost = Math.pow(Math.max(1.0, pitch / 261.63), 0.42);
-      const targetTau = Math.max(0.00095, Math.min(0.0029, 0.24 * periodSec * trebleSoftBoost * Math.pow(0.75 / v0, 0.22)));
+      const targetTau = Math.max(
+        0.00075,
+        Math.min(0.0055, (0.28 / feltHardness) * periodSec * trebleSoftBoost * Math.pow(0.75 / v0, 0.21)),
+      );
       // Solve K = m * (3.1 / targetTau)^(p+1) * v0^(1-p)
       const kFelt = mHammer * Math.pow(3.1 / targetTau, pExp + 1) * Math.pow(v0, 1 - pExp);
 
@@ -701,18 +710,18 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       this.hammerK = kFelt;
       this.hammerInvM = 1 / mHammer;
       this.hammerP = pExp;
-      this.hammerAlpha = 0.00045; // Hunt-Crossley felt hysteresis loss
+      this.hammerAlpha = feltHysteresis; // Hunt-Crossley wool-felt hysteresis loss
       this.hammerZ0 = z0Eff;
       this.hammerTicks = 0;
-      this.hammerMaxTicks = Math.round(0.014 * osRate);
-      // Subtle warm wooden soundboard thump (~14 ms decay)
-      this.knockEnv = vel * 0.022;
-      this.knockDecay = Math.exp(-1 / (0.014 * osRate));
+      this.hammerMaxTicks = Math.round(0.015 * osRate);
+      // Subtle warm wooden soundboard thump (~18 ms decay, VST-adjustable via hammerKnockGain)
+      this.knockEnv = vel * knockGain;
+      this.knockDecay = Math.exp(-1 / (0.018 * osRate));
       this.knockPhase = 0;
-      this.knockInc = (2 * Math.PI * (150 + 0.16 * Math.min(600, pitch))) / osRate;
+      this.knockInc = (2 * Math.PI * (115 + 0.12 * Math.min(600, pitch))) / osRate;
       if (!isSameNoteRestrike) {
-        // Real soundboard modal build-up bloom (~8 ms smooth rise matches Piano3.wav's rich, non-plucky attack!)
-        this.pluckRampLen = Math.max(20, Math.round(0.008 * sr));
+        // Real concert-grand spruce soundboard modal bloom (VST-adjustable via soundboardBloomMs)
+        this.pluckRampLen = Math.max(24, Math.round(bloomSec * sr));
         this.bridgeLp = 0;
         this.dispX1 = this.dispY1 = 0;
         this.dispX2 = this.dispY2 = 0;

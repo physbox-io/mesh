@@ -1005,6 +1005,54 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
             />
           </label>
 
+          <details className="text-[10px] bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-700/60 rounded px-2 py-1">
+            <summary className="cursor-pointer font-semibold text-slate-600 dark:text-slate-300 select-none">
+              Hammer / VST Voicing
+            </summary>
+            <div className="flex flex-col gap-1.5 pt-1.5">
+              <Slider
+                label="Felt hardness"
+                title="Wool-felt hammer voicing hardness (1.0 = concert grand; lower = warmer, higher = brighter)"
+                value={stringSpec.feltHardness ?? 1.0}
+                shown={`${(stringSpec.feltHardness ?? 1.0).toFixed(2)}×`}
+                min={0.3}
+                max={2.2}
+                step={0.05}
+                onChange={(v) => patchString({ feltHardness: v })}
+              />
+              <Slider
+                label="Soundboard bloom"
+                title="Spruce soundboard modal attack build-up time in milliseconds"
+                value={stringSpec.soundboardBloomMs ?? 20}
+                shown={`${(stringSpec.soundboardBloomMs ?? 20).toFixed(0)} ms`}
+                min={2}
+                max={45}
+                step={1}
+                onChange={(v) => patchString({ soundboardBloomMs: v })}
+              />
+              <Slider
+                label="Hammer knock"
+                title="Subtle mechanical wooden soundboard thump on hammer strike"
+                value={stringSpec.hammerKnockGain ?? 0.007}
+                shown={(stringSpec.hammerKnockGain ?? 0.007).toFixed(3)}
+                min={0}
+                max={0.05}
+                step={0.001}
+                onChange={(v) => patchString({ hammerKnockGain: v })}
+              />
+              <Slider
+                label="Felt hysteresis"
+                title="Hunt–Crossley wool-felt internal damping loss"
+                value={stringSpec.feltHysteresis ?? 0.0005}
+                shown={(stringSpec.feltHysteresis ?? 0.0005).toFixed(4)}
+                min={0}
+                max={0.003}
+                step={0.0001}
+                onChange={(v) => patchString({ feltHysteresis: v })}
+              />
+            </div>
+          </details>
+
           {stringEval.soundbox && (
             <div className="text-[10px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/50 rounded px-2 py-1">
               Coupled to <b>{stringEval.soundbox.hostName}</b>

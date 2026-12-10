@@ -648,6 +648,14 @@ export interface AcousticStringSpec {
   actionHeightMm?: number;
   /** Optional pluck polarization angle from soundboard normal in degrees (0° = pure vertical fast decay, 90° = pure horizontal slow decay; default ~35.5°). */
   polarizationAngleDeg?: number;
+  /** Optional VST voicing: felt hammer hardness multiplier in [0.3, 2.2] (1.0 = concert grand wool felt; <1 warmer, >1 brighter). */
+  feltHardness?: number;
+  /** Optional VST voicing: Hunt–Crossley wool-felt hysteresis loss in [0, 0.003] (default 0.00050). */
+  feltHysteresis?: number;
+  /** Optional VST voicing: soundboard modal attack bloom time in ms [2, 45] (default 20 ms for hammered strings). */
+  soundboardBloomMs?: number;
+  /** Optional VST voicing: subtle wooden soundboard hammer-thump level in [0, 0.05] (default 0.007). */
+  hammerKnockGain?: number;
 }
 
 /** Tensioned 2D drumhead / membrane specification (Bessel circular or rectangular head + kettle/snare coupling); see utils/membraneAcoustics.ts. */
