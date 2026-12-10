@@ -787,6 +787,10 @@ function syncLiveWindAudio() {
       mouthpieceCupHz: bore?.mouthpieceCupHz,
       lipQ: bore?.lipQ,
       labiumLengthM: bore?.labiumLengthM,
+      vibratoRateHz: spec.vibratoRateHz,
+      vibratoDepth: spec.vibratoDepth,
+      reedStiffness: spec.reedStiffness,
+      breathSmoothingMs: spec.breathSmoothingMs,
       shunts: (bore?.toneholes ?? [])
         .filter((th) => th.openAmount > 0.05)
         .map((th) => ({ cell: th.cellIndex, coeff: th.shuntCoeff * th.openAmount })),

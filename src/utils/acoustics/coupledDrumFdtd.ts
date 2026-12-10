@@ -813,13 +813,16 @@ export function buildCoupledDrumConfig(
 
   const malletRadiusM = clamp(radiusM * (0.11 + 0.05 * (beaterSoftFactor - 0.65)), dx * 0.65, radiusM * 0.28);
 
-  // Rimshot transient activates smoothly near the rim (r/R >= 0.72)
+  // Rimshot transient activates smoothly near the rim (r/R >= 0.72), scaled by VST rimshotSensitivity
+  const rimSens = clamp(spec.rimshotSensitivity ?? 1.0, 0, 2.0);
   const rimshotGain = strikeRadiusNorm > 0.72
-    ? clamp(((strikeRadiusNorm - 0.72) / 0.22) * (0.35 + 0.65 * mat.brightness), 0, 1.0)
+    ? clamp(((strikeRadiusNorm - 0.72) / 0.22) * (0.35 + 0.65 * mat.brightness) * rimSens, 0, 1.5)
     : 0;
 
-  // Snare wire contact thresholds (calibrated to physical bottom-cavity Pa)
-  const snarePressureThreshPa = 1.8 * (1.25 - 0.5 * snareBuzz);
+  // Snare wire contact thresholds (calibrated to physical bottom-cavity Pa, adjustable via snareStrainerTension)
+  const strainerTension = clamp(spec.snareStrainerTension ?? 0.5, 0, 1);
+  const strainerScale = 0.35 + 2.3 * strainerTension; // 0 = 0.35x loose ghost-note buzz, 0.5 = 1.5x default, 1 = 2.65x tight
+  const snarePressureThreshPa = 1.2 * strainerScale * (1.25 - 0.5 * snareBuzz);
   const snarePressureNormPa = 48.0;
   const snareVelThreshMps = 0.003;
   const snareVelNormMps = 0.18;

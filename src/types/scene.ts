@@ -629,6 +629,14 @@ export interface WindInstrumentSpec {
   toneholeJoints?: { jointName: string; axialFraction: number; diameterMm: number }[];
   /** Optional MuJoCo piston/rotary brass valve joints that switch in extra semitone tubing loops when depressed. */
   valveJoints?: { jointName: string; semitones: number; strokeM?: number }[];
+  /** Optional VST voicing: performer vibrato rate in Hz [0.5, 10] (default 5.05 Hz). */
+  vibratoRateHz?: number;
+  /** Optional VST voicing: performer vibrato depth fraction [0, 0.06] (default 0.014; 0 = straight tone). */
+  vibratoDepth?: number;
+  /** Optional VST voicing: single-reed stiffness/strength multiplier [0.5, 2.0] (default 1.0; <1 soft cane, >1 hard cane). */
+  reedStiffness?: number;
+  /** Optional VST voicing: breath attack/release smoothing time in ms [3, 60] (default 14 ms). */
+  breathSmoothingMs?: number;
 }
 
 /** Taut musical string mounted across a body or frame; see utils/stringAcoustics.ts. */
@@ -656,6 +664,14 @@ export interface AcousticStringSpec {
   soundboardBloomMs?: number;
   /** Optional VST voicing: subtle wooden soundboard hammer-thump level in [0, 0.05] (default 0.007). */
   hammerKnockGain?: number;
+  /** Optional VST voicing: unison / companion-polarization detune in cents [0, 15] (default ~1.6¢ piano, ~2.4¢ plucked). */
+  unisonDetuneCents?: number;
+  /** Optional VST voicing: sympathetic bridge resonance coupling depth in [0, 1] (default 0.16). */
+  sympatheticResonance?: number;
+  /** Optional VST voicing: bowed string vibrato rate in Hz [0.5, 10] (default 5.22 Hz). */
+  vibratoRateHz?: number;
+  /** Optional VST voicing: bowed string vibrato depth in cents [0, 40] (default ~12¢). */
+  vibratoDepthCents?: number;
 }
 
 /** Tensioned 2D drumhead / membrane specification (Bessel circular or rectangular head + kettle/snare coupling); see utils/membraneAcoustics.ts. */
@@ -679,6 +695,10 @@ export interface AcousticMembraneSpec {
   pitchGlideDecayMs?: number;
   /** Optional dimensionless multiplier (0..2, default 1.0) scaling physical hard-strike tension modulation. */
   nonlinearGlide?: number;
+  /** Optional VST voicing: snare strainer throw-off tension in [0, 1] (0 = loose ghost-note buzz, 1 = tight backbeat-only; default 0.5). */
+  snareStrainerTension?: number;
+  /** Optional VST voicing: rimshot transient sensitivity multiplier in [0, 2] (default 1.0). */
+  rimshotSensitivity?: number;
 }
 
 /** von Kármán geometric nonlinearity specification for thin metal plates, cymbals, and gongs; see utils/nonlinearPlateAcoustics.ts. */

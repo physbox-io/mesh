@@ -154,6 +154,10 @@ export interface PluckedWaveguideParams {
   feltHysteresis?: number;
   soundboardBloomMs?: number;
   hammerKnockGain?: number;
+  unisonDetuneCents?: number;
+  sympatheticResonance?: number;
+  vibratoRateHz?: number;
+  vibratoDepthCents?: number;
   bridgeModes?: BridgeAdmittanceMode[];
   bridgeBodyId?: string;
 }
@@ -1805,6 +1809,12 @@ export function playModalImpact(
       feltHysteresis: pluckWg.feltHysteresis,
       soundboardBloomMs: pluckWg.soundboardBloomMs,
       hammerKnockGain: pluckWg.hammerKnockGain,
+      ...(pluckWg.unisonDetuneCents !== undefined
+        ? { detuneRatio: Math.pow(2, Math.max(0, Math.min(15, pluckWg.unisonDetuneCents)) / 1200) - 1 }
+        : {}),
+      sympatheticResonance: pluckWg.sympatheticResonance,
+      vibratoRateHz: pluckWg.vibratoRateHz,
+      vibratoDepthCents: pluckWg.vibratoDepthCents,
       bridgeModes: pluckWg.bridgeModes ?? profile.bridgeModes,
       bodyId: pluckWg.bridgeBodyId ?? profile.bridgeBodyId,
       bodyIr: activeIr,

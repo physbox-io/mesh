@@ -353,6 +353,10 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
         mouthpieceCupHz: windBore.mouthpieceCupHz,
         lipQ: windBore.lipQ,
         labiumLengthM: windBore.labiumLengthM,
+        vibratoRateHz: windSpec.vibratoRateHz,
+        vibratoDepth: windSpec.vibratoDepth,
+        reedStiffness: windSpec.reedStiffness,
+        breathSmoothingMs: windSpec.breathSmoothingMs,
         shunts: windBore.toneholes
           .filter((t) => t.openAmount > 0.05)
           .map((t) => ({ cell: t.cellIndex, coeff: t.shuntCoeff * t.openAmount })),
@@ -732,6 +736,58 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
             accent="accent-sky-500"
             onChange={(v) => patchWind({ embouchureHz: v })}
           />
+          <details className="text-[10px] bg-white/60 dark:bg-slate-900/40 border border-sky-200/70 dark:border-sky-800/50 rounded px-2 py-1">
+            <summary className="cursor-pointer font-semibold text-sky-900 dark:text-sky-200 select-none">
+              VST Voicing
+            </summary>
+            <div className="flex flex-col gap-1.5 pt-1.5">
+              <Slider
+                label="Vibrato rate"
+                value={windSpec.vibratoRateHz ?? 5.05}
+                shown={`${(windSpec.vibratoRateHz ?? 5.05).toFixed(2)} Hz`}
+                min={0.5}
+                max={10}
+                step={0.05}
+                accent="accent-sky-500"
+                onChange={(v) => patchWind({ vibratoRateHz: v })}
+              />
+              <Slider
+                label="Vibrato depth"
+                title="Performer breath vibrato depth (0 = straight tone)"
+                value={windSpec.vibratoDepth ?? 0.014}
+                shown={`${((windSpec.vibratoDepth ?? 0.014) * 100).toFixed(1)}%`}
+                min={0}
+                max={0.06}
+                step={0.001}
+                accent="accent-sky-500"
+                onChange={(v) => patchWind({ vibratoDepth: v })}
+              />
+              {windSpec.exciter === 'reed' && (
+                <Slider
+                  label="Reed stiffness"
+                  title="Cane reed strength (1.0 = medium; <1 soft, >1 hard)"
+                  value={windSpec.reedStiffness ?? 1.0}
+                  shown={`${(windSpec.reedStiffness ?? 1.0).toFixed(2)}×`}
+                  min={0.5}
+                  max={2.0}
+                  step={0.05}
+                  accent="accent-sky-500"
+                  onChange={(v) => patchWind({ reedStiffness: v })}
+                />
+              )}
+              <Slider
+                label="Breath smoothing"
+                title="Tonguing / legato breath attack & release time (ms)"
+                value={windSpec.breathSmoothingMs ?? 14}
+                shown={`${(windSpec.breathSmoothingMs ?? 14).toFixed(0)} ms`}
+                min={3}
+                max={60}
+                step={1}
+                accent="accent-sky-500"
+                onChange={(v) => patchWind({ breathSmoothingMs: v })}
+              />
+            </div>
+          </details>
         </div>
       )}
 
@@ -866,6 +922,28 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
             step={0.01}
             accent="accent-rose-500"
             onChange={(v) => patchMembrane({ snareBuzz: v })}
+          />
+          <Slider
+            label="Snare strainer tension"
+            title="Snare throw-off tightness (0 = loose ghost-note buzz, 1 = tight backbeat-only)"
+            value={membraneSpec.snareStrainerTension ?? 0.5}
+            shown={(membraneSpec.snareStrainerTension ?? 0.5).toFixed(2)}
+            min={0}
+            max={1}
+            step={0.02}
+            accent="accent-rose-500"
+            onChange={(v) => patchMembrane({ snareStrainerTension: v })}
+          />
+          <Slider
+            label="Rimshot sensitivity"
+            title="Multiplier on rimshot transient near the hoop"
+            value={membraneSpec.rimshotSensitivity ?? 1.0}
+            shown={`${(membraneSpec.rimshotSensitivity ?? 1.0).toFixed(2)}×`}
+            min={0}
+            max={2.0}
+            step={0.05}
+            accent="accent-rose-500"
+            onChange={(v) => patchMembrane({ rimshotSensitivity: v })}
           />
           <Slider
             label="Hard-strike pitch drop"
@@ -1049,6 +1127,44 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
                 max={0.003}
                 step={0.0001}
                 onChange={(v) => patchString({ feltHysteresis: v })}
+              />
+              <Slider
+                label="Unison detune"
+                title="Unison / companion-polarization detune in cents (0 = pure, ~1.6¢ concert piano, >5¢ chorus)"
+                value={stringSpec.unisonDetuneCents ?? 1.6}
+                shown={`${(stringSpec.unisonDetuneCents ?? 1.6).toFixed(1)}¢`}
+                min={0}
+                max={15}
+                step={0.1}
+                onChange={(v) => patchString({ unisonDetuneCents: v })}
+              />
+              <Slider
+                label="Sympathetic resonance"
+                title="Shared-bridge sympathetic coupling depth across sibling strings"
+                value={stringSpec.sympatheticResonance ?? 0.16}
+                shown={(stringSpec.sympatheticResonance ?? 0.16).toFixed(2)}
+                min={0}
+                max={1.0}
+                step={0.02}
+                onChange={(v) => patchString({ sympatheticResonance: v })}
+              />
+              <Slider
+                label="Bowed vibrato rate"
+                value={stringSpec.vibratoRateHz ?? 5.22}
+                shown={`${(stringSpec.vibratoRateHz ?? 5.22).toFixed(2)} Hz`}
+                min={0.5}
+                max={10}
+                step={0.05}
+                onChange={(v) => patchString({ vibratoRateHz: v })}
+              />
+              <Slider
+                label="Bowed vibrato depth"
+                value={stringSpec.vibratoDepthCents ?? 12}
+                shown={`${(stringSpec.vibratoDepthCents ?? 12).toFixed(0)}¢`}
+                min={0}
+                max={40}
+                step={1}
+                onChange={(v) => patchString({ vibratoDepthCents: v })}
               />
             </div>
           </details>

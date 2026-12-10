@@ -84,6 +84,10 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.mouthpieceCupHz = 0;
     this.lipQ = 14.0;
     this.labiumLengthM = 0;
+    this.vibratoRateHz = 5.05;
+    this.vibratoDepth = 0.014;
+    this.reedStiffness = 1.0;
+    this.breathSmoothingMs = 14;
     this.mouthRadiusM = 0.008;
     this.bellRadiusM = 0.035;
 
@@ -242,6 +246,10 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.labiumLengthM = Number.isFinite(msg.labiumLengthM) && msg.labiumLengthM > 0
       ? clampFinite(msg.labiumLengthM, 0.002, 0.030, 0)
       : 0;
+    this.vibratoRateHz = clampFinite(msg.vibratoRateHz, 0.5, 10.0, 5.05);
+    this.vibratoDepth = clampFinite(msg.vibratoDepth, 0.0, 0.06, 0.014);
+    this.reedStiffness = clampFinite(msg.reedStiffness, 0.5, 2.0, 1.0);
+    this.breathSmoothingMs = clampFinite(msg.breathSmoothingMs, 3.0, 60.0, 14.0);
     this.muteFactor = clampFinite(msg.muteFactor, 0, 1, 0);
     this.breachFactor = clampFinite(msg.breachFactor, 0, 1, 0);
     this.mouthRadiusM = clampFinite(msg.mouthRadiusM, 0.002, 0.08, 0.008);
@@ -420,10 +428,13 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     const sr = this.ensureRateConstants();
     const dt = this._dt;
     const dtHalf = dt * 0.5; // 2x oversampled exciter sub-step
-    const envAlpha = this._envAlpha;
+    const envAlpha = 1 - Math.exp(-1 / (Math.max(0.003, this.breathSmoothingMs * 0.001) * sr));
     const embAlpha = this._embAlpha;
     const dcR = this._dcR;
-    const vibInc = this._vibInc;
+    const vibInc = (2 * Math.PI * this.vibratoRateHz) / sr;
+    const vibDepth = this.vibratoDepth;
+    const reedSlope = 1.95 * this.reedStiffness;
+    const reedOffset = -0.42 * (0.7 + 0.3 * this.reedStiffness);
 
     const M = this.cellCount;
     const Mm1 = M - 1;
@@ -523,7 +534,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
         smoothEmbHz += embAlpha * (embouchureHz - smoothEmbHz);
         vibPhase += vibInc;
         if (vibPhase > 6.283185307179586) vibPhase -= 6.283185307179586;
-        const vib = 1 + 0.014 * Math.sin(vibPhase);
+        const vib = 1 + vibDepth * Math.sin(vibPhase);
         const pMouth = breathEnv * vib * (1 + noiseScale * this.nextNoise());
 
         // 1. Sample-by-sample causal reflection convolution: p^-[n] = sum_{m=1}^{L-1} r[m] * p^+[n - m]
@@ -758,7 +769,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       smoothEmbHz += embAlpha * (embouchureHz - smoothEmbHz);
       vibPhase += vibInc;
       if (vibPhase > 6.283185307179586) vibPhase -= 6.283185307179586;
-      const vib = 1 + 0.014 * Math.sin(vibPhase);
+      const vib = 1 + vibDepth * Math.sin(vibPhase);
       const pMouth = breathEnv * vib * (1 + noiseScale * this.nextNoise());
 
       // 1. Bell end: 2nd-order Thiran fractional delay + viscothermal wall loss + Levine-Schwinger radiation
@@ -785,7 +796,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
         // for reliable self-oscillation across all tonehole fingerings, with smooth C^1 tanh
         // knees near reed-beating closure (+0.98) and full opening (-0.95) so corners stay rounded.
         const dp = pMouth - reedLp;
-        const rLin = -0.42 + 1.95 * dp;
+        const rLin = reedOffset + reedSlope * dp;
         let rReed = rLin;
         if (rLin > 0.78) {
           rReed = 0.78 + 0.20 * Math.tanh((rLin - 0.78) / 0.20);

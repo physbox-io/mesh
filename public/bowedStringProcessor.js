@@ -154,6 +154,8 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.wolfBeatHz = 0;
     this.wolfBeatDepth = 0;
     this.vibDepthFrac = 0;
+    this.vibRateHz = 5.22;
+    this.sympatheticResonance = 0.16;
     this.vibPhase = 0;
     this.wolfPhase = 0;
     this.activeSec = 0;
@@ -600,7 +602,13 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const explicitDroop = clampFinite(msg.pitchDroopFrac, 0, 0.25, 0);
     const actionHeightMm = clampFinite(msg.actionHeightMm, 0.05, 25.0, 3.5);
     const pickWidthFrac = clampFinite(msg.pickWidthFrac, 0.002, 0.12, 0.014);
-    const detuneRatio = clampFinite(msg.detuneRatio, 0.0002, 0.008, isHammer ? 0.00095 : 0.0014);
+    const detuneRatio = clampFinite(msg.detuneRatio, 0.0, 0.012, isHammer ? 0.00095 : 0.0014);
+    this.sympatheticResonance = clampFinite(msg.sympatheticResonance, 0.0, 1.0, 0.16);
+    this.vibRateHz = clampFinite(msg.vibratoRateHz, 0.5, 10.0, 5.22);
+    if (Number.isFinite(msg.vibratoDepthCents)) {
+      const cents = clampFinite(msg.vibratoDepthCents, 0, 40, 12);
+      this.vibDepthFrac = Math.pow(2, cents / 1200) - 1;
+    }
 
     this.mode = 'pluck';
     this.isHammerMode = isHammer;
@@ -960,7 +968,7 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const totalLoopFilterDelay = bridgeLpDelay + nutLpDelay + dispDelay;
 
     // Expressive left-hand vibrato (~5.2 Hz, fuller on finger-stopped notes than open strings; bow mode only)
-    const vibInc = (2 * Math.PI * 5.22) / osRate;
+    const vibInc = (2 * Math.PI * this.vibRateHz) / osRate;
     const vibMaxFrac = isStopped ? 0.0056 : 0.0016;
     const wolfInc = !isPluckMode && this.wolfBeatHz > 0.5 ? (2 * Math.PI * this.wolfBeatHz) / osRate : 0;
 
@@ -1023,7 +1031,9 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const bmY2 = this.bmY2;
     const bridgeVelOut = this._bridgeVelOut;
     const sharedSumVel = sharedBus !== null && this._sympEnabled && sharedBus.voices.length > 1 ? sharedBus.sumVel : null;
-    const sympScale = sharedSumVel !== null ? clampFinite(0.16 * this.bridgeCoupling, 0, 0.18, 0.12) : 0;
+    const sympScale = sharedSumVel !== null
+      ? clampFinite(this.sympatheticResonance * this.bridgeCoupling, 0, 0.50, 0.12)
+      : 0;
     let blockBridgePeak = 0;
 
     for (let i = 0; i < nFrames; i++) {

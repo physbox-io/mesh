@@ -114,15 +114,18 @@ const WIND: UnitTable<WindInstrumentSpec> = {
   exciter: 'text', breathKPa: 'named', embouchureHz: 'named',
   boreLengthM: { mm: 'boreLengthMm' }, mouthRadiusM: { mm: 'mouthRadiusMm' }, bellRadiusM: { mm: 'bellRadiusMm' },
   flareExponent: 'ratio', toneholeJoints: sub(() => TONE_HOLE), valveJoints: sub(() => VALVE),
+  vibratoRateHz: 'named', vibratoDepth: 'fraction', reedStiffness: 'ratio', breathSmoothingMs: 'named',
 };
 const STRING: UnitTable<AcousticStringSpec> = {
   material: 'text', diameterMm: 'named', tensionN: 'named', pluckPos: 'fraction', resonatorNodeId: 'refs',
   nonlinearPitchDroop: 'ratio', actionHeightMm: 'named', polarizationAngleDeg: 'named',
   feltHardness: 'ratio', feltHysteresis: 'ratio', soundboardBloomMs: 'named', hammerKnockGain: 'ratio',
+  unisonDetuneCents: 'named', sympatheticResonance: 'fraction', vibratoRateHz: 'named', vibratoDepthCents: 'named',
 };
 const MEMBRANE: UnitTable<AcousticMembraneSpec> = {
   material: 'text', tensionNPerM: 'named', thicknessMm: 'named', shape: 'text', shellNodeId: 'refs', kettleCoupling: 'fraction',
   snareBuzz: 'fraction', pitchGlideSemitones: 'named', pitchGlideDecayMs: 'named', nonlinearGlide: 'ratio',
+  snareStrainerTension: 'fraction', rimshotSensitivity: 'ratio',
 };
 const PLATE: UnitTable<NonlinearPlateSpec> = {
   enabled: 'flag', crashSensitivity: 'ratio', bloomDelayMs: 'named', pitchGlideCents: 'named', shimmerMix: 'fraction', archRatio: 'ratio',

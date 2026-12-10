@@ -77,6 +77,10 @@ export interface WorkletWindVoicePayload {
   mouthpieceCupHz?: number;
   lipQ?: number;
   labiumLengthM?: number;
+  vibratoRateHz?: number;
+  vibratoDepth?: number;
+  reedStiffness?: number;
+  breathSmoothingMs?: number;
   bodyIr?: Float32Array<ArrayBuffer> | null;
   bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
@@ -162,6 +166,9 @@ export interface WorkletPluckVoicePayload {
   feltHysteresis?: number;
   soundboardBloomMs?: number;
   hammerKnockGain?: number;
+  sympatheticResonance?: number;
+  vibratoRateHz?: number;
+  vibratoDepthCents?: number;
   bridgeModes?: BridgeAdmittanceMode[] | Float32Array;
   bodyId?: string;
   bodyIr?: Float32Array<ArrayBuffer> | null;
@@ -1431,6 +1438,10 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         ...(v.mouthpieceCupHz !== undefined ? { mouthpieceCupHz: v.mouthpieceCupHz } : {}),
         ...(v.lipQ !== undefined ? { lipQ: v.lipQ } : {}),
         ...(v.labiumLengthM !== undefined ? { labiumLengthM: v.labiumLengthM } : {}),
+        ...(v.vibratoRateHz !== undefined ? { vibratoRateHz: safeClamp(v.vibratoRateHz, 5.05, 0.5, 10) } : {}),
+        ...(v.vibratoDepth !== undefined ? { vibratoDepth: safeClamp(v.vibratoDepth, 0.014, 0, 0.06) } : {}),
+        ...(v.reedStiffness !== undefined ? { reedStiffness: safeClamp(v.reedStiffness, 1.0, 0.5, 2.0) } : {}),
+        ...(v.breathSmoothingMs !== undefined ? { breathSmoothingMs: safeClamp(v.breathSmoothingMs, 14, 3, 60) } : {}),
         ...(sendReflIr && v.reflectionIr ? { reflectionIr: v.reflectionIr } : {}),
         ...(v.characteristicImpedanceZ0 !== undefined ? { characteristicImpedanceZ0: v.characteristicImpedanceZ0 } : {}),
         isFresh: isFreshAttack,
@@ -2570,6 +2581,9 @@ export function postWorkletPluckTrigger(
     ...(payload.feltHysteresis !== undefined ? { feltHysteresis: safeClamp(payload.feltHysteresis, 0.0005, 0, 0.003) } : {}),
     ...(payload.soundboardBloomMs !== undefined ? { soundboardBloomMs: safeClamp(payload.soundboardBloomMs, 20, 2, 45) } : {}),
     ...(payload.hammerKnockGain !== undefined ? { hammerKnockGain: safeClamp(payload.hammerKnockGain, 0.007, 0, 0.05) } : {}),
+    ...(payload.sympatheticResonance !== undefined ? { sympatheticResonance: safeClamp(payload.sympatheticResonance, 0.16, 0, 1.0) } : {}),
+    ...(payload.vibratoRateHz !== undefined ? { vibratoRateHz: safeClamp(payload.vibratoRateHz, 5.22, 0.5, 10) } : {}),
+    ...(payload.vibratoDepthCents !== undefined ? { vibratoDepthCents: safeClamp(payload.vibratoDepthCents, 12, 0, 40) } : {}),
     bridgeModes: payload.bridgeModes,
     bodyId: payload.bodyId ?? '',
   });

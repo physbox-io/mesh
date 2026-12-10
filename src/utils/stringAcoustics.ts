@@ -1810,7 +1810,7 @@ export function evaluateTautString(
   let evalCacheKey: string | null = null;
   if (!impactCtx) {
     const geomSig = coupled.cacheKey ? '' : fastGeomListSig(node);
-    evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${spec.actionHeightMm ?? geomActionMm ?? ''}|${spec.polarizationAngleDeg ?? ''}|${spec.feltHardness ?? ''}|${spec.feltHysteresis ?? ''}|${spec.soundboardBloomMs ?? ''}|${spec.hammerKnockGain ?? ''}|${sceneNodes?.length ? 1 : 0}`;
+    evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${spec.actionHeightMm ?? geomActionMm ?? ''}|${spec.polarizationAngleDeg ?? ''}|${spec.feltHardness ?? ''}|${spec.feltHysteresis ?? ''}|${spec.soundboardBloomMs ?? ''}|${spec.hammerKnockGain ?? ''}|${spec.unisonDetuneCents ?? ''}|${spec.sympatheticResonance ?? ''}|${spec.vibratoRateHz ?? ''}|${spec.vibratoDepthCents ?? ''}|${sceneNodes?.length ? 1 : 0}`;
     const cachedEval = baseStringEvalCache.get(evalCacheKey);
     if (cachedEval) {
       const currentIrSig = coupled.vibroIr?.signature ?? '';
@@ -2051,6 +2051,10 @@ export function evaluateTautString(
       ...(typeof spec.feltHysteresis === 'number' && Number.isFinite(spec.feltHysteresis) ? { feltHysteresis: Math.max(0, Math.min(0.003, spec.feltHysteresis)) } : {}),
       ...(typeof spec.soundboardBloomMs === 'number' && Number.isFinite(spec.soundboardBloomMs) ? { soundboardBloomMs: Math.max(2, Math.min(45, spec.soundboardBloomMs)) } : {}),
       ...(typeof spec.hammerKnockGain === 'number' && Number.isFinite(spec.hammerKnockGain) ? { hammerKnockGain: Math.max(0, Math.min(0.05, spec.hammerKnockGain)) } : {}),
+      ...(typeof spec.unisonDetuneCents === 'number' && Number.isFinite(spec.unisonDetuneCents) ? { unisonDetuneCents: Math.max(0, Math.min(15, spec.unisonDetuneCents)) } : {}),
+      ...(typeof spec.sympatheticResonance === 'number' && Number.isFinite(spec.sympatheticResonance) ? { sympatheticResonance: Math.max(0, Math.min(1.0, spec.sympatheticResonance)) } : {}),
+      ...(typeof spec.vibratoRateHz === 'number' && Number.isFinite(spec.vibratoRateHz) ? { vibratoRateHz: Math.max(0.5, Math.min(10, spec.vibratoRateHz)) } : {}),
+      ...(typeof spec.vibratoDepthCents === 'number' && Number.isFinite(spec.vibratoDepthCents) ? { vibratoDepthCents: Math.max(0, Math.min(40, spec.vibratoDepthCents)) } : {}),
       bridgeModes,
       bridgeBodyId,
     },
