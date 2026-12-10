@@ -75,12 +75,14 @@ A prioritized plan for the next wave of physical-modeling realism gains across t
 
 ### 12. `.meshvst` v3 Bake Payload (Zero Extra VST CPU)
 - Embed the **high-res orthotropic stereo 12k–24k tap FDTD body IR**, **64-mode 3D Tet-FEM eigenmodes + 2D/3D surface strike-shape table**, and **bore reflection function $r[n]$** directly into `.meshvst` at export time.
+- Serialize all lumped waveguide/contact voicing defaults (hammer felt stiffness $K$ / hardness, hammer mass ratio, string loop damping cutoff, vertical/horizontal bridge $Q$, attack bloom, soundboard wet/dry mix, unison detune, brass shock-steepening) into `.meshvst` v3 so exported instruments load with their tuned voicing intact.
 - Upgrade `physbox_vst/src/dsp/convolver.rs` from uniform 64-tap partitions to **non-uniform partitioned stereo convolution** (64-tap direct + 256/1024-tap FFT tail partitions) to handle 250–500 ms stereo IRs at <1% CPU.
 
 ### 13. Port Time-Domain Waveguides to Rust `physbox_vst`
-- Port `bowedStringProcessor.js` (2×-oversampled MSW + Friedlander–Keller + orthogonal 2-polarization bridge coupling) into `physbox_vst/src/dsp/bowed.rs`.
-- Port `windBoreProcessor.js` (1D KL + inductive Keefe toneholes + Van der Pol brass lip / MSW reed / jet-delay flute) into `physbox_vst/src/dsp/wind.rs`.
+- Port `bowedStringProcessor.js` (2×-oversampled MSW + Friedlander–Keller + coupled 1-DOF nonlinear felt hammer + orthogonal 2-polarization & 2-way modal bridge coupling) into `physbox_vst/src/dsp/bowed.rs`.
+- Port `windBoreProcessor.js` (1D KL + inductive Keefe toneholes + Van der Pol brass lip / MSW reed / jet-delay flute + Burgers weak-shock brass steepening) into `physbox_vst/src/dsp/wind.rs`.
 - Expand `physbox_vst/src/dsp/modal.rs` from 16 to **64–128 SIMD 2-pole resonators** with 2D/3D strike-position lookup.
+- **Expose all hand-tuned / lumped micro-material & boundary constants as adjustable VST parameters** (automatable `FloatParam`s with typeable numeric inputs in the VST UI): hammer felt hardness/stiffness, hammer mass ratio, loop HF damping cutoff, prompt/aftersound bridge $Q$, soundboard wet/dry balance, attack bloom, unison detune, inharmonicity dispersion, and brass shock-steepening — so musicians can voice the instrument live in their DAW.
 
 ### 14. DAW Offline-Bounce Tier (`ProcessMode::Offline`) & Progressive Background Cache
 - Detect `ProcessMode::Offline` in `nih-plug` during DAW freeze/render to automatically engage **4×–8× oversampled waveguides**, **full 64–128 mode VK-modal nonlinear plate coupling**, and **un-truncated stereo body IRs**.

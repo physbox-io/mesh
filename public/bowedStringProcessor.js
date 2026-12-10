@@ -55,7 +55,7 @@ function clampFinite(v, lo, hi, fallback) {
 
 function createDelayLine() {
   return {
-    buf: new Float64Array(MAX_DELAY_SAMPLES),
+    buf: new Float32Array(MAX_DELAY_SAMPLES),
     wIdx: 0,
     // 2nd-order Thiran allpass state
     a1: 0,
@@ -179,12 +179,30 @@ class BowedStringProcessor extends AudioWorkletProcessor {
 
     // Energy tracking & de-click attack/re-pluck smoothing
     this.energyEnv = 0;
+    this._lastDelayPitch = 0;
+    this._lastDelayBeta = 0;
     this.silencing = false;
     this.silenceFade = 1.0;
     this.lastOut = 0;
     this.prevTail = 0;
     this.pluckRampPos = 0;
     this.pluckRampLen = 72;
+    this.isHammerMode = false;
+    this.hammerActive = false;
+    this.hammerY = 0;
+    this.hammerV = 0;
+    this.stringStrikeY = 0;
+    this.hammerK = 0;
+    this.hammerInvM = 0;
+    this.hammerP = 2.3;
+    this.hammerAlpha = 0.0004;
+    this.hammerZ0 = 0.25;
+    this.hammerMaxTicks = 0;
+    this.hammerTicks = 0;
+    this.knockEnv = 0;
+    this.knockDecay = 0.996;
+    this.knockPhase = 0;
+    this.knockInc = 0.01;
     this.rng = 0x51a7c3d9;
     this.reportedRunning = false;
 
@@ -256,7 +274,7 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     if (!cleanId) return;
     let bus = SHARED_BRIDGE_BUS.get(cleanId);
     if (!bus) {
-      bus = { voices: [], activePeak: 0 };
+      bus = { voices: [], sumVel: new Float64Array(BRIDGE_BUS_TICKS), activePeak: 0 };
       SHARED_BRIDGE_BUS.set(cleanId, bus);
     }
     if (bus.voices.length < 16 && bus.voices.indexOf(this) < 0) {
@@ -267,6 +285,13 @@ class BowedStringProcessor extends AudioWorkletProcessor {
 
   clearBridgeVelocityBus() {
     if (this._bridgeVelUsed) {
+      if (this._sharedBus && this._sharedBus.sumVel) {
+        const sumVel = this._sharedBus.sumVel;
+        const mine = this._bridgeVelOut;
+        for (let k = 0; k < BRIDGE_BUS_TICKS; k++) {
+          sumVel[k] -= mine[k];
+        }
+      }
       this._bridgeVelOut.fill(0);
       this._bridgeVelUsed = false;
     }
@@ -457,6 +482,12 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.nutLp = 0;
     this.dispX1 = 0;
     this.dispY1 = 0;
+    this.dispX2 = 0;
+    this.dispY2 = 0;
+    this.dispX3 = 0;
+    this.dispY3 = 0;
+    this.dispX4 = 0;
+    this.dispY4 = 0;
     this.dvLp = 0;
     this.dsLp1 = 0;
     this.dsLp2 = 0;
@@ -524,13 +555,38 @@ class BowedStringProcessor extends AudioWorkletProcessor {
 
   applyPluck(msg) {
     const sr = this.ensureRateConstants();
-    const prevSample = this.lastOut;
-    this.resetState();
-    this.prevTail = Number.isFinite(prevSample) ? prevSample : 0;
-    this.pluckRampPos = 0;
-    this.pluckRampLen = Math.max(16, Math.round(0.0015 * sr));
-
     const pitch = clampFinite(msg.pitchHz, 28, 2600, 220.0);
+    const isHammer = msg.excitationType === 'hammer';
+    // On a repeated piano strike (Strike #2 on an already-ringing string at the same pitch),
+    // DO NOT wipe the waveguide to zero! Real piano felt partially damps the vibrating string
+    // (~0.65x) and superimposes the new hammer impulse seamlessly with zero abrupt cutoff!
+    const isSameNoteRestrike =
+      isHammer &&
+      this.isHammerMode &&
+      this.pluckActive &&
+      !this.silencing &&
+      Math.abs(pitch - this.smoothPitchHz) / Math.max(28, pitch) < 0.02;
+
+    if (isSameNoteRestrike) {
+      // Gentle felt-contact damping of existing string energy before superimposing Strike #2 / #3
+      const nBuf = this.vbPlus.buf.length;
+      for (let k = 0; k < nBuf; k++) {
+        this.vbPlus.buf[k] *= 0.58;
+        this.vbMinus.buf[k] *= 0.58;
+        this.vnPlus.buf[k] *= 0.58;
+        this.vnMinus.buf[k] *= 0.58;
+        this.vpLoop.buf[k] *= 0.68;
+      }
+      this.pluckRampPos = this.pluckRampLen; // Smooth seamless re-strike with zero mute click!
+      this.prevTail = 0;
+    } else {
+      const prevSample = this.lastOut;
+      this.resetState();
+      this.prevTail = Number.isFinite(prevSample) ? prevSample : 0;
+      this.pluckRampPos = 0;
+      this.pluckRampLen = Math.max(16, Math.round(0.0015 * sr));
+    }
+
     const beta = clampFinite(msg.pluckPos, 0.04, 0.5, 0.18);
     const vel = clampFinite(msg.pluckVelocity, 0.01, 2.5, 0.55);
     const polAngle = clampFinite(msg.polarizationAngleRad, 0, Math.PI * 0.5, 0.62);
@@ -544,9 +600,10 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const explicitDroop = clampFinite(msg.pitchDroopFrac, 0, 0.25, 0);
     const actionHeightMm = clampFinite(msg.actionHeightMm, 0.05, 25.0, 3.5);
     const pickWidthFrac = clampFinite(msg.pickWidthFrac, 0.002, 0.12, 0.014);
-    const detuneRatio = clampFinite(msg.detuneRatio, 0.0002, 0.008, 0.0014);
+    const detuneRatio = clampFinite(msg.detuneRatio, 0.0002, 0.008, isHammer ? 0.00095 : 0.0014);
 
     this.mode = 'pluck';
+    this.isHammerMode = isHammer;
     this.pluckActive = true;
     this.bowEngaged = false;
     this.targetPitchHz = pitch;
@@ -615,6 +672,60 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.36, Math.max(2600, pitch * 28 * brightScale))) / osRate);
     const dPol = Math.max(6, (osRate / (initEffPitch * (1 + detuneRatio))) - (gPolLp / Math.max(1e-4, 1 - gPolLp)));
     setThiranDelay(this.vpLoop, dPol);
+
+    if (isHammer) {
+      // Real coupled 1-DOF Hunt-Crossley nonlinear felt hammer <-> stiff waveguide interaction
+      // (Chaigne & Askenfelt 1994 / Bank & Sujbert 2005):
+      // Instead of injecting an artificial narrow pulse train, the felt hammer mass m_h physically
+      // collides with the string at beta = 1/7.5, interacts with multiple agraffe reflections during
+      // contact (~1.5-3.5 ms), and bounces off naturally — producing a true continuous piano waveform!
+      const periodSec = 1 / Math.max(45, pitch);
+      // Scale hammer mass & felt stiffness smoothly across register (heavier/softer bass, lighter/firmer treble)
+      // Mass ratio m_h / m_string ~ 0.45..0.85 -> m_h ~ 0.55 * (Z0 * T0 / 2)
+      const z0Eff = Math.max(0.08, z0);
+      const mStringEff = z0Eff * periodSec * 0.5;
+      // Calibrated toward Piano3.wav: lush concert-grand sustain & shimmering H4-H10 presence with smooth attack
+      const massRatio = Math.max(0.34, Math.min(0.70, 0.50 * Math.pow(261.63 / Math.max(55, pitch), 0.16)));
+      const mHammer = Math.max(1e-5, mStringEff * massRatio);
+      const pExp = 2.5;
+      const v0 = Math.max(0.15, Math.min(2.6, vel * 1.12));
+      const trebleSoftBoost = Math.pow(Math.max(1.0, pitch / 261.63), 0.42);
+      const targetTau = Math.max(0.00095, Math.min(0.0029, 0.24 * periodSec * trebleSoftBoost * Math.pow(0.75 / v0, 0.22)));
+      // Solve K = m * (3.1 / targetTau)^(p+1) * v0^(1-p)
+      const kFelt = mHammer * Math.pow(3.1 / targetTau, pExp + 1) * Math.pow(v0, 1 - pExp);
+
+      this.hammerActive = true;
+      this.hammerY = 0;
+      this.hammerV = v0;
+      this.stringStrikeY = 0;
+      this.hammerK = kFelt;
+      this.hammerInvM = 1 / mHammer;
+      this.hammerP = pExp;
+      this.hammerAlpha = 0.00045; // Hunt-Crossley felt hysteresis loss
+      this.hammerZ0 = z0Eff;
+      this.hammerTicks = 0;
+      this.hammerMaxTicks = Math.round(0.014 * osRate);
+      // Subtle warm wooden soundboard thump (~14 ms decay)
+      this.knockEnv = vel * 0.022;
+      this.knockDecay = Math.exp(-1 / (0.014 * osRate));
+      this.knockPhase = 0;
+      this.knockInc = (2 * Math.PI * (150 + 0.16 * Math.min(600, pitch))) / osRate;
+      if (!isSameNoteRestrike) {
+        // Real soundboard modal build-up bloom (~8 ms smooth rise matches Piano3.wav's rich, non-plucky attack!)
+        this.pluckRampLen = Math.max(20, Math.round(0.008 * sr));
+        this.bridgeLp = 0;
+        this.dispX1 = this.dispY1 = 0;
+        this.dispX2 = this.dispY2 = 0;
+        this.dispX3 = this.dispY3 = 0;
+        this.dispX4 = this.dispY4 = 0;
+        this.nutLp = 0;
+        this.vpLp = 0;
+      }
+      return;
+    }
+
+    this.hammerActive = false;
+    this.knockEnv = 0;
 
     // Decompose triangular initial-displacement pluck into vertical (normal to soundboard)
     // and horizontal (parallel to soundboard) traveling velocity waves (exact zero DC)
@@ -758,9 +869,17 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     // Frequency-dependent bridge & nut 1-pole reflection filters scaled by string material brightness
     const isStopped = this.stoppedFrac < 0.985;
     const brightScale = 0.55 + 0.55 * this.materialBrightness; // nylon/gut darker, steel brighter
-    const fBridgeLp = Math.min(osRate * 0.38, Math.max(2200, this.smoothPitchHz * 32 * brightScale));
+    const isHammerLoop = isPluckMode && this.isHammerMode;
+    // Piano strings: high-carbon steel wire has flat internal loss across H1-H8 (-12..-25 dB/s in piano.wav!).
+    // Keeping loop lowpass high (~16-28 kHz) prevents quadratic f^2 killing of H3-H8 while the coupled
+    // nonlinear felt hammer shapes the warm initial rolloff!
+    const fBridgeLp = isHammerLoop
+      ? Math.min(osRate * 0.44, Math.max(16000, this.smoothPitchHz * 68 * brightScale))
+      : Math.min(osRate * 0.38, Math.max(2200, this.smoothPitchHz * 32 * brightScale));
     const gBridgeLp = Math.exp((-2 * Math.PI * fBridgeLp) / osRate);
-    const fNutLp = Math.min(osRate * 0.38, Math.max(2000, this.smoothPitchHz * (isStopped ? 24 : 38) * brightScale));
+    const fNutLp = isHammerLoop
+      ? Math.min(osRate * 0.45, Math.max(20000, this.smoothPitchHz * 80 * brightScale))
+      : Math.min(osRate * 0.38, Math.max(2000, this.smoothPitchHz * (isStopped ? 24 : 38) * brightScale));
     const gNutLp = Math.exp((-2 * Math.PI * fNutLp) / osRate);
 
     // Finite horsehair ribbon width (measured from 3D bow geom: wider hair -> lower cutoff, narrower -> crisper)
@@ -778,18 +897,33 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     let rPol;
     let gPolLp;
     if (isPluckMode) {
-      // Two-stage plucked decay: vertical polarization transfers energy rapidly into bridge/soundboard,
-      // while horizontal polarization (parallel to soundboard) sees higher bridge impedance and rings longer!
-      const qBridgeVert = 1 / (1 / qString + (0.0014 + 0.0046 * this.bridgeCoupling));
-      const qNutPluck = isStopped ? 210 : Math.min(1200, qString * 0.72);
-      rBridge = Math.exp(-Math.PI / (2 * qBridgeVert));
-      rNut = Math.exp(-Math.PI / (2 * qNutPluck));
-      const qVertEff = 2 / (1 / qBridgeVert + 1 / qNutPluck);
-      const qHoriz = Math.max(qVertEff * 4.2, qString * (1.35 - 0.25 * this.bridgeCoupling));
-      rPol = Math.exp(-Math.PI / qHoriz);
-      sinPol = 0.008 + 0.018 * this.bridgeCoupling;
-      cosPol = Math.sqrt(1 - sinPol * sinPol);
-      gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.36, Math.max(2600, this.smoothPitchHz * 28 * brightScale))) / osRate);
+      if (this.isHammerMode) {
+        // Authentic two-stage concert grand piano decay calibrated toward Piano3.wav's lush, long singing sustain
+        const pitchQBoost = Math.max(1.0, Math.min(3.2, Math.pow(this.smoothPitchHz / 90, 0.56)));
+        const qBridgeVert = (1.35 * pitchQBoost) / (1 / Math.max(1600, qString) + (0.00045 + 0.00095 * this.bridgeCoupling));
+        const qNutPluck = isStopped ? 240 : Math.max(1900, qString * 1.30) * pitchQBoost;
+        rBridge = Math.exp(-Math.PI / (2 * qBridgeVert));
+        rNut = Math.exp(-Math.PI / (2 * qNutPluck));
+        const qVertEff = 2 / (1 / qBridgeVert + 1 / qNutPluck);
+        const qHoriz = Math.max(qVertEff * 4.8, qString * 3.0 * pitchQBoost);
+        rPol = Math.exp(-Math.PI / qHoriz);
+        sinPol = 0.008 + 0.014 * this.bridgeCoupling;
+        cosPol = Math.sqrt(1 - sinPol * sinPol);
+        gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.42, Math.max(12000, this.smoothPitchHz * 50 * brightScale))) / osRate);
+      } else {
+        // Two-stage plucked decay: vertical polarization transfers energy rapidly into bridge/soundboard,
+        // while horizontal polarization (parallel to soundboard) sees higher bridge impedance and rings longer!
+        const qBridgeVert = 1 / (1 / qString + (0.0014 + 0.0046 * this.bridgeCoupling));
+        const qNutPluck = isStopped ? 210 : Math.min(1200, qString * 0.72);
+        rBridge = Math.exp(-Math.PI / (2 * qBridgeVert));
+        rNut = Math.exp(-Math.PI / (2 * qNutPluck));
+        const qVertEff = 2 / (1 / qBridgeVert + 1 / qNutPluck);
+        const qHoriz = Math.max(qVertEff * 4.2, qString * (1.35 - 0.25 * this.bridgeCoupling));
+        rPol = Math.exp(-Math.PI / qHoriz);
+        sinPol = 0.008 + 0.018 * this.bridgeCoupling;
+        cosPol = Math.sqrt(1 - sinPol * sinPol);
+        gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.36, Math.max(2600, this.smoothPitchHz * 28 * brightScale))) / osRate);
+      }
     } else {
       // Stronger bridge coupling transfers more energy into the soundbox (lower Q_bridge, higher radiation)
       const qBridge = 1 / (1 / qString + (0.00055 + 0.00090 * this.bridgeCoupling));
@@ -803,13 +937,17 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.34, Math.max(2400, this.smoothPitchHz * 22))) / osRate);
     }
 
-    // 1st-order stiffness dispersion allpass coefficient from Fletcher inharmonicity B
-    const dispCoeff = clampFinite(-Math.sqrt(this.inharmonicityB) * 1.4, -0.35, 0, 0);
+    // Stiffness dispersion allpass coefficient from Fletcher inharmonicity B
+    // (4-stage cascaded allpass in piano HAMMER mode: subtle 1-3 cent Steinway partial stretch, NOT metallic toy-piano!)
+    const dispStages = isHammerLoop ? 4 : 1;
+    const dispCoeff = isHammerLoop
+      ? clampFinite(-Math.sqrt(Math.max(1e-7, this.inharmonicityB)) * 0.42, -0.085, -0.008, -0.025)
+      : clampFinite(-Math.sqrt(this.inharmonicityB) * 1.4, -0.35, 0, 0);
 
-    // Group delay of the 1-pole lowpass filters & 1st-order dispersion allpass at DC
+    // Group delay of the 1-pole lowpass filters & cascaded dispersion allpass at DC
     const bridgeLpDelay = gBridgeLp / Math.max(1e-4, 1 - gBridgeLp);
     const nutLpDelay = gNutLp / Math.max(1e-4, 1 - gNutLp);
-    const dispDelay = (1 - dispCoeff) / Math.max(0.2, 1 + dispCoeff);
+    const dispDelay = dispStages * ((1 - dispCoeff) / Math.max(0.2, 1 + dispCoeff));
     const totalLoopFilterDelay = bridgeLpDelay + nutLpDelay + dispDelay;
 
     // Expressive left-hand vibrato (~5.2 Hz, fuller on finger-stopped notes than open strings; bow mode only)
@@ -825,6 +963,12 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     let nutLp = this.nutLp;
     let dispX1 = this.dispX1;
     let dispY1 = this.dispY1;
+    let dispX2 = this.dispX2;
+    let dispY2 = this.dispY2;
+    let dispX3 = this.dispX3;
+    let dispY3 = this.dispY3;
+    let dispX4 = this.dispX4;
+    let dispY4 = this.dispY4;
     let dvLp = this.dvLp;
     let vpLp = this.vpLp;
     let dsLp1 = this.dsLp1;
@@ -859,7 +1003,8 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     let prevTail = this.prevTail;
     const tailDecay = this._tailDecay;
 
-    const bridgeModeCount = this.bridgeModeCount;
+    // Cap active bridge biquads to top 4 in piano HAMMER mode (the shared soundboard ConvolverNode renders full IR)
+    const bridgeModeCount = isHammerLoop ? Math.min(4, this.bridgeModeCount) : this.bridgeModeCount;
     const bmB0 = this.bmB0;
     const bmA1 = this.bmA1;
     const bmA2 = this.bmA2;
@@ -868,8 +1013,8 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     const bmY1 = this.bmY1;
     const bmY2 = this.bmY2;
     const bridgeVelOut = this._bridgeVelOut;
-    const sharedVoices = sharedBus !== null && this._sympEnabled && sharedBus.voices.length > 1 ? sharedBus.voices : null;
-    const sympScale = sharedVoices !== null ? clampFinite(0.16 * this.bridgeCoupling, 0, 0.18, 0.12) : 0;
+    const sharedSumVel = sharedBus !== null && this._sympEnabled && sharedBus.voices.length > 1 ? sharedBus.sumVel : null;
+    const sympScale = sharedSumVel !== null ? clampFinite(0.16 * this.bridgeCoupling, 0, 0.18, 0.12) : 0;
     let blockBridgePeak = 0;
 
     for (let i = 0; i < nFrames; i++) {
@@ -901,19 +1046,23 @@ class BowedStringProcessor extends AudioWorkletProcessor {
             ? Math.sqrt(1 + Math.min(0.56, pluckDroopCoeff * pluckEnergy))
             : 1.0;
           const effPitch = Math.max(28, smoothPitch * vibMod * droopMod);
-          const periodSamples = osRate / effPitch;
-          // Subtract filter phase delays so actual oscillating fundamental matches `effPitch`
-          const availDelay = Math.max(12, periodSamples - totalLoopFilterDelay);
-          const dBridgeOneWay = Math.max(2.6, 0.5 * availDelay * smoothBeta);
-          const dNutOneWay = Math.max(2.6, 0.5 * availDelay * (1 - smoothBeta));
-          setThiranDelay(this.vbPlus, dBridgeOneWay);
-          setThiranDelay(this.vbMinus, dBridgeOneWay);
-          setThiranDelay(this.vnPlus, dNutOneWay);
-          setThiranDelay(this.vnMinus, dNutOneWay);
-          // Companion perpendicular polarization detuned by +0.13% (bow) or pluckDetuneRatio (pluck)
-          const polDetune = isPluckMode ? (1 + pluckDetuneRatio) : 1.0013;
-          const dPol = Math.max(6, (osRate / (effPitch * polDetune)) - (gPolLp / Math.max(1e-4, 1 - gPolLp)));
-          setThiranDelay(this.vpLoop, dPol);
+          if (Math.abs(effPitch - this._lastDelayPitch) > 1e-3 || Math.abs(smoothBeta - this._lastDelayBeta) > 1e-4) {
+            this._lastDelayPitch = effPitch;
+            this._lastDelayBeta = smoothBeta;
+            const periodSamples = osRate / effPitch;
+            // Subtract filter phase delays so actual oscillating fundamental matches `effPitch`
+            const availDelay = Math.max(12, periodSamples - totalLoopFilterDelay);
+            const dBridgeOneWay = Math.max(2.6, 0.5 * availDelay * smoothBeta);
+            const dNutOneWay = Math.max(2.6, 0.5 * availDelay * (1 - smoothBeta));
+            setThiranDelay(this.vbPlus, dBridgeOneWay);
+            setThiranDelay(this.vbMinus, dBridgeOneWay);
+            setThiranDelay(this.vnPlus, dNutOneWay);
+            setThiranDelay(this.vnMinus, dNutOneWay);
+            // Companion perpendicular polarization detuned by +0.13% (bow) or pluckDetuneRatio (pluck)
+            const polDetune = isPluckMode ? (1 + pluckDetuneRatio) : 1.0013;
+            const dPol = Math.max(6, (osRate / (effPitch * polDetune)) - (gPolLp / Math.max(1e-4, 1 - gPolLp)));
+            setThiranDelay(this.vpLoop, dPol);
+          }
         }
         subCounter = (subCounter + 1) & 31;
 
@@ -924,11 +1073,23 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         const vnIn = readThiranDelay(this.vnMinus);
         const vpIn = readThiranDelay(this.vpLoop);
 
-        // 2. Bridge reflection (inverted, 1-pole viscoelastic LP, dispersion AP, + cross-polarization coupling)
+        // 2. Bridge reflection (inverted, 1-pole viscoelastic LP, 1- or 4-stage dispersion AP, + cross-polarization)
         bridgeLp = (1 - gBridgeLp) * vAtBridge + gBridgeLp * bridgeLp;
-        const dispOut = dispCoeff * bridgeLp + dispX1 - dispCoeff * dispY1;
+        let dispOut = dispCoeff * bridgeLp + dispX1 - dispCoeff * dispY1;
         dispX1 = bridgeLp;
         dispY1 = Math.abs(dispOut) < 1e-24 ? 0 : dispOut;
+        if (isHammerLoop) {
+          const d2 = dispCoeff * dispOut + dispX2 - dispCoeff * dispY2;
+          dispX2 = dispOut;
+          dispY2 = Math.abs(d2) < 1e-24 ? 0 : d2;
+          const d3 = dispCoeff * d2 + dispX3 - dispCoeff * dispY3;
+          dispX3 = d2;
+          dispY3 = Math.abs(d3) < 1e-24 ? 0 : d3;
+          const d4 = dispCoeff * d3 + dispX4 - dispCoeff * dispY4;
+          dispX4 = d3;
+          dispY4 = Math.abs(d4) < 1e-24 ? 0 : d4;
+          dispOut = d4;
+        }
 
         // Optional wolf-note bridge admittance modulation
         let rB = rBridge;
@@ -956,39 +1117,58 @@ class BowedStringProcessor extends AudioWorkletProcessor {
           }
         }
 
-        // Record bridge velocity onto shared-body bus and sum sympathetic motion from sibling strings
+        // Record bridge velocity onto shared-body bus in O(1) via running sum (eliminates O(N^2) 22-voice CPU spike!)
         let vBridgeTotal = vBridgeModal;
         if (sharedBus !== null && tick < BRIDGE_BUS_TICKS) {
           const busSample = bridgeModeCount > 0 ? vBridgeModal : 0.03 * this.bridgeCoupling * vIncBridge;
+          const prevMine = bridgeVelOut[tick];
           bridgeVelOut[tick] = busSample;
           const absB = Math.abs(busSample);
           if (absB > blockBridgePeak) blockBridgePeak = absB;
-          if (sharedVoices !== null) {
-            let sympSum = 0;
-            for (let sv = 0; sv < sharedVoices.length; sv++) {
-              const other = sharedVoices[sv];
-              if (other !== this) {
-                sympSum += other._bridgeVelOut[tick];
-              }
-            }
+          if (sharedSumVel !== null) {
+            const sympSum = sharedSumVel[tick] - prevMine;
+            sharedSumVel[tick] = sympSum + busSample;
             vBridgeTotal += sympScale * sympSum;
+          } else if (sharedBus.sumVel) {
+            sharedBus.sumVel[tick] = sharedBus.sumVel[tick] - prevMine + busSample;
           }
         }
 
         const vBridgeRefl = rB * (-vIncBridge + 2 * vBridgeTotal);
         writeDelay(this.vbMinus, vBridgeRefl);
 
-        // Companion perpendicular polarization reflection at bridge (orthogonal rotation partner)
-        vpLp = (1 - gPolLp) * (rPol * (cosPol * vpIn + sinPol * dispOut)) + gPolLp * vpLp;
-        writeDelay(this.vpLoop, Math.abs(vpLp) < 1e-24 ? 0 : vpLp);
-
         // 3. Nut / fingerboard reflection
         nutLp = (1 - gNutLp) * vAtNut + gNutLp * nutLp;
         writeDelay(this.vnMinus, -rNut * nutLp);
 
-        // 4. Interaction at contact point: Friedlander-Keller stick-slip (bow) OR unilateral fretboard buzz (pluck)
+        // 4. Interaction at contact point: Friedlander-Keller stick-slip (bow),
+        //    real coupled 1-DOF nonlinear felt hammer (piano), or unilateral fretboard buzz (pluck)
         const vh = vbIn + vnIn;
         let dv = 0;
+        if (this.isHammerMode && this.hammerActive) {
+          const delta = this.hammerY - this.stringStrikeY;
+          if (delta > 0) {
+            const dDelta = this.hammerV - vh;
+            const lossTerm = Math.max(0.15, Math.min(2.2, 1 + this.hammerAlpha * dDelta));
+            let fH = this.hammerK * Math.pow(delta, this.hammerP) * lossTerm;
+            // Energy-safe force ceiling prevents numerical overshoot on extreme strikes at 96 kHz
+            const maxF = 1.8 * this.hammerZ0 * (Math.abs(this.hammerV) + Math.abs(vh) + 0.5);
+            if (fH > maxF) fH = maxF;
+            dv = fH / (2 * this.hammerZ0);
+            this.hammerV -= fH * this.hammerInvM * dtOs;
+          }
+          this.hammerY += this.hammerV * dtOs;
+          this.stringStrikeY = this.stringStrikeY * 0.9996 + (vh + dv) * dtOs;
+          this.hammerTicks++;
+          if ((delta < -1e-5 && this.hammerV < 0 && this.hammerTicks > 24) || this.hammerTicks >= this.hammerMaxTicks) {
+            this.hammerActive = false;
+          }
+        }
+
+        // Companion perpendicular polarization (or unison piano string course) reflection at bridge
+        vpLp = (1 - gPolLp) * (rPol * (cosPol * vpIn + sinPol * dispOut)) + gPolLp * vpLp;
+        const vpOut = vpLp + dv * 0.28;
+        writeDelay(this.vpLoop, Math.abs(vpOut) < 1e-24 ? 0 : vpOut);
 
         if (isPluckMode) {
           // Track instantaneous waveguide slope energy for Kirchhoff-Carrier tension pitch droop
@@ -1041,9 +1221,18 @@ class BowedStringProcessor extends AudioWorkletProcessor {
 
         // Bridge transverse force proxy:
         //   - BOW: normalized by beta so dynamic bow velocity & pressure express naturally
+        //   - HAMMER (piano): balanced blend of primary + detuned unison course + subtle felt knock
         //   - PLUCK: strong vertical soundboard coupling + weaker horizontal coupling -> two-stage decay
+        let knockSample = 0;
+        if (this.knockEnv > 1e-5) {
+          knockSample = this.knockEnv * Math.sin(this.knockPhase);
+          this.knockPhase += this.knockInc;
+          this.knockEnv *= this.knockDecay;
+        }
         const rawBridge = isPluckMode
-          ? (vAtBridge + 0.22 * vpIn) * 0.72
+          ? (this.isHammerMode
+            ? (vAtBridge + 0.56 * vpIn) * 0.62 + knockSample
+            : (vAtBridge + 0.22 * vpIn) * 0.72)
           : (vAtBridge + 0.36 * vpIn) * (smoothBeta * 1.55);
         energyEnv = 0.9992 * energyEnv + 0.0008 * (rawBridge * rawBridge);
 
@@ -1112,6 +1301,12 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.nutLp = nutLp;
     this.dispX1 = dispX1;
     this.dispY1 = dispY1;
+    this.dispX2 = dispX2;
+    this.dispY2 = dispY2;
+    this.dispX3 = dispX3;
+    this.dispY3 = dispY3;
+    this.dispX4 = dispX4;
+    this.dispY4 = dispY4;
     this.dvLp = dvLp;
     this.vpLp = vpLp;
     this.dsLp1 = dsLp1;

@@ -1053,8 +1053,10 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           simTime: s.data?.time,
         });
 
-        // Starter #3: Weinreich bridge-admittance sympathetic string excitation across sibling strings!
-        if (isPluck) {
+        // Starter #3: Weinreich bridge-admittance sympathetic string excitation across sibling strings
+        // (Skip redundant modal sympathy pool on piano HAMMER courses — real-time 2-way SHARED_BRIDGE_BUS
+        // sympathetic coupling is already active inside bowedStringProcessor.js and avoids ConvolverNode overload!)
+        if (isPluck && twoBody.pluckWaveguide?.excitationType !== 'hammer') {
           const ctx = peekSharedAudioContext();
           const bus = getSharedOutputBusForContext(ctx);
           if (ctx && bus) {

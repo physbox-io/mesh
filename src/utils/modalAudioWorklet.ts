@@ -148,6 +148,8 @@ export interface WorkletPluckVoicePayload {
   actionHeightMm?: number;
   pickWidthFrac?: number;
   detuneRatio?: number;
+  excitationType?: 'pluck' | 'hammer';
+  hammerContactSec?: number;
   bridgeModes?: BridgeAdmittanceMode[] | Float32Array;
   bodyId?: string;
   bodyIr?: Float32Array<ArrayBuffer> | null;
@@ -212,6 +214,11 @@ interface NativeBowedBankState {
   workletState: 'idle' | 'loading' | 'ready' | 'failed';
 }
 
+interface SharedPluckedConvolverEntry {
+  convolver: ConvolverNode;
+  input: GainNode;
+}
+
 interface NativePluckedVoiceSlot {
   id: string;
   triggeredAtTime: number;
@@ -220,6 +227,7 @@ interface NativePluckedVoiceSlot {
   workletNode: AudioWorkletNode | null;
   wgGain: GainNode;
   bodyConvolver: ConvolverNode | null;
+  sharedConvolverInput: GainNode | null;
   wetBodyGain: GainNode;
   dryWireGain: GainNode;
   pluckLowpass: BiquadFilterNode;
@@ -229,6 +237,8 @@ interface NativePluckedVoiceSlot {
 
 interface NativePluckedBankState {
   slots: NativePluckedVoiceSlot[];
+  sharedConvolvers: Map<string, SharedPluckedConvolverEntry>;
+  outputBus: AudioNode;
   workletState: 'idle' | 'loading' | 'ready' | 'failed';
 }
 
@@ -370,7 +380,7 @@ type AudioContextWithWindGraph = AudioContext & {
   __physboxNativeBowedV5?: { slots: { voiceGain: GainNode; rosinGain?: GainNode; osc?: OscillatorNode; osc2?: OscillatorNode; osc3?: OscillatorNode; vibOsc?: OscillatorNode }[] };
   __physboxNativeBowedV6?: NativeBowedBankState;
   __physboxNativeBowedV7?: NativeBowedBankState;
-  __physboxNativePluckedV1?: NativePluckedBankState;
+  __physboxNativePluckedV2?: NativePluckedBankState;
   __physboxStringWaveguideModPromise?: Promise<boolean>;
   __physboxNativeAeroV1?: {
     noiseSource?: AudioBufferSourceNode | null;
@@ -1876,27 +1886,30 @@ export function hotSwapActivePluckedBodyIr(
   const targetCtx = ctx ?? lastBowedAudioCtx;
   if (!targetCtx || !bodyIr.length || !bodyIrSig) return 0;
   const c = targetCtx as AudioContextWithWindGraph;
-  const bank = c.__physboxNativePluckedV1;
+  const bank = c.__physboxNativePluckedV2;
   if (!bank) return 0;
   const now = finiteOr(targetCtx.currentTime, 0);
   let swapped = 0;
   for (let i = 0; i < bank.slots.length; i++) {
     const slot = bank.slots[i];
     if (slot.id !== stringNodeId) continue;
-    if (slot.lastIrSig === bodyIrSig) continue;
+    const hotKey = resonatorNodeId ? `${resonatorNodeId}:gpu` : bodyIrSig;
+    if (slot.lastIrSig === hotKey) continue;
     if (now >= slot.expiresAtTime) continue;
-    const nextConv = createResampledConvolver(targetCtx, bodyIr, 48000, bodyIrRight ?? null);
-    if (!nextConv) continue;
-    if (slot.bodyConvolver) {
-      try { slot.wgGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
-      try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
+    const shared = getOrCreateSharedPluckedConvolver(targetCtx, bank, hotKey, bodyIr, bodyIrRight ?? null);
+    if (!shared) continue;
+    if (slot.sharedConvolverInput && slot.sharedConvolverInput !== shared.input) {
+      try { slot.wetBodyGain.disconnect(slot.sharedConvolverInput); } catch { /* ignore */ }
     }
-    slot.bodyConvolver = nextConv;
-    slot.wgGain.connect(nextConv);
-    nextConv.connect(slot.wetBodyGain);
-    slot.lastIrSig = bodyIrSig;
-    slot.wetBodyGain.gain.setTargetAtTime(1.65, now, 0.015);
-    slot.dryWireGain.gain.setTargetAtTime(0.32, now, 0.015);
+    if (slot.sharedConvolverInput !== shared.input) {
+      slot.wetBodyGain.connect(shared.input);
+      slot.sharedConvolverInput = shared.input;
+    }
+    slot.bodyConvolver = shared.convolver;
+    slot.lastIrSig = hotKey;
+    // Keep soundboard-dominant balance on WebGPU hot-swap (do NOT jump dryWireGain back to 0.65!)
+    slot.wetBodyGain.gain.setTargetAtTime(1.45, now, 0.015);
+    slot.dryWireGain.gain.setTargetAtTime(0.10, now, 0.015);
     if (bridgeAdmittance && slot.workletNode) {
       const scaled = scaleBridgeModesForString(bridgeAdmittance, 0.22, 0.85);
       slot.workletNode.port.postMessage({
@@ -2230,9 +2243,49 @@ export function postWorkletBowedSilence(ctx: AudioContext | null): void {
   }
 }
 
+function getOrCreateSharedPluckedConvolver(
+  ctx: AudioContext,
+  bank: NativePluckedBankState,
+  sig: string,
+  irLeft: Float32Array,
+  irRight: Float32Array | null,
+): SharedPluckedConvolverEntry | null {
+  const existing = bank.sharedConvolvers.get(sig);
+  if (existing) return existing;
+  const convolver = createResampledConvolver(ctx, irLeft, 48000, irRight);
+  if (!convolver) return null;
+  const input = ctx.createGain();
+  input.gain.setValueAtTime(1.0, finiteOr(ctx.currentTime, 0));
+  input.connect(convolver);
+  convolver.connect(bank.outputBus);
+  // Keep at most 4 shared soundboard convolvers active to bound audio-thread FFT CPU
+  if (bank.sharedConvolvers.size >= 4) {
+    const oldestKey = bank.sharedConvolvers.keys().next().value;
+    if (oldestKey !== undefined) {
+      const old = bank.sharedConvolvers.get(oldestKey);
+      if (old) {
+        for (const s of bank.slots) {
+          if (s.sharedConvolverInput === old.input) {
+            try { s.wetBodyGain.disconnect(old.input); } catch { /* ignore */ }
+            s.sharedConvolverInput = null;
+            s.bodyConvolver = null;
+            s.lastIrSig = '';
+          }
+        }
+        try { old.input.disconnect(); } catch { /* ignore */ }
+        try { old.convolver.disconnect(); } catch { /* ignore */ }
+      }
+      bank.sharedConvolvers.delete(oldestKey);
+    }
+  }
+  const entry: SharedPluckedConvolverEntry = { convolver, input };
+  bank.sharedConvolvers.set(sig, entry);
+  return entry;
+}
+
 function ensureNativePluckedBank(ctx: AudioContext): NativePluckedBankState | null {
   const c = ctx as AudioContextWithWindGraph;
-  if (c.__physboxNativePluckedV1) return c.__physboxNativePluckedV1;
+  if (c.__physboxNativePluckedV2) return c.__physboxNativePluckedV2;
   if (
     typeof ctx.audioWorklet?.addModule !== 'function' ||
     typeof AudioWorkletNode !== 'function' ||
@@ -2245,7 +2298,7 @@ function ensureNativePluckedBank(ctx: AudioContext): NativePluckedBankState | nu
   const outputBus = getSharedAcousticOutputBus(ctx);
   const now = finiteOr(ctx.currentTime, 0);
   const slots: NativePluckedVoiceSlot[] = [];
-  const nSlots = 8;
+  const nSlots = 18;
 
   for (let i = 0; i < nSlots; i++) {
     const wgGain = ctx.createGain();
@@ -2267,11 +2320,13 @@ function ensureNativePluckedBank(ctx: AudioContext): NativePluckedBankState | nu
 
     const spatial = createSlotSpatialStage(ctx, outputBus);
 
-    wgGain.connect(dryWireGain);
-    dryWireGain.connect(pluckLowpass);
-    wetBodyGain.connect(pluckLowpass);
+    wgGain.connect(pluckLowpass);
     pluckLowpass.connect(voiceGain);
-    voiceGain.connect(spatial.input);
+    voiceGain.connect(dryWireGain);
+    dryWireGain.connect(spatial.input);
+    // Wet soundboard send taps independently post-voiceGain (NOT scaled by dryWireGain!)
+    // into ONE shared per-soundboard ConvolverNode
+    voiceGain.connect(wetBodyGain);
 
     slots.push({
       id: '',
@@ -2281,6 +2336,7 @@ function ensureNativePluckedBank(ctx: AudioContext): NativePluckedBankState | nu
       workletNode: null,
       wgGain,
       bodyConvolver: null,
+      sharedConvolverInput: null,
       wetBodyGain,
       dryWireGain,
       pluckLowpass,
@@ -2289,8 +2345,13 @@ function ensureNativePluckedBank(ctx: AudioContext): NativePluckedBankState | nu
     });
   }
 
-  const bank: NativePluckedBankState = { slots, workletState: 'loading' };
-  c.__physboxNativePluckedV1 = bank;
+  const bank: NativePluckedBankState = {
+    slots,
+    sharedConvolvers: new Map(),
+    outputBus,
+    workletState: 'loading',
+  };
+  c.__physboxNativePluckedV2 = bank;
 
   void ensureStringWaveguideModule(ctx).then((ok) => {
     if (!ok) {
@@ -2375,33 +2436,48 @@ export function postWorkletPluckTrigger(
   slot.id = payload.id;
   slot.triggeredAtTime = now;
 
-  // Hot-swap 3D soundbox FIR convolver when IR signature changes
+  // Route wet soundboard send to ONE shared ConvolverNode per physical soundboard bodyId
+  // (all 6 piano courses share ONE stereo soundboard convolver -> 6x less FFT CPU, zero LRU eviction!)
   const wantIr = !!(payload.bodyIr && payload.bodyIr.length > 0 && payload.bodyIrSig);
-  if (!wantIr && slot.bodyConvolver) {
-    try { slot.wgGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
-    try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
+  const convKey = payload.bodyId
+    ? `${payload.bodyId}:${payload.bodyIrSig?.includes('gpu') ? 'gpu' : 'cpu'}`
+    : (payload.bodyIrSig ?? '');
+  if (!wantIr && slot.sharedConvolverInput) {
+    try { slot.wetBodyGain.disconnect(slot.sharedConvolverInput); } catch { /* ignore */ }
+    slot.sharedConvolverInput = null;
     slot.bodyConvolver = null;
     slot.lastIrSig = '';
-  } else if (wantIr && payload.bodyIr && payload.bodyIrSig && slot.lastIrSig !== payload.bodyIrSig) {
-    if (slot.bodyConvolver) {
-      try { slot.wgGain.disconnect(slot.bodyConvolver); } catch { /* ignore */ }
-      try { slot.bodyConvolver.disconnect(); } catch { /* ignore */ }
+  } else if (wantIr && payload.bodyIr && convKey && slot.lastIrSig !== convKey) {
+    const shared = getOrCreateSharedPluckedConvolver(
+      ctx,
+      bank,
+      convKey,
+      payload.bodyIr,
+      payload.bodyIrRight ?? null,
+    );
+    if (slot.sharedConvolverInput && (!shared || slot.sharedConvolverInput !== shared.input)) {
+      try { slot.wetBodyGain.disconnect(slot.sharedConvolverInput); } catch { /* ignore */ }
+      slot.sharedConvolverInput = null;
     }
-    const nextConv = createResampledConvolver(ctx, payload.bodyIr, 48000, payload.bodyIrRight ?? null);
-    slot.bodyConvolver = nextConv;
-    if (nextConv) {
-      slot.wgGain.connect(nextConv);
-      nextConv.connect(slot.wetBodyGain);
-      slot.lastIrSig = payload.bodyIrSig;
+    if (shared) {
+      if (slot.sharedConvolverInput !== shared.input) {
+        slot.wetBodyGain.connect(shared.input);
+        slot.sharedConvolverInput = shared.input;
+      }
+      slot.bodyConvolver = shared.convolver;
+      slot.lastIrSig = convKey;
     } else {
+      slot.bodyConvolver = null;
       slot.lastIrSig = '';
     }
   }
 
   const isSlotRinging = now < slot.expiresAtTime;
   const hasIr = !!(wantIr && slot.bodyConvolver);
-  const targetWet = hasIr ? 1.65 : 0;
-  const targetDry = hasIr ? 0.32 : 0.92;
+  const isHammer = payload.excitationType === 'hammer';
+  // Real piano radiates ~95% through the spruce soundboard (eliminates raw dry-wire plucky edge!)
+  const targetWet = hasIr ? (isHammer ? 1.48 : 1.55) : 0;
+  const targetDry = hasIr ? (isHammer ? 0.08 : 0.35) : 0.92;
   cancelParamHold(slot.wetBodyGain.gain, now);
   cancelParamHold(slot.dryWireGain.gain, now);
   if (isSlotRinging && typeof slot.wetBodyGain.gain.setTargetAtTime === 'function') {
@@ -2414,7 +2490,9 @@ export function postWorkletPluckTrigger(
 
   const pitchHz = clampAudioFreq(ctx, payload.pitchHz, 220, 28);
   const bright = safeClamp(payload.materialBrightness, 0.78, 0.15, 1.0);
-  const lpHz = clampAudioFreq(ctx, 4200 + bright * 9500, 11000, 300);
+  const lpHz = isHammer
+    ? clampAudioFreq(ctx, 4200 + bright * 4200, 7400, 300)
+    : clampAudioFreq(ctx, 4200 + bright * 9500, 11000, 300);
   cancelParamHold(slot.pluckLowpass.frequency, now);
   if (isSlotRinging && typeof slot.pluckLowpass.frequency.setTargetAtTime === 'function') {
     slot.pluckLowpass.frequency.setTargetAtTime(lpHz, now, 0.004);
@@ -2422,7 +2500,8 @@ export function postWorkletPluckTrigger(
     slot.pluckLowpass.frequency.setValueAtTime(lpHz, now);
   }
 
-  const amp = safeClamp(payload.amplitude, 0.3, 0, 1.5);
+  // Scale individual unison piano string gain cleanly so 3 simultaneous strings + rolled chords stay crisp & unclipped
+  const amp = safeClamp(payload.amplitude, 0.3, 0, 1.5) * (isHammer ? 0.58 : 1.0);
   cancelParamHold(slot.voiceGain.gain, now);
   if (isSlotRinging && typeof slot.voiceGain.gain.setTargetAtTime === 'function') {
     slot.voiceGain.gain.setTargetAtTime(amp, now, 0.003);
@@ -2441,9 +2520,11 @@ export function postWorkletPluckTrigger(
     !isSlotRinging,
   );
 
-  // Estimate ring-out time for slot reclamation (~2..5 s depending on pitch & Q)
+  // Estimate ring-out time for slot reclamation (~2..5 s for pluck, ~3.5..8.5 s for grand piano hammer)
   const q = safeClamp(payload.intrinsicQ, 1150, 120, 3000);
-  const estRingSec = Math.max(1.2, Math.min(5.5, (q / (Math.PI * pitchHz)) * 3.0));
+  const estRingSec = isHammer
+    ? Math.max(3.5, Math.min(8.5, (q / (Math.PI * pitchHz)) * 6.0))
+    : Math.max(1.2, Math.min(5.5, (q / (Math.PI * pitchHz)) * 3.0));
   slot.expiresAtTime = now + estRingSec;
 
   slot.workletNode.port.postMessage({
@@ -2462,7 +2543,9 @@ export function postWorkletPluckTrigger(
     pitchDroopScale: safeClamp(payload.pitchDroopScale, 1.0, 0, 4.0),
     actionHeightMm: safeClamp(payload.actionHeightMm, 3.5, 0.05, 25.0),
     pickWidthFrac: safeClamp(payload.pickWidthFrac, 0.014, 0.002, 0.12),
-    detuneRatio: safeClamp(payload.detuneRatio, 0.0014, 0.0002, 0.008),
+    detuneRatio: safeClamp(payload.detuneRatio, isHammer ? 0.00095 : 0.0014, 0.0002, 0.008),
+    excitationType: isHammer ? 'hammer' : 'pluck',
+    hammerContactSec: payload.hammerContactSec,
     bridgeModes: payload.bridgeModes,
     bodyId: payload.bodyId ?? '',
   });
@@ -2473,7 +2556,7 @@ export function postWorkletPluckTrigger(
 export function postWorkletPluckChoke(ctx: AudioContext | null, id: string): void {
   if (!ctx || !id) return;
   const c = ctx as AudioContextWithWindGraph;
-  const bank = c.__physboxNativePluckedV1;
+  const bank = c.__physboxNativePluckedV2;
   if (!bank) return;
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {
@@ -2491,7 +2574,7 @@ export function postWorkletPluckChoke(ctx: AudioContext | null, id: string): voi
 export function postWorkletPluckSilence(ctx: AudioContext | null): void {
   if (!ctx) return;
   const c = ctx as AudioContextWithWindGraph;
-  const bank = c.__physboxNativePluckedV1;
+  const bank = c.__physboxNativePluckedV2;
   if (!bank) return;
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {

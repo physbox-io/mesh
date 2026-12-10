@@ -3651,7 +3651,7 @@ export const PRESETS = {
     emoji: '🎹',
     scene: grandPianoPreset,
     sound: true,
-    camera: { position: [0.58, -0.72, 0.56], target: [0, -0.02, 0.26] } satisfies PresetCamera,
+    camera: { position: [1.85, -2.30, 1.78], target: [0, -0.06, 0.82] } satisfies PresetCamera,
   },
   ceramic_ocarina: {
     name: 'Ceramic Ocarina (3D Cavity Wind)',

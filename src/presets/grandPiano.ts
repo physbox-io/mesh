@@ -25,96 +25,111 @@ import { tuneStringToPitch } from '../utils/stringAcoustics';
  *   88-style ivory/ebony keybed, and open lid on a brass prop stick.
  */
 export const grandPianoPreset: SceneGraph = (() => {
-  const SOUNDBOX_Z = 0.240; // World Z center of the spruce soundbox
-  const SOUNDBOX_HALF_Z = 0.024; // Top spruce soundboard at local z = +0.024 (world z = 0.264 m)
-  const STRING_LOCAL_Z = 0.032; // Strings sit 8 mm above spruce soundboard (world z = 0.272 m)
-  const STRING_WORLD_Z = +(SOUNDBOX_Z + STRING_LOCAL_Z).toFixed(4); // 0.272 m
+  // Real life-size concert grand piano scale (~1.30 m wide × 1.85 m long, 1.16 × 1.54 m spruce soundboard)
+  const S = 3.2;
+  const SOUNDBOX_Z = +(0.240 * S).toFixed(4); // 0.768 m world Z center of the spruce soundboard
+  const SOUNDBOX_HALF_Z = +(0.024 * S).toFixed(4); // 0.0768 m (top spruce soundboard at world z = 0.8448 m)
+  const STRING_LOCAL_Z = +(0.032 * S).toFixed(4); // Strings sit ~25.6 mm above spruce soundboard
+  const STRING_WORLD_Z = +(SOUNDBOX_Z + STRING_LOCAL_Z).toFixed(4);
 
-  const Y_FRONT = -0.180; // Capo d'astro / agraffe front termination line
-  const STRIKE_FRACTION = 1 / 7.5; // ~13.33% (between 1/8 and 1/7 to suppress the harsh 7th harmonic)
+  const Y_FRONT = +(-0.180 * S).toFixed(4); // Capo d'astro / agraffe front termination line
+  const STRIKE_FRACTION = 1 / 7.5; // ~13.33% (suppresses harsh 7th harmonic)
 
   const stringSpecs = [
-    { note: 'C3', x: -0.140, lengthM: 0.440, initDiamMm: 0.90 },
-    { note: 'G3', x: -0.100, lengthM: 0.420, initDiamMm: 0.80 },
-    { note: 'C4', x: -0.060, lengthM: 0.390, initDiamMm: 0.72 },
-    { note: 'E4', x: -0.020, lengthM: 0.352, initDiamMm: 0.66 },
-    { note: 'G4', x: 0.020, lengthM: 0.312, initDiamMm: 0.62 },
-    { note: 'B4', x: 0.060, lengthM: 0.276, initDiamMm: 0.56 },
-    { note: 'D5', x: 0.100, lengthM: 0.244, initDiamMm: 0.52 },
-    { note: 'G5', x: 0.140, lengthM: 0.216, initDiamMm: 0.46 },
+    // 6 concert-grand trichord courses: C3, E3, G3, C4, E4, G4 (18 real physical detuned steel strings)
+    // Unison detuning (~2.5 cents) calibrated to Piano3.wav's lush ~2.3 Hz singing chorus breathing!
+    { note: 'C3', x: -0.125 * S, lengthM: 0.420 * S, initDiamMm: 1.20, unisonOffsetsMm: [-7.5, 0, 7.5], unisonDetuneCents: [-2.4, 0, 2.6] },
+    { note: 'E3', x: -0.075 * S, lengthM: 0.370 * S, initDiamMm: 1.10, unisonOffsetsMm: [-7.5, 0, 7.5], unisonDetuneCents: [-2.4, 0, 2.6] },
+    { note: 'G3', x: -0.025 * S, lengthM: 0.325 * S, initDiamMm: 1.02, unisonOffsetsMm: [-7.5, 0, 7.5], unisonDetuneCents: [-2.4, 0, 2.6] },
+    { note: 'C4', x: 0.025 * S, lengthM: 0.265 * S, initDiamMm: 0.94, unisonOffsetsMm: [-7.5, 0, 7.5], unisonDetuneCents: [-2.4, 0, 2.6] },
+    { note: 'E4', x: 0.075 * S, lengthM: 0.215 * S, initDiamMm: 0.86, unisonOffsetsMm: [-7.5, 0, 7.5], unisonDetuneCents: [-2.4, 0, 2.6] },
+    { note: 'G4', x: 0.125 * S, lengthM: 0.175 * S, initDiamMm: 0.80, unisonOffsetsMm: [-7.5, 0, 7.5], unisonDetuneCents: [-2.4, 0, 2.6] },
   ] as const;
 
-  const HAMMER_PIVOT_Y = -0.220;
-  const HAMMER_PIVOT_Z = 0.296; // 24 mm above string center (0.272 m)
-  const HAMMER_HEAD_R = 0.0085; // 17 mm dia wool felt hammer crown
-  const HAMMER_HEAD_LOCAL_Z = -0.003; // Rest head bottom at z = 0.2845 m (11.5 mm clear above string top!)
-  const REST_CLEARANCE_M = HAMMER_PIVOT_Z + HAMMER_HEAD_LOCAL_Z - HAMMER_HEAD_R - (STRING_WORLD_Z + 0.0012);
+  const HAMMER_PIVOT_Y = +(-0.220 * S).toFixed(4);
+  const HAMMER_PIVOT_Z = +(0.296 * S).toFixed(4);
+  const HAMMER_HEAD_R = +(0.0068 * S).toFixed(4); // ~21.8 mm wool-felt concert grand hammer crown radius
+  const HAMMER_HEAD_HALF_W = +(0.0052 * S).toFixed(4); // Spans ±16.6 mm across all 2-3 unison strings in each course!
+  const HAMMER_HEAD_LOCAL_Z = +(-0.0042 * S).toFixed(4);
+  const REST_CLEARANCE_M = HAMMER_PIVOT_Z + HAMMER_HEAD_LOCAL_Z - HAMMER_HEAD_R - (STRING_WORLD_Z + 0.0022);
 
   // Per-hammer reach, touch angle, let-off angle, and mechanical stop angle
   const hammerKinematics = stringSpecs.map((s) => {
     const yStrike = +(Y_FRONT + s.lengthM * STRIKE_FRACTION).toFixed(5);
     const reachM = +(yStrike - HAMMER_PIVOT_Y).toFixed(5);
     const touchRad = -Math.asin(Math.min(0.95, REST_CLEARANCE_M / reachM));
-    // Cut drive torque ~1.8 mm before string contact so impact & rebound are 100% ballistic!
+    // Cut drive torque just before string contact so impact & rebound are 100% ballistic!
     const letOffRad = +(touchRad + 0.018).toFixed(4);
-    // Hard stop allows ~3.2 mm string deflection while staying well above the spruce soundboard
-    const minDeg = +((-Math.asin(Math.min(0.95, (REST_CLEARANCE_M + 0.0032) / reachM)) * 180) / Math.PI).toFixed(2);
+    // Hard stop allows ~5.5 mm string deflection past touch (clean strike, physically prevents tunneling under strings)
+    const minDeg = +((-Math.asin(Math.min(0.95, (REST_CLEARANCE_M + 0.0055) / reachM)) * 180) / Math.PI).toFixed(2);
     return { yStrike, reachM, touchRad, letOffRad, minDeg };
   });
 
-  // Automated Cmaj9 grand piano arpeggio + expressive rolled chord with piano-style let-off escapement
+  // Real concert-grand hammer inertia & crisp mf-f strike momentum with single-shot let-off escapement
+  const HAMMER_DENSITY = Math.round(1800 / (S * S * S));
+  const SHANK_DENSITY = Math.round(700 / (S * S * S));
+  const TORQUE_SCALE = +(S * S * 1.45).toFixed(3); // Crisp ballistic throw into the unison strings (mf-f touch, zero tunneling!)
+
+  // Automated C3-E3-G3 -> C4-E4-G4 -> G4-E4-C4-G3-E3-C3 grand arpeggio with single-shot let-off escapement
   const letOffList = hammerKinematics.map((h) => h.letOffRad).join(', ');
-  const controllerScript = `// Concert Grand Piano Automaton — Cmaj9 Grand Arpeggio & Rolled Chord with Let-Off Escapement
-// Notes: 0=C3, 1=G3, 2=C4, 3=E4, 4=G4, 5=B4, 6=D5, 7=G5
+  const controllerScript = `// Concert Grand Piano Automaton — C3-E3-G3, C4-E4-G4, then reverse (Single-Shot Let-Off Escapement)
+// Notes: 0=C3, 1=E3, 2=G3, 3=C4, 4=E4, 5=G4
 const score = [
-  // Rising Cmaj9 arpeggio (mezzo-forte)
-  [0, 0.08, 0.34],
-  [1, 0.34, 0.32],
-  [2, 0.60, 0.30],
-  [3, 0.86, 0.28],
-  [4, 1.12, 0.27],
-  [5, 1.38, 0.26],
-  [6, 1.64, 0.25],
-  [7, 1.90, 0.25],
-  // Descending crystalline filigree
-  [6, 2.26, 0.22],
-  [5, 2.50, 0.22],
-  [4, 2.74, 0.23],
-  [3, 2.98, 0.24],
-  [2, 3.22, 0.26],
-  [1, 3.46, 0.28],
-  // Expressive rolled Cmaj9 chord finale (bass-to-treble sweep)
-  [0, 3.85, 0.38],
-  [2, 3.91, 0.34],
-  [4, 3.97, 0.31],
-  [5, 4.03, 0.29],
-  [6, 4.09, 0.28],
-  [7, 4.15, 0.28],
+  // Ascending: C3, E3, G3 then C4, E4, G4 (compensated torque for steeper treble return-spring angle)
+  [0, 0.10, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
+  [1, 0.45, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
+  [2, 0.80, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
+  [3, 1.20, ${(0.48 * TORQUE_SCALE).toFixed(2)}],
+  [4, 1.55, ${(0.52 * TORQUE_SCALE).toFixed(2)}],
+  [5, 1.90, ${(0.54 * TORQUE_SCALE).toFixed(2)}],
+  // Reverse: G4, E4, C4 then G3, E3, C3
+  [5, 2.40, ${(0.54 * TORQUE_SCALE).toFixed(2)}],
+  [4, 2.75, ${(0.52 * TORQUE_SCALE).toFixed(2)}],
+  [3, 3.10, ${(0.48 * TORQUE_SCALE).toFixed(2)}],
+  [2, 3.50, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
+  [1, 3.85, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
+  [0, 4.20, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
 ];
 const letOff = [${letOffList}];
-const period = 5.20;
-const tLoop = api.getTime() % period;
+const period = 5.60;
+const tNow = api.getTime();
+const tLoop = tNow % period;
+const loopIdx = Math.floor(tNow / period);
+
+// Single-shot escapement latch: once a hammer reaches letOff, NEVER re-drive it on rebound!
+// Also resets cleanly whenever the simulation restarts (tNow < esc.lastT).
+if (!globalThis.__pianoEsc) globalThis.__pianoEsc = { loop: -1, lastT: -1, latched: new Int8Array(score.length) };
+const esc = globalThis.__pianoEsc;
+if (esc.loop !== loopIdx || tNow < esc.lastT - 0.01) {
+  esc.loop = loopIdx;
+  esc.latched.fill(0);
+}
+esc.lastT = tNow;
 
 for (let i = 0; i < score.length; i++) {
   const idx = score[i][0];
   const t0 = score[i][1];
   const torque = score[i][2];
   const dt = tLoop - t0;
-  if (dt >= 0 && dt < 0.036) {
+  if (dt >= 0 && dt < 0.065 && !esc.latched[i]) {
     const jName = 'piano_hammer_hinge_' + idx;
     const q = api.getJointPosition(jName);
-    // Let-off escapement: release drive just above string contact for crisp ballistic rebound
-    if (q > letOff[idx]) {
+    if (q <= letOff[idx]) {
+      // Escapement tripped! Hammer flies ballistically into the strings and rebounds cleanly
+      esc.latched[i] = 1;
+    } else {
       api.applyJointForce(jName, -torque);
     }
   }
 }
 `;
 
-  // 1. Hollow Sitka Spruce Soundboard & Resonance Chamber (`grand_piano_soundbox`)
+  // 1. Life-Size Open-Bottom Sitka Spruce Concert Grand Soundboard (`grand_piano_soundbox`)
+  //    1.16 m × 1.54 m free-vibrating ~8.5 mm Sitka spruce soundboard open on the underside
+  //    (topPlateHz ~ 75-95 Hz, deep concert-grand warmth, zero boxy violin/toy-piano resonance!).
   const soundbox: SceneNode = {
     id: 'grand_piano_soundbox',
-    name: 'Spruce Grand Piano Soundbox',
+    name: 'Spruce Grand Piano Soundboard',
     type: 'body',
     pos: [0, 0, SOUNDBOX_Z],
     deformMaterial: 'softwood',
@@ -126,55 +141,46 @@ for (let i = 0; i < score.length; i++) {
       {
         name: 'spruce_soundboard_body',
         type: 'box',
-        size: [0.182, 0.240, SOUNDBOX_HALF_Z], // X: [-0.182, 0.182], Y: [-0.200, 0.280], Z: [-0.024, +0.024]
-        pos: [0, 0.040, 0],
+        size: [+(0.182 * S).toFixed(4), +(0.240 * S).toFixed(4), SOUNDBOX_HALF_Z],
+        pos: [0, +(0.040 * S).toFixed(4), 0],
         rgba: [0.86, 0.68, 0.42, 1],
       },
       {
-        name: 'spruce_resonance_cavity',
+        // Open-bottom underside relief: leaves a vibrant ~6.5 mm Sitka spruce soundboard on top
+        // and opens cleanly underneath like a real concert grand piano!
+        name: 'spruce_open_underside',
         type: 'box',
-        size: [0.172, 0.230, 0.020], // Leaves 4.0 mm Sitka spruce top soundboard & 4.0 mm back plate
-        pos: [0, 0.040, 0],
+        size: [+(0.172 * S).toFixed(4), +(0.230 * S).toFixed(4), +(SOUNDBOX_HALF_Z + 0.004).toFixed(4)],
+        pos: [0, +(0.040 * S).toFixed(4), -0.0105],
         csg: 'difference',
         rgba: [0.30, 0.20, 0.12, 0.35],
-      },
-      {
-        // Acoustic belly port on the open treble wing (clear of the shorter treble strings)
-        name: 'soundboard_belly_port',
-        type: 'cylinder',
-        size: [0.036, 0.010],
-        pos: [0.095, 0.180, 0.022],
-        csg: 'difference',
-        rgba: [0.14, 0.09, 0.06, 0.6],
       },
     ],
     children: [],
   };
 
-  // 2. Curved Maple Bridge (welded static child bearing directly on spruce soundboard under all 8 strings)
+  // 2. Curved Maple Bridge (welded static child bearing directly on spruce soundboard under all 22 strings)
   const bridgeGeoms: SceneGeom[] = [];
   for (let i = 0; i < stringSpecs.length; i++) {
     const s = stringSpecs[i];
     const yBack = +(Y_FRONT + s.lengthM).toFixed(5);
-    // Bridge saddle bearing pad right under string i's rear termination (z = 0.024..0.032)
     bridgeGeoms.push({
       name: `bridge_saddle_${i}`,
       type: 'box',
-      size: [0.014, 0.008, 0.004],
-      pos: [s.x, yBack, 0.028],
+      size: [+(0.014 * S).toFixed(4), +(0.008 * S).toFixed(4), +(0.004 * S).toFixed(4)],
+      pos: [s.x, yBack, +(0.028 * S).toFixed(4)],
       rgba: [0.58, 0.36, 0.18, 1],
       contype: 0,
       conaffinity: 0,
     });
-    // Continuous curved maple bridge beam linking adjacent bridge saddles
     if (i < stringSpecs.length - 1) {
       const next = stringSpecs[i + 1];
       const yNext = +(Y_FRONT + next.lengthM).toFixed(5);
       bridgeGeoms.push({
         name: `bridge_rib_${i}`,
         type: 'capsule',
-        fromto: [s.x, yBack, 0.028, next.x, yNext, 0.028],
-        size: [0.0042],
+        fromto: [s.x, yBack, +(0.028 * S).toFixed(4), next.x, yNext, +(0.028 * S).toFixed(4)],
+        size: [+(0.0042 * S).toFixed(4)],
         rgba: [0.62, 0.40, 0.21, 1],
         contype: 0,
         conaffinity: 0,
@@ -205,8 +211,8 @@ for (let i = 0; i < score.length; i++) {
       {
         name: 'agraffe_bar_saddle',
         type: 'box',
-        size: [0.165, 0.006, 0.004],
-        pos: [0, 0, 0.028], // Spans z = 0.024..0.032 (touches soundboard below & all 8 strings above)
+        size: [+(0.165 * S).toFixed(4), +(0.006 * S).toFixed(4), +(0.004 * S).toFixed(4)],
+        pos: [0, 0, +(0.028 * S).toFixed(4)],
         rgba: [0.80, 0.65, 0.26, 1],
         contype: 0,
         conaffinity: 0,
@@ -215,69 +221,79 @@ for (let i = 0; i < score.length; i++) {
     children: [],
   };
 
-  // 4. Eight Graded-Length Tensioned Music-Wire Steel Strings (coupled to grand_piano_soundbox)
-  const rawStrings: SceneNode[] = stringSpecs.map((s, i) => {
-    const id = `piano_string_${i}`;
+  // 4. 22 Graded-Length Tensioned Music-Wire Steel Strings in 8 Bichord/Trichord Unison Courses
+  //    (2 detuned strings per bass note C3-G3, 3 detuned strings per mid/treble note C4-G5)
+  const rawStrings: { node: SceneNode; targetHz: number }[] = [];
+  for (let i = 0; i < stringSpecs.length; i++) {
+    const s = stringSpecs[i];
+    const baseHz = noteToHz(s.note) ?? 261.63;
     const yBack = Y_FRONT + s.lengthM;
     const yMid = +((Y_FRONT + yBack) * 0.5).toFixed(5);
     const halfL = +(s.lengthM * 0.5).toFixed(5);
-    return {
-      id,
-      name: `Steel Piano String (${s.note})`,
-      type: 'body',
-      pos: [s.x, yMid, STRING_LOCAL_Z],
-      joints: [
-        {
-          name: `${id}_strike`,
-          type: 'slide',
-          axis: [0, 0, 1], // Vertical transverse deflection for grand piano hammers
-          stiffness: 700,
-          damping: 0.45,
-          limited: true,
-          range: [-0.005, 0.005],
+    for (let u = 0; u < s.unisonOffsetsMm.length; u++) {
+      const id = u === 0 ? `piano_string_${i}` : `piano_string_${i}_u${u}`;
+      const xStr = +(s.x + s.unisonOffsetsMm[u] * 0.001).toFixed(5);
+      const detuneFactor = Math.pow(2, s.unisonDetuneCents[u] / 1200);
+      rawStrings.push({
+        targetHz: baseHz * detuneFactor,
+        node: {
+          id,
+          name: `Steel Piano String (${s.note} #${u + 1})`,
+          type: 'body',
+          pos: [xStr, yMid, STRING_LOCAL_Z],
+          joints: [
+            {
+              name: `${id}_strike`,
+              type: 'slide',
+              axis: [0, 0, 1], // Vertical transverse deflection for grand piano hammers
+              stiffness: 700,
+              damping: 0.45,
+              limited: true,
+              range: [-0.015, 0.015],
+            },
+          ],
+          geoms: [
+            {
+              name: `${id}_wire`,
+              type: 'capsule',
+              fromto: [0, -halfL, 0, 0, halfL, 0],
+              size: [0.0018],
+              density: 7850,
+              solref: [0.004, 0.28],
+              rgba: [0.85, 0.88, 0.93, 1],
+            },
+          ],
+          acousticString: {
+            material: 'steel',
+            diameterMm: s.initDiamMm,
+            tensionN: 240,
+            pluckPos: +STRIKE_FRACTION.toFixed(4),
+            polarizationAngleDeg: 18,
+            actionHeightMm: 12.0,
+            resonatorNodeId: soundbox.id,
+          },
+          children: [],
         },
-      ],
-      geoms: [
-        {
-          name: `${id}_wire`,
-          type: 'capsule',
-          fromto: [0, -halfL, 0, 0, halfL, 0],
-          size: [0.0011],
-          density: 7850,
-          solref: [0.004, 0.28],
-          rgba: [0.84, 0.87, 0.92, 1],
-        },
-      ],
-      acousticString: {
-        material: 'steel',
-        diameterMm: s.initDiamMm,
-        tensionN: 60,
-        pluckPos: +STRIKE_FRACTION.toFixed(4),
-        polarizationAngleDeg: 18, // Vertical-dominant piano hammer excitation with subtle horizontal duplex sustain
-        actionHeightMm: 6.5, // Clear of any fretboard buzz
-        resonatorNodeId: soundbox.id,
-      },
-      children: [],
-    };
-  });
+      });
+    }
+  }
 
   // Attach bridge, agraffe bar, and raw strings first so tuneStringToPitch resolves exact coupled span
-  soundbox.children = [pianoBridge, pianoAgraffeBar, ...rawStrings];
+  soundbox.children = [pianoBridge, pianoAgraffeBar, ...rawStrings.map((r) => r.node)];
 
-  const tunedStrings: SceneNode[] = rawStrings.map((raw, i) => {
-    const targetHz = noteToHz(stringSpecs[i].note) ?? 261.63;
+  const tunedStrings: SceneNode[] = rawStrings.map(({ node: raw, targetHz }) => {
     const tuned = tuneStringToPitch(raw, targetHz, [soundbox]);
     return {
       ...tuned,
       joints: (tuned.joints ?? []).map((j) =>
-        j.type === 'slide' ? { ...j, range: [-0.005, 0.005] as [number, number] } : j,
+        j.type === 'slide' ? { ...j, range: [-0.015, 0.015] as [number, number] } : j,
       ),
     };
   });
 
   soundbox.children = [pianoBridge, pianoAgraffeBar, ...tunedStrings];
 
-  // 5. Eight Hinged Wool-Felt Grand Piano Hammers (aligned to exact 1/7.5 strike point of each string)
+  // 5. Eight Hinged Wool-Felt Grand Piano Hammers (aligned to exact 1/7.5 strike point of each course)
   const hammers: SceneNode[] = stringSpecs.map((s, i) => {
     const kin = hammerKinematics[i];
     return {
@@ -285,29 +301,28 @@ for (let i = 0; i < score.length; i++) {
       name: `Felt Piano Hammer (${s.note})`,
       type: 'body',
       pos: [s.x, HAMMER_PIVOT_Y, HAMMER_PIVOT_Z],
-      deformMaterial: 'rubber', // Soft compliant wool-felt contact mechanics (E ≈ 50 MPa, τ_c ≈ 2 ms)
+      deformMaterial: 'rubber', // Soft compliant wool-felt contact mechanics
       joints: [
         {
           name: `piano_hammer_hinge_${i}`,
           type: 'hinge',
           axis: [1, 0, 0],
           pos: [0, 0, 0],
-          stiffness: 0.28,
-          springref: 2.0,
-          damping: 0.0022,
+          stiffness: +(0.42 * S * S).toFixed(3), // Crisp return spring lifts hammer cleanly off strings after strike
+          springref: 5.0, // Cock hammers cleanly above rest for a full concert-grand swing
+          damping: +(0.012 * S * S).toFixed(4), // Well-damped rebound prevents chatter or sticking on the strings
           limited: true,
           range: [kin.minDeg, 35],
-          hardStop: true,
         },
       ],
       geoms: [
-        // Maple hammer shank (non-colliding so only the felt hammer crown strikes the steel string)
+        // Maple hammer shank (non-colliding so only the felt hammer crown strikes the steel strings)
         {
           name: `hammer_shank_${i}`,
           type: 'capsule',
-          fromto: [0, 0.010, 0, 0, +(kin.reachM - 0.007).toFixed(5), 0],
-          size: [0.0022],
-          density: 650,
+          fromto: [0, +(0.010 * S).toFixed(5), 0, 0, +(kin.reachM - 0.007 * S).toFixed(5), 0],
+          size: [+(0.0022 * S).toFixed(4)],
+          density: SHANK_DENSITY,
           rgba: [0.76, 0.56, 0.34, 1],
           contype: 0,
           conaffinity: 0,
@@ -316,18 +331,18 @@ for (let i = 0; i < score.length; i++) {
         {
           name: `hammer_core_${i}`,
           type: 'box',
-          size: [0.0042, 0.0055, 0.0045],
-          pos: [0, kin.reachM, 0.0035],
+          size: [+(0.0062 * S).toFixed(4), +(0.0055 * S).toFixed(4), +(0.0040 * S).toFixed(4)],
+          pos: [0, kin.reachM, +(0.0032 * S).toFixed(4)],
           rgba: [0.48, 0.22, 0.14, 1],
           role: 'visual',
         },
-        // Colliding ivory wool-felt hammer crown aligned directly over string i at 1/7.5 span
+        // Wide ivory wool-felt hammer crown spanning across all 2-3 unison strings in course i at 1/7.5 span
         {
           name: `felt_hammer_head_${i}`,
-          type: 'sphere',
-          pos: [0, kin.reachM, HAMMER_HEAD_LOCAL_Z],
+          type: 'capsule',
+          fromto: [-HAMMER_HEAD_HALF_W, kin.reachM, HAMMER_HEAD_LOCAL_Z, HAMMER_HEAD_HALF_W, kin.reachM, HAMMER_HEAD_LOCAL_Z],
           size: [HAMMER_HEAD_R],
-          density: 1200,
+          density: HAMMER_DENSITY,
           solref: [0.010, 0.55],
           rgba: [0.95, 0.93, 0.87, 1],
         },
@@ -449,12 +464,12 @@ for (let i = 0; i < score.length; i++) {
       contype: 0,
       conaffinity: 0,
     },
-    // Hammer action rail spanning across the front above the agraffe bar
+    // Hammer action rail spanning across the front above the agraffe bar (unit coords, scaled uniformly by S below)
     {
       name: 'hammer_action_rail',
       type: 'box',
       size: [0.180, 0.008, 0.006],
-      pos: [0, HAMMER_PIVOT_Y, HAMMER_PIVOT_Z],
+      pos: [0, -0.220, 0.296],
       rgba: [0.28, 0.17, 0.10, 1],
       contype: 0,
       conaffinity: 0,
@@ -479,10 +494,11 @@ for (let i = 0; i < score.length; i++) {
       conaffinity: 0,
     },
     {
+      // Center cast-iron harp strut runs cleanly parallel to the strings in the gap at x = 0 between G3 (-0.025) & C4 (+0.025)
       name: 'harp_strut_center',
       type: 'capsule',
-      fromto: [-0.040, -0.192, 0.268, 0.010, 0.228, 0.268],
-      size: [0.0050],
+      fromto: [0.0, -0.192, 0.266, 0.0, 0.175, 0.266],
+      size: [0.0040],
       rgba: goldHarp,
       contype: 0,
       conaffinity: 0,
@@ -496,22 +512,24 @@ for (let i = 0; i < score.length; i++) {
       contype: 0,
       conaffinity: 0,
     },
-    // Brass tuning pins along the pinblock (one per string)
-    ...stringSpecs.map((s, i) => ({
-      name: `tuning_pin_${i}`,
-      type: 'cylinder' as const,
-      size: [0.0026, 0.007],
-      pos: [s.x, -0.196, 0.274],
-      rgba: [0.76, 0.78, 0.82, 1],
-      contype: 0,
-      conaffinity: 0,
-    })),
+    // Steel tuning pins along the pinblock (one per individual string in each bichord/trichord bundle)
+    ...stringSpecs.flatMap((s, i) =>
+      s.unisonOffsetsMm.map((offMm, u) => ({
+        name: `tuning_pin_${i}_${u}`,
+        type: 'cylinder' as const,
+        size: [0.0014, 0.007],
+        pos: [+((s.x + offMm * 0.001) / S).toFixed(5), -0.196 + (u % 2) * 0.004, 0.274] as [number, number, number],
+        rgba: [0.76, 0.78, 0.82, 1] as [number, number, number, number],
+        contype: 0,
+        conaffinity: 0,
+      })),
+    ),
     // Brass action flange brackets along the hammer rail
     ...stringSpecs.map((s, i) => ({
       name: `hammer_flange_${i}`,
       type: 'box' as const,
       size: [0.004, 0.009, 0.008],
-      pos: [s.x, HAMMER_PIVOT_Y, HAMMER_PIVOT_Z],
+      pos: [+(s.x / S).toFixed(5), -0.220, 0.296] as [number, number, number],
       rgba: brass,
       contype: 0,
       conaffinity: 0,
@@ -631,6 +649,14 @@ for (let i = 0; i < score.length; i++) {
     }
   }
 
+  // Uniformly scale the decorative ebony case, harp, lid, keyboard, legs & pedal lyre to life-size concert grand scale (S = 3.2)
+  const scaledCaseGeoms: SceneGeom[] = caseGeoms.map((g) => ({
+    ...g,
+    size: g.size.map((v) => +(v * S).toFixed(5)),
+    ...(g.pos ? { pos: g.pos.map((v) => +(v * S).toFixed(5)) as [number, number, number] } : {}),
+    ...(g.fromto ? { fromto: g.fromto.map((v) => +(v * S).toFixed(5)) as [number, number, number, number, number, number] } : {}),
+  }));
+
   const pianoCase: SceneNode = {
     id: 'grand_piano_case',
     name: 'Concert Grand Piano Case & Lid',
@@ -638,7 +664,7 @@ for (let i = 0; i < score.length; i++) {
     pos: [0, 0, 0],
     deformMaterial: 'hardwood',
     joints: [],
-    geoms: caseGeoms,
+    geoms: scaledCaseGeoms,
     children: [],
   };
 

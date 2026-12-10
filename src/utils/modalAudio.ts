@@ -148,6 +148,8 @@ export interface PluckedWaveguideParams {
   actionHeightMm: number;
   pickWidthFrac: number;
   radiationGain: number;
+  excitationType?: 'pluck' | 'hammer';
+  hammerContactSec?: number;
   bridgeModes?: BridgeAdmittanceMode[];
   bridgeBodyId?: string;
 }
@@ -1309,12 +1311,25 @@ export function resolveTwoBodyImpact(
     let voices: ModalVoiceSpec[] = targetProfile.modes.map((m) => ({ ...m }));
     let rawIrVoices: ModalVoiceSpec[] | undefined = targetProfile.rawStringModes?.map((m) => ({ ...m }));
 
+    const strikerTag = `${opts.strikerNode?.id ?? ''} ${opts.strikerNode?.name ?? ''} ${opts.strikerGeomName ?? ''}`.toLowerCase();
+    const isHammerStrike =
+      matClassB === 'felt_yarn' ||
+      strikerTag.includes('hammer') ||
+      strikerTag.includes('mallet');
+
     let pluckWaveguide: PluckedWaveguideParams | undefined = targetProfile.pluckWaveguide
       ? {
           ...targetProfile.pluckWaveguide,
           ...(pluckBeta !== undefined ? { pluckPos: Math.max(0.04, Math.min(0.5, pluckBeta)) } : {}),
           ...(opts.stoppedLengthFraction !== undefined && Number.isFinite(opts.stoppedLengthFraction)
             ? { stoppedLengthFraction: Math.max(0.25, Math.min(1.0, opts.stoppedLengthFraction)) }
+            : {}),
+          ...(isHammerStrike
+            ? {
+                excitationType: 'hammer' as const,
+                hammerContactSec: Math.max(0.0011, Math.min(0.0055, malletContact.tauC)),
+                pitchDroopScale: Math.min(targetProfile.pluckWaveguide.pitchDroopScale, 0.15),
+              }
             : {}),
         }
       : undefined;
@@ -1780,6 +1795,8 @@ export function playModalImpact(
       pitchDroopScale: pluckWg.pitchDroopScale,
       actionHeightMm: pluckWg.actionHeightMm,
       pickWidthFrac: pluckWg.pickWidthFrac,
+      excitationType: pluckWg.excitationType,
+      hammerContactSec: pluckWg.hammerContactSec,
       bridgeModes: pluckWg.bridgeModes ?? profile.bridgeModes,
       bodyId: pluckWg.bridgeBodyId ?? profile.bridgeBodyId,
       bodyIr: activeIr,
