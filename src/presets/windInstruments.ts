@@ -370,6 +370,12 @@ export const windInstrumentsPreset: SceneGraph = (() => {
   });
 
   // 1. Keyed Grenadilla & Nickel-Silver Clarinet (front cradle, y = -0.082 m)
+  const clarHoleStations = [
+    { idx: 1, x: -0.025, frac: 0.582, diaMm: 13.4 },
+    { idx: 2, x: 0.016, frac: 0.654, diaMm: 11.8 },
+    { idx: 3, x: 0.058, frac: 0.686, diaMm: 12.6 },
+    { idx: 4, x: 0.098, frac: 0.778, diaMm: 13.0 },
+  ];
   const clarinet: SceneNode = {
     id: 'grenadilla_clarinet',
     name: 'Grenadilla Clarinet (Single Reed)',
@@ -381,12 +387,11 @@ export const windInstrumentsPreset: SceneGraph = (() => {
       exciter: 'reed',
       breathKPa: 0,
       embouchureHz: 260,
-      toneholeJoints: [
-        { jointName: 'clarinet_key_1', axialFraction: 0.582, diameterMm: 13.4 },
-        { jointName: 'clarinet_key_2', axialFraction: 0.654, diameterMm: 11.8 },
-        { jointName: 'clarinet_key_3', axialFraction: 0.686, diameterMm: 12.6 },
-        { jointName: 'clarinet_key_4', axialFraction: 0.778, diameterMm: 13.0 },
-      ],
+      toneholeJoints: clarHoleStations.map((h) => ({
+        jointName: `clarinet_key_${h.idx}`,
+        axialFraction: h.frac,
+        diameterMm: h.diaMm,
+      })),
     },
     script: `// Beethoven — "Ode to Joy" (Phrase 1 on Clarinet in G major, plus low G3 octave pedal on final cadence!)
 // 5 chalumeau fingerings: 0b0000=G3, 0b1000=A3, 0b1100=B3, 0b1110=C4, 0b1111=D4
@@ -479,12 +484,7 @@ if (tCycle < 6.40) {
       { name: 'chimney_3', type: 'cylinder', size: [0.0058, 0.0025], pos: [0.058, 0, 0.0135], rgba: [0.18, 0.13, 0.12, 1], role: 'visual' },
       { name: 'chimney_4', type: 'cylinder', size: [0.0060, 0.0025], pos: [0.098, 0, 0.0135], rgba: [0.18, 0.13, 0.12, 1], role: 'visual' },
     ],
-    children: [
-      makeClarinetKey(1, -0.025),
-      makeClarinetKey(2, 0.016),
-      makeClarinetKey(3, 0.058),
-      makeClarinetKey(4, 0.098),
-    ],
+    children: clarHoleStations.map((h) => makeClarinetKey(h.idx, h.x)),
   };
 
   // 2. Folded 3-Valve Spun-Brass Cornet / Trumpet (back cradle, y = +0.082 m)

@@ -67,16 +67,36 @@ api.applyJointForce('guitar_pick_sweep', 180 * (target - x));
     pluckPos: 0.22,
   });
 
-  // Configure realistic polarization angle (two-stage vertical/horizontal decay) and
-  // progressive fretboard action height (low action on E2/A2 for subtle buzz on forte plucks)
-  const actionHeightsMm = [1.15, 1.35, 1.75, 2.0, 2.2, 2.4];
+  // Configure realistic polarization angle (two-stage vertical/horizontal decay);
+  // fretboard action height is measured directly from the 3D gap to `guitar_fretboard` below!
   for (let i = 0; i < strings.length; i++) {
     const s = strings[i];
     if (s.acousticString) {
       s.acousticString.polarizationAngleDeg = 38;
-      s.acousticString.actionHeightMm = actionHeightsMm[i] ?? 2.0;
     }
   }
+
+  // Rosewood fretboard beneath the strings (3D gap sets physical fret-buzz actionHeightMm automatically!)
+  const guitarFretboard: SceneNode = {
+    id: 'guitar_fretboard',
+    name: 'Rosewood Fretboard',
+    type: 'body',
+    pos: [0, 0.072, 0],
+    deformMaterial: 'hardwood',
+    joints: [],
+    geoms: [
+      {
+        name: 'guitar_fretboard_slab',
+        type: 'box',
+        size: [0.068, 0.098, 0.0028],
+        pos: [0, 0, 0.0462],
+        rgba: [0.22, 0.12, 0.08, 1],
+        contype: 0,
+        conaffinity: 0,
+      },
+    ],
+    children: [],
+  };
 
   // Rosewood bridge saddle & bone nut (visual, non-colliding so soundbox hull stays crisp)
   const guitarBridge: SceneNode = {
@@ -172,6 +192,6 @@ api.applyJointForce('guitar_pick_sweep', 180 * (target - x));
     children: [],
   };
 
-  soundbox.children = [guitarBridge, guitarNut, ...strings, plectrum];
+  soundbox.children = [guitarBridge, guitarNut, guitarFretboard, ...strings, plectrum];
   return { nodes: [soundbox] };
 })();

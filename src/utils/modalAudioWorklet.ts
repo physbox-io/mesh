@@ -69,6 +69,14 @@ export interface WorkletWindVoicePayload {
   reflectionIr?: Float32Array;
   characteristicImpedanceZ0?: number;
   brassiness?: number;
+  toneholeCutoffHz?: number;
+  reedFormantQ?: number;
+  shuntRadScale?: number;
+  reedCutoffHz?: number;
+  reedAirScale?: number;
+  mouthpieceCupHz?: number;
+  lipQ?: number;
+  labiumLengthM?: number;
   bodyIr?: Float32Array<ArrayBuffer> | null;
   bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
@@ -1411,6 +1419,14 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         shunts: v.shunts ?? [],
         boreMode,
         brassiness: safeClamp(v.brassiness, 0, 0, 1),
+        ...(v.toneholeCutoffHz !== undefined ? { toneholeCutoffHz: v.toneholeCutoffHz } : {}),
+        ...(v.reedFormantQ !== undefined ? { reedFormantQ: v.reedFormantQ } : {}),
+        ...(v.shuntRadScale !== undefined ? { shuntRadScale: v.shuntRadScale } : {}),
+        ...(v.reedCutoffHz !== undefined ? { reedCutoffHz: v.reedCutoffHz } : {}),
+        ...(v.reedAirScale !== undefined ? { reedAirScale: v.reedAirScale } : {}),
+        ...(v.mouthpieceCupHz !== undefined ? { mouthpieceCupHz: v.mouthpieceCupHz } : {}),
+        ...(v.lipQ !== undefined ? { lipQ: v.lipQ } : {}),
+        ...(v.labiumLengthM !== undefined ? { labiumLengthM: v.labiumLengthM } : {}),
         ...(sendReflIr && v.reflectionIr ? { reflectionIr: v.reflectionIr } : {}),
         ...(v.characteristicImpedanceZ0 !== undefined ? { characteristicImpedanceZ0: v.characteristicImpedanceZ0 } : {}),
         isFresh: isFreshAttack,

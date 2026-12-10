@@ -141,6 +141,8 @@ export interface CoupledDrumConfig {
   snarePressureNormPa: number;
   snareVelThreshMps: number;
   snareVelNormMps: number;
+  /** 3-band steel snare-wire resonator frequencies (Hz), derived from 3D snare-wire geoms when present. */
+  snareBandHz?: [number, number, number];
 
   // Strike parameters
   strikeRadiusNorm: number;
@@ -429,6 +431,94 @@ export function buildCoupledDrumMasks(
  * Extracts physical geometry, tension, stiffness, shell/kettle volume, vent port
  * geometry, strike coordinates, and snare-wire bed parameters from `node` and `profile`.
  */
+/**
+ * Measures thin 3D drumhead thickness (mm) from the node's primary membrane geom when
+ * `spec.thicknessMm` is not explicitly overridden (e.g. user-built thin cylinder/box heads).
+ */
+export function extractGeomMembraneThicknessMm(node: SceneNode): number | null {
+  const geoms = node.geoms;
+  if (!geoms || geoms.length === 0) return null;
+  for (let i = 0; i < geoms.length; i++) {
+    const g = geoms[i];
+    if (g.role === 'visual' || g.csg === 'difference' || !g.size) continue;
+    if (g.type === 'cylinder' && g.size.length >= 2) {
+      const thickMm = Math.abs(g.size[1]) * 2 * 1000;
+      if (thickMm >= 0.04 && thickMm <= 4.0) return thickMm;
+    } else if (g.type === 'box' && g.size.length >= 3) {
+      const minDimMm = Math.min(Math.abs(g.size[0]), Math.abs(g.size[1]), Math.abs(g.size[2])) * 2 * 1000;
+      if (minDimMm >= 0.04 && minDimMm <= 4.0) return minDimMm;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts physical snare-wire bed acoustics (3-band resonant frequencies & wire count buzz)
+ * directly from 3D snare-wire capsules/cylinders on `node` or sibling heads sharing `shellNodeId`.
+ */
+export function extractSnareWireGeometry(
+  node: SceneNode,
+  sceneNodes?: SceneNode[],
+): { snareBandHz: [number, number, number]; wireCount: number; autoBuzz: number } | null {
+  const candidates: SceneNode[] = [node];
+  const shellId = node.acousticMembrane?.shellNodeId;
+  if (shellId && sceneNodes) {
+    const visit = (list: SceneNode[]) => {
+      for (const n of list) {
+        if (n.id !== node.id && (n.id === shellId || n.acousticMembrane?.shellNodeId === shellId)) {
+          candidates.push(n);
+        }
+        if (n.children?.length) visit(n.children);
+      }
+    };
+    visit(sceneNodes);
+  }
+
+  let wireCount = 0;
+  let sumLenM = 0;
+  let sumRadM = 0;
+  for (const cand of candidates) {
+    const geoms = cand.geoms;
+    if (!geoms) continue;
+    for (let i = 0; i < geoms.length; i++) {
+      const g = geoms[i];
+      if (!g.name || !/snare_wire|snare_strand|wire_strand|snare_bed/i.test(g.name)) continue;
+      let lenM = 0;
+      let radM = 0.0009;
+      if (g.fromto && g.fromto.length >= 6) {
+        lenM = Math.hypot(
+          g.fromto[3] - g.fromto[0],
+          g.fromto[4] - g.fromto[1],
+          g.fromto[5] - g.fromto[2],
+        );
+        if (g.size && g.size.length >= 1) radM = Math.max(0.0002, Math.abs(g.size[0]));
+      } else if (g.size && g.size.length >= 2) {
+        radM = Math.max(0.0002, Math.abs(g.size[0]));
+        lenM = Math.abs(g.size[1]) * 2;
+      }
+      if (lenM >= 0.04) {
+        wireCount++;
+        sumLenM += lenM;
+        sumRadM += radM;
+      }
+    }
+  }
+  if (wireCount === 0) return null;
+
+  const meanLenM = Math.max(0.08, Math.min(0.80, sumLenM / wireCount));
+  const meanRadM = Math.max(0.00025, Math.min(0.004, sumRadM / wireCount));
+  const scale = (0.32 / meanLenM) * Math.sqrt(meanRadM / 0.0009);
+  const f1 = Math.max(900, Math.min(4800, 1950 * scale));
+  const f2 = Math.max(1700, Math.min(8200, 3650 * scale));
+  const f3 = Math.max(3000, Math.min(12500, 6400 * scale));
+  const autoBuzz = Math.max(0.35, Math.min(0.95, 0.35 + 0.09 * wireCount));
+  return {
+    snareBandHz: [+f1.toFixed(0), +f2.toFixed(0), +f3.toFixed(0)],
+    wireCount,
+    autoBuzz: +autoBuzz.toFixed(3),
+  };
+}
+
 export function buildCoupledDrumConfig(
   node: SceneNode,
   profile: BodyModalProfile | null | undefined,
@@ -442,7 +532,12 @@ export function buildCoupledDrumConfig(
   const dt = 1 / sampleRate;
 
   const mat = MEMBRANE_MAT_TABLE[spec.material] ?? MEMBRANE_MAT_TABLE.mylar;
-  const thicknessMm = clamp(spec.thicknessMm || 0.25, 0.04, 4.0);
+  const geomThickMm = extractGeomMembraneThicknessMm(node);
+  const thicknessMm = clamp(
+    Number.isFinite(spec.thicknessMm) ? spec.thicknessMm : (geomThickMm ?? 0.25),
+    0.04,
+    4.0,
+  );
   const h = thicknessMm * 1e-3;
   const tensionNPerM = clamp(spec.tensionNPerM || 1800, 15, 80000);
 
@@ -491,7 +586,9 @@ export function buildCoupledDrumConfig(
     }
   }
 
-  const snareBuzz = clamp(opts?.snareBuzz ?? spec.snareBuzz ?? 0, 0, 1);
+  const snareWireGeom = extractSnareWireGeometry(node, opts?.sceneNodes);
+  const snareBuzz = clamp(opts?.snareBuzz ?? spec.snareBuzz ?? snareWireGeom?.autoBuzz ?? 0, 0, 1);
+  const snareBandHz: [number, number, number] = snareWireGeom?.snareBandHz ?? [1950, 3650, 6400];
   let hasShellCavity = false;
   let isClosedKettle = false;
   let hasBottomHead = snareBuzz > 0.05;
@@ -770,6 +867,7 @@ export function buildCoupledDrumConfig(
     snarePressureNormPa,
     snareVelThreshMps,
     snareVelNormMps,
+    snareBandHz,
     strikeRadiusNorm,
     strikeAngleRad,
     malletRadiusM,
@@ -1249,20 +1347,21 @@ export function stepCoupledDrumFdtd(state: CoupledDrumState, dampBoost = 1.0): n
       const pSlope = Math.min(1.0, Math.abs(bottomPressureMeanPa - state.snarePrevPBot) / 14.0);
       const excite = white * state.snareEnv * (0.45 + 0.55 * pSlope) * cfg.snareBuzz;
 
-      // 3-band crisp coiled steel wire resonators (~1.95 kHz, 3.65 kHz, 6.4 kHz at 48 kHz)
-      const w1 = (2 * Math.PI * 1950) / cfg.sampleRate;
+      // 3-band coiled steel wire resonators (derived from 3D snare-wire geoms when present)
+      const [sb1, sb2, sb3] = cfg.snareBandHz ?? [1950, 3650, 6400];
+      const w1 = (2 * Math.PI * sb1) / cfg.sampleRate;
       const r1 = 0.86;
       const y1 = excite + 2 * r1 * Math.cos(w1) * state.snareBp1Y1 - r1 * r1 * state.snareBp1Y2;
       state.snareBp1Y2 = state.snareBp1Y1;
       state.snareBp1Y1 = y1;
 
-      const w2 = (2 * Math.PI * 3650) / cfg.sampleRate;
+      const w2 = (2 * Math.PI * sb2) / cfg.sampleRate;
       const r2 = 0.84;
       const y2 = excite + 2 * r2 * Math.cos(w2) * state.snareBp2Y1 - r2 * r2 * state.snareBp2Y2;
       state.snareBp2Y2 = state.snareBp2Y1;
       state.snareBp2Y1 = y2;
 
-      const w3 = (2 * Math.PI * 6400) / cfg.sampleRate;
+      const w3 = (2 * Math.PI * sb3) / cfg.sampleRate;
       const r3 = 0.78;
       const y3 = excite + 2 * r3 * Math.cos(w3) * state.snareBp3Y1 - r3 * r3 * state.snareBp3Y2;
       state.snareBp3Y2 = state.snareBp3Y1;

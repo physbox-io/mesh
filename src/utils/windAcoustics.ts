@@ -112,6 +112,25 @@ export interface BoreWaveguideModel {
    * Computed from the bore cross-sectional area profile S(x) for brass lip-reed bores; 0 for non-brass winds.
    */
   brassiness?: number;
+  /**
+   * Benade 3D tonehole-lattice & bell radiation formant cutoff frequency (Hz), derived from the 3D
+   * tonehole radii, spacing, chimney wall thickness, bore radius, and bell flare (single-reed winds).
+   */
+  toneholeCutoffHz?: number;
+  /** Radiation formant resonance Q derived from 3D bell flare ratio (bellRadiusM / neckRadiusM). */
+  reedFormantQ?: number;
+  /** Open-tonehole radiation weight derived from 3D tonehole-to-bore radius ratio (a / b). */
+  shuntRadScale?: number;
+  /** Cane-reed cantilever damping cutoff frequency (Hz) derived from the 3D reed geom (L, h). */
+  reedCutoffHz?: number;
+  /** Reed-slit turbulent airflow coupling derived from 3D reed width vs. mouthpiece circumference. */
+  reedAirScale?: number;
+  /** Brass mouthpiece cup Helmholtz brightness cutoff (Hz) derived from 3D cup volume & throat radius. */
+  mouthpieceCupHz?: number;
+  /** Brass lip resonance Q derived from 3D mouthpiece cup depth-to-radius geometry. */
+  lipQ?: number;
+  /** Flute/recorder/ocarina 3D labium/embouchure window jet transit length (m). */
+  labiumLengthM?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1133,7 +1152,13 @@ function computeBoreGeomSig(node: SceneNode): string {
   if (geoms) {
     for (let i = 0; i < geoms.length; i++) {
       const g = geoms[i];
-      if (g.role === 'visual' || g.type === 'plane') continue;
+      if (g.type === 'plane') continue;
+      if (g.role === 'visual') {
+        if (g.name && /reed|mp_cup|mouthpiece_cup|mp_shank|throat/i.test(g.name) && g.size) {
+          sig += `;exc:${g.name}:${g.size.join(',')}`;
+        }
+        continue;
+      }
       const rv = g.renderVertices ?? g.vertices;
       let mTag = '';
       if (g.type === 'mesh' && rv && rv.length >= 9) {
@@ -2192,6 +2217,145 @@ export function extractBoreWaveguide(
     spec.exciter,
   );
 
+  // Derive single-reed radiation & cane-reed cantilever acoustics directly from the 3D object:
+  //   1. Benade tonehole-lattice cutoff f_c = (c / 2pi) * sqrt(a^2 / (2s * b^2 * t_eff))
+  //   2. Bell flare radiation formant Q from bellRadiusM / neckRadiusM
+  //   3. Open-tonehole radiation coupling from 3D hole-to-bore radius ratio (a / b)
+  //   4. Euler-Bernoulli cane-reed cantilever cutoff & slit-width air turbulence from any 3D reed geom
+  let toneholeCutoffHz: number | undefined;
+  let reedFormantQ: number | undefined;
+  let shuntRadScale: number | undefined;
+  let reedCutoffHz: number | undefined;
+  let reedAirScale: number | undefined;
+
+  if (spec.exciter === 'reed') {
+    const meanBoreR = Math.max(0.003, 0.5 * (mouthRadiusM + neckRadiusM));
+    let meanHoleR = 0;
+    let holeCount = 0;
+    let minFrac = 1;
+    let maxFrac = 0;
+    for (let i = 0; i < toneholes.length; i++) {
+      const rH = Math.max(0.001, toneholes[i].radiusMm / 1000);
+      meanHoleR += rH;
+      holeCount++;
+      if (toneholes[i].axialFraction < minFrac) minFrac = toneholes[i].axialFraction;
+      if (toneholes[i].axialFraction > maxFrac) maxFrac = toneholes[i].axialFraction;
+    }
+    if (holeCount > 0) {
+      meanHoleR /= holeCount;
+      const spacing2s = holeCount >= 2
+        ? Math.max(0.014, ((maxFrac - minFrac) * baseBoreLengthM) / (holeCount - 1))
+        : Math.max(0.025, baseBoreLengthM * 0.08);
+      const tEff = 0.0035 + 1.5 * meanHoleR;
+      const fLattice =
+        (SPEED_OF_SOUND_WARM_AIR / (2 * Math.PI)) *
+        Math.sqrt((meanHoleR * meanHoleR) / Math.max(1e-12, spacing2s * meanBoreR * meanBoreR * tEff));
+      // Acoustic chalumeau radiation formant combines the 3D tonehole lattice cutoff & 3D bell cutoff
+      const fCombined = Math.sqrt(Math.max(160000, fLattice * bellCutoffHz)) * 0.86;
+      toneholeCutoffHz = +Math.max(420, Math.min(2600, fCombined)).toFixed(1);
+      shuntRadScale = +Math.max(0.06, Math.min(0.28, 0.20 * (meanHoleR / meanBoreR))).toFixed(4);
+    } else {
+      toneholeCutoffHz = +Math.max(420, Math.min(2600, bellCutoffHz * 0.86)).toFixed(1);
+      shuntRadScale = 0.14;
+    }
+
+    reedFormantQ = +Math.max(0.85, Math.min(1.45, 0.85 + 0.18 * Math.min(3.0, Math.max(0, flareRatio - 1.0)))).toFixed(3);
+
+    // Inspect 3D reed geom (e.g. `cane_reed` box) for cantilever cutoff & slit air coupling
+    const reedGeom = node.geoms?.find((g) => g.name && /reed/i.test(g.name) && g.size && g.size.length >= 3);
+    if (reedGeom && reedGeom.size) {
+      // MuJoCo box size is half-extents: sort descending to get [length, width, thickness] regardless of axis
+      const dims = [
+        Math.abs(reedGeom.size[0]) * 2,
+        Math.abs(reedGeom.size[1]) * 2,
+        Math.abs(reedGeom.size[2]) * 2,
+      ].sort((a, b) => b - a);
+      const reedLenM = Math.max(0.015, Math.min(0.12, dims[0]));
+      const reedWidthM = Math.max(0.004, Math.min(0.030, dims[1]));
+      const reedButtThickM = Math.max(0.0004, Math.min(0.006, dims[2]));
+      // Tapered cane reed: free vibrating tip length ~35% of reed length, tip thickness ~12% of butt,
+      // longitudinal wave speed c_L = sqrt(E_cane / rho_cane) ~ 4470 m/s, taper stiffness factor ~2.1
+      const freeLenM = reedLenM * 0.35;
+      const tipThickM = reedButtThickM * 0.12;
+      const fCantilever = 0.1615 * 4470 * 2.1 * (tipThickM / Math.max(1e-6, freeLenM * freeLenM));
+      reedCutoffHz = +Math.max(700, Math.min(3200, fCantilever)).toFixed(1);
+      const slitRatio = reedWidthM / Math.max(0.012, 2 * Math.PI * mouthRadiusM);
+      reedAirScale = +Math.max(0.001, Math.min(0.008, 0.017 * slitRatio)).toFixed(5);
+    } else {
+      reedCutoffHz = 1550;
+      reedAirScale = 0.0032;
+    }
+  }
+
+  // Derive brass mouthpiece cup acoustics (Helmholtz cup cutoff & lip Q) from 3D cup/shank geoms
+  let mouthpieceCupHz: number | undefined;
+  let lipQ: number | undefined;
+  if (spec.exciter === 'brass_lip') {
+    const cupGeom = node.geoms?.find((g) => g.name && /mp_cup|mouthpiece_cup|\bcup\b/i.test(g.name) && g.size && g.size.length >= 2);
+    const shankGeom = node.geoms?.find((g) => g.name && /mp_shank|throat|shank/i.test(g.name) && g.size && g.size.length >= 2);
+    if (cupGeom && cupGeom.size) {
+      let cupVolM3: number;
+      let cupRadiusM: number;
+      let cupDepthM: number;
+      if (cupGeom.type === 'cylinder') {
+        cupRadiusM = Math.max(0.004, Math.min(0.035, Math.abs(cupGeom.size[0])));
+        cupDepthM = Math.max(0.004, Math.min(0.060, Math.abs(cupGeom.size[1]) * 2));
+        // Parabolic/hemispherical inner cup cavity occupies ~50% of the outer brass cup cylinder volume
+        cupVolM3 = 0.5 * Math.PI * cupRadiusM * cupRadiusM * cupDepthM;
+      } else if (cupGeom.type === 'sphere' || cupGeom.type === 'ellipsoid') {
+        const rx = Math.max(0.004, Math.abs(cupGeom.size[0]));
+        const ry = Math.max(0.004, Math.abs(cupGeom.size[1] ?? rx));
+        const rz = Math.max(0.004, Math.abs(cupGeom.size[2] ?? rx));
+        cupRadiusM = 0.5 * (rx + ry);
+        cupDepthM = rz;
+        cupVolM3 = (2 / 3) * Math.PI * rx * ry * rz;
+      } else {
+        const sx = Math.max(0.004, Math.abs(cupGeom.size[0]) * 2);
+        const sy = Math.max(0.004, Math.abs(cupGeom.size[1]) * 2);
+        const sz = Math.max(0.004, Math.abs(cupGeom.size[2] ?? cupGeom.size[1]) * 2);
+        cupRadiusM = 0.25 * (sx + sy);
+        cupDepthM = sz;
+        cupVolM3 = 0.5 * sx * sy * sz;
+      }
+      const throatR = shankGeom && shankGeom.size
+        ? Math.max(0.0014, Math.min(mouthRadiusM, Math.abs(shankGeom.size[0]) * 0.58))
+        : Math.max(0.0016, mouthRadiusM * 0.72);
+      const shankLen = shankGeom && shankGeom.size && shankGeom.size.length >= 2
+        ? Math.max(0.006, Math.min(0.06, Math.abs(shankGeom.size[1]) * 2))
+        : 0.018;
+      const aThroat = Math.PI * throatR * throatR;
+      const lEff = shankLen + 1.5 * throatR;
+      const fCupHelmholtz =
+        (SPEED_OF_SOUND_WARM_AIR / (2 * Math.PI)) *
+        Math.sqrt(aThroat / Math.max(1e-11, cupVolM3 * lEff));
+      mouthpieceCupHz = +Math.max(850, Math.min(5400, fCupHelmholtz * 2.0)).toFixed(1);
+      lipQ = +Math.max(9.0, Math.min(18.0, 10.0 + 4.0 * (cupDepthM / Math.max(0.004, cupRadiusM)))).toFixed(2);
+    }
+  }
+
+  // Derive flute / recorder / ocarina air-jet transit length from 3D labium/embouchure window CSG cut
+  let labiumLengthM: number | undefined;
+  if (spec.exciter === 'flute_jet') {
+    const labiumGeom = node.geoms?.find(
+      (g) =>
+        g.csg === 'difference' &&
+        g.name &&
+        /labium|window|embouchure|fipple/i.test(g.name) &&
+        g.size &&
+        g.size.length >= 2,
+    );
+    if (labiumGeom && labiumGeom.size) {
+      if (labiumGeom.type === 'cylinder') {
+        labiumLengthM = +Math.max(0.0025, Math.min(0.025, Math.abs(labiumGeom.size[0]) * 2)).toFixed(5);
+      } else {
+        // For a box cut through the wall, the jet crosses the smallest horizontal aperture span
+        const s0 = Math.abs(labiumGeom.size[0]) * 2;
+        const s1 = Math.abs(labiumGeom.size[1]) * 2;
+        labiumLengthM = +Math.max(0.0025, Math.min(0.025, Math.min(s0, s1))).toFixed(5);
+      }
+    }
+  }
+
   const model: BoreWaveguideModel = {
     nodeId: node.id,
     exciter: spec.exciter,
@@ -2215,6 +2379,14 @@ export function extractBoreWaveguide(
     reflectionIr,
     characteristicImpedanceZ0: roundN(characteristicImpedanceZ0, 100),
     brassiness,
+    toneholeCutoffHz,
+    reedFormantQ,
+    shuntRadScale,
+    reedCutoffHz,
+    reedAirScale,
+    mouthpieceCupHz,
+    lipQ,
+    labiumLengthM,
   };
 
   if (boreWaveguideCache.size >= MAX_BORE_WAVEGUIDE_CACHE) {

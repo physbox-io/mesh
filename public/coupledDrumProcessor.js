@@ -439,6 +439,14 @@ class CoupledDrumProcessor extends AudioWorkletProcessor {
     this.snarePressureNormPa = clampFinite(cfg.snarePressureNormPa, 1.0, 500, 48.0);
     this.snareVelThreshMps = clampFinite(cfg.snareVelThreshMps, 1e-5, 1.0, 0.003);
     this.snareVelNormMps = clampFinite(cfg.snareVelNormMps, 1e-3, 5.0, 0.18);
+    if (Array.isArray(cfg.snareBandHz) && cfg.snareBandHz.length >= 3) {
+      const f1 = clampFinite(cfg.snareBandHz[0], 600, this.sr * 0.42, 1950);
+      const f2 = clampFinite(cfg.snareBandHz[1], 1000, this.sr * 0.44, 3650);
+      const f3 = clampFinite(cfg.snareBandHz[2], 1800, this.sr * 0.46, 6400);
+      this.snareC1 = 2 * 0.86 * Math.cos((2 * Math.PI * f1) / this.sr);
+      this.snareC2 = 2 * 0.84 * Math.cos((2 * Math.PI * f2) / this.sr);
+      this.snareC3 = 2 * 0.78 * Math.cos((2 * Math.PI * f3) / this.sr);
+    }
 
     this.outputGain = clampFinite(cfg.outputGain, 0.02, 10, 0.16);
     this.level = clampFinite(msg.level, 0.01, 2.0, 0.8);

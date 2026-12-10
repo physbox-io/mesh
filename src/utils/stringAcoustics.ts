@@ -1695,6 +1695,108 @@ const MAX_BASE_STRING_EVAL_CACHE = 64;
  * coupled 3D soundbox resonance, un-colored `rawStringModes` (for double-filter-free 3D FIR convolution),
  * and live plectrum/strike-point + nonlinear tension pitch droop shaping!
  */
+/**
+ * Measures the physical 3D vertical clearance (mm) between a string capsule and the top surface
+ * of any fretboard / fingerboard / neck geom beneath it in `sceneNodes`.
+ */
+export function measure3DActionHeightMm(
+  node: SceneNode,
+  sceneNodes?: SceneNode[],
+): number | null {
+  if (!sceneNodes || sceneNodes.length === 0) return null;
+
+  const findWorldPos = (
+    list: SceneNode[],
+    accX: number,
+    accY: number,
+    accZ: number,
+  ): [number, number, number] | null => {
+    for (const n of list) {
+      const wx = accX + (n.pos?.[0] ?? 0);
+      const wy = accY + (n.pos?.[1] ?? 0);
+      const wz = accZ + (n.pos?.[2] ?? 0);
+      if (n.id === node.id) {
+        return [wx, wy, wz];
+      }
+      if (n.children?.length) {
+        const hit = findWorldPos(n.children, wx, wy, wz);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  const strWorldPos = findWorldPos(sceneNodes, 0, 0, 0);
+  if (!strWorldPos) return null;
+
+  const strGeom = node.geoms?.find((g) => g.type === 'capsule' || g.type === 'cylinder');
+  if (!strGeom) return null;
+  const rString = Math.max(0.0001, Math.abs(strGeom.size?.[0] ?? 0.0004));
+  let mx = strWorldPos[0];
+  let my = strWorldPos[1];
+  let mz = strWorldPos[2];
+  if (strGeom.fromto && strGeom.fromto.length >= 6) {
+    mx += 0.5 * (strGeom.fromto[0] + strGeom.fromto[3]);
+    my += 0.5 * (strGeom.fromto[1] + strGeom.fromto[4]);
+    mz += 0.5 * (strGeom.fromto[2] + strGeom.fromto[5]);
+  } else if (strGeom.pos) {
+    mx += strGeom.pos[0];
+    my += strGeom.pos[1];
+    mz += strGeom.pos[2];
+  }
+  const strBottomZ = mz - rString;
+
+  const scanFretboards = (
+    list: SceneNode[],
+    accX: number,
+    accY: number,
+    accZ: number,
+    curBest: number | null,
+  ): number | null => {
+    let best = curBest;
+    for (const n of list) {
+      const wx = accX + (n.pos?.[0] ?? 0);
+      const wy = accY + (n.pos?.[1] ?? 0);
+      const wz = accZ + (n.pos?.[2] ?? 0);
+      const nodeIsFretboard = /fretboard|fingerboard|\bfret\b|neck/i.test(`${n.id} ${n.name ?? ''}`);
+      if (n.id !== node.id && n.geoms) {
+        for (const g of n.geoms) {
+          if (g.csg === 'difference' || !g.size) continue;
+          const geomIsFretboard = nodeIsFretboard || /fretboard|fingerboard|\bfret\b|neck/i.test(g.name ?? '');
+          if (!geomIsFretboard) continue;
+          const gx = wx + (g.pos?.[0] ?? 0);
+          const gy = wy + (g.pos?.[1] ?? 0);
+          const gz = wz + (g.pos?.[2] ?? 0);
+          let hx: number;
+          let hy: number;
+          let hz: number;
+          if (g.type === 'box' && g.size.length >= 3) {
+            hx = Math.abs(g.size[0]);
+            hy = Math.abs(g.size[1]);
+            hz = Math.abs(g.size[2]);
+          } else if (g.type === 'cylinder' && g.size.length >= 2) {
+            hx = Math.abs(g.size[0]);
+            hy = Math.abs(g.size[0]);
+            hz = Math.abs(g.size[1]);
+          } else {
+            continue;
+          }
+          if (Math.abs(mx - gx) <= hx + 0.012 && Math.abs(my - gy) <= hy + 0.08) {
+            const topZ = gz + hz;
+            const gapMm = (strBottomZ - topZ) * 1000;
+            if (gapMm >= 0.2 && gapMm <= 22.0) {
+              if (best === null || gapMm < best) best = gapMm;
+            }
+          }
+        }
+      }
+      if (n.children?.length) best = scanFretboards(n.children, wx, wy, wz, best);
+    }
+    return best;
+  };
+  const bestGapMm = scanFretboards(sceneNodes, 0, 0, 0, null);
+  return bestGapMm !== null ? +bestGapMm.toFixed(2) : null;
+}
+
 export function evaluateTautString(
   node: SceneNode,
   sceneNodes?: SceneNode[],
@@ -1704,10 +1806,11 @@ export function evaluateTautString(
   if (!spec) return null;
 
   const coupled = resolveCoupledSoundboxAndSpan(node, sceneNodes);
+  const geomActionMm = measure3DActionHeightMm(node, sceneNodes);
   let evalCacheKey: string | null = null;
   if (!impactCtx) {
     const geomSig = coupled.cacheKey ? '' : fastGeomListSig(node);
-    evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${spec.actionHeightMm ?? ''}|${spec.polarizationAngleDeg ?? ''}|${sceneNodes?.length ? 1 : 0}`;
+    evalCacheKey = `${coupled.cacheKey}|${geomSig}|${spec.material}|${spec.diameterMm}|${spec.tensionN}|${spec.pluckPos ?? ''}|${spec.nonlinearPitchDroop ?? ''}|${spec.actionHeightMm ?? geomActionMm ?? ''}|${spec.polarizationAngleDeg ?? ''}|${sceneNodes?.length ? 1 : 0}`;
     const cachedEval = baseStringEvalCache.get(evalCacheKey);
     if (cachedEval) {
       const currentIrSig = coupled.vibroIr?.signature ?? '';
@@ -1900,7 +2003,7 @@ export function evaluateTautString(
   const actionHeightMm =
     typeof spec.actionHeightMm === 'number' && Number.isFinite(spec.actionHeightMm)
       ? Math.max(0.05, Math.min(25.0, spec.actionHeightMm))
-      : 3.5;
+      : (geomActionMm ?? 3.5);
 
   const bridgeModes = scaleBridgeModesForString(coupled.bridgeAdmittance, waveImpedanceZ0, coupled.bridgeCoupling);
   const bridgeBodyId = coupled.resonatorNode?.id ?? '';

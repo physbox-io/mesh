@@ -39,6 +39,10 @@ import {
   type ModalVoice,
 } from './modalAudio';
 import {
+  extractGeomMembraneThicknessMm,
+  extractSnareWireGeometry,
+} from './acoustics/coupledDrumFdtd';
+import {
   analyze3DCavityAndPorts,
   analyze3DSolidCrossSections,
   buildBodyRayScene,
@@ -434,7 +438,8 @@ function resolveMembraneShellInfo(
   const { shape, radiusM: a, spanXM, spanYM } = plan;
   const areaM2 = shape === 'circular' ? Math.PI * a * a : spanXM * spanYM;
 
-  const snareAmount = Math.max(0, Math.min(1, spec.snareBuzz ?? 0));
+  const snareWireGeom = extractSnareWireGeometry(node, sceneNodes);
+  const snareAmount = Math.max(0, Math.min(1, spec.snareBuzz ?? snareWireGeom?.autoBuzz ?? 0));
   const shellNode = resolveCoupledDrumShell(node, spec, a, sceneNodes);
   let hasShellCavity = false;
   let isClosedKettle = false;
@@ -531,7 +536,10 @@ function evaluateTensionedMembraneInternal(
   if (!spec) return null;
 
   const mat = MEMBRANE_MATERIALS[spec.material] ?? MEMBRANE_MATERIALS.mylar;
-  const thicknessMm = Number.isFinite(spec.thicknessMm) ? Math.max(0.04, Math.min(4.0, spec.thicknessMm)) : 0.25;
+  const geomThickMm = extractGeomMembraneThicknessMm(node);
+  const thicknessMm = Number.isFinite(spec.thicknessMm)
+    ? Math.max(0.04, Math.min(4.0, spec.thicknessMm))
+    : (geomThickMm ?? 0.25);
   const h = thicknessMm * 1e-3;
   const tensionNPerM = Number.isFinite(spec.tensionNPerM) ? Math.max(15, Math.min(80000, spec.tensionNPerM)) : 1800;
 
@@ -568,7 +576,8 @@ function evaluateTensionedMembraneInternal(
     );
   }
 
-  const snareAmount = Math.max(0, Math.min(1, spec.snareBuzz ?? 0));
+  const snareWireGeom = extractSnareWireGeometry(node, sceneNodes);
+  const snareAmount = Math.max(0, Math.min(1, spec.snareBuzz ?? snareWireGeom?.autoBuzz ?? 0));
 
   // On a dual-head vented snare/tom (`isDualHeadOrVentedSnare`), the bottom resonant head moves in phase with the
   // batter head on (0,1) (Rossing §3.2–3.5: zero net sealed-kettle air compression -> default kettleStrength = 0!).
