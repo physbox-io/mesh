@@ -45,6 +45,13 @@ import {
   subscribeHighResBodyIrReady,
 } from './acoustics/fdtdBodyIrGpu';
 import {
+  clearBridgeAdmittanceCache,
+  extractBridgeAdmittance,
+  scaleBridgeModesForString,
+  type BridgeAdmittanceMode,
+  type BridgeAdmittanceProfile,
+} from './acoustics/bridgeAdmittance';
+import {
   analyze3DCavityAndPorts,
   analyze3DSolidCrossSections,
   buildBodyRayScene,
@@ -52,6 +59,8 @@ import {
   type BodyRayScene,
   type VibroAcousticIRResult,
 } from './solidAcoustics3D';
+
+export type { BridgeAdmittanceMode, BridgeAdmittanceProfile };
 
 const SPEED_OF_SOUND_AIR = 343; // m/s at 20 °C
 const LN_10000 = Math.log(10000); // -80 dB modal envelope decay factor (~9.21034)
@@ -194,7 +203,17 @@ export interface StringEvaluation {
   pitchDroop: PluckPitchDroopResult;
   warnings: string[];
   soundbox: SoundboxResonance | null;
-  profile: BodyModalProfile & { rawStringModes?: PluckedModalVoice[] };
+  /** Extracted low-order mechanical bridge admittance Y_b(ω) for the coupled soundbox. */
+  bridgeAdmittance?: BridgeAdmittanceProfile | null;
+  /** String-impedance-scaled passive bridge admittance modes g_k = Y_k * Z_0 for two-way waveguide coupling. */
+  bridgeModes?: BridgeAdmittanceMode[];
+  /** Shared soundbox body id for real-time cross-string sympathetic bridge coupling. */
+  bridgeBodyId?: string;
+  profile: BodyModalProfile & {
+    rawStringModes?: PluckedModalVoice[];
+    bridgeModes?: BridgeAdmittanceMode[];
+    bridgeBodyId?: string;
+  };
 }
 
 export interface SympatheticStringTarget {
@@ -268,6 +287,10 @@ export interface BowedStringVoice {
   wolfBeatHz?: number;
   /** Coupled string-body wolf-note amplitude modulation depth in [0, 0.65]. */
   wolfBeatDepth?: number;
+  /** String-impedance-scaled passive bridge admittance modes g_k = Y_k * Z_0 for two-way waveguide coupling. */
+  bridgeModes?: BridgeAdmittanceMode[];
+  /** Shared soundbox body id for real-time cross-string sympathetic bridge coupling. */
+  bridgeBodyId?: string;
 }
 
 const soundboxCache = new WeakMap<
@@ -1005,6 +1028,7 @@ interface CoupledSoundboxResult {
   bridgeHillHz: number;
   bridgeHillGainDb: number;
   vibroIr: VibroAcousticIRResult | null;
+  bridgeAdmittance: BridgeAdmittanceProfile | null;
 }
 
 export interface CoupledSoundboxIrHotSwapEvent {
@@ -1012,6 +1036,7 @@ export interface CoupledSoundboxIrHotSwapEvent {
   stringNodeId: string;
   resonatorNodeId: string;
   vibroIr: VibroAcousticIRResult;
+  bridgeAdmittance: BridgeAdmittanceProfile | null;
 }
 
 export type CoupledSoundboxIrHotSwapListener = (ev: CoupledSoundboxIrHotSwapEvent) => void;
@@ -1052,6 +1077,7 @@ export function clearCoupledSoundboxCache(): void {
   coupledSoundboxMeta.clear();
   latestCoupledKeyByStringId.clear();
   baseStringEvalCache.clear();
+  clearBridgeAdmittanceCache();
 }
 
 // Automatically hot-swap cached `vibroIr` entries in-place when background WebGPU stereo IR bakes finish,
@@ -1076,9 +1102,19 @@ subscribeHighResBodyIrReady((completedSig, highResIr) => {
       continue;
     }
     if (existing.vibroIr === highResIr) continue;
+    const hostMat = existing.resonatorNode ? inferAcousticMaterial(existing.resonatorNode) : null;
+    const upgradedAdmittance = extractBridgeAdmittance(highResIr, {
+      bodyId: meta.resonatorNodeId,
+      soundbox: existing.soundbox,
+      hostMaterial: hostMat,
+      bridgeHillHz: existing.bridgeHillHz,
+      bridgeHillGainDb: existing.bridgeHillGainDb,
+      bridgeCoupling: existing.bridgeCoupling,
+    });
     const upgraded: CoupledSoundboxResult = {
       ...existing,
       vibroIr: highResIr,
+      bridgeAdmittance: upgradedAdmittance,
     };
     coupledSoundboxCache.set(cacheKey, upgraded);
     const ev: CoupledSoundboxIrHotSwapEvent = {
@@ -1086,6 +1122,7 @@ subscribeHighResBodyIrReady((completedSig, highResIr) => {
       stringNodeId: meta.stringNodeId,
       resonatorNodeId: meta.resonatorNodeId,
       vibroIr: highResIr,
+      bridgeAdmittance: upgradedAdmittance,
     };
     for (const listener of coupledHotSwapListeners) {
       try {
@@ -1149,6 +1186,7 @@ const EMPTY_COUPLED_SOUNDBOX: CoupledSoundboxResult = {
   bridgeHillHz: 2000,
   bridgeHillGainDb: 0,
   vibroIr: null,
+  bridgeAdmittance: null,
 };
 
 function resolveCoupledSoundboxAndSpan(
@@ -1170,7 +1208,16 @@ function resolveCoupledSoundboxAndSpan(
     if (meta && !cached.vibroIr?.isHighRes) {
       const readyHi = getCachedHighResStereoBodyIr(meta.highResIrSig);
       if (readyHi) {
-        resolved = { ...cached, vibroIr: readyHi };
+        const hostMat = cached.resonatorNode ? inferAcousticMaterial(cached.resonatorNode) : null;
+        const upgradedAdmittance = extractBridgeAdmittance(readyHi, {
+          bodyId: meta.resonatorNodeId,
+          soundbox: cached.soundbox,
+          hostMaterial: hostMat,
+          bridgeHillHz: cached.bridgeHillHz,
+          bridgeHillGainDb: cached.bridgeHillGainDb,
+          bridgeCoupling: cached.bridgeCoupling,
+        });
+        resolved = { ...cached, vibroIr: readyHi, bridgeAdmittance: upgradedAdmittance };
       }
     }
     coupledSoundboxCache.delete(cacheKey);
@@ -1222,6 +1269,15 @@ function resolveCoupledSoundboxAndSpan(
         radiationGain: roundN(0.22 + (baseRes.radiationGain - 0.22) * support.bridgeCoupling, 1000),
       };
 
+  const bridgeAdmittance = extractBridgeAdmittance(vibroIr, {
+    bodyId: resonatorNode.id,
+    soundbox: scaledSoundbox,
+    hostMaterial: hostMat,
+    bridgeHillHz,
+    bridgeHillGainDb,
+    bridgeCoupling: support.bridgeCoupling,
+  });
+
   const result: CoupledSoundboxResult = {
     cacheKey,
     resonatorNode,
@@ -1233,6 +1289,7 @@ function resolveCoupledSoundboxAndSpan(
     bridgeHillHz,
     bridgeHillGainDb,
     vibroIr,
+    bridgeAdmittance,
   };
 
   evictOldestCoupledSoundboxIfFull();
@@ -1370,6 +1427,8 @@ export function solveBowedStringVoice(input: BowedStringContactInput): BowedStri
   const vibroIr = coupled.vibroIr;
   const bodyIr = vibroIr?.ir ?? null;
   const bodyIrSig = vibroIr?.signature ?? '';
+  const bridgeModes = scaleBridgeModesForString(coupled.bridgeAdmittance, waveImpedanceZ0, coupled.bridgeCoupling);
+  const bridgeBodyId = coupled.resonatorNode?.id ?? '';
 
   if (vBow < 0.008 || forceN < 0.015 || bridgeSaddleChoke <= 0.01) {
     return {
@@ -1398,6 +1457,8 @@ export function solveBowedStringVoice(input: BowedStringContactInput): BowedStri
       regime: 'silent',
       wolfBeatHz: 0,
       wolfBeatDepth: 0,
+      bridgeModes,
+      bridgeBodyId,
     };
   }
 
@@ -1546,6 +1607,8 @@ export function solveBowedStringVoice(input: BowedStringContactInput): BowedStri
     regime,
     wolfBeatHz,
     wolfBeatDepth,
+    bridgeModes,
+    bridgeBodyId,
   };
 }
 
@@ -1648,18 +1711,29 @@ export function evaluateTautString(
     const cachedEval = baseStringEvalCache.get(evalCacheKey);
     if (cachedEval) {
       const currentIrSig = coupled.vibroIr?.signature ?? '';
-      const resolvedEval =
-        cachedEval.profile.bodyIrSig === currentIrSig
-          ? cachedEval
-          : {
-              ...cachedEval,
-              profile: {
-                ...cachedEval.profile,
-                bodyIr: coupled.vibroIr?.irLeft ?? coupled.vibroIr?.ir ?? null,
-                bodyIrRight: coupled.vibroIr?.irRight ?? null,
-                bodyIrSig: currentIrSig,
-              },
-            };
+      let resolvedEval = cachedEval;
+      if (cachedEval.profile.bodyIrSig !== currentIrSig) {
+        const refreshedBridgeModes = scaleBridgeModesForString(
+          coupled.bridgeAdmittance,
+          cachedEval.waveImpedanceZ0,
+          coupled.bridgeCoupling,
+        );
+        const refreshedBodyId = coupled.resonatorNode?.id ?? '';
+        resolvedEval = {
+          ...cachedEval,
+          bridgeAdmittance: coupled.bridgeAdmittance,
+          bridgeModes: refreshedBridgeModes,
+          bridgeBodyId: refreshedBodyId,
+          profile: {
+            ...cachedEval.profile,
+            bodyIr: coupled.vibroIr?.irLeft ?? coupled.vibroIr?.ir ?? null,
+            bodyIrRight: coupled.vibroIr?.irRight ?? null,
+            bodyIrSig: currentIrSig,
+            bridgeModes: refreshedBridgeModes,
+            bridgeBodyId: refreshedBodyId,
+          },
+        };
+      }
       baseStringEvalCache.delete(evalCacheKey);
       baseStringEvalCache.set(evalCacheKey, resolvedEval);
       return resolvedEval;
@@ -1828,7 +1902,14 @@ export function evaluateTautString(
       ? Math.max(0.05, Math.min(25.0, spec.actionHeightMm))
       : 3.5;
 
-  const profile: BodyModalProfile & { rawStringModes?: PluckedModalVoice[] } = {
+  const bridgeModes = scaleBridgeModesForString(coupled.bridgeAdmittance, waveImpedanceZ0, coupled.bridgeCoupling);
+  const bridgeBodyId = coupled.resonatorNode?.id ?? '';
+
+  const profile: BodyModalProfile & {
+    rawStringModes?: PluckedModalVoice[];
+    bridgeModes?: BridgeAdmittanceMode[];
+    bridgeBodyId?: string;
+  } = {
     fundamentalHz: +fundamentalHz.toFixed(2),
     overtoneRatio,
     regime: 'tube',
@@ -1846,6 +1927,8 @@ export function evaluateTautString(
     bodyIr: coupled.vibroIr?.irLeft ?? coupled.vibroIr?.ir ?? null,
     bodyIrRight: coupled.vibroIr?.irRight ?? null,
     bodyIrSig: coupled.vibroIr?.signature ?? '',
+    bridgeModes,
+    bridgeBodyId,
     pluckWaveguide: {
       pitchHz: +fundamentalHz.toFixed(2),
       pluckPos,
@@ -1861,6 +1944,8 @@ export function evaluateTautString(
       actionHeightMm,
       pickWidthFrac: +Math.max(0.004, Math.min(0.10, pickWidthM / Math.max(0.02, lengthM))).toFixed(4),
       radiationGain: radGain,
+      bridgeModes,
+      bridgeBodyId,
     },
   };
 
@@ -1880,6 +1965,9 @@ export function evaluateTautString(
     pitchDroop,
     warnings,
     soundbox,
+    bridgeAdmittance: coupled.bridgeAdmittance,
+    bridgeModes,
+    bridgeBodyId,
     profile,
   };
   if (evalCacheKey !== null) {

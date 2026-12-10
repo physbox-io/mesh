@@ -32,6 +32,7 @@ import { singingBowlFrictionPreset } from './singingBowlFriction';
 import { vibraphoneResonatorsPreset } from './vibraphoneResonators';
 import { tuningForkC4Preset } from './tuningForkC4';
 import { concertGuitarPreset } from './concertGuitar';
+import { grandPianoPreset } from './grandPiano';
 import { ceramicOcarinaPreset } from './ceramicOcarina';
 import { hydrostaticFlotationPreset } from './hydrostaticFlotation';
 import { flagInWindPreset } from './flagInWind';
@@ -3644,6 +3645,13 @@ export const PRESETS = {
     scene: concertGuitarPreset,
     sound: true,
     camera: { position: [0.28, -0.38, 0.28], target: [0, 0, 0.05] } satisfies PresetCamera,
+  },
+  grand_piano: {
+    name: 'Concert Grand Piano',
+    emoji: '🎹',
+    scene: grandPianoPreset,
+    sound: true,
+    camera: { position: [0.58, -0.72, 0.56], target: [0, -0.02, 0.26] } satisfies PresetCamera,
   },
   ceramic_ocarina: {
     name: 'Ceramic Ocarina (3D Cavity Wind)',

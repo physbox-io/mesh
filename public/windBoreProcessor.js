@@ -17,6 +17,8 @@ const JET_MASK = MAX_JET_DELAY - 1;
 const MAX_REFLECTION_TAPS = 512;
 const REFL_HIST_SIZE = 512;
 const REFL_HIST_MASK = REFL_HIST_SIZE - 1;
+const SHOCK_BUF_SIZE = 512;
+const SHOCK_MASK = SHOCK_BUF_SIZE - 1;
 const REF_SAMPLE_RATE = 48000;
 
 function clampFinite(v, lo, hi, fallback) {
@@ -41,6 +43,13 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     // Flute air-jet transit delay line (for authentic edge-tone / overblowing physics)
     this.jetBuf = new Float64Array(MAX_JET_DELAY);
     this.jetIdx = 0;
+
+    // Nonlinear Burgers shock-steepening fractional delay buffer for fortissimo brass blare
+    this.shockBuf = new Float64Array(SHOCK_BUF_SIZE);
+    this.shockIdx = 0;
+    this.shockDc = 0;
+    this.brassiness = 0;
+    this.rawBreathKPa = 0;
 
     // Reflection-function bore mode (non-tubular 3D cavities: ocarinas, sculpted whistles, branched horns)
     this.boreMode = 0; // 0 = kl_ladder (1D tubular), 1 = reflection (causal FIR r[n])
@@ -152,6 +161,9 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.shuntLp.fill(0);
     this.jetBuf.fill(0);
     this.jetIdx = 0;
+    this.shockBuf.fill(0);
+    this.shockIdx = 0;
+    this.shockDc = 0;
     this.pPlusHist.fill(0);
     this.pPlusHistIdx = 0;
     this.reflRadLp = 0;
@@ -187,6 +199,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
 
     this.exciter = exc;
     const rawKPa = clampFinite(msg.breathKPa, 0, 25, 0);
+    this.rawBreathKPa = rawKPa;
+    this.brassiness = exc === 1 ? clampFinite(msg.brassiness, 0, 1, 0) : 0;
     this.targetBreath =
       rawKPa < 0.08
         ? 0
@@ -420,6 +434,15 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     const alphaJetHp = Math.min(0.25, 2 * Math.PI * Math.max(45, (isReflMode ? embouchureHz : fOpenEst) * 0.35) * dt);
     const noiseScale = exc === 2 ? 0.048 : exc === 1 ? 0.014 : 0.012;
 
+    // Nonlinear Burgers weak-shock wave-steepening parameters (active only for brass_lip with brassiness > 0)
+    const brassiness = exc === 1 ? this.brassiness : 0;
+    const useShock = brassiness > 1e-4;
+    const shockBuf = this.shockBuf;
+    const shockD0 = Math.min(200, Math.max(16, Math.round(0.0020 * sr)));
+    const shockDrive = useShock
+      ? brassiness * Math.min(2.2, Math.max(0, this.rawBreathKPa - 0.5) / 2.6)
+      : 0;
+
     if (isReflMode) {
       const reflIr = this.reflIr;
       const reflPrevIr = this.reflPrevIr;
@@ -441,6 +464,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       let lipSubLp = this.lipSubLp;
       let jetHp = this.jetHp;
       let jetIdx = this.jetIdx;
+      let shockIdx = this.shockIdx;
+      let shockDc = this.shockDc;
       let dcX1 = this.dcX1;
       let dcY1 = this.dcY1;
       let energyEnv = this.energyEnv;
@@ -530,9 +555,26 @@ class WindBoreProcessor extends AudioWorkletProcessor {
           pIn0 = 0.84 * lipBack + flowSum;
           const pCav = 0.5 * (pIn0 + pMinusNow);
           reflRadLp += bellAlpha * (pCav - reflRadLp);
-          const rawRad = (pCav - reflRadLp) * 1.15 + 0.58 * reflRadLp;
-          const alphaCup = Math.min(0.45, dt * 2 * Math.PI * (smoothEmbHz * 4.5));
-          cupLp += alphaCup * (rawRad + 0.36 * flowSum - cupLp);
+          let rawRad = (pCav - reflRadLp) * 1.15 + 0.58 * reflRadLp + 0.36 * flowSum;
+          if (useShock) {
+            shockBuf[shockIdx] = rawRad;
+            const xCenter = shockBuf[(shockIdx - shockD0) & SHOCK_MASK];
+            shockDc += 0.004 * (xCenter - shockDc);
+            const xAc = xCenter - shockDc;
+            const dMax = Math.min(shockD0 - 2, (0.145 * sr) / Math.max(80, smoothEmbHz));
+            const rawShift = shockDrive * dMax * 9.0 * xAc;
+            const shift = dMax * Math.tanh(rawShift / Math.max(0.5, dMax));
+            const delay = shockD0 - shift;
+            const di = Math.floor(delay);
+            const frac = delay - di;
+            const s0 = shockBuf[(shockIdx - di) & SHOCK_MASK];
+            const s1 = shockBuf[(shockIdx - di - 1) & SHOCK_MASK];
+            rawRad = s0 + frac * (s1 - s0);
+            shockIdx = (shockIdx + 1) & SHOCK_MASK;
+          }
+          const cupCutMult = useShock ? 4.5 + 11.0 * brassiness * Math.min(1.4, breathEnv * 1.35) : 4.5;
+          const alphaCup = Math.min(useShock ? 0.78 : 0.45, dt * 2 * Math.PI * (smoothEmbHz * cupCutMult));
+          cupLp += alphaCup * (rawRad - cupLp);
           radiated = cupLp;
         } else {
           // Ocarina / sculpted whistle air-jet across a short labium coupled to 3D cavity reflection function.
@@ -618,6 +660,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       this.lipSubLp = lipSubLp;
       this.jetHp = jetHp;
       this.jetIdx = jetIdx;
+      this.shockIdx = shockIdx;
+      this.shockDc = shockDc;
       this.dcX1 = dcX1;
       this.dcY1 = dcY1;
       this.energyEnv = energyEnv;
@@ -647,6 +691,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     let lipSubLp = this.lipSubLp;
     let jetHp = this.jetHp;
     let jetIdx = this.jetIdx;
+    let shockIdx = this.shockIdx;
+    let shockDc = this.shockDc;
     let dcX1 = this.dcX1;
     let dcY1 = this.dcY1;
     let energyEnv = this.energyEnv;
@@ -726,8 +772,28 @@ class WindBoreProcessor extends AudioWorkletProcessor {
         }
         pIn0 = 0.84 * lipBack + flowSum;
 
-        const alphaCup = Math.min(0.45, dt * 2 * Math.PI * (smoothEmbHz * 4.5));
-        cupLp += alphaCup * (radiated + 0.36 * flowSum - cupLp);
+        let rawRad = radiated + 0.36 * flowSum;
+        if (useShock) {
+          // Burgers nonlinear wave-steepening: positive pressure crests advance relative to troughs,
+          // generating fortissimo even+odd upper-harmonic brassy blare with zero DC offset or pitch drift.
+          shockBuf[shockIdx] = rawRad;
+          const xCenter = shockBuf[(shockIdx - shockD0) & SHOCK_MASK];
+          shockDc += 0.004 * (xCenter - shockDc);
+          const xAc = xCenter - shockDc;
+          const dMax = Math.min(shockD0 - 2, (0.145 * sr) / Math.max(80, smoothEmbHz));
+          const rawShift = shockDrive * dMax * 9.0 * xAc;
+          const shift = dMax * Math.tanh(rawShift / Math.max(0.5, dMax));
+          const delay = shockD0 - shift;
+          const di = Math.floor(delay);
+          const frac = delay - di;
+          const s0 = shockBuf[(shockIdx - di) & SHOCK_MASK];
+          const s1 = shockBuf[(shockIdx - di - 1) & SHOCK_MASK];
+          rawRad = s0 + frac * (s1 - s0);
+          shockIdx = (shockIdx + 1) & SHOCK_MASK;
+        }
+        const cupCutMult = useShock ? 4.5 + 11.0 * brassiness * Math.min(1.4, breathEnv * 1.35) : 4.5;
+        const alphaCup = Math.min(useShock ? 0.78 : 0.45, dt * 2 * Math.PI * (smoothEmbHz * cupCutMult));
+        cupLp += alphaCup * (rawRad - cupLp);
         radiated = cupLp;
       } else {
         // Flute / recorder air-jet across labium with jet transit delay (enables overblowing!)
@@ -845,6 +911,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.lipSubLp = lipSubLp;
     this.jetHp = jetHp;
     this.jetIdx = jetIdx;
+    this.shockIdx = shockIdx;
+    this.shockDc = shockDc;
     this.dcX1 = dcX1;
     this.dcY1 = dcY1;
     this.energyEnv = energyEnv;

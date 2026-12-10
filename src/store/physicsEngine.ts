@@ -778,6 +778,7 @@ function syncLiveWindAudio() {
       boreMode: bore?.boreMode,
       reflectionIr: bore?.reflectionIr,
       characteristicImpedanceZ0: bore?.characteristicImpedanceZ0,
+      brassiness: bore?.brassiness,
       shunts: (bore?.toneholes ?? [])
         .filter((th) => th.openAmount > 0.05)
         .map((th) => ({ cell: th.cellIndex, coeff: th.shuntCoeff * th.openAmount })),
@@ -1174,6 +1175,8 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
           stoppedLengthFraction: ev.stoppedLengthFraction,
           wolfBeatHz: solved.wolfBeatHz,
           wolfBeatDepth: solved.wolfBeatDepth,
+          bridgeModes: solved.bridgeModes,
+          bodyId: solved.bridgeBodyId,
           pan: spatial.pan,
           distanceGain: spatial.distanceGain,
           airLowpassHz: spatial.airLowpassHz,

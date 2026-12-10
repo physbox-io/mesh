@@ -107,6 +107,11 @@ export interface BoreWaveguideModel {
   reflectionIr?: Float32Array;
   /** Mouthpiece characteristic wave impedance Z_0 = rho * c / S_mouth (Pa*s/m^3). */
   characteristicImpedanceZ0?: number;
+  /**
+   * Hirschberg / Gilbert / Myers dimensionless geometric brassiness parameter B = L_eq / L_eff in [0..1].
+   * Computed from the bore cross-sectional area profile S(x) for brass lip-reed bores; 0 for non-brass winds.
+   */
+  brassiness?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1781,6 +1786,45 @@ const boreWaveguideCache = new Map<string, BoreWaveguideModel>();
 const MAX_BORE_WAVEGUIDE_CACHE = 64;
 
 /**
+ * Computes the Hirschberg / Gilbert / Myers dimensionless geometric brassiness
+ * parameter B = L_eq / L_eff in [0..1] from a bore's radius profile r(x):
+ *   L_eq = integral_0^L sqrt(S(0) / S(x)) dx = integral_0^L (r(0) / r(x)) dx
+ *
+ * Cylindrical / narrow-leadpipe brass bores (trumpet, trombone) yield high B (~0.55..0.95);
+ * wide conical horns (flugelhorn, tuba) yield lower B (~0.20..0.48); non-brass exciters yield 0.
+ */
+export function computeGeometricBrassiness(
+  radiiM: readonly number[],
+  boreLengthM: number,
+  acousticLengthM: number,
+  exciter: WindExciterKind,
+): number {
+  if (exciter !== 'brass_lip') return 0;
+  if (!radiiM.length || !Number.isFinite(boreLengthM) || !(boreLengthM > 0)) return 0;
+  if (!Number.isFinite(acousticLengthM) || !(acousticLengthM > 0)) return 0;
+
+  const r0 = Math.max(1e-4, Number.isFinite(radiiM[0]) ? radiiM[0] : 0.006);
+  const n = radiiM.length;
+  const lRef = Math.max(boreLengthM, acousticLengthM);
+  if (n === 1) {
+    return roundN(Math.max(0, Math.min(1, boreLengthM / lRef)), 10000);
+  }
+
+  const dx = boreLengthM / (n - 1);
+  let lEq = 0;
+  for (let i = 0; i + 1 < n; i++) {
+    const ri0 = Math.max(1e-4, Number.isFinite(radiiM[i]) ? radiiM[i] : r0);
+    const ri1 = Math.max(1e-4, Number.isFinite(radiiM[i + 1]) ? radiiM[i + 1] : r0);
+    // Cap local throat-pinch weighting so a small backbore constriction cannot blow up L_eq
+    const w0 = Math.min(1.5, r0 / ri0);
+    const w1 = Math.min(1.5, r0 / ri1);
+    lEq += 0.5 * (w0 + w1) * dx;
+  }
+  const b = lEq / lRef;
+  return roundN(Math.max(0, Math.min(1, b)), 10000);
+}
+
+/**
  * Slices `node`'s 3D bore (primitives + triangle meshes + sculpted holes/baffles)
  * and solves the 2x2 conical acoustic transfer matrix for its input impedance
  * resonances and radiation properties.
@@ -2141,6 +2185,13 @@ export function extractBoreWaveguide(
     Math.max(420, SPEED_OF_SOUND_WARM_AIR / (2 * Math.PI * Math.max(0.004, bellRadiusM))),
   ).toFixed(1);
 
+  const brassiness = computeGeometricBrassiness(
+    rawRadii,
+    baseBoreLengthM,
+    acousticLengthM,
+    spec.exciter,
+  );
+
   const model: BoreWaveguideModel = {
     nodeId: node.id,
     exciter: spec.exciter,
@@ -2163,6 +2214,7 @@ export function extractBoreWaveguide(
     nonTubularKind,
     reflectionIr,
     characteristicImpedanceZ0: roundN(characteristicImpedanceZ0, 100),
+    brassiness,
   };
 
   if (boreWaveguideCache.size >= MAX_BORE_WAVEGUIDE_CACHE) {
@@ -2184,6 +2236,7 @@ export interface PlayableWindVoiceInput {
   bellCutoffHz: number;
   exactCells?: number;
   cellCount?: number;
+  brassiness?: number;
 }
 
 export interface SolvedPlayableWindVoice {

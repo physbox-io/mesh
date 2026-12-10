@@ -14,10 +14,17 @@
 // ---------------------------------------------------------------------------
 
 import type { SceneGeom, SceneNode } from '../types/scene';
+import type { BridgeAdmittanceMode } from './acoustics/bridgeAdmittance';
 import { useSoundStore } from '../store/soundStore';
 import { solveClothSnapPulse, type SnapSynthParams } from './aeroAcoustics';
 import { deformMaterial, geomVolume } from './deformMaterials';
 import { resolveBestVibroAcousticIR } from './acoustics/fdtdBodyIrGpu';
+import {
+  inferMalletMaterialClass,
+  solveMalletContact,
+  type MalletContactResult,
+  type MalletContactSummary,
+} from './acoustics/malletContact';
 import {
   computeTetFemCacheKey,
   evaluate3DTetModeParticipation,
@@ -141,6 +148,8 @@ export interface PluckedWaveguideParams {
   actionHeightMm: number;
   pickWidthFrac: number;
   radiationGain: number;
+  bridgeModes?: BridgeAdmittanceMode[];
+  bridgeBodyId?: string;
 }
 
 export type AcousticModalRegime =
@@ -200,6 +209,9 @@ export interface BodyModalProfile {
   tetFemEligibility?: TetFemEligibilityReason;
   /** Physical parameters for the 2-polarization time-domain plucked string waveguide AudioWorklet. */
   pluckWaveguide?: PluckedWaveguideParams;
+  /** Compact passive bridge admittance modes for 2-way string-body waveguide coupling. */
+  bridgeModes?: BridgeAdmittanceMode[];
+  bridgeBodyId?: string;
 }
 
 export interface ExtractedModalProfile extends Omit<BodyModalProfile, 'regime'> {
@@ -253,6 +265,8 @@ export interface TwoBodyImpactResult {
   resonator?: CoupledTubeResonatorResult | null;
   tremolo?: TremoloModulationParams;
   pluckWaveguide?: PluckedWaveguideParams;
+  /** Nonlinear Hunt–Crossley + Stulov mallet/hammer contact summary. */
+  malletContact?: MalletContactSummary;
 }
 
 /**
@@ -1038,6 +1052,7 @@ function buildWeightedModalVoices(
   modeVectors?: number[][],
   strikeXi?: number,
   modeQs?: number[],
+  malletContact?: MalletContactResult,
 ): ModalVoice[] {
   const safeTauC = Number.isFinite(tauC) && tauC > 0 ? tauC : 0.001;
   const safeQualityQ = Number.isFinite(qualityQ) && qualityQ > 0 ? qualityQ : 80;
@@ -1050,18 +1065,22 @@ function buildWeightedModalVoices(
     const rawHz = freqs[idx];
     if (!Number.isFinite(rawHz) || rawHz < 24 || rawHz > 18000) continue;
 
-    // 1. Fourier spectrum of the half-sine Hertzian contact force pulse + dual-stiffness mallet core:
-    //    |F(f)| = |cos(π f τ_c) / (1 - (2 f τ_c)²)|
-    //    For f * τ_c > 1.0 (soft yarn mallet on upper partials), rolls off smoothly while preserving
-    //    warm 4*f1 and 9.2*f1 arch overtone articulation from the firmer inner mallet core!
-    const x = rawHz * safeTauC;
+    // 1. Contact-force pulse spectral weighting |F(2πf)| / F(0):
+    //    Uses the nonlinear Hunt–Crossley + Stulov hysteretic mallet contact spectrum
+    //    when available (two-body impacts), falling back to the reference half-sine
+    //    Hertzian spectrum for single-body profile estimation.
     let pulseExcitation: number;
-    if (Math.abs(x - 0.5) < 1e-3) {
-      pulseExcitation = Math.PI / 4;
-    } else if (x <= 1.2) {
-      pulseExcitation = Math.abs(Math.cos(Math.PI * x) / (1 - 4 * x * x));
+    if (malletContact) {
+      pulseExcitation = malletContact.evaluateModalExcitation(rawHz, !modeQs);
     } else {
-      pulseExcitation = 0.72 / (4 * x * x - 1) + (modeQs ? 0 : 0.14 / (1 + 0.42 * x));
+      const x = rawHz * safeTauC;
+      if (Math.abs(x - 0.5) < 1e-3) {
+        pulseExcitation = Math.PI / 4;
+      } else if (x <= 1.2) {
+        pulseExcitation = Math.abs(Math.cos(Math.PI * x) / (1 - 4 * x * x));
+      } else {
+        pulseExcitation = 0.72 / (4 * x * x - 1) + (modeQs ? 0 : 0.14 / (1 + 0.42 * x));
+      }
     }
 
     // 2. Spatial modal participation |ψ_m(ξ_hit)| integrated across finite beater contact footprint (±0.10):
@@ -1191,32 +1210,62 @@ export function resolveTwoBodyImpact(
     }
   }
 
-  // Two-body reduced Young's modulus: 1/E* = (1 - ν_A²)/E_A + (1 - ν_B²)/E_B
-  const invEStar =
-    (1 - propsA.poisson * propsA.poisson) / propsA.modulusPa +
-    (1 - propsB.poisson * propsB.poisson) / propsB.modulusPa;
-  const eStar = 1 / Math.max(1e-14, invEStar);
-
-  // Two-body reduced curvature radius: 1/R* = 1/R_A + 1/R_B
-  const rStar = 1 / (1 / Math.max(0.001, propsA.radiusM) + 1 / Math.max(0.001, propsB.radiusM));
-
   // Two-body reduced mass: m* = (m_A * m_B) / (m_A + m_B)
   const mStar = (propsA.massKg * propsB.massKg) / Math.max(1e-6, propsA.massKg + propsB.massKg);
 
   // Relative impact velocity estimated from physical impulse J = (1 + e) m* v_rel
   const vRel = Math.max(0.06, Math.min(12.0, safeImpulseNs / Math.max(0.0015, 1.55 * mStar)));
 
-  // Landau–Lifshitz / Rayleigh–Hertz two-body elastic contact duration:
-  //   τ_c = 2.87 * γ_macro * (m*² / (R* * E*² * v_rel))^(1/5)
-  const idealTau = 2.87 * Math.pow((mStar * mStar) / (rStar * eStar * eStar * vRel), 0.2);
-  const tauC = Math.max(0.00032, Math.min(0.0065, 4.1 * idealTau));
+  // Nonlinear Hunt–Crossley + Stulov hysteretic mallet/hammer contact mechanics:
+  // yields velocity-dependent τ_c(v_rel), asymmetric hysteretic pulse, and exact |F(ω)|/F(0).
+  const matClassA = inferMalletMaterialClass(targetNode, opts.selfGeomName, propsA.modulusPa);
+  const matClassB = inferMalletMaterialClass(opts.strikerNode, opts.strikerGeomName, propsB.modulusPa);
+  const malletContact = solveMalletContact({
+    bodyA: {
+      modulusPa: propsA.modulusPa,
+      poisson: propsA.poisson,
+      radiusM: propsA.radiusM,
+      massKg: propsA.massKg,
+      materialClass: matClassA,
+    },
+    bodyB: {
+      modulusPa: propsB.modulusPa,
+      poisson: propsB.poisson,
+      radiusM: propsB.radiusM,
+      massKg: propsB.massKg,
+      materialClass: matClassB,
+    },
+    impactVelocityMps: vRel,
+  });
+  const tauC = malletContact.tauC;
+  const malletSummary: MalletContactSummary = {
+    tauC: malletContact.tauC,
+    exponentP: malletContact.exponentP,
+    stiffnessK: malletContact.stiffnessK,
+    huntCrossleyAlpha: malletContact.huntCrossleyAlpha,
+    stulovEpsilon: malletContact.stulovEpsilon,
+    stulovTau0Sec: malletContact.stulovTau0Sec,
+    restitution: malletContact.restitution,
+    energyLossRatio: malletContact.energyLossRatio,
+    peakForceN: malletContact.peakForceN,
+    peakTimeRatio: malletContact.peakTimeRatio,
+    dominantMaterial: malletContact.dominantMaterial,
+    spectralCutoffHz: malletContact.spectralCutoffHz,
+    coreFloor: malletContact.coreFloor,
+  };
 
-  // Combined surface transient brightness is limited by the SOFTER of the two colliding surfaces!
-  const effectiveBrightness = Math.min(
+  // Combined surface transient brightness is limited by the SOFTER of the two colliding surfaces,
+  // modulated by the nonlinear contact spectral cutoff (warmer at pp / soft felt, crisper at ff / steel).
+  const baseBrightness = Math.min(
     propsA.brightness,
     propsB.brightness,
     0.5 * (propsA.brightness + propsB.brightness),
   );
+  const cutoffBrightScale = Math.max(
+    0.80,
+    Math.min(1.16, Math.pow(malletContact.spectralCutoffHz / 500, 0.10)),
+  );
+  const effectiveBrightness = Math.max(0.05, Math.min(0.98, baseBrightness * cutoffBrightScale));
 
   // Map body-local hit point onto normalized principal coordinate ξ_hit in [-1, 1]
   // (supporting both axis-aligned solids and rotated/`fromto` principal axes!)
@@ -1352,6 +1401,7 @@ export function resolveTwoBodyImpact(
         targetProfile.modeVectors,
         strikeXi,
         targetProfile.rawModeQs,
+        malletContact,
       )
     : targetProfile.modes;
 
@@ -1474,6 +1524,7 @@ export function resolveTwoBodyImpact(
     ...(vkPlate ? { vkPlate } : {}),
     ...(resonator ? { resonator } : {}),
     ...(tremolo ? { tremolo } : {}),
+    malletContact: malletSummary,
   };
 }
 
@@ -1729,6 +1780,8 @@ export function playModalImpact(
       pitchDroopScale: pluckWg.pitchDroopScale,
       actionHeightMm: pluckWg.actionHeightMm,
       pickWidthFrac: pluckWg.pickWidthFrac,
+      bridgeModes: pluckWg.bridgeModes ?? profile.bridgeModes,
+      bodyId: pluckWg.bridgeBodyId ?? profile.bridgeBodyId,
       bodyIr: activeIr,
       bodyIrRight: activeIrRight,
       bodyIrSig: activeIrSig,

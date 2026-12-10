@@ -25,6 +25,11 @@ import type { AeroSynthParams, SnapSynthParams } from './aeroAcoustics';
 import type { WorkletFrictionVoicePayload } from './contactFrictionAcoustics';
 import type { ModalVoice } from './modalAudio';
 import { resampleIrToContextRate } from './solidAcoustics3D';
+import {
+  scaleBridgeModesForString,
+  type BridgeAdmittanceMode,
+  type BridgeAdmittanceProfile,
+} from './acoustics/bridgeAdmittance';
 import { subscribeCoupledSoundboxIrHotSwap } from './stringAcoustics';
 import {
   cancelParamHold,
@@ -63,6 +68,7 @@ export interface WorkletWindVoicePayload {
   boreMode?: 'kl_ladder' | 'reflection';
   reflectionIr?: Float32Array;
   characteristicImpedanceZ0?: number;
+  brassiness?: number;
   bodyIr?: Float32Array<ArrayBuffer> | null;
   bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
@@ -116,6 +122,8 @@ export interface WorkletBowedVoicePayload {
   stoppedLengthFraction?: number;
   wolfBeatHz?: number;
   wolfBeatDepth?: number;
+  bridgeModes?: BridgeAdmittanceMode[] | Float32Array;
+  bodyId?: string;
   pan?: number;
   distanceGain?: number;
   airLowpassHz?: number;
@@ -140,6 +148,8 @@ export interface WorkletPluckVoicePayload {
   actionHeightMm?: number;
   pickWidthFrac?: number;
   detuneRatio?: number;
+  bridgeModes?: BridgeAdmittanceMode[] | Float32Array;
+  bodyId?: string;
   bodyIr?: Float32Array<ArrayBuffer> | null;
   bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
@@ -1390,6 +1400,7 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         junctionK: v.junctionK ?? [],
         shunts: v.shunts ?? [],
         boreMode,
+        brassiness: safeClamp(v.brassiness, 0, 0, 1),
         ...(sendReflIr && v.reflectionIr ? { reflectionIr: v.reflectionIr } : {}),
         ...(v.characteristicImpedanceZ0 !== undefined ? { characteristicImpedanceZ0: v.characteristicImpedanceZ0 } : {}),
         isFresh: isFreshAttack,
@@ -1792,8 +1803,8 @@ function ensureBowedHotSwapSubscription(): void {
   subscribeCoupledSoundboxIrHotSwap((ev) => {
     const irLeft = ev.vibroIr.irLeft ?? ev.vibroIr.ir;
     if (!irLeft || irLeft.length === 0 || !ev.vibroIr.signature) return;
-    hotSwapActiveBowedBodyIr(ev.stringNodeId, irLeft, ev.vibroIr.signature, ev.vibroIr.irRight ?? null);
-    hotSwapActivePluckedBodyIr(ev.stringNodeId, irLeft, ev.vibroIr.signature, ev.vibroIr.irRight ?? null);
+    hotSwapActiveBowedBodyIr(ev.stringNodeId, irLeft, ev.vibroIr.signature, ev.vibroIr.irRight ?? null, null, ev.bridgeAdmittance, ev.resonatorNodeId);
+    hotSwapActivePluckedBodyIr(ev.stringNodeId, irLeft, ev.vibroIr.signature, ev.vibroIr.irRight ?? null, null, ev.bridgeAdmittance, ev.resonatorNodeId);
   });
 }
 
@@ -1807,6 +1818,8 @@ export function hotSwapActiveBowedBodyIr(
   bodyIrSig: string,
   bodyIrRight?: Float32Array | null,
   ctx?: AudioContext | null,
+  bridgeAdmittance?: BridgeAdmittanceProfile | null,
+  resonatorNodeId?: string,
 ): number {
   const targetCtx = ctx ?? lastBowedAudioCtx;
   if (!targetCtx || !bodyIr.length || !bodyIrSig) return 0;
@@ -1834,6 +1847,14 @@ export function hotSwapActiveBowedBodyIr(
     slot.lastIrSig = bodyIrSig;
     slot.wetBodyGain.gain.setTargetAtTime(2.35, now, 0.015);
     slot.dryWireGain.gain.setTargetAtTime(0.24, now, 0.015);
+    if (bridgeAdmittance && slot.workletNode) {
+      const scaled = scaleBridgeModesForString(bridgeAdmittance, 0.28, 0.9);
+      slot.workletNode.port.postMessage({
+        type: 'SET_BRIDGE_MODES',
+        bridgeModes: scaled,
+        bodyId: resonatorNodeId ?? '',
+      });
+    }
     swapped++;
   }
   return swapped;
@@ -1849,6 +1870,8 @@ export function hotSwapActivePluckedBodyIr(
   bodyIrSig: string,
   bodyIrRight?: Float32Array | null,
   ctx?: AudioContext | null,
+  bridgeAdmittance?: BridgeAdmittanceProfile | null,
+  resonatorNodeId?: string,
 ): number {
   const targetCtx = ctx ?? lastBowedAudioCtx;
   if (!targetCtx || !bodyIr.length || !bodyIrSig) return 0;
@@ -1874,6 +1897,14 @@ export function hotSwapActivePluckedBodyIr(
     slot.lastIrSig = bodyIrSig;
     slot.wetBodyGain.gain.setTargetAtTime(1.65, now, 0.015);
     slot.dryWireGain.gain.setTargetAtTime(0.32, now, 0.015);
+    if (bridgeAdmittance && slot.workletNode) {
+      const scaled = scaleBridgeModesForString(bridgeAdmittance, 0.22, 0.85);
+      slot.workletNode.port.postMessage({
+        type: 'SET_BRIDGE_MODES',
+        bridgeModes: scaled,
+        bodyId: resonatorNodeId ?? '',
+      });
+    }
     swapped++;
   }
   return swapped;
@@ -2120,6 +2151,8 @@ export function postWorkletBowedUpdate(ctx: AudioContext, voices: WorkletBowedVo
         stoppedLengthFraction: v.stoppedLengthFraction ?? 1.0,
         wolfBeatHz: v.wolfBeatHz ?? 0,
         wolfBeatDepth: v.wolfBeatDepth ?? 0,
+        bridgeModes: v.bridgeModes,
+        bodyId: v.bodyId ?? '',
         isFresh: isFreshAttack || isNewId,
       });
     } else {
@@ -2430,6 +2463,8 @@ export function postWorkletPluckTrigger(
     actionHeightMm: safeClamp(payload.actionHeightMm, 3.5, 0.05, 25.0),
     pickWidthFrac: safeClamp(payload.pickWidthFrac, 0.014, 0.002, 0.12),
     detuneRatio: safeClamp(payload.detuneRatio, 0.0014, 0.0002, 0.008),
+    bridgeModes: payload.bridgeModes,
+    bodyId: payload.bodyId ?? '',
   });
 
   return true;

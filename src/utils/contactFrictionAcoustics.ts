@@ -26,6 +26,11 @@ import {
   inferColliderContactProps,
   type BodyModalProfile,
 } from './modalAudio';
+import {
+  computeNonlinearContactPatchRadius,
+  inferMalletMaterialClass,
+  MALLET_MATERIAL_SPECS,
+} from './acoustics/malletContact';
 import type { SpatialAcousticParams } from './spatialAcoustics';
 
 export type ContactFrictionRegime =
@@ -144,15 +149,20 @@ export function inferSurfaceRoughness(
     : undefined;
 
   if (base === undefined) {
-    const mat = inferAcousticMaterial(node);
-    const label = mat.label.toLowerCase();
-    if (label.includes('glass')) base = 0.08;
-    else if (label.includes('steel')) base = 0.14;
-    else if (label.includes('aluminium') || label.includes('alloy')) base = 0.18;
-    else if (label.includes('ceramic')) base = 0.32;
-    else if (label.includes('hardwood')) base = 0.48;
-    else if (label.includes('softwood')) base = 0.58;
-    else base = 0.28;
+    const tag = `${node.name ?? ''} ${node.id ?? ''} ${geomName ?? ''}`.toLowerCase();
+    if (tag.includes('brush') || tag.includes('felt') || tag.includes('yarn')) {
+      base = 0.62;
+    } else {
+      const mat = inferAcousticMaterial(node);
+      const label = mat.label.toLowerCase();
+      if (label.includes('glass')) base = 0.08;
+      else if (label.includes('steel')) base = 0.14;
+      else if (label.includes('aluminium') || label.includes('alloy')) base = 0.18;
+      else if (label.includes('ceramic')) base = 0.32;
+      else if (label.includes('hardwood')) base = 0.48;
+      else if (label.includes('softwood')) base = 0.58;
+      else base = 0.28;
+    }
   }
 
   const hitGeom = geomName
@@ -229,10 +239,10 @@ export function solveContactFrictionVoice(
 
   const propsA = inferColliderContactProps(opts.primaryNode ?? null, event.selfGeomName);
   const propsB = inferColliderContactProps(opts.partnerNode ?? null, event.otherGeomName);
-  const invEStar =
-    (1 - propsA.poisson * propsA.poisson) / Math.max(1e6, propsA.modulusPa) +
-    (1 - propsB.poisson * propsB.poisson) / Math.max(1e6, propsB.modulusPa);
-  const eStar = 1 / Math.max(1e-14, invEStar);
+  const compA = (1 - propsA.poisson * propsA.poisson) / Math.max(1e6, propsA.modulusPa);
+  const compB = (1 - propsB.poisson * propsB.poisson) / Math.max(1e6, propsB.modulusPa);
+  const invEStar = Math.max(1e-14, compA + compB);
+  const eStar = 1 / invEStar;
   const rStar = clamp(
     finiteOr(
       event.contactRadiusM,
@@ -242,8 +252,14 @@ export function solveContactFrictionVoice(
     2.0,
   );
 
-  // Hertzian circular contact-patch radius a_H = (3 F_n R* / (4 E*))^(1/3)
-  const aHertz = clamp(Math.cbrt((3 * normalForce * rStar) / Math.max(1e5, 4 * eStar)), 6e-5, 0.025);
+  // Nonlinear contact-patch radius a(F_n): reduces to Hertzian (3 F_n R* / (4 E*))^(1/3)
+  // for rigid materials (p ~ 1.5), and widens for compliant felt/yarn/brush/rubber sweeps (p > 1.5).
+  const clsA = inferMalletMaterialClass(opts.primaryNode ?? null, event.selfGeomName, propsA.modulusPa);
+  const clsB = inferMalletMaterialClass(opts.partnerNode ?? null, event.otherGeomName, propsB.modulusPa);
+  const contactExponentP =
+    (compA / invEStar) * MALLET_MATERIAL_SPECS[clsA].exponentP +
+    (compB / invEStar) * MALLET_MATERIAL_SPECS[clsB].exponentP;
+  const aHertz = computeNonlinearContactPatchRadius(normalForce, rStar, eStar, contactExponentP);
 
   const roughness = clamp(
     finiteOr(

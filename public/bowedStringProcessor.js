@@ -30,6 +30,23 @@
 const MAX_DELAY_SAMPLES = 8192; // supports down to ~24 Hz even at 96 kHz AudioContext (192 kHz oversampled)
 const DELAY_MASK = MAX_DELAY_SAMPLES - 1;
 const REF_SAMPLE_RATE = 48000;
+const MAX_BRIDGE_MODES = 12;
+const MAX_SINGLE_BRIDGE_GAIN = 0.14;
+const MAX_TOTAL_BRIDGE_GAIN = 0.34; // strictly < 0.35 for unconditional discrete-time passivity
+const BRIDGE_BUS_TICKS = 256; // 128 frames * 2x oversampling per render quantum
+
+// Shared per-soundbox bridge velocity bus for real-time cross-string sympathetic resonance
+const SHARED_BRIDGE_BUS = new Map();
+
+function updateSharedBusPeak(bus) {
+  let peak = 0;
+  const voices = bus.voices;
+  for (let i = 0; i < voices.length; i++) {
+    const p = voices[i]._lastBridgePeak;
+    if (p > peak) peak = p;
+  }
+  bus.activePeak = peak;
+}
 
 function clampFinite(v, lo, hi, fallback) {
   if (!Number.isFinite(v)) return fallback;
@@ -171,6 +188,27 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.rng = 0x51a7c3d9;
     this.reportedRunning = false;
 
+    // Two-way modal bridge admittance bank (up to 12 parallel passive bandpass biquads at 2x oversampling)
+    this.bridgeModeCount = 0;
+    this.bmFreq = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmQ = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmGain = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmB0 = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmA1 = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmA2 = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmX1 = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmX2 = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmY1 = new Float64Array(MAX_BRIDGE_MODES);
+    this.bmY2 = new Float64Array(MAX_BRIDGE_MODES);
+
+    // Shared-bridge sympathetic coupling state (zero allocations in process())
+    this.bodyId = '';
+    this._sharedBus = null;
+    this._bridgeVelOut = new Float64Array(BRIDGE_BUS_TICKS);
+    this._bridgeVelUsed = false;
+    this._lastBridgePeak = 0;
+    this._sympEnabled = false;
+
     this.port.onmessage = (ev) => {
       const msg = ev.data;
       if (!msg) return;
@@ -178,6 +216,8 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         this.applyUpdate(msg);
       } else if (msg.type === 'PLUCK') {
         this.applyPluck(msg);
+      } else if (msg.type === 'SET_BRIDGE_MODES') {
+        this.applyBridgeConfig(msg);
       } else if (msg.type === 'RELEASE') {
         this.bowEngaged = false;
         this.targetBowForce = 0;
@@ -186,6 +226,8 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         this.bowEngaged = false;
         this.targetBowForce = 0;
         this.targetBowVel = 0;
+        this._sympEnabled = false;
+        this.clearBridgeVelocityBus();
         if (!this.pluckActive && !this.silencing && this.smoothBowForce < 1e-5 && this.energyEnv < 1e-9) {
           this.smoothBowForce = 0;
           this.smoothBowVel = 0;
@@ -196,6 +238,186 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         }
       }
     };
+  }
+
+  attachSharedBridge(bodyId) {
+    const cleanId = typeof bodyId === 'string' ? bodyId.trim() : '';
+    if (cleanId === this.bodyId) return;
+    if (this._sharedBus) {
+      const idx = this._sharedBus.voices.indexOf(this);
+      if (idx >= 0) this._sharedBus.voices.splice(idx, 1);
+      updateSharedBusPeak(this._sharedBus);
+      if (this._sharedBus.voices.length === 0) {
+        SHARED_BRIDGE_BUS.delete(this.bodyId);
+      }
+      this._sharedBus = null;
+    }
+    this.bodyId = cleanId;
+    if (!cleanId) return;
+    let bus = SHARED_BRIDGE_BUS.get(cleanId);
+    if (!bus) {
+      bus = { voices: [], activePeak: 0 };
+      SHARED_BRIDGE_BUS.set(cleanId, bus);
+    }
+    if (bus.voices.length < 16 && bus.voices.indexOf(this) < 0) {
+      bus.voices.push(this);
+    }
+    this._sharedBus = bus;
+  }
+
+  clearBridgeVelocityBus() {
+    if (this._bridgeVelUsed) {
+      this._bridgeVelOut.fill(0);
+      this._bridgeVelUsed = false;
+    }
+    this._lastBridgePeak = 0;
+    if (this._sharedBus) {
+      updateSharedBusPeak(this._sharedBus);
+    }
+  }
+
+  recomputeBridgeBiquads() {
+    const osRate = this._osRate;
+    const maxF = osRate * 0.42;
+    const count = this.bridgeModeCount;
+    for (let m = 0; m < count; m++) {
+      const f = clampFinite(this.bmFreq[m], 30, maxF, 220);
+      const q = clampFinite(this.bmQ[m], 1.5, 60, 10);
+      const g = clampFinite(this.bmGain[m], 0, MAX_SINGLE_BRIDGE_GAIN, 0);
+      const w0 = (2 * Math.PI * f) / osRate;
+      const alpha = Math.sin(w0) / (2 * q);
+      const invA0 = 1 / (1 + alpha);
+      this.bmB0[m] = g * alpha * invA0;
+      this.bmA1[m] = -2 * Math.cos(w0) * invA0;
+      this.bmA2[m] = (1 - alpha) * invA0;
+    }
+  }
+
+  setBridgeModes(rawModes) {
+    this.ensureRateConstants();
+    if (!rawModes) {
+      if (this.bridgeModeCount > 0) {
+        this.bridgeModeCount = 0;
+        this.bmX1.fill(0);
+        this.bmX2.fill(0);
+        this.bmY1.fill(0);
+        this.bmY2.fill(0);
+      }
+      return;
+    }
+
+    const osRate = this._osRate;
+    const maxF = osRate * 0.42;
+    const nextFreq = [];
+    const nextQ = [];
+    const nextGain = [];
+
+    if (ArrayBuffer.isView(rawModes)) {
+      const n = Math.min(MAX_BRIDGE_MODES, Math.floor(rawModes.length / 3));
+      for (let i = 0; i < n; i++) {
+        const f = rawModes[i * 3];
+        const q = rawModes[i * 3 + 1];
+        const g = rawModes[i * 3 + 2];
+        if (!Number.isFinite(f) || !Number.isFinite(q) || !Number.isFinite(g) || f < 30 || f > maxF || g <= 1e-6) {
+          continue;
+        }
+        nextFreq.push(clampFinite(f, 30, maxF, 220));
+        nextQ.push(clampFinite(q, 1.5, 60, 10));
+        nextGain.push(clampFinite(g, 0, MAX_SINGLE_BRIDGE_GAIN, 0));
+      }
+    } else if (Array.isArray(rawModes)) {
+      const n = Math.min(MAX_BRIDGE_MODES, rawModes.length);
+      for (let i = 0; i < n; i++) {
+        const m = rawModes[i];
+        if (!m) continue;
+        const f = m.freqHz;
+        const q = m.q;
+        const g = m.admittanceGain;
+        if (!Number.isFinite(f) || !Number.isFinite(q) || !Number.isFinite(g) || f < 30 || f > maxF || g <= 1e-6) {
+          continue;
+        }
+        nextFreq.push(clampFinite(f, 30, maxF, 220));
+        nextQ.push(clampFinite(q, 1.5, 60, 10));
+        nextGain.push(clampFinite(g, 0, MAX_SINGLE_BRIDGE_GAIN, 0));
+      }
+    }
+
+    const count = nextFreq.length;
+    let totalGain = 0;
+    for (let i = 0; i < count; i++) totalGain += nextGain[i];
+    if (totalGain > MAX_TOTAL_BRIDGE_GAIN && totalGain > 0) {
+      const scale = MAX_TOTAL_BRIDGE_GAIN / totalGain;
+      for (let i = 0; i < count; i++) nextGain[i] *= scale;
+    }
+
+    // Skip state reset when the mode table is unchanged (smooth during continuous bowing UPDATEs)
+    let unchanged = count === this.bridgeModeCount;
+    if (unchanged) {
+      for (let i = 0; i < count; i++) {
+        if (
+          Math.abs(nextFreq[i] - this.bmFreq[i]) > 1e-3 ||
+          Math.abs(nextQ[i] - this.bmQ[i]) > 1e-3 ||
+          Math.abs(nextGain[i] - this.bmGain[i]) > 1e-5
+        ) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
+    if (unchanged) return;
+
+    const prevCount = this.bridgeModeCount;
+    this.bridgeModeCount = count;
+    for (let i = 0; i < count; i++) {
+      this.bmFreq[i] = nextFreq[i];
+      this.bmQ[i] = nextQ[i];
+      this.bmGain[i] = nextGain[i];
+    }
+    // Clear state only for newly added or removed slots to avoid mid-note clicks
+    for (let i = prevCount; i < count; i++) {
+      this.bmX1[i] = 0;
+      this.bmX2[i] = 0;
+      this.bmY1[i] = 0;
+      this.bmY2[i] = 0;
+    }
+    for (let i = count; i < MAX_BRIDGE_MODES; i++) {
+      this.bmX1[i] = 0;
+      this.bmX2[i] = 0;
+      this.bmY1[i] = 0;
+      this.bmY2[i] = 0;
+    }
+    this.recomputeBridgeBiquads();
+  }
+
+  applyBridgeConfig(msg) {
+    this.ensureRateConstants();
+    if (msg.pitchHz !== undefined) {
+      const pitch = clampFinite(msg.pitchHz, 28, 2600, this.targetPitchHz);
+      this.targetPitchHz = pitch;
+      this.smoothPitchHz = pitch;
+    }
+    if (msg.bridgeCoupling !== undefined) {
+      this.bridgeCoupling = clampFinite(msg.bridgeCoupling, 0, 1.0, this.bridgeCoupling);
+    }
+    if (msg.intrinsicQ !== undefined) {
+      this.intrinsicQ = clampFinite(msg.intrinsicQ, 120, 3000, this.intrinsicQ);
+    }
+    if (msg.materialBrightness !== undefined) {
+      this.materialBrightness = clampFinite(msg.materialBrightness, 0.15, 1.0, this.materialBrightness);
+    }
+    if (msg.waveImpedanceZ0 !== undefined) {
+      this.waveImpedanceZ0 = clampFinite(msg.waveImpedanceZ0, 0.04, 2.5, this.waveImpedanceZ0);
+    }
+    if (msg.inharmonicityB !== undefined) {
+      this.inharmonicityB = clampFinite(msg.inharmonicityB, 0, 0.015, this.inharmonicityB);
+    }
+    if (msg.bridgeModes !== undefined) {
+      this.setBridgeModes(msg.bridgeModes);
+    }
+    if (msg.bodyId !== undefined) {
+      this.attachSharedBridge(msg.bodyId);
+      this._sympEnabled = this.bodyId.length > 0;
+    }
   }
 
   ensureRateConstants() {
@@ -217,6 +439,9 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       this._fretLeak = Math.exp((-2 * Math.PI * 14) / this._osRate);
       this._silenceStep = 1 / Math.max(16, Math.round(0.008 * sr));
       this._tailDecay = Math.exp(-1 / (0.0025 * sr));
+      if (this.bridgeModeCount > 0) {
+        this.recomputeBridgeBiquads();
+      }
     }
     return sr;
   }
@@ -245,6 +470,11 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.silenceFade = 1.0;
     this.lastOut = 0;
     this.prevTail = 0;
+    this.bmX1.fill(0);
+    this.bmX2.fill(0);
+    this.bmY1.fill(0);
+    this.bmY2.fill(0);
+    this.clearBridgeVelocityBus();
   }
 
   applyUpdate(msg) {
@@ -283,6 +513,13 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.wolfBeatHz = clampFinite(msg.wolfBeatHz, 0, 18, 0);
     this.wolfBeatDepth = clampFinite(msg.wolfBeatDepth, 0, 0.75, 0);
     this.bowEngaged = force > 0.004 && Math.abs(vel) > 0.003;
+    if (msg.bridgeModes !== undefined) {
+      this.setBridgeModes(msg.bridgeModes);
+    }
+    if (msg.bodyId !== undefined) {
+      this.attachSharedBridge(msg.bodyId);
+      this._sympEnabled = this.bodyId.length > 0;
+    }
   }
 
   applyPluck(msg) {
@@ -331,6 +568,13 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.actionHeightMm = actionHeightMm;
     this.pluckDetuneRatio = detuneRatio;
     this.fretDisp = 0;
+    if (msg.bridgeModes !== undefined) {
+      this.setBridgeModes(msg.bridgeModes);
+    }
+    if (msg.bodyId !== undefined) {
+      this.attachSharedBridge(msg.bodyId);
+      this._sympEnabled = this.bodyId.length > 0;
+    }
 
     // Kirchhoff-Carrier tension modulation calibration:
     // Initial mean-square waveguide slope energy E_0 = vel^2 * beta * (1 - beta)
@@ -465,8 +709,27 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     if (!out) return true;
     const nFrames = out.length;
 
-    // Fast path when completely idle and silent
-    if (!this.bowEngaged && !this.pluckActive && !this.silencing && this.smoothBowForce < 1e-5 && this.energyEnv < 1e-9 && this.prevTail === 0) {
+    // Fast path when completely idle and silent (unless woken by shared-bridge sympathetic motion)
+    const sharedBus = this._sharedBus;
+    const hasSympBus =
+      sharedBus !== null &&
+      this._sympEnabled &&
+      !this.silencing &&
+      sharedBus.voices.length > 1 &&
+      sharedBus.activePeak > 1e-7;
+
+    if (
+      !this.bowEngaged &&
+      !this.pluckActive &&
+      !this.silencing &&
+      !hasSympBus &&
+      this.smoothBowForce < 1e-5 &&
+      this.energyEnv < 1e-9 &&
+      this.prevTail === 0
+    ) {
+      if (this._bridgeVelUsed) {
+        this.clearBridgeVelocityBus();
+      }
       out.fill(0);
       this.lastOut = 0;
       return true;
@@ -596,10 +859,24 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     let prevTail = this.prevTail;
     const tailDecay = this._tailDecay;
 
+    const bridgeModeCount = this.bridgeModeCount;
+    const bmB0 = this.bmB0;
+    const bmA1 = this.bmA1;
+    const bmA2 = this.bmA2;
+    const bmX1 = this.bmX1;
+    const bmX2 = this.bmX2;
+    const bmY1 = this.bmY1;
+    const bmY2 = this.bmY2;
+    const bridgeVelOut = this._bridgeVelOut;
+    const sharedVoices = sharedBus !== null && this._sympEnabled && sharedBus.voices.length > 1 ? sharedBus.voices : null;
+    const sympScale = sharedVoices !== null ? clampFinite(0.16 * this.bridgeCoupling, 0, 0.18, 0.12) : 0;
+    let blockBridgePeak = 0;
+
     for (let i = 0; i < nFrames; i++) {
       let decimated = 0;
 
       for (let os = 0; os < 2; os++) {
+        const tick = (i << 1) + os;
         smoothPitch += paramAlpha * (targetPitch - smoothPitch);
         smoothBeta += paramAlpha * (targetBeta - smoothBeta);
         if (!isPluckMode) {
@@ -661,7 +938,44 @@ class BowedStringProcessor extends AudioWorkletProcessor {
           rB -= 0.018 * wolfDepth * (0.5 + 0.5 * Math.sin(wolfPhase));
         }
 
-        const vBridgeRefl = -rB * (cosPol * dispOut - sinPol * vpIn);
+        const vIncBridge = cosPol * dispOut - sinPol * vpIn;
+
+        // 2b. Two-way modal bridge admittance bank Y_b(ω):
+        //     v_b(t) = Σ_k H_k(z) * v_inc(t),  v_refl = r_B * (-v_inc + 2 * v_b_total)
+        let vBridgeModal = 0;
+        if (bridgeModeCount > 0) {
+          for (let m = 0; m < bridgeModeCount; m++) {
+            const x2 = bmX2[m];
+            const y = bmB0[m] * (vIncBridge - x2) - bmA1[m] * bmY1[m] - bmA2[m] * bmY2[m];
+            bmX2[m] = bmX1[m];
+            bmX1[m] = vIncBridge;
+            bmY2[m] = bmY1[m];
+            const yClean = Math.abs(y) < 1e-24 ? 0 : y;
+            bmY1[m] = yClean;
+            vBridgeModal += yClean;
+          }
+        }
+
+        // Record bridge velocity onto shared-body bus and sum sympathetic motion from sibling strings
+        let vBridgeTotal = vBridgeModal;
+        if (sharedBus !== null && tick < BRIDGE_BUS_TICKS) {
+          const busSample = bridgeModeCount > 0 ? vBridgeModal : 0.03 * this.bridgeCoupling * vIncBridge;
+          bridgeVelOut[tick] = busSample;
+          const absB = Math.abs(busSample);
+          if (absB > blockBridgePeak) blockBridgePeak = absB;
+          if (sharedVoices !== null) {
+            let sympSum = 0;
+            for (let sv = 0; sv < sharedVoices.length; sv++) {
+              const other = sharedVoices[sv];
+              if (other !== this) {
+                sympSum += other._bridgeVelOut[tick];
+              }
+            }
+            vBridgeTotal += sympScale * sympSum;
+          }
+        }
+
+        const vBridgeRefl = rB * (-vIncBridge + 2 * vBridgeTotal);
         writeDelay(this.vbMinus, vBridgeRefl);
 
         // Companion perpendicular polarization reflection at bridge (orthogonal rotation partner)
@@ -777,6 +1091,12 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         sampleOut *= silenceFade;
       }
       out[i] = sampleOut;
+    }
+
+    if (sharedBus !== null) {
+      this._bridgeVelUsed = blockBridgePeak > 0;
+      this._lastBridgePeak = blockBridgePeak;
+      updateSharedBusPeak(sharedBus);
     }
 
     this.silenceFade = silenceFade;
