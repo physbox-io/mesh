@@ -66,8 +66,19 @@ export interface WorkletFrictionVoicePayload {
   tonalGain: number;
   /** Soft-saturation drive [0.3..2.2] (pure ~0.38 for singing rim, edgy ~1.6 for squeal). */
   tonalDrive: number;
-  /** Envelope attack/bloom time constant (s): ~0.18 s for singing rim, ~0.018 s for scrape/roll. */
+  /** Envelope attack/bloom time constant (s): ~0.18–0.28 s for singing rim, ~0.018 s for scrape/roll. */
   attackTauSec: number;
+  /** Optional envelope release / free modal ring-out time constant (s) when contact lifts off. */
+  releaseTauSec?: number;
+  /** Physical Stribeck-coupled doublet ODE parameters for `rim-singing-processor` AudioWorklet. */
+  rimPhysics?: {
+    normalForceN: number;
+    slipSpeedMps: number;
+    rimRadiusM: number;
+    muFriction: number;
+    roughness: number;
+    modes: Array<{ n: number; freqHz: number; modalMassKg: number; qualityQ: number; gain: number }>;
+  };
   /** Tracked structural resonator peak 1 & 2 frequencies, Qs, and gains. */
   mode1Hz: number;
   mode1Q: number;
@@ -296,6 +307,8 @@ export function solveContactFrictionVoice(
   let tonalGain = 0;
   let tonalDrive = 0.5;
   let attackTauSec: number;
+  let releaseTauSec = 0.065;
+  let rimPhysics: WorkletFrictionVoicePayload['rimPhysics'];
   let outMode1Hz = baseF1;
   let outMode2Hz = baseF2;
   let mode1GainDb: number;
@@ -404,19 +417,52 @@ export function solveContactFrictionVoice(
     const orbitBeatHz = clamp(slipSpeed / (Math.PI * rRim), 0.35, 14.0);
     tonalBeatFreqHz = roundN(tonalFreqHz + orbitBeatHz, 1000);
 
+    const isCrystalGlass =
+      activeNode?.deformMaterial === 'glass' ||
+      (activeProf?.material.label ?? '').toLowerCase().includes('glass');
     const speedWindow = smoothstep(0.015, 0.06, slipSpeed) * (1 - 0.55 * smoothstep(0.50, 0.95, slipSpeed));
     const forceWindow = smoothstep(0.05, 0.35, normalForce) * (1 - 0.45 * smoothstep(8.0, 20.0, normalForce));
     const durBloom = 0.15 + 0.85 * smoothstep(0.02, 0.30, durSec);
     tonalGain = roundN(clamp(0.34 * speedWindow * forceWindow * durBloom * rubAlign, 0.015, 0.38), 10000);
     tonalDrive = 0.38;
     attackTauSec = 0.18;
+    releaseTauSec = roundN(
+      clamp(((isCrystalGlass ? 1.45 : 1.0) * matQ) / (Math.PI * tonalFreqHz), 0.14, 2.2),
+      1000,
+    );
 
     noiseCenterHz = roundN(clamp(tonalFreqHz * 1.35, 160, 1200), 10);
     patchLowpassHz = roundN(clamp(tonalFreqHz * 2.9, 460, 1850), 10);
     noiseQ = 2.2;
-    noiseGain = roundN(clamp(0.014 * speedWindow * (0.18 + 0.65 * roughness), 0.0016, 0.018), 10000);
-    mode1GainDb = 9.0;
-    mode2GainDb = 5.0;
+    noiseGain = isCrystalGlass
+      ? roundN(clamp(0.0065 * speedWindow * (0.18 + 0.65 * roughness), 0.0008, 0.008), 10000)
+      : roundN(clamp(0.014 * speedWindow * (0.18 + 0.65 * roughness), 0.0016, 0.018), 10000);
+    mode1GainDb = isCrystalGlass ? 7.5 : 9.0;
+    mode2GainDb = isCrystalGlass ? 3.0 : 5.0;
+
+    // Populate real Stribeck-coupled doublet ODE parameters from 3D Love-Kirchhoff shell eigenmodes
+    const shellModes = activeProf?.axisymShellModes;
+    const odeModes =
+      shellModes && shellModes.length >= 2
+        ? shellModes.slice(0, 3).map((m) => ({
+            n: m.n,
+            freqHz: m.freqHz,
+            modalMassKg: m.modalMassKg,
+            qualityQ: m.qualityQ,
+            gain: m.gain,
+          }))
+        : [
+            { n: 2, freqHz: tonalFreqHz, modalMassKg: 0.32, qualityQ: matQ, gain: 1.0 },
+            { n: 3, freqHz: outMode2Hz, modalMassKg: 0.25, qualityQ: matQ * 0.72, gain: 0.26 },
+          ];
+    rimPhysics = {
+      normalForceN: roundN(normalForce, 1000),
+      slipSpeedMps: roundN(slipSpeed, 10000),
+      rimRadiusM: roundN(rRim, 10000),
+      muFriction: roundN(mu, 1000),
+      roughness: roundN(roughness, 1000),
+      modes: odeModes,
+    };
   } else if (canSqueal) {
     // -----------------------------------------------------------------------
     // Regime 3: Stribeck Stick-Slip Brake / Metal-on-Metal Squeal
@@ -493,6 +539,8 @@ export function solveContactFrictionVoice(
     tonalGain,
     tonalDrive,
     attackTauSec,
+    releaseTauSec,
+    ...(rimPhysics ? { rimPhysics } : {}),
     mode1Hz: roundN(clamp(outMode1Hz, 65, 7500), 10),
     mode1Q,
     mode1GainDb,

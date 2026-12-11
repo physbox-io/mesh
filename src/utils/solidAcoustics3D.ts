@@ -2095,6 +2095,7 @@ export function analyze3DCavityAndPorts(node: SceneNode): Cavity3DAnalysis {
   // are never plugged into lumped flanged-neck Helmholtz conductance (which would overpredict pitch by ~2x / 1 octave)!
   let cavityRegime: Cavity3DAnalysis['cavityRegime'] = ports.length === 0 ? 'sealed' : 'helmholtz';
   let tubeResonanceHz: number | null = null;
+  let hasWideUnconstrictedMouth = false;
   if (ports.length === 1 || ports.length === 2) {
     const p0 = ports[0];
     const tAxis = p0.normalAxis;
@@ -2107,22 +2108,28 @@ export function analyze3DCavityAndPorts(node: SceneNode): Cavity3DAnalysis {
       const axialLenM = Math.max(0.005, cavAxisMax[tAxis] - cavAxisMin[tAxis]);
       const meanCrossAreaM2 = rawCavVol / axialLenM;
       const eqBoreDiamM = 2 * Math.sqrt(Math.max(1e-9, meanCrossAreaM2) / Math.PI);
-      if (axialLenM >= 1.45 * eqBoreDiamM && p0.areaM2 >= 0.55 * meanCrossAreaM2) {
-        cavityVolumeM3 = rawCavVol;
-        if (ports.length === 1) {
-          cavityRegime = 'quarter_wave_tube';
-          tubeResonanceHz = 343.0 / (4 * (axialLenM + 0.6133 * p0.eqRadiusM));
-        } else {
-          cavityRegime = 'half_wave_tube';
-          const rMean = 0.5 * (p0.eqRadiusM + ports[1].eqRadiusM);
-          tubeResonanceHz = 343.0 / (2 * (axialLenM + 2 * 0.6133 * rMean));
+      if (p0.areaM2 >= 0.55 * meanCrossAreaM2) {
+        if (axialLenM >= 1.45 * eqBoreDiamM) {
+          cavityVolumeM3 = rawCavVol;
+          if (ports.length === 1) {
+            cavityRegime = 'quarter_wave_tube';
+            tubeResonanceHz = 343.0 / (4 * (axialLenM + 0.6133 * p0.eqRadiusM));
+          } else {
+            cavityRegime = 'half_wave_tube';
+            const rMean = 0.5 * (p0.eqRadiusM + ports[1].eqRadiusM);
+            tubeResonanceHz = 343.0 / (2 * (axialLenM + 2 * 0.6133 * rMean));
+          }
+        } else if (ports.length === 1) {
+          hasWideUnconstrictedMouth = true;
         }
       }
     }
   }
 
-  // If > 22% of total cavity surface is wide open AND it is not an elongated standing-wave tube, it's an open cup/trough/shell!
-  const isOpenCupOrShell = tubeResonanceHz === null && openAreaFraction > 0.22;
+  // If > 22% of total cavity surface is wide open OR a single unconstricted top mouth spans >= 55% of
+  // the cavity cross-section (tall open chalice / crystal singing bowl / glass tumbler), it's an open shell!
+  const isOpenCupOrShell =
+    tubeResonanceHz === null && (openAreaFraction > 0.22 || hasWideUnconstrictedMouth);
   if (isOpenCupOrShell) cavityRegime = 'open_shell';
 
   let totalConductanceM = 0;

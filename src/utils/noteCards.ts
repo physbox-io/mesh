@@ -794,6 +794,17 @@ Real-time **tribological contact-friction synthesis** driven directly by MuJoCo 
 - Turn on **Sound** in **⚙️ Environment** and press **Run**
 - Pull the **Leather-Wrapped Rosewood Puja Mallet** away from the bowl rim with your mouse to hear the singing bloom release, or change \`puja_orbit_hinge\`'s motor speed to shift the quadrupole shimmer beat!`,
 
+  crystal_bowls: `# 🔮 Crystal Singing Bowls
+
+A serene trio of **frosted fused-quartz crystal singing bowls** resting on white silicone O-ring cushions and turned pale-maple plinths, tuned to an open-fifth harmonic triad (**C4 261.63 Hz · G4 392.00 Hz · D5 587.33 Hz**):
+
+1. **G4 Rose-Quartz Bowl** (left, Ø236 mm) & **C4 Pearl-White Quartz Bowl** (right, Ø290 mm): rubbed **occasionally** (never constantly) by concealed-drive **ivory-suede crystal wands** that pre-spin tangentially before kissing the frosted quartz rim, bloom into an ultra-pure quadrupole shimmer, and lift clear so the high-Q quartz shell rings out naturally for seconds.
+2. **D5 Aqua-Quartz Bowl** (front-center, Ø190 mm): gently **tapped occasionally** (three unhurried strikes per 24 s cycle) by a pivoted **soft silicone-ball mallet** that immediately retracts clear of the rim, letting the luminous 587.33 Hz crystal fundamental and delicate 2.76× overtone sustain unobstructed.
+
+## Try it
+- Press **Run** (Sound is enabled automatically) and listen as the C4 and G4 wands alternate and overlap in open fifths while D5 chimes gently overhead.
+- Drag any mallet or wand with your mouse to tap or rub the bowls by hand!`,
+
   vibraphone_resonators: `# 🎹 Motorized Vibraphone
 
 Six arch-tuned **6061 aluminum vibraphone bars** (**C4–D4–E4–G4–A4–C5**, Q ≈ 780) suspended on cord rails over individual open-top / closed-bottom **quarter-wave (λ/4) cylindrical resonator tubes**:

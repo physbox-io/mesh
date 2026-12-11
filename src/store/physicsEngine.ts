@@ -58,6 +58,8 @@ import {
   getHighResBodyIrVersion,
   hasPendingAcousticsIrBakes,
   resolveBestVibroAcousticIR,
+  runAcousticPrewarmSlice,
+  setAcousticPrewarmStatus,
   waitForPendingAcousticsIrBakes,
 } from '../utils/acoustics/fdtdBodyIrGpu';
 import { getTetFemCacheVersion } from '../utils/acoustics/tetFemModal';
@@ -201,29 +203,41 @@ const cachedModesFor = (
 import { garmentSettings } from '../utils/cloth/garments';
 import { doneUp } from '../utils/cloth/fastening';
 
-const SYNC_PREWARM_BUDGET_MS = 16;
-const DEFERRED_PREWARM_SLICE_MS = 6;
 let deferredPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
+let deferredPrewarmPromise: Promise<void> | null = null;
+let deferredPrewarmResolve: (() => void) | null = null;
 
 function cancelDeferredPrewarm(): void {
   if (deferredPrewarmTimer !== null) {
     clearTimeout(deferredPrewarmTimer);
     deferredPrewarmTimer = null;
   }
+  setAcousticPrewarmStatus(0, null);
+  if (deferredPrewarmResolve) {
+    const resolve = deferredPrewarmResolve;
+    deferredPrewarmResolve = null;
+    deferredPrewarmPromise = null;
+    resolve();
+  }
 }
 
 /**
- * Pre-computes and caches 3D Vibro-Acoustic FIRs (`simulate3DVibroAcousticIR`)
- * within a strict 16 ms synchronous frame budget (prioritizing musical instruments
- * first and deferring generic rigid bodies across 6 ms idle slices so Play and
- * mid-play Sound-ON never stall the main thread).
+ * Pre-computes and caches 3D Vibro-Acoustic FIRs & 3D modal analyses asynchronously
+ * (1 body per macrotask slice under the "Baking stereo IR" HUD indicator) so neither
+ * scene load nor Play ever stalls the main thread before the toast paints.
  */
 export function hasPendingAcousticBakes(): boolean {
-  return hasPendingAcousticsIrBakes() || tetFemJobsPending() > 0;
+  return deferredPrewarmPromise !== null || hasPendingAcousticsIrBakes() || tetFemJobsPending() > 0;
 }
 
 export async function waitForPendingAcousticBakes(timeoutMs = 8000): Promise<void> {
   if (!hasPendingAcousticBakes()) return;
+  if (deferredPrewarmPromise) {
+    await Promise.race([
+      deferredPrewarmPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  }
   await Promise.all([
     waitForPendingAcousticsIrBakes(timeoutMs),
     waitForPendingTetFemJobs(timeoutMs),
@@ -254,37 +268,54 @@ export function prewarmSceneAcousticIRs(nodes: SceneNode[], kickAllNow = false):
   checkActive(nodes);
   if (!hasDynamicOrInstrument) return;
 
-  const priorityQueue: (() => void)[] = [];
-  const secondaryQueue: (() => void)[] = [];
+  type PrewarmTask = { label: string; run: () => void };
+  const priorityQueue: PrewarmTask[] = [];
+  const secondaryQueue: PrewarmTask[] = [];
 
   const collectTasks = (list: SceneNode[]) => {
     for (const n of list) {
+      const label = n.name || n.id || 'Body';
       if (n.acousticString) {
-        priorityQueue.push(() => {
-          evaluateTautString(n, nodes);
+        priorityQueue.push({
+          label,
+          run: () => {
+            evaluateTautString(n, nodes);
+          },
         });
       } else if (n.acousticMembrane) {
-        priorityQueue.push(() => {
-          cachedModesFor(n, nodes);
+        priorityQueue.push({
+          label,
+          run: () => {
+            cachedModesFor(n, nodes);
+          },
         });
       } else if (n.windInstrument) {
+        const task: PrewarmTask = {
+          label,
+          run: () => {
+            getCachedWindIr(n);
+          },
+        };
         if ((n.windInstrument.breathKPa ?? 0) > 0.01 || n.script) {
-          priorityQueue.push(() => {
-            getCachedWindIr(n);
-          });
+          priorityQueue.push(task);
         } else {
-          secondaryQueue.push(() => {
-            getCachedWindIr(n);
-          });
+          secondaryQueue.push(task);
         }
       } else if (!isWindSubtreeOrNonColliding(n, nodes)) {
         const hasCollidableSolid = collectWeldedSolids(n).some(
           (g) => !(g.contype === 0 && g.conaffinity === 0),
         );
         if (hasCollidableSolid) {
-          const isTunedOrPlate = typeof n.tunedPitchHz === 'number' || !!n.nonlinearPlate || !!n.resonatorTube;
-          (isTunedOrPlate ? priorityQueue : secondaryQueue).push(() => {
-            cachedModesFor(n, nodes);
+          const isTunedOrShell =
+            typeof n.tunedPitchHz === 'number' ||
+            !!n.nonlinearPlate ||
+            !!n.resonatorTube ||
+            (n.geoms ?? []).some((g) => g.type === 'mesh' && g.role !== 'visual');
+          (isTunedOrShell ? priorityQueue : secondaryQueue).push({
+            label,
+            run: () => {
+              cachedModesFor(n, nodes);
+            },
           });
         }
       }
@@ -294,29 +325,48 @@ export function prewarmSceneAcousticIRs(nodes: SceneNode[], kickAllNow = false):
   collectTasks(nodes);
 
   const allTasks = [...priorityQueue, ...secondaryQueue];
-  const tStart = performance.now();
-  let cursor = 0;
-  while (cursor < allTasks.length) {
-    allTasks[cursor++]();
-    if (!kickAllNow && cursor < allTasks.length && performance.now() - tStart >= SYNC_PREWARM_BUDGET_MS) {
-      break;
-    }
-  }
+  if (allTasks.length === 0) return;
 
-  if (cursor < allTasks.length) {
-    const drainSlice = () => {
-      deferredPrewarmTimer = null;
-      if (!useSoundStore.getState().soundEnabled) return;
-      const sliceStart = performance.now();
-      while (cursor < allTasks.length && performance.now() - sliceStart < DEFERRED_PREWARM_SLICE_MS) {
-        allTasks[cursor++]();
-      }
-      if (cursor < allTasks.length) {
-        deferredPrewarmTimer = setTimeout(drainSlice, 16);
-      }
-    };
-    deferredPrewarmTimer = setTimeout(drainSlice, 16);
-  }
+  // Report prewarm immediately under the "Baking stereo IR" pill and yield 1 macrotask
+  // before the first body so the browser paints the toast with zero UI pause, then drain
+  // 1 body per slice so the main thread stays responsive throughout.
+  let cursor = 0;
+  setAcousticPrewarmStatus(allTasks.length, allTasks[0].label);
+  deferredPrewarmPromise = new Promise<void>((resolve) => {
+    deferredPrewarmResolve = resolve;
+  });
+
+  const finishPrewarm = () => {
+    deferredPrewarmTimer = null;
+    setAcousticPrewarmStatus(0, null);
+    if (deferredPrewarmResolve) {
+      const resolve = deferredPrewarmResolve;
+      deferredPrewarmResolve = null;
+      deferredPrewarmPromise = null;
+      resolve();
+    }
+  };
+
+  const drainSlice = () => {
+    deferredPrewarmTimer = null;
+    if (!useSoundStore.getState().soundEnabled) {
+      finishPrewarm();
+      return;
+    }
+    if (cursor < allTasks.length) {
+      const task = allTasks[cursor++];
+      setAcousticPrewarmStatus(allTasks.length - cursor + 1, task.label);
+      runAcousticPrewarmSlice(task.run);
+    }
+    if (cursor < allTasks.length) {
+      setAcousticPrewarmStatus(allTasks.length - cursor, allTasks[cursor].label);
+      deferredPrewarmTimer = setTimeout(drainSlice, kickAllNow ? 0 : 12);
+    } else {
+      finishPrewarm();
+    }
+  };
+
+  deferredPrewarmTimer = setTimeout(drainSlice, 0);
 }
 
 /** Name<->id lookup tables the worker builds; `${type}Rev` maps ids back to names. */

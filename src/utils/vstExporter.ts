@@ -48,6 +48,30 @@ export type VstWindExciter = 'reed' | 'brass_lip' | 'flute_jet';
 export type VstBoreShape = 'cylindrical' | 'conical' | 'flared_horn';
 export type VstModalRegime = 'bar' | 'arched_bar' | 'tube' | 'plate' | 'block';
 
+export type VstArticulationMode =
+  | 'bow'
+  | 'pluck'
+  | 'mallet_strike'
+  | 'sul_ponticello'
+  | 'sul_tasto'
+  | 'wind_normal'
+  | 'wind_soft'
+  | 'wind_overblow'
+  | 'wind_muted'
+  | 'perc_mallet'
+  | 'perc_hard_stick'
+  | 'perc_choke'
+  | 'rim_rub'
+  | 'drum_center'
+  | 'drum_edge'
+  | 'drum_rimshot';
+
+export interface MeshVstKeyswitch {
+  midi_note: number;
+  mode: VstArticulationMode;
+  momentary?: boolean;
+}
+
 export interface MeshVstMeta {
   schema: string;
   exported_at: string;
@@ -164,6 +188,8 @@ export interface MeshVstBowedString {
   tension_n: number;
   open_fundamental_hz: number;
   wave_impedance_z0: number;
+  inharmonicity_b: number;
+  intrinsic_q: number;
   brightness: number;
   default_bow_velocity_mps: number;
   default_bow_force_n: number;
@@ -238,6 +264,24 @@ export interface MeshVstNonlinearPlate {
   pitch_glide_cents: number;
   shimmer_mix: number;
   arch_ratio: number;
+}
+
+export interface MeshVstRimSingingMode {
+  n: number;
+  freq_hz: number;
+  modal_mass_kg: number;
+  quality_q: number;
+  gain: number;
+}
+
+export interface MeshVstRimSinging {
+  rim_radius_m: number;
+  default_normal_force_n: number;
+  default_slip_speed_mps: number;
+  mu_friction: number;
+  roughness: number;
+  doublet_split_frac: number;
+  modes: MeshVstRimSingingMode[];
 }
 
 export interface MeshVstModalBody {
@@ -360,6 +404,7 @@ export interface MeshVstPreset {
   string: MeshVstPluckedString | null;
   membrane: MeshVstMembrane | null;
   nonlinear_plate: MeshVstNonlinearPlate | null;
+  rim_singing?: MeshVstRimSinging | null;
   /** Full multi-string bank when the scene contains multiple tuned strings (piano, guitar, lyre, cello). */
   string_bank: MeshVstStringBankEntry[];
   /** Two-way bridge driving-point admittance Y_b(w) for string <-> soundboard coupling. */
@@ -368,6 +413,12 @@ export interface MeshVstPreset {
   body_ir: MeshVstBodyIr | null;
   /** Lumped micro-material / boundary voicing defaults for VST parameter automation. */
   voicing: MeshVstVoicing;
+  /** Default physical excitation mode on preset load (e.g. 'bow', 'pluck', 'mallet_strike'). */
+  default_articulation?: VstArticulationMode;
+  /** Default MIDI keyswitches (C0 = 24 base) for switching excitation modes in real time. */
+  keyswitches?: MeshVstKeyswitch[];
+  /** Searchable browser tags (e.g. 'bowed', 'piano', 'membrane', 'vk_plate'). */
+  tags?: string[];
 }
 
 export interface VstExportCandidate {
@@ -1053,6 +1104,18 @@ function buildBowedStringPreset(
     tension_n: roundTo(Math.max(1.0, finite(spec.tensionN, 65)), 2),
     open_fundamental_hz: roundTo(openF0, 2),
     wave_impedance_z0: roundTo(Math.max(0.01, z0), 4),
+    inharmonicity_b: roundTo(clamp(finite(stringEval.inharmonicityB, 0.00015), 0, 0.05), 6),
+    intrinsic_q: roundTo(
+      clamp(
+        finite(
+          stringEval.profile.pluckWaveguide?.intrinsicQ ?? stringEval.profile.material.qualityQ,
+          1450,
+        ),
+        20,
+        5000,
+      ),
+      1,
+    ),
     brightness: matBrightness,
     default_bow_velocity_mps: roundTo(defaultVel, 3),
     default_bow_force_n: roundTo(defaultForce, 3),
@@ -1350,6 +1413,7 @@ function buildModalPercussionPreset(
   modal: MeshVstModalBody;
   membrane: MeshVstMembrane | null;
   nonlinearPlate: MeshVstNonlinearPlate | null;
+  rimSinging: MeshVstRimSinging | null;
   bodyIr: MeshVstBodyIr | null;
   voicing: MeshVstVoicing;
   fundamentalHz: number;
@@ -1359,7 +1423,9 @@ function buildModalPercussionPreset(
 } {
   const isMembrane = Boolean(node.acousticMembrane);
   const memEval = isMembrane ? evaluateTensionedMembrane(node, allNodes) : null;
-  const profile: BodyModalProfile = memEval ? memEval.profile : estimateBodyModes(node);
+  const profile: BodyModalProfile = memEval
+    ? memEval.profile
+    : estimateBodyModes(node, includeBodyIr, allNodes);
 
   const f0 = Math.max(16, finite(profile.fundamentalHz, 261.63));
   const modes = mapModalModes(profile);
@@ -1482,6 +1548,25 @@ function buildModalPercussionPreset(
         }
       : null;
 
+  const rimSinging: MeshVstRimSinging | null =
+    profile.axisymShellModes && profile.axisymShellModes.length >= 2
+      ? {
+          rim_radius_m: roundTo(clamp(finite(profile.radiatingWidthM, 0.24) * 0.5, 0.03, 0.35), 4),
+          default_normal_force_n: 1.65,
+          default_slip_speed_mps: 0.20,
+          mu_friction: 0.34,
+          roughness: node.deformMaterial === 'glass' ? 0.06 : 0.16,
+          doublet_split_frac: 0.00055,
+          modes: profile.axisymShellModes.slice(0, 3).map((m) => ({
+            n: m.n,
+            freq_hz: roundTo(m.freqHz, 2),
+            modal_mass_kg: roundTo(m.modalMassKg, 4),
+            quality_q: roundTo(m.qualityQ, 1),
+            gain: roundTo(m.gain, 4),
+          })),
+        }
+      : null;
+
   const bodyIr = includeBodyIr
     ? buildBodyIrPayload(
         profile.bodyIr,
@@ -1493,6 +1578,7 @@ function buildModalPercussionPreset(
 
   const solverFeatures: string[] = [];
   if (membrane) solverFeatures.push('bessel_membrane');
+  else if (rimSinging) solverFeatures.push('love_kirchhoff_shell', 'stribeck_rim_singing');
   else if (tetFem) solverFeatures.push('tet_fem_3d');
   else if (modal.mode_vectors) solverFeatures.push('legendre_rayleigh_ritz');
   else solverFeatures.push('modal_solid');
@@ -1512,12 +1598,14 @@ function buildModalPercussionPreset(
 
   const autoDescription = memEval
     ? `Tensioned ${node.acousticMembrane!.material} drum membrane (f0 = ${modal.fundamental_hz} Hz, ${modes.length} Bessel modes${memEval.hasShellCavity ? `, ${roundTo(memEval.shellVolumeLitres, 1)} L shell` : ''}) exported from Mesh.`
-    : `${modal.material.label} ${modal.regime.replace('_', ' ')} resonator (f0 = ${modal.fundamental_hz} Hz, overtone ratio ${modal.overtone_ratio}x, ${modes.length} modes) exported from Mesh 3D modal solver.`;
+    : rimSinging
+      ? `${modal.material.label} singing bowl (f0 = ${modal.fundamental_hz} Hz, Love-Kirchhoff 3D shell modes + Stribeck rubbed-rim & mallet-tap articulations) exported from Mesh.`
+      : `${modal.material.label} ${modal.regime.replace('_', ' ')} resonator (f0 = ${modal.fundamental_hz} Hz, overtone ratio ${modal.overtone_ratio}x, ${modes.length} modes) exported from Mesh 3D modal solver.`;
 
   const detailLines = [
     `Regime: ${modal.regime.replace('_', ' ')}, Material: ${modal.material.label}`,
     `Fundamental: ${modal.fundamental_hz} Hz (overtone ${modal.overtone_ratio}x, Q = ${modal.material.quality_q})`,
-    `Modes: ${modes.length} partials${tetFem ? ` (${tetFem.mode_count} 3D Tet-FEM)` : modal.mode_vectors ? ' + Legendre mode shapes' : ''}`,
+    `Modes: ${modes.length} partials${rimSinging ? ` (${rimSinging.modes.length} 3D Love-Kirchhoff doublets + Stribeck rim rub)` : tetFem ? ` (${tetFem.mode_count} 3D Tet-FEM)` : modal.mode_vectors ? ' + Legendre mode shapes' : ''}`,
     ...(membrane ? [`Membrane: ${membrane.material}, ${membrane.tension_n_per_m} N/m${membrane.snare_rattle ? ', snare wires active' : ''}`] : []),
     ...(nonlinearPlate ? [`Nonlinear plate: VK-modal crash=${nonlinearPlate.crash_sensitivity}, bloom=${nonlinearPlate.bloom_delay_ms} ms`] : []),
   ];
@@ -1526,6 +1614,7 @@ function buildModalPercussionPreset(
     modal,
     membrane,
     nonlinearPlate,
+    rimSinging,
     bodyIr,
     voicing,
     fundamentalHz: f0,
@@ -1578,6 +1667,7 @@ export function buildMeshVstPreset(
   let stringPreset: MeshVstPluckedString | null = null;
   let membrane: MeshVstMembrane | null = null;
   let nonlinearPlate: MeshVstNonlinearPlate | null = null;
+  let rimSinging: MeshVstRimSinging | null = null;
   let stringBank: MeshVstStringBankEntry[] = [];
   let bridgeAdmittance: MeshVstBridgeAdmittance | null = null;
   let bodyIr: MeshVstBodyIr | null = null;
@@ -1634,6 +1724,7 @@ export function buildMeshVstPreset(
       modal = built.modal;
       membrane = built.membrane;
       nonlinearPlate = built.nonlinearPlate;
+      rimSinging = built.rimSinging;
       bodyIr = built.bodyIr;
       voicing = built.voicing;
       fundamentalHz = built.fundamentalHz;
@@ -1643,6 +1734,79 @@ export function buildMeshVstPreset(
       modeCount = built.modal.modes.length;
       break;
     }
+  }
+
+  const defaultArticulation: VstArticulationMode = (() => {
+    switch (chosen.kind) {
+      case 'wind_bore':
+        return 'wind_normal';
+      case 'bowed_string':
+        return 'bow';
+      case 'plucked_string':
+        return stringPreset?.waveguide?.excitation_type === 'hammer' ? 'mallet_strike' : 'pluck';
+      case 'modal_percussion':
+        return rimSinging ? 'rim_rub' : membrane ? 'drum_center' : 'perc_mallet';
+    }
+  })();
+
+  const keyswitches: MeshVstKeyswitch[] = (() => {
+    switch (chosen.kind) {
+      case 'wind_bore':
+        return [
+          { midi_note: 24, mode: 'wind_normal' },
+          { midi_note: 25, mode: 'wind_soft' },
+          { midi_note: 26, mode: 'wind_overblow' },
+          { midi_note: 27, mode: 'wind_muted' },
+        ];
+      case 'bowed_string':
+      case 'plucked_string':
+        return [
+          { midi_note: 24, mode: 'bow' },
+          { midi_note: 25, mode: 'pluck' },
+          { midi_note: 26, mode: 'mallet_strike' },
+          { midi_note: 27, mode: 'sul_ponticello' },
+          { midi_note: 28, mode: 'sul_tasto' },
+        ];
+      case 'modal_percussion':
+        if (membrane) {
+          return [
+            { midi_note: 24, mode: 'drum_center' },
+            { midi_note: 25, mode: 'drum_edge' },
+            { midi_note: 26, mode: 'drum_rimshot' },
+          ];
+        }
+        if (rimSinging) {
+          return [
+            { midi_note: 24, mode: 'rim_rub' },
+            { midi_note: 25, mode: 'perc_mallet' },
+            { midi_note: 26, mode: 'perc_hard_stick' },
+            { midi_note: 27, mode: 'perc_choke', momentary: true },
+          ];
+        }
+        return [
+          { midi_note: 24, mode: 'perc_mallet' },
+          { midi_note: 25, mode: 'perc_hard_stick' },
+          { midi_note: 26, mode: 'perc_choke', momentary: true },
+        ];
+    }
+  })();
+
+  const tags: string[] = [];
+  if (chosen.kind === 'wind_bore' && wind) {
+    tags.push('wind', wind.exciter);
+    if (wind.bore_mode === 'reflection') tags.push('cavity');
+    if (wind.brassiness > 0.05) tags.push('brass');
+  } else if (chosen.kind === 'bowed_string') {
+    tags.push('string', 'bowed');
+    if (bowed?.soundbox) tags.push('soundbox');
+  } else if (chosen.kind === 'plucked_string') {
+    tags.push('string', stringPreset?.waveguide?.excitation_type === 'hammer' ? 'hammer' : 'plucked');
+    if (stringPreset?.soundbox) tags.push('soundbox');
+  } else if (chosen.kind === 'modal_percussion') {
+    if (membrane) tags.push('drum', 'membrane');
+    else if (rimSinging) tags.push('crystal_bowl', 'rim_singing', 'modal');
+    else if (nonlinearPlate) tags.push('cymbal', 'vk_plate');
+    else tags.push('percussion', 'modal');
   }
 
   const preset: MeshVstPreset = {
@@ -1668,10 +1832,14 @@ export function buildMeshVstPreset(
     string: stringPreset,
     membrane,
     nonlinear_plate: nonlinearPlate,
+    ...(rimSinging ? { rim_singing: rimSinging } : {}),
     string_bank: stringBank,
     bridge_admittance: bridgeAdmittance,
     body_ir: bodyIr,
     voicing,
+    default_articulation: defaultArticulation,
+    keyswitches,
+    tags,
   };
 
   const json = JSON.stringify(preset, null, 2);

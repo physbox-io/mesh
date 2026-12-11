@@ -1891,6 +1891,9 @@ const activeBakeLabels = new Map<string, string>();
 const bakeStatusListeners = new Set<AcousticsIrBakeStatusListener>();
 const readyListeners = new Set<HighResBodyIrReadyListener>();
 let highResIrVersion = 0;
+let prewarmPendingCount = 0;
+let prewarmActiveLabel: string | null = null;
+let prewarmSkipCpuFallbackDepth = 0;
 
 let currentBakeStatus: AcousticsIrBakeStatus = Object.freeze({
   bakingCount: 0,
@@ -1906,8 +1909,11 @@ function emitBakeStatus(patch?: Partial<Omit<AcousticsIrBakeStatus, 'bakingCount
   for (const label of activeBakeLabels.values()) {
     activeBodyLabel = label;
   }
+  if (!activeBodyLabel && prewarmPendingCount > 0) {
+    activeBodyLabel = prewarmActiveLabel;
+  }
   const next: AcousticsIrBakeStatus = Object.freeze({
-    bakingCount: activeBakeLabels.size,
+    bakingCount: activeBakeLabels.size + prewarmPendingCount,
     activeBodyLabel,
     lastBodyLabel: patch?.lastBodyLabel !== undefined ? patch.lastBodyLabel : currentBakeStatus.lastBodyLabel,
     lastBakeMs: patch?.lastBakeMs !== undefined ? patch.lastBakeMs : currentBakeStatus.lastBakeMs,
@@ -1921,6 +1927,33 @@ function emitBakeStatus(patch?: Partial<Omit<AcousticsIrBakeStatus, 'bakingCount
     } catch {
       /* isolate UI/subscriber exceptions */
     }
+  }
+}
+
+/**
+ * Updates the count/label of queued async prewarm bodies so `AcousticBakePill`
+ * shows "Baking stereo IR" immediately with zero main-thread pause before the first bake starts.
+ */
+export function setAcousticPrewarmStatus(pendingCount: number, activeLabel: string | null = null): void {
+  const nextCount = Math.max(0, pendingCount | 0);
+  const nextLabel = nextCount > 0 ? activeLabel : null;
+  if (nextCount === prewarmPendingCount && nextLabel === prewarmActiveLabel) return;
+  prewarmPendingCount = nextCount;
+  prewarmActiveLabel = nextLabel;
+  emitBakeStatus();
+}
+
+/**
+ * Runs `fn` with a hint to `resolveBestVibroAcousticIR` that when WebGPU is available,
+ * it should dispatch the async stereo GPU bake without also blocking the main thread on
+ * a throwaway synchronous CPU FDTD fallback.
+ */
+export function runAcousticPrewarmSlice<T>(fn: () => T): T {
+  prewarmSkipCpuFallbackDepth++;
+  try {
+    return fn();
+  } finally {
+    prewarmSkipCpuFallbackDepth = Math.max(0, prewarmSkipCpuFallbackDepth - 1);
   }
 }
 
@@ -2127,6 +2160,11 @@ export function resolveBestVibroAcousticIR(
       bridgeMat,
       drivePointHostLocal,
     );
+    // During prewarm, skip the throwaway synchronous CPU FDTD so the main thread
+    // never stalls before the WebGPU "Baking stereo IR" toast paints.
+    if (prewarmSkipCpuFallbackDepth > 0) {
+      return null;
+    }
   }
   return simulate3DVibroAcousticIR(
     hostNode,

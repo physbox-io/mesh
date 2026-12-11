@@ -29,6 +29,7 @@ import { flexuresAtWorkPreset } from './flexuresAtWork';
 import { windInstrumentsPreset } from './windInstruments';
 import { percussionKitPreset } from './percussionKit';
 import { singingBowlFrictionPreset } from './singingBowlFriction';
+import { crystalBowlsPreset } from './crystalBowls';
 import { vibraphoneResonatorsPreset } from './vibraphoneResonators';
 import { tuningForkC4Preset } from './tuningForkC4';
 import { concertGuitarPreset } from './concertGuitar';
@@ -3624,6 +3625,13 @@ export const PRESETS = {
     scene: singingBowlFrictionPreset,
     sound: true,
     camera: { position: [0.04, -0.62, 0.36], target: [0.02, 0, 0.13] } satisfies PresetCamera,
+  },
+  crystal_bowls: {
+    name: 'Crystal Singing Bowls',
+    emoji: '🔮',
+    scene: crystalBowlsPreset,
+    sound: true,
+    camera: { position: [0.0, -0.84, 0.44], target: [0.0, -0.02, 0.14] } satisfies PresetCamera,
   },
   vibraphone_resonators: {
     name: 'Motorized Vibraphone',

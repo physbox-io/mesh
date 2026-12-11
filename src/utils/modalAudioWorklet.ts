@@ -342,6 +342,7 @@ interface NativeFrictionVoiceSlot {
   id: string;
   wasActive: boolean;
   lastIrSig: string;
+  releaseTauSec: number;
   noiseBandpass: BiquadFilterNode;
   patchLowpass: BiquadFilterNode;
   noiseGain: GainNode;
@@ -359,11 +360,13 @@ interface NativeFrictionVoiceSlot {
   bodyConvolver: ConvolverNode | null;
   wetIrGain: GainNode;
   voiceGain: GainNode;
+  rimWorklet: AudioWorkletNode | null;
   spatial: SlotSpatialStage;
 }
 
 interface NativeFrictionBankState {
   slots: NativeFrictionVoiceSlot[];
+  workletState: 'idle' | 'loading' | 'ready' | 'failed';
 }
 
 interface LegacyWindGraphState {
@@ -3381,6 +3384,7 @@ export function ensureNativeFrictionBank(ctx: AudioContext): NativeFrictionBankS
       id: '',
       wasActive: false,
       lastIrSig: '',
+      releaseTauSec: 0.065,
       noiseBandpass,
       patchLowpass,
       noiseGain,
@@ -3398,12 +3402,44 @@ export function ensureNativeFrictionBank(ctx: AudioContext): NativeFrictionBankS
       bodyConvolver: null,
       wetIrGain,
       voiceGain,
+      rimWorklet: null,
       spatial,
     });
   }
 
-  const frictionBank: NativeFrictionBankState = { slots };
+  const frictionBank: NativeFrictionBankState = { slots, workletState: 'idle' };
   c.__physboxNativeFrictionV1 = frictionBank;
+
+  // Asynchronously upgrade singing-rim slots to the physical Stribeck-coupled doublet ODE AudioWorklet
+  // when running in a browser context that supports `AudioWorklet`. Falls back seamlessly to native oscillators.
+  if (
+    typeof ctx.audioWorklet?.addModule === 'function' &&
+    typeof AudioWorkletNode === 'function'
+  ) {
+    frictionBank.workletState = 'loading';
+    void ctx.audioWorklet
+      .addModule('/rimSingingProcessor.js')
+      .then(() => {
+        for (const slot of frictionBank.slots) {
+          try {
+            const node = new AudioWorkletNode(ctx, 'rim-singing-processor', {
+              numberOfInputs: 0,
+              numberOfOutputs: 1,
+              outputChannelCount: [1],
+            });
+            node.connect(slot.exciterMix);
+            slot.rimWorklet = node;
+          } catch {
+            // Keep native fallback for this slot
+          }
+        }
+        frictionBank.workletState = 'ready';
+      })
+      .catch(() => {
+        frictionBank.workletState = 'failed';
+      });
+  }
+
   return frictionBank;
 }
 
@@ -3462,6 +3498,7 @@ export function postWorkletFrictionUpdate(
     slot.id = v.id;
     const isFresh = !slot.wasActive || isNewId;
     const tau = safeClamp(v.attackTauSec, 0.020, 0.008, 0.45);
+    slot.releaseTauSec = safeClamp(v.releaseTauSec, 0.065, 0.015, 2.6);
 
     // Hot-swap 3D body FIR convolver, disconnecting cleanly when absent
     const wantIr = !!(v.bodyIr && v.bodyIr.length > 0 && v.bodyIrSig);
@@ -3540,26 +3577,40 @@ export function postWorkletFrictionUpdate(
       slot.grainDepth.gain.setTargetAtTime(0, now, 0.015);
     }
 
-    // Tonal stick-slip / singing-rim branch
-    const tGain = v.tonalActive ? safeClamp(v.tonalGain, 0, 0, 0.65) : 0;
-    if (v.tonalActive && tGain > 0.001) {
-      const f1 = clampAudioFreq(ctx, v.tonalFreqHz, 440, 55);
-      const f2 = clampAudioFreq(ctx, v.tonalBeatFreqHz, f1 * 1.005, 55);
-      slot.tonalOsc1.type = v.regime === 'stick_slip_squeal' ? 'sawtooth' : 'sine';
-      slot.tonalOsc2.type = 'sine';
-      if (isFresh) {
-        cancelParamHold(slot.tonalOsc1.frequency, now);
-        slot.tonalOsc1.frequency.setValueAtTime(f1, now);
-        cancelParamHold(slot.tonalOsc2.frequency, now);
-        slot.tonalOsc2.frequency.setValueAtTime(f2, now);
-      } else {
-        slot.tonalOsc1.frequency.setTargetAtTime(f1, now, 0.014);
-        slot.tonalOsc2.frequency.setTargetAtTime(f2, now, 0.014);
-      }
-      slot.tonalDriveGain.gain.setTargetAtTime(safeClamp(v.tonalDrive, 0.5, 0.2, 2.4), now, 0.020);
-      slot.tonalGain.gain.setTargetAtTime(tGain, now, tau);
+    // Tonal stick-slip / singing-rim branch:
+    // Prefer the physical Stribeck-coupled doublet ODE AudioWorklet for `rim_singing` when loaded;
+    // fall back to the native dual-oscillator branch for `stick_slip_squeal` or headless contexts.
+    const useRimWorklet = v.regime === 'rim_singing' && !!v.rimPhysics && !!slot.rimWorklet;
+    if (useRimWorklet && slot.rimWorklet && v.rimPhysics) {
+      slot.rimWorklet.port.postMessage({
+        type: 'UPDATE',
+        ...v.rimPhysics,
+      });
+      slot.tonalGain.gain.setTargetAtTime(0, now, 0.015);
     } else {
-      slot.tonalGain.gain.setTargetAtTime(0, now, 0.022);
+      if (slot.rimWorklet) {
+        slot.rimWorklet.port.postMessage({ type: 'RELEASE' });
+      }
+      const tGain = v.tonalActive ? safeClamp(v.tonalGain, 0, 0, 0.65) : 0;
+      if (v.tonalActive && tGain > 0.001) {
+        const f1 = clampAudioFreq(ctx, v.tonalFreqHz, 440, 55);
+        const f2 = clampAudioFreq(ctx, v.tonalBeatFreqHz, f1 * 1.005, 55);
+        slot.tonalOsc1.type = v.regime === 'stick_slip_squeal' ? 'sawtooth' : 'sine';
+        slot.tonalOsc2.type = 'sine';
+        if (isFresh) {
+          cancelParamHold(slot.tonalOsc1.frequency, now);
+          slot.tonalOsc1.frequency.setValueAtTime(f1, now);
+          cancelParamHold(slot.tonalOsc2.frequency, now);
+          slot.tonalOsc2.frequency.setValueAtTime(f2, now);
+        } else {
+          slot.tonalOsc1.frequency.setTargetAtTime(f1, now, 0.014);
+          slot.tonalOsc2.frequency.setTargetAtTime(f2, now, 0.014);
+        }
+        slot.tonalDriveGain.gain.setTargetAtTime(safeClamp(v.tonalDrive, 0.5, 0.2, 2.4), now, 0.020);
+        slot.tonalGain.gain.setTargetAtTime(tGain, now, tau);
+      } else {
+        slot.tonalGain.gain.setTargetAtTime(0, now, 0.022);
+      }
     }
 
     slot.voiceGain.gain.setTargetAtTime(1.0, now, 0.012);
@@ -3575,10 +3626,13 @@ export function postWorkletFrictionUpdate(
     if ((usedMask & (1 << i)) === 0) {
       const slot = bank.slots[i];
       if (slot.wasActive) {
-        // Gentle 65 ms decay lets singing-bowl / glass rim resonances ring down naturally without square-gate clicks
+        // Friction noise stops immediately as contact lifts; Stribeck modal ODEs ring out freely at their exact Q_k!
+        if (slot.rimWorklet) {
+          slot.rimWorklet.port.postMessage({ type: 'RELEASE' });
+        }
         slot.noiseGain.gain.setTargetAtTime(0, now, 0.016);
         slot.grainDepth.gain.setTargetAtTime(0, now, 0.014);
-        slot.tonalGain.gain.setTargetAtTime(0, now, 0.065);
+        slot.tonalGain.gain.setTargetAtTime(0, now, slot.releaseTauSec);
         slot.wasActive = false;
       }
     }
@@ -3592,6 +3646,9 @@ export function postWorkletFrictionSilence(ctx: AudioContext | null): void {
   if (!bank) return;
   const now = finiteOr(ctx.currentTime, 0);
   for (const slot of bank.slots) {
+    if (slot.rimWorklet) {
+      slot.rimWorklet.port.postMessage({ type: 'SILENCE' });
+    }
     cancelParamHold(slot.noiseGain.gain, now);
     slot.noiseGain.gain.setTargetAtTime(0, now, 0.010);
     cancelParamHold(slot.grainDepth.gain, now);

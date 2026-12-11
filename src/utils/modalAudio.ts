@@ -88,6 +88,10 @@ import {
   type VkPlateSynthesisResult,
 } from './acoustics/vkModalPlate';
 import {
+  solveAxisymShellModes,
+  type AxisymShellMode,
+} from './acoustics/axisymShellModal';
+import {
   resolveExternalTubeResonator,
   type CoupledTubeResonatorResult,
   type ResonatorLiveKinematics,
@@ -217,6 +221,8 @@ export interface BodyModalProfile {
   tetFemPending?: boolean;
   /** Classification reason when the body is eligible for 3D Tet-FEM modal solving. */
   tetFemEligibility?: TetFemEligibilityReason;
+  /** Genuine 3D Love-Kirchhoff axisymmetric thin-shell eigenmodes (singing bowls, crystal chalices, goblets). */
+  axisymShellModes?: AxisymShellMode[];
   /** Physical parameters for the 2-polarization time-domain plucked string waveguide AudioWorklet. */
   pluckWaveguide?: PluckedWaveguideParams;
   /** Compact passive bridge admittance modes for 2-way string-body waveguide coupling. */
@@ -333,7 +339,7 @@ function collectAcousticSubtree(node: SceneNode): { geoms: SceneGeom[]; material
 const MATERIAL_Q_BY_ID: Record<string, { q: number; brightness: number }> = {
   steel: { q: 950, brightness: 0.9 },
   softMetal: { q: 780, brightness: 0.82 },
-  glass: { q: 620, brightness: 0.95 },
+  glass: { q: 880, brightness: 0.95 },
   ceramic: { q: 480, brightness: 0.88 },
   hardwood: { q: 190, brightness: 0.46 },
   softwood: { q: 115, brightness: 0.42 },
@@ -737,6 +743,7 @@ export function estimateBodyModes(
   let tetFemModeIndices: (number | undefined)[] | undefined;
   let tetFemPending = false;
   let tetFemEligibility: TetFemEligibilityReason | undefined;
+  let axisymShellModes: AxisymShellMode[] | undefined;
   let airMode: { freqHz: number; gain: number; q: number } | undefined;
 
   const isCylOrTubeLike =
@@ -752,6 +759,12 @@ export function estimateBodyModes(
     }
   }
   const isJoinedPanelBox = typeof node.tunedPitchHz !== 'number' && collidingChildPanels >= 2;
+
+  const hasMeshGeom = (node.geoms ?? []).some((g) => g.type === 'mesh' && g.role !== 'visual');
+  const earlyShellCav =
+    section.hollowFraction >= 0.18 || (hasMeshGeom && bMid / Math.max(1e-5, hMin) < 3.0)
+      ? analyze3DCavityAndPorts(node)
+      : null;
 
   if (lMax / bMid >= 1.85 && lMax / hMin >= 2.2) {
     // Slender / medium 3D beam, arched bar, rod, or chime tube:
@@ -813,24 +826,50 @@ export function estimateBodyModes(
       modeVectors = platePairs.map((p) => p.v!);
     }
     gains = [1.0, 0.64, 0.40, 0.24];
-  } else if (section.hollowFraction >= 0.18) {
+  } else if (section.hollowFraction >= 0.18 || earlyShellCav?.isOpenCupOrShell === true) {
     // 3D Hollow Shell / Bell / Cup / Cajón / Soundbox / Tube!
     // Vibrates via actual measured 3D wall thickness `meanWallThicknessM` AND any Helmholtz or λ/4 / λ/2 air column!
     regime = 'plate';
-    const hWall = Math.max(0.001, section.meanWallThicknessM);
-    const cav = analyze3DCavityAndPorts(node);
+    const cav = earlyShellCav ?? analyze3DCavityAndPorts(node);
     cachedCav = cav;
+    const hWall = Math.max(
+      0.001,
+      section.hollowFraction >= 0.18 ? section.meanWallThicknessM : cav.meanWallThicknessM,
+    );
     const rShell = 0.25 * (lMax + bMid);
-    // Rayleigh flexural shell / bell ring fundamental fallback: f ∝ (h_wall / R_shell²) * c_L
-    const fShell1 = Math.max(55, Math.min(6500, 0.21 * (hWall / Math.max(0.0016, rShell * rShell)) * cLong));
     const aspect = lMax / Math.max(1e-4, bMid);
-    const shellModes = [
-      fShell1,
-      fShell1 * (1.42 + 0.18 * Math.min(2, aspect)),
-      fShell1 * 2.28,
-      fShell1 * 3.35,
-    ];
-    const shellGains = [1.0, 0.56, 0.30, 0.16];
+
+    // For axisymmetric open thin-walled shells (singing bowls, crystal chalices, wineglasses),
+    // solve the genuine 3D Love-Kirchhoff meridian Rayleigh-Ritz eigenproblem for n = 2, 3, 4, 5!
+    const shellSolve =
+      cav.isOpenCupOrShell && aspect <= 1.25 && mat.qualityQ >= 350
+        ? solveAxisymShellModes(node, {
+            modulusGPa: mat.modulusGPa,
+            density: mat.density,
+            poissonRatio: mat.label.toLowerCase().includes('glass') ? 0.17 : 0.30,
+            qualityQ: mat.qualityQ,
+          })
+        : null;
+
+    let shellModes: number[];
+    let shellGains: number[];
+    let shellQs: number[] | undefined;
+
+    if (shellSolve && shellSolve.modes.length >= 2) {
+      axisymShellModes = shellSolve.modes;
+      shellModes = shellSolve.modes.map((m) => m.freqHz);
+      shellGains = shellSolve.modes.map((m) => m.gain);
+      shellQs = shellSolve.modes.map((m) => m.qualityQ);
+    } else {
+      const fShell1 = Math.max(55, Math.min(6500, 0.21 * (hWall / Math.max(0.0016, rShell * rShell)) * cLong));
+      shellModes = [
+        fShell1,
+        fShell1 * (1.42 + 0.18 * Math.min(2, aspect)),
+        fShell1 * 2.28,
+        fShell1 * 3.35,
+      ];
+      shellGains = [1.0, 0.56, 0.30, 0.16];
+    }
 
     // Narrow-ported Helmholtz cavity or standing-wave λ/4 / λ/2 pipe air column (NOT wide open-front cups/boxes)!
     if (cav.hasHollowCavity && !cav.isOpenCupOrShell && (cav.airResonanceHz || (cav.totalConductanceM > 0 && cav.cavityVolumeM3 > 1e-6))) {
@@ -840,14 +879,16 @@ export function estimateBodyModes(
         airMode = { freqHz: fAir, gain: 0.88, q: airQ };
         freqs = [fAir, ...shellModes];
         gains = [0.88, ...shellGains];
-        rawModeQs = [airQ, ...shellModes.map(() => mat.qualityQ)];
+        rawModeQs = [airQ, ...(shellQs ?? shellModes.map(() => mat.qualityQ))];
       } else {
         freqs = shellModes;
         gains = shellGains;
+        if (shellQs) rawModeQs = shellQs;
       }
     } else {
       freqs = shellModes;
       gains = shellGains;
+      if (shellQs) rawModeQs = shellQs;
     }
   } else {
     // Compact 3D solid block / sphere / sculpted stone or metal piece:
@@ -884,9 +925,11 @@ export function estimateBodyModes(
   }
 
   // Non-blocking 3D Tet-FEM upgrade for hollow shells, sculpted meshes, asymmetric CSG castings,
-  // tuning forks, and irregular plates: return the fast analytical estimate immediately while the
-  // Web Worker solves off-thread, then hot-upgrade on subsequent strikes via the shared cache.
-  const tetEligibility = evaluateTetFemEligibility(node, section, isJoinedPanelBox);
+  // tuning forks, and irregular plates (skip when exact thin-shell Love-Kirchhoff eigenmodes already solved,
+  // since coarse 180-voxel linear tets shear-lock on thin <6 mm bowl walls!).
+  const tetEligibility = axisymShellModes
+    ? { eligible: false as const }
+    : evaluateTetFemEligibility(node, section, isJoinedPanelBox);
   if (tetEligibility.eligible) {
     tetFemEligibility = tetEligibility.reason;
     const tetMat: TetFemMaterialSpec = {
@@ -1002,6 +1045,7 @@ export function estimateBodyModes(
     ...(tetFemResult ? { tetFemResult, tetFemModeIndices } : {}),
     ...(tetFemPending ? { tetFemPending: true } : {}),
     ...(tetFemEligibility ? { tetFemEligibility } : {}),
+    ...(axisymShellModes ? { axisymShellModes } : {}),
     modeVectors,
     lenAxis,
     lenBounds: section.lenBounds,
