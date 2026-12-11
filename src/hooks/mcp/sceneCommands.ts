@@ -51,6 +51,10 @@ import { metresToMm } from '../../utils/unitTable';
 import { vecMToMm } from './mcpUnits';
 import { fillBodyDefaults, applyPendingTuneTo, type PendingDeclarativeOps } from './bodyDefaults';
 import { useSoundStore } from '../../store/soundStore';
+import { prewarmSceneAcousticIRs, waitForPendingAcousticBakes } from '../../store/physicsEngine';
+import { unlockAudioContext } from '../../utils/modalAudio';
+import { getSharedAcousticCaptureNode } from '../../utils/modalAudioWorklet';
+import { captureSharedAudioOutput, type WavSampleFormat } from '../../utils/audioCapture';
 import { settleScene } from './settleScene';
 import { withUniqueRawIds } from '../../utils/uniqueNames';
 import { scriptWarnings } from '../../utils/scriptCheck';
@@ -87,6 +91,7 @@ const withScriptWarnings = <R extends object>(result: R, nodes: SceneNode[]): R 
 const FORBIDDEN_PRESET_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const HEADLESS_SECTIONS = new Set(['bodies', 'joints', 'contacts', 'aero']);
 const STL_IMPORT_MODES = new Set(['scad_parametric', 'scad_raw', 'scad_csg', 'mesh', 'primitive']);
+let audioCaptureInFlight = false;
 
 function validateRawNodeTree(list: unknown[], path = 'bodies'): string | null {
   for (let i = 0; i < list.length; i++) {
@@ -277,6 +282,131 @@ export const sceneCommands: McpCommands = {
     // opening frame that build had just recorded.
     store.resetSimulation();
     return { ok: true };
+  },
+  RECORD_AUDIO: async (msg, { store }) => {
+    if (audioCaptureInFlight) {
+      return { ok: false, error: 'An audio recording is already in progress. Wait for it to finish before starting another.' };
+    }
+    const rawDuration = msg.durationSec ?? msg.duration_sec;
+    let durationSec = 3.0;
+    if (rawDuration !== undefined) {
+      if (!isFiniteNumber(rawDuration) || rawDuration < 0.1 || rawDuration > 30) {
+        return { ok: false, error: 'duration_sec must be a finite number between 0.1 and 30.' };
+      }
+      durationSec = rawDuration;
+    }
+
+    const rawFmt = msg.sampleFormat ?? msg.sample_format ?? 'pcm16';
+    if (rawFmt !== 'pcm16' && rawFmt !== 'float32') {
+      return { ok: false, error: `Invalid sample_format "${String(rawFmt)}". Expected "pcm16" or "float32".` };
+    }
+    const sampleFormat: WavSampleFormat = rawFmt;
+
+    const resetFirst = Boolean(msg.resetFirst ?? msg.reset_first ?? false);
+    const autoPlay = (msg.autoPlay ?? msg.auto_play) !== undefined ? Boolean(msg.autoPlay ?? msg.auto_play) : true;
+    const rawReverb = msg.studioReverb ?? msg.studio_reverb;
+    if (rawReverb !== undefined && typeof rawReverb !== 'boolean') {
+      return { ok: false, error: 'studio_reverb must be a boolean when provided.' };
+    }
+    const includeAudio = (msg.includeAudio ?? msg.include_audio) !== false;
+
+    const soundStore = useSoundStore.getState();
+    const prevSoundEnabled = soundStore.soundEnabled;
+    const prevReverbEnabled = soundStore.reverbEnabled;
+    const warnings: string[] = [];
+
+    audioCaptureInFlight = true;
+    let startedByUs = false;
+    try {
+      const toggledSound = !prevSoundEnabled;
+      const toggledReverb = typeof rawReverb === 'boolean' && rawReverb !== prevReverbEnabled;
+      if (toggledSound) {
+        soundStore.setSoundEnabled(true);
+      }
+      if (toggledReverb) {
+        soundStore.setReverbEnabled(rawReverb);
+      }
+
+      const ctx = unlockAudioContext();
+      if (!ctx) {
+        return { ok: false, error: 'Web Audio API is unavailable in this browser context.' };
+      }
+      const tapNode = getSharedAcousticCaptureNode(ctx);
+      if (!tapNode) {
+        return { ok: false, error: 'Shared acoustic master bus could not be initialized.' };
+      }
+
+      if (resetFirst) {
+        if (useStore.getState().isPlaying) {
+          store.togglePlay();
+        }
+        store.resetSimulation();
+        await useStore.getState().recompile(undefined, undefined, true, true, false, true);
+      }
+
+      // Kick and await all 3D FDTD IR / Tet-FEM bakes BEFORE connecting captureNode so sample 0 never records bake silence.
+      prewarmSceneAcousticIRs(useStore.getState().sceneGraph.nodes, true);
+      await waitForPendingAcousticBakes();
+
+      // Let suspendGain (20 ms) or wet/dry reverb crossfade (55 ms) settle to unity before sample 0.
+      if (toggledSound || toggledReverb) {
+        await new Promise((r) => setTimeout(r, toggledReverb ? 70 : 35));
+      }
+
+      const needPlay = autoPlay && !useStore.getState().isPlaying;
+      const result = await captureSharedAudioOutput(ctx, tapNode, {
+        durationSec,
+        sampleFormat,
+        onReady: () => {
+          if (needPlay) {
+            startedByUs = true;
+            useStore.getState().togglePlay();
+          }
+        },
+      });
+
+      if (!result.nonSilent) {
+        warnings.push('Captured audio is silent (peak <= -80 dBFS). Verify the scene has active acoustic bodies/scripts and sound is unmuted.');
+      }
+      if (result.clippedSamples > 0) {
+        warnings.push(`Captured audio hit digital full scale on ${result.clippedSamples} sample(s).`);
+      }
+
+      const rawTitle = (useStore.getState().activePreset || 'mesh_scene')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'mesh_scene';
+
+      return {
+        ok: true,
+        filename: `${rawTitle}.wav`,
+        bytes: result.wavBytes.byteLength,
+        sampleRate: result.sampleRate,
+        channels: result.channels,
+        frames: result.frames,
+        durationSec: result.durationSec,
+        sampleFormat: result.sampleFormat,
+        peakDbfs: result.peakDbfs,
+        rmsDbfs: result.rmsDbfs,
+        clippedSamples: result.clippedSamples,
+        nonSilent: result.nonSilent,
+        studioReverb: useSoundStore.getState().reverbEnabled,
+        warnings,
+        ...(includeAudio ? { wavBase64: result.wavBase64 } : {}),
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      audioCaptureInFlight = false;
+      if (startedByUs && useStore.getState().isPlaying) {
+        useStore.getState().togglePlay();
+      }
+      if (!prevSoundEnabled) {
+        useSoundStore.getState().setSoundEnabled(false);
+      }
+      if (typeof rawReverb === 'boolean' && useSoundStore.getState().reverbEnabled !== prevReverbEnabled) {
+        useSoundStore.getState().setReverbEnabled(prevReverbEnabled);
+      }
+    }
   },
   LOAD_PRESET: async (msg, { store }) => {
     if (typeof msg.preset !== 'string' || !msg.preset.trim()) {

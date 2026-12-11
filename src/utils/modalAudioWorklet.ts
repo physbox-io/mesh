@@ -1232,6 +1232,11 @@ export function getSharedAcousticOutputBus(ctx: AudioContext): AudioNode {
   return ensureNativeWindBank(ctx)?.masterGain ?? ctx.destination;
 }
 
+/** Final post-reverb, post-limiter stereo output node (immediately before `ctx.destination`) for lossless live WAV capture. */
+export function getSharedAcousticCaptureNode(ctx: AudioContext): AudioNode | null {
+  return ensureNativeWindBank(ctx)?.suspendGain ?? null;
+}
+
 /** Smoothly fades the post-reverb/post-limiter bus before AudioContext.suspend() or after resume(). */
 export function setSharedBusSuspended(
   ctx: AudioContext | null,
