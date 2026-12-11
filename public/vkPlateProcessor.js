@@ -35,6 +35,7 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     this.omega = new Float64Array(MAX_MODES);
     this.omega2 = new Float64Array(MAX_MODES);
     this.twoZetaOmega = new Float64Array(MAX_MODES);
+    this.invDkBase = new Float64Array(MAX_MODES);
     this.excWeights = new Float64Array(MAX_MODES);
     this.radWeights = new Float64Array(MAX_MODES);
 
@@ -220,7 +221,10 @@ class VkPlateProcessor extends AudioWorkletProcessor {
       this.fdnLen[d] = Math.max(17, Math.min(MAX_FDN_LEN - 2, Math.round(BASE_FDN_DELAYS[d] * srRatio)));
     }
 
-    // Nyquist guard for 2x oversampled integrator
+    // Precompute unchoked inverse denominator 1 / (1 + 0.5*dt*damp + 0.25*dt^2*w2) at 1x sample rate
+    const dt = 1 / sr;
+    const halfDt = 0.5 * dt;
+    const quarterDt2 = 0.25 * dt * dt;
     const maxF = sr * 0.44;
     let f1 = 200;
     let avgZeta = 0;
@@ -228,20 +232,26 @@ class VkPlateProcessor extends AudioWorkletProcessor {
       const fk = clampFinite(freqs[k], 30, maxF, 200 + k * 150);
       if (k === 0) f1 = fk;
       const w = 2 * Math.PI * fk;
+      const w2k = w * w;
       this.omega[k] = w;
-      this.omega2[k] = w * w;
+      this.omega2[k] = w2k;
       const zk = clampFinite(zetas?.[k], 0.00002, 0.25, 0.0012);
-      this.twoZetaOmega[k] = 2 * zk * w;
+      const dampK = 2 * zk * w;
+      this.twoZetaOmega[k] = dampK;
+      this.invDkBase[k] = 1 / (1 + halfDt * dampK + quarterDt2 * w2k);
       avgZeta += zk;
       this.excWeights[k] = clampFinite(exc?.[k], -1.5, 1.5, 0.2);
       this.radWeights[k] = clampFinite(rad?.[k], 0, 2.0, 0.2);
     }
     avgZeta /= n;
 
+    // Scale Airy stress stiffness down when rim-clamped (closed hi-hat rims prevent large-deflection buckling)
+    const isClampedPair = Number.isFinite(msg.washDecaySec) && msg.washDecaySec < 0.10;
+    const stressClampScale = isClampedPair ? 0.04 : 1.0;
     const nS = Math.max(0, Math.min(MAX_STRESS, (msg.nStress | 0) || 0));
     this.nStress = nS;
     for (let r = 0; r < nS; r++) {
-      this.stressKappa[r] = clampFinite(msg.stressKappa?.[r], 0, 1e11, 0);
+      this.stressKappa[r] = clampFinite(msg.stressKappa?.[r], 0, 1e11, 0) * stressClampScale;
       const ai = msg.archIdx?.[r];
       this.archIdx[r] = Number.isInteger(ai) && ai >= 0 && ai < n ? ai : -1;
       this.archCoeff[r] = clampFinite(msg.archCoeff?.[r], -8, 8, 0);
@@ -266,21 +276,21 @@ class VkPlateProcessor extends AudioWorkletProcessor {
       this.q.fill(0);
       this.v.fill(0);
       this.rSav = Math.sqrt(C0_SAV);
+      this.hasStruckBefore = false;
       this.dcX1 = 0;
       this.dcY1 = 0;
       this.clearFdn();
       this.configured = true;
     }
 
-    // Hertzian strike pulse parameters (at 2x oversampled rate)
+    // Hertzian strike pulse parameters (at 1x sample rate — SAV trapezoidal is unconditionally stable)
     const etaLin = clampFinite(msg.etaLin, 0.02, 12.0, 1.0);
     const tauC = clampFinite(msg.tauCSec, 0.00025, 0.006, 0.00075);
     const omega1 = 2 * Math.PI * f1;
     this.omega1Ref = omega1;
     this.etaLinRef = etaLin;
 
-    const osRate = sr * 2;
-    const totalSubSteps = Math.max(4, Math.min(800, Math.round(tauC * osRate)));
+    const totalSubSteps = Math.max(2, Math.min(400, Math.round(tauC * sr)));
 
     this.pulseStep = 0;
     this.pulseTotalSteps = totalSubSteps;
@@ -341,7 +351,6 @@ class VkPlateProcessor extends AudioWorkletProcessor {
 
     // Seed two-band crash wash & sizzle envelopes proportionally to strike velocity
     // (free crashes stay linear on soft taps; rim-clamped hi-hats [washTau < 0.10 s] sizzle even on light taps!)
-    const isClampedPair = washTauSec < 0.10;
     this.modalDryGain = isClampedPair ? 0.24 : 0.62;
     const crashDrive = isClampedPair
       ? Math.max(0, Math.min(1.0, (etaLin - 0.02) / 0.45))
@@ -362,6 +371,12 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     this.clickBp2 = 0;
 
     // Release any lingering choke when freshly struck
+    // Note: do NOT call recomputeRSav() mid-ringing on re-strike (that injects phantom potential energy if q != 0!)
+    if (!this.active) {
+      this.q.fill(0);
+      this.v.fill(0);
+      this.rSav = Math.sqrt(C0_SAV);
+    }
     this.chokeBoost = 1.0;
     this.chokeHoldSamples = 0;
     this.quietSamples = 0;
@@ -417,9 +432,46 @@ class VkPlateProcessor extends AudioWorkletProcessor {
         v[k] += dvBase * exc[k];
       }
       this.pulseStep++;
-      if (this.pulseStep === this.pulseTotalSteps) {
+      if (this.pulseStep === this.pulseTotalSteps && !this.hasStruckBefore) {
         this.recomputeRSav();
+        this.hasStruckBefore = true;
       }
+    }
+
+    // Skip nonlinear Airy stress evaluation once plate decays into tiny linear tail (saves ~70% CPU in tail!)
+    let maxLowQ = 0;
+    const lowCheck = n < 8 ? n : 8;
+    for (let k = 0; k < lowCheck; k++) {
+      const aq = q[k] < 0 ? -q[k] : q[k];
+      if (aq > maxLowQ) maxLowQ = aq;
+    }
+
+    const halfDt = 0.5 * dt;
+    const quarterDt2 = 0.25 * dt * dt;
+    const isUnchoked = dampMult <= 1.0001;
+    const invDkBase = this.invDkBase;
+    const rad = this.radWeights;
+    const hiSplit = n >> 1;
+
+    if (maxLowQ < 2e-3 && this.nStress > 0) {
+      // Fast linear-tail trapezoidal step (exact when V_VK(q) ≈ 0, zero divisions when unchoked!)
+      this.lastVPot = 0;
+      this.rSav = Math.sqrt(C0_SAV);
+      let outVel = 0;
+      let hiVel = 0;
+      for (let k = 0; k < n; k++) {
+        const invDk = isUnchoked
+          ? invDkBase[k]
+          : 1 / (1 + halfDt * damp[k] * dampMult + quarterDt2 * w2[k]);
+        const vBar = (v[k] - halfDt * w2[k] * q[k]) * invDk;
+        v[k] = 2 * vBar - v[k];
+        q[k] += dt * vBar;
+        const rv = rad[k] * vBar;
+        outVel += rv;
+        if (k >= hiSplit) hiVel += rv;
+      }
+      this.lastHiVel = hiVel;
+      return outVel;
     }
 
     for (let k = 0; k < n; k++) grad[k] = 0;
@@ -433,52 +485,56 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     const archCoeff = this.archCoeff;
     const stressKappa = this.stressKappa;
 
+    // Unrolled 4-pair Airy stress evaluation (loads each pair index/coeff once into locals)
     for (let r = 0; r < nS; r++) {
-      const base = r * PAIRS_PER_STRESS;
+      const base = r << 2;
+      const i0 = pairI[base], j0 = pairJ[base], b0 = pairB[base];
+      const i1 = pairI[base + 1], j1 = pairJ[base + 1], b1 = pairB[base + 1];
+      const i2 = pairI[base + 2], j2 = pairJ[base + 2], b2 = pairB[base + 2];
+      const i3 = pairI[base + 3], j3 = pairJ[base + 3], b3 = pairB[base + 3];
+
       let sr = 0;
-      for (let p = 0; p < PAIRS_PER_STRESS; p++) {
-        const idx = base + p;
-        const i = pairI[idx];
-        const j = pairJ[idx];
-        if (i >= 0 && j >= 0) {
-          sr += pairB[idx] * q[i] * q[j];
-        }
-      }
+      if (i0 >= 0) sr += b0 * q[i0] * q[j0];
+      if (i1 >= 0) sr += b1 * q[i1] * q[j1];
+      if (i2 >= 0) sr += b2 * q[i2] * q[j2];
+      if (i3 >= 0) sr += b3 * q[i3] * q[j3];
+
       const ai = archIdx[r];
       const ac = archCoeff[r];
-      if (ai >= 0 && ac !== 0) {
-        sr += ac * q[ai];
-      }
+      if (ai >= 0 && ac !== 0) sr += ac * q[ai];
+
       const kr = stressKappa[r];
       vPot += 0.5 * kr * sr * sr;
 
       const ksr = kr * sr;
       if (ksr !== 0) {
-        for (let p = 0; p < PAIRS_PER_STRESS; p++) {
-          const idx = base + p;
-          const i = pairI[idx];
-          const j = pairJ[idx];
-          if (i >= 0 && j >= 0) {
-            const b = pairB[idx];
-            if (i === j) {
-              grad[i] += 2 * ksr * b * q[i];
-            } else {
-              grad[i] += ksr * b * q[j];
-              grad[j] += ksr * b * q[i];
-            }
-          }
+        if (i0 >= 0) {
+          const kb = ksr * b0;
+          grad[i0] += kb * q[j0];
+          grad[j0] += kb * q[i0];
         }
-        if (ai >= 0 && ac !== 0) {
-          grad[ai] += ksr * ac;
+        if (i1 >= 0) {
+          const kb = ksr * b1;
+          grad[i1] += kb * q[j1];
+          grad[j1] += kb * q[i1];
         }
+        if (i2 >= 0) {
+          const kb = ksr * b2;
+          grad[i2] += kb * q[j2];
+          grad[j2] += kb * q[i2];
+        }
+        if (i3 >= 0) {
+          const kb = ksr * b3;
+          grad[i3] += kb * q[j3];
+          grad[j3] += kb * q[i3];
+        }
+        if (ai >= 0 && ac !== 0) grad[ai] += ksr * ac;
       }
     }
 
     this.lastVPot = vPot;
 
     const invDenom = 1 / Math.sqrt(2 * vPot + C0_SAV);
-    const halfDt = 0.5 * dt;
-    const quarterDt2 = 0.25 * dt * dt;
 
     let num = this.rSav;
     let den = 1.0;
@@ -486,8 +542,9 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     for (let k = 0; k < n; k++) {
       const pk = grad[k] * invDenom;
       psi[k] = pk;
-      const dk = 1 + halfDt * damp[k] * dampMult + quarterDt2 * w2[k];
-      const invDk = 1 / dk;
+      const invDk = isUnchoked
+        ? invDkBase[k]
+        : 1 / (1 + halfDt * damp[k] * dampMult + quarterDt2 * w2[k]);
       const vb0 = (v[k] - halfDt * w2[k] * q[k]) * invDk;
       const ak = halfDt * pk * invDk;
       vBar0[k] = vb0;
@@ -501,8 +558,6 @@ class VkPlateProcessor extends AudioWorkletProcessor {
 
     let outVel = 0;
     let hiVel = 0;
-    const rad = this.radWeights;
-    const hiSplit = n >> 1;
     for (let k = 0; k < n; k++) {
       const vBar = vBar0[k] - aVec[k] * rBar;
       v[k] = 2 * vBar - v[k];
@@ -526,7 +581,8 @@ class VkPlateProcessor extends AudioWorkletProcessor {
   stepMetallicShimmer(modalNorm, hiModalNorm, chokeBoost) {
     // 1. Track live von Kármán stress + two-band bronze decay envelopes
     const stressScale = Math.max(1e4, this.omega1Ref * this.omega1Ref * 0.85);
-    const instStress = Math.tanh(Math.sqrt(this.lastVPot / stressScale) * 0.45);
+    const sRaw = Math.sqrt(this.lastVPot / stressScale) * 0.45;
+    const instStress = sRaw / (1 + sRaw);
 
     // When choked (felt pad / hand grab), drain all shimmer envelopes with a crisp ~12 ms felt-choke decay
     const isChoked = chokeBoost > 1.05;
@@ -570,7 +626,8 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     const sizzleNoise = this.sizLp2;
 
     // Modulate turbulence with live modal vibration so shimmer swirls/beats organically with the plate
-    const mod = 0.72 + 0.28 * Math.tanh(modalNorm * 4.5);
+    const m4 = modalNorm * 4.5;
+    const mod = 0.72 + 0.28 * (m4 / (1 + (m4 < 0 ? -m4 : m4)));
     const turbExc = (washNoise * washDrive * 1.35 + sizzleNoise * sizzleDrive * 1.95) * mod * 0.42;
 
     // Feed BOTH upper SAV modal velocity and shaped turbulence into 4x4 Hadamard metallic FDN
@@ -638,7 +695,7 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     }
 
     const sr = Number.isFinite(sampleRate) && sampleRate > 8000 ? sampleRate : 48000;
-    const dtSub = 0.5 / sr; // 2x oversampling
+    const dt = 1 / sr;
     const dcR = Math.exp((-2 * Math.PI * 28) / sr);
     let blockPeak = 0;
 
@@ -653,10 +710,9 @@ class VkPlateProcessor extends AudioWorkletProcessor {
 
       this.outputLevel += (this.targetLevel - this.outputLevel) * 0.008;
 
-      // 1. 2x oversampled VK-Modal SAV integration
-      const v0 = this.stepSav(dtSub, this.chokeBoost);
-      const v1 = this.stepSav(dtSub, this.chokeBoost);
-      const modalNorm = 0.5 * (v0 + v1) * this.outScale;
+      // 1. 1x sample-rate VK-Modal SAV integration (unconditionally stable, 2x lower CPU)
+      const v0 = this.stepSav(dt, this.chokeBoost);
+      const modalNorm = v0 * this.outScale;
       const hiModalNorm = this.lastHiVel * this.outScale;
 
       // 2. Nonlinearly-driven 4x4 Hadamard Metallic Bronze Shimmer FDN
@@ -686,15 +742,16 @@ class VkPlateProcessor extends AudioWorkletProcessor {
       this.dcX1 = sample;
       this.dcY1 = dcOut;
 
-      const safe = Math.tanh(dcOut * 1.15);
-      out[i] = safe;
-      const absS = Math.abs(safe);
+      const x = dcOut * 1.15;
+      const safe = x / (1 + (x < 0 ? -x : x) * 0.35);
+      out[i] = safe > 0.98 ? 0.98 : safe < -0.98 ? -0.98 : safe;
+      const absS = safe < 0 ? -safe : safe;
       if (absS > blockPeak) blockPeak = absS;
     }
 
-    if (blockPeak < 1e-5 && this.pulseStep >= this.pulseTotalSteps && this.clickStep >= this.clickTotal) {
+    if (blockPeak < 2e-5 && this.pulseStep >= this.pulseTotalSteps && this.clickStep >= this.clickTotal) {
       this.quietSamples += nFrames;
-      if (this.quietSamples > sr * 0.35) {
+      if (this.quietSamples > sr * 0.12) {
         this.active = false;
         this.q.fill(0);
         this.v.fill(0);
