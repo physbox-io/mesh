@@ -817,6 +817,18 @@ Six arch-tuned **6061 aluminum vibraphone bars** (**C4–D4–E4–G4–A4–C5*
 - Turn on **Sound** in **⚙️ Environment** and press **Run**
 - Select **Rotating Butterfly Tremolo Fans** (\`tremolo_motor_shaft\`) and vary \`vibe_tremolo_shaft\`'s actuator speed — or stop it at 0 rad/s to compare open vs closed tube sustain!`,
 
+  mark_tree: `# ✨ Mark Tree (Bar Chimes)
+
+Twenty-two linearly graduated solid **6061 aluminum-alloy chime rods** (Ø9 mm, **220 mm → 92 mm**, ~835 Hz – 4.78 kHz) suspended on braided cords from a satin walnut crossbar inside a matte-steel concert frame:
+
+1. **Starfall Glissando**: because flexural beam frequency scales as f ∝ 1/L², linear rod graduation creates the signature shimmering, slightly microtonal cascading wash rather than a rigid diatonic scale.
+2. **Contour-Following Brass Striker**: the brass-tipped walnut striker glides along an angled brushed-steel rail parallel to the diagonal bottom silhouette of the chimes, hitting every rod at ~13–15% from its free end (clear of the 22.4% nodal line) for maximum sparkle.
+3. **Free Dual-Axis Gimbal Swing**: each rod hangs on two orthogonal micro-hinges so it kicks away smoothly as the striker passes, rings out freely, and gently kisses its neighbors for secondary tinkling shimmer.
+
+## Try it
+- Press **Run** (Sound is enabled automatically) to hear alternating ascending and descending starfall sweeps.
+- Grab and swipe the **Brass Sweeper Striker** (or flick individual silver chimes!) directly in the 3D viewport!`,
+
   tuning_fork_c4: `# 🎵 Middle C Tuning Fork & Spruce Soundbox
 
 A machined **4140 steel U-shaped tuning fork** physically tuned to **Middle C (C4 = 261.63 Hz)** mounted over an open-ended **spruce Helmholtz resonance box**:

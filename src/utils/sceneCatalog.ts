@@ -83,6 +83,7 @@ export const PRESET_SHELF: Record<string, ExampleShelf> = {
   concert_guitar: 'Instruments',
   grand_piano: 'Instruments',
   ceramic_ocarina: 'Instruments',
+  mark_tree: 'Instruments',
 
   pendulum: 'Mechanisms',
   stepper_turntable: 'Mechanisms',

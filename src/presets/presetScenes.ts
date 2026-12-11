@@ -35,6 +35,7 @@ import { tuningForkC4Preset } from './tuningForkC4';
 import { concertGuitarPreset } from './concertGuitar';
 import { grandPianoPreset } from './grandPiano';
 import { ceramicOcarinaPreset } from './ceramicOcarina';
+import { markTreePreset } from './markTree';
 import { hydrostaticFlotationPreset } from './hydrostaticFlotation';
 import { flagInWindPreset } from './flagInWind';
 import { spaghettiBridgePreset, spaghettiTowersPreset } from './spaghetti';
@@ -3667,6 +3668,13 @@ export const PRESETS = {
     scene: ceramicOcarinaPreset,
     sound: true,
     camera: { position: [0.14, -0.20, 0.16], target: [0, 0, 0.055] } satisfies PresetCamera,
+  },
+  mark_tree: {
+    name: 'Mark Tree (Bar Chimes)',
+    emoji: '✨',
+    scene: markTreePreset,
+    sound: true,
+    camera: { position: [0.10, -0.64, 0.34], target: [0, 0, 0.26] } satisfies PresetCamera,
   },
   hydrostatic_flotation: {
     name: 'Self-Righting Buoy, Skiff & Flooding Cup',
