@@ -17,7 +17,8 @@ export function sceneHasInstruments(nodes: readonly SceneNode[] | null | undefin
       n.windInstrument ||
       n.nonlinearPlate ||
       n.resonatorTube ||
-      n.acousticBow
+      n.acousticBow ||
+      (n.deformMaterial === 'glass' && (n.geoms ?? []).some((g) => g.type === 'mesh' && g.role !== 'visual'))
     ) {
       return true;
     }
