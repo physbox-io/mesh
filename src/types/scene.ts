@@ -716,6 +716,16 @@ export interface NonlinearPlateSpec {
   shimmerMix?: number;
   /** Shallow dome / arch rise ratio h_dome / h_plate (models downward-then-upward opera-gong pitch glide when > 0.3). */
   archRatio?: number;
+  /** Optional VST voicing: lower bronze shimmer wash decay time constant in seconds [0.015, 1.5] (default ~0.42 s; ~0.035 s for closed hi-hat). */
+  washDecaySec?: number;
+  /** Optional VST voicing: upper bronze sizzle decay time constant in seconds [0.010, 0.8] (default ~0.22 s; ~0.024 s for closed hi-hat). */
+  sizzleDecaySec?: number;
+  /** Optional VST voicing: high-frequency bronze air/sheen lowpass cutoff in Hz [5000, 18000] (default 11600 Hz). */
+  airRolloffHz?: number;
+  /** Optional VST voicing: stick-tip metallic impact transient gain multiplier [0, 2] (default 1.0). */
+  stickAttackGain?: number;
+  /** Optional VST voicing: alloy/rim-contact modal damping scale [0.4, 25] (default 1.0; ~12–18 for clamped closed hi-hat). */
+  bronzeDamping?: number;
 }
 
 /** External acoustic tube resonator + optional rotating vibraphone tremolo fan; see utils/resonatorAcoustics.ts. */

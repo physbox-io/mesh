@@ -13,6 +13,7 @@ import type {
 } from '../../types/scene';
 import { useStore } from '../../store/useStore';
 import { RangeInput } from '../RangeInput';
+import { SettledNumberInput } from '../SettledInputs';
 import { DocsInfoButton } from '../docs/DocsInfoButton';
 import {
   estimateBodyModes,
@@ -125,6 +126,34 @@ function Slider({
       </span>
       <RangeInput min={min} max={max} step={step} value={value} onChange={onChange} className={`w-full cursor-pointer ${accent}`} />
     </label>
+  );
+}
+
+/** A labelled slider row with a directly typeable numeric input on the right. */
+function TypeableSlider({
+  label, value, unit, min, max, step, accent = 'accent-orange-500', onChange, title,
+}: {
+  label: string; value: number; unit?: string; min: number; max: number; step: number;
+  accent?: string; onChange: (v: number) => void; title?: string;
+}) {
+  return (
+    <div className="flex flex-col gap-0.5" title={title}>
+      <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+        <span>{label}</span>
+        <div className="flex items-center gap-1">
+          <SettledNumberInput
+            value={value}
+            min={min}
+            max={max}
+            step={step}
+            onChange={(v) => onChange(Math.min(max, Math.max(min, v)))}
+            className="w-16 px-1 py-0 text-right font-mono text-[10px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200"
+          />
+          {unit && <span className="text-[9px] text-slate-400">{unit}</span>}
+        </div>
+      </div>
+      <RangeInput min={min} max={max} step={step} value={value} onChange={onChange} className={`w-full cursor-pointer ${accent}`} />
+    </div>
   );
 }
 
@@ -1469,6 +1498,56 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
                 step={0.01}
                 accent="accent-orange-500"
                 onChange={(v) => patchPlate({ archRatio: v })}
+              />
+              <TypeableSlider
+                label="Wash decay"
+                value={node.nonlinearPlate.washDecaySec ?? 0.42}
+                unit="s"
+                min={0.015}
+                max={1.5}
+                step={0.005}
+                onChange={(v) => patchPlate({ washDecaySec: v })}
+                title="Lower bronze shimmer wash decay time constant (3.4–6.5 kHz tail)"
+              />
+              <TypeableSlider
+                label="Sizzle decay"
+                value={node.nonlinearPlate.sizzleDecaySec ?? 0.22}
+                unit="s"
+                min={0.01}
+                max={0.8}
+                step={0.005}
+                onChange={(v) => patchPlate({ sizzleDecaySec: v })}
+                title="Upper bronze sizzle decay time constant (6–12 kHz darkening rate)"
+              />
+              <TypeableSlider
+                label="Air rolloff"
+                value={node.nonlinearPlate.airRolloffHz ?? 11600}
+                unit="Hz"
+                min={5000}
+                max={18000}
+                step={200}
+                onChange={(v) => patchPlate({ airRolloffHz: v })}
+                title="High-frequency bronze air/sheen lowpass cutoff"
+              />
+              <TypeableSlider
+                label="Stick attack"
+                value={node.nonlinearPlate.stickAttackGain ?? 1.0}
+                unit="×"
+                min={0}
+                max={2}
+                step={0.05}
+                onChange={(v) => patchPlate({ stickAttackGain: v })}
+                title="Metallic stick-tip impact transient multiplier"
+              />
+              <TypeableSlider
+                label="Bronze damping"
+                value={node.nonlinearPlate.bronzeDamping ?? 1.0}
+                unit="×"
+                min={0.4}
+                max={25}
+                step={0.1}
+                onChange={(v) => patchPlate({ bronzeDamping: v })}
+                title="Alloy/rim-contact modal damping scale (1× free crash, ~12–18× clamped closed hi-hat)"
               />
               <button type="button" className={`${auditionButtonClass} self-start`} onClick={handleCrash} title="A hard strike that crosses the von Kármán threshold">
                 <Volume2 className="w-3 h-3" /> Crash

@@ -74,20 +74,38 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     this.clickBp2 = 0;
     this.rng = 0x51a7e91d;
 
-    // Nonlinear Wave-Turbulence Metallic Shimmer Engine (4x4 Hadamard FDN)
+    // Nonlinear Wave-Turbulence Metallic Shimmer Engine (4x4 Hadamard FDN + 2-band bronze decay)
     this.shimmerMix = 0.75;
     this.bloomAlphaRise = 0.0005;
     this.bloomAlphaFall = 0.00004;
-    this.splashAlphaFall = 0.00016;
+    this.sizzleAlphaFall = 0.00007;
+    this.washAlphaFall = 0.00004;
+    this.bloomAttackAlpha = 0.0012;
     this.lastVPot = 0;
     this.lastHiVel = 0;
     this.nlStressEnv = 0;
-    this.splashEnv = 0;
-    this.tailEnv = 0;
-    this.shimmerHp1 = 0;
-    this.shimmerHp2 = 0;
-    this.shimmerResY1 = 0;
-    this.shimmerResY2 = 0;
+    this.sizzleEnv = 0;
+    this.washEnv = 0;
+    this.bloomGate = 0;
+
+    // Sample-rate-invariant filter states for 2-band bronze shimmer + output air-rolloff
+    this.washHp1 = 0;
+    this.washHp2 = 0;
+    this.washLp1 = 0;
+    this.washLp2 = 0;
+    this.sizHp1 = 0;
+    this.sizHp2 = 0;
+    this.sizLp1 = 0;
+    this.sizLp2 = 0;
+    this.shimOutLp1 = 0;
+    this.shimOutLp2 = 0;
+    this.cWashHp = 0.24;
+    this.cWashLp = 0.58;
+    this.cSizHp = 0.54;
+    this.cSizLp = 0.76;
+    this.cShimOutLp = 0.72;
+    this.cClickLp = 0.78;
+    this.cClickHp = 0.34;
 
     // 4-line metallic FDN buffers (zero allocation in process())
     this.fdnBuf0 = new Float32Array(MAX_FDN_LEN);
@@ -98,7 +116,9 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     this.fdnIdx = new Int32Array(4);
     this.fdnLp = new Float32Array(4);
     this.fdnHp = new Float32Array(4);
-    this.fdnBaseFeedback = 0.935;
+    this.fdnLpCoeff = new Float32Array([0.70, 0.65, 0.60, 0.55]);
+    this.fdnHpCoeff = new Float32Array([0.16, 0.19, 0.22, 0.25]);
+    this.fdnBaseFeedback = 0.915;
 
     // Physical viscoelastic choking state (AUDIO_DAMPING from felt pad / hand grab)
     this.chokeBoost = 1.0;
@@ -144,12 +164,19 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     this.fdnLp.fill(0);
     this.fdnHp.fill(0);
     this.nlStressEnv = 0;
-    this.splashEnv = 0;
-    this.tailEnv = 0;
-    this.shimmerHp1 = 0;
-    this.shimmerHp2 = 0;
-    this.shimmerResY1 = 0;
-    this.shimmerResY2 = 0;
+    this.sizzleEnv = 0;
+    this.washEnv = 0;
+    this.bloomGate = 0;
+    this.washHp1 = 0;
+    this.washHp2 = 0;
+    this.washLp1 = 0;
+    this.washLp2 = 0;
+    this.sizHp1 = 0;
+    this.sizHp2 = 0;
+    this.sizLp1 = 0;
+    this.sizLp2 = 0;
+    this.shimOutLp1 = 0;
+    this.shimOutLp2 = 0;
   }
 
   recomputeRSav() {
@@ -203,7 +230,7 @@ class VkPlateProcessor extends AudioWorkletProcessor {
       const w = 2 * Math.PI * fk;
       this.omega[k] = w;
       this.omega2[k] = w * w;
-      const zk = clampFinite(zetas?.[k], 0.00015, 0.25, 0.0012);
+      const zk = clampFinite(zetas?.[k], 0.00002, 0.25, 0.0012);
       this.twoZetaOmega[k] = 2 * zk * w;
       avgZeta += zk;
       this.excWeights[k] = clampFinite(exc?.[k], -1.5, 1.5, 0.2);
@@ -267,29 +294,70 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     const velRef = Math.max(120, omega1 * Math.max(0.45, Math.min(4.5, Math.pow(etaLin, 0.72))));
     this.outScale = 0.22 / velRef;
 
-    // Shimmer & metallic FDN parameters: two-stage exponential crash contour
-    // (big explosive initial splash tau ~0.11-0.16 s dropping rapidly into a quieter airy tail tau ~0.48-0.58 s)
-    this.shimmerMix = clampFinite(msg.shimmerMix, 0, 1.0, 0.75);
-    const bloomSec = clampFinite(msg.bloomSec, 0.012, 0.25, 0.045);
-    this.bloomAlphaRise = 1 - Math.exp(-1 / Math.max(1, bloomSec * 0.5 * sr));
-    const splashTauSec = clampFinite(0.11 + 0.05 * Math.min(1.5, etaLin), 0.09, 0.18);
-    const tailTauSec = clampFinite(0.00085 / Math.max(0.0007, avgZeta), 0.24, 0.58);
-    this.splashAlphaFall = 1 - Math.exp(-1 / Math.max(1, splashTauSec * sr));
-    this.bloomAlphaFall = 1 - Math.exp(-1 / Math.max(1, tailTauSec * sr));
-    // Short FDN feedback (~0.76..0.875) adds dense metallic sparkle without smearing the decay contour
-    this.fdnBaseFeedback = clampFinite(0.895 - 8.5 * avgZeta, 0.76, 0.875);
+    // Sample-rate-invariant 1-pole filter coefficients for B20 bronze spectral shaping
+    const lpCoeff = (fc) => 1 - Math.exp((-2 * Math.PI * Math.min(fc, sr * 0.45)) / sr);
+    const airRolloffHz = clampFinite(msg.airRolloffHz, 5000, 18000, 11600);
+    const airScale = airRolloffHz / 11600;
+    this.cWashHp = lpCoeff(3400);
+    this.cWashLp = lpCoeff(5600);
+    this.cSizHp = lpCoeff(Math.min(9000, 6200 * Math.sqrt(airScale)));
+    this.cSizLp = lpCoeff(Math.min(16000, 9200 * airScale));
+    this.cShimOutLp = lpCoeff(airRolloffHz);
+    this.cClickLp = lpCoeff(Math.min(15000, 9800 * airScale));
+    this.cClickHp = lpCoeff(3400);
 
-    // Seed two-stage crash splash & tail envelopes proportionally to strike velocity (soft taps stay near 0!)
-    const crashDrive = Math.max(0, Math.min(1.0, (etaLin - 0.18) / 1.15));
+    // Per-line FDN loop filters: HP ~2.1-3.2 kHz (keeps low-mid clean), LP ~7.0->4.8 kHz (natural HF darkening!)
+    this.fdnLpCoeff[0] = lpCoeff(7000 * Math.sqrt(airScale));
+    this.fdnLpCoeff[1] = lpCoeff(6200 * Math.sqrt(airScale));
+    this.fdnLpCoeff[2] = lpCoeff(5400 * Math.sqrt(airScale));
+    this.fdnLpCoeff[3] = lpCoeff(4800 * Math.sqrt(airScale));
+    this.fdnHpCoeff[0] = lpCoeff(2100);
+    this.fdnHpCoeff[1] = lpCoeff(2450);
+    this.fdnHpCoeff[2] = lpCoeff(2800);
+    this.fdnHpCoeff[3] = lpCoeff(3200);
+
+    // Two-band B20 bronze shimmer decay constants (matched to real crash decay rates, VST-overrideable):
+    //   - Lower bronze wash (3.4–6.5 kHz): ~ -18.5 dB/s (default tau ≈ 0.34..0.44 s)
+    //   - Upper bronze sizzle (6.2–11 kHz): ~ -24..-25 dB/s (default tau ≈ 0.17..0.24 s)
+    this.shimmerMix = clampFinite(msg.shimmerMix, 0, 1.0, 0.75);
+    const bloomSec = clampFinite(msg.bloomSec, 0.004, 0.25, 0.045);
+    this.bloomAlphaRise = 1 - Math.exp(-1 / Math.max(1, bloomSec * 0.40 * sr));
+    this.bloomAttackAlpha = 1 - Math.exp(-1 / Math.max(1, Math.min(0.014, bloomSec * 0.45) * sr));
+    const defaultWashTau = clampFinite(0.32 + 0.08 * Math.min(1.5, etaLin), 0.26, 0.44);
+    const defaultSizzleTau = clampFinite(0.17 + 0.05 * Math.min(1.5, etaLin), 0.14, 0.25);
+    const washTauSec = Number.isFinite(msg.washDecaySec)
+      ? clampFinite(msg.washDecaySec, 0.015, 1.5, defaultWashTau)
+      : defaultWashTau;
+    const sizzleTauSec = Number.isFinite(msg.sizzleDecaySec)
+      ? clampFinite(msg.sizzleDecaySec, 0.010, 0.8, defaultSizzleTau)
+      : defaultSizzleTau;
+    this.washAlphaFall = 1 - Math.exp(-1 / Math.max(1, washTauSec * sr));
+    this.sizzleAlphaFall = 1 - Math.exp(-1 / Math.max(1, sizzleTauSec * sr));
+    this.bloomAlphaFall = this.washAlphaFall;
+    // Dense metallic FDN feedback capped by physical wash decay time (e.g. ~0.895 crash, ~0.72 closed hi-hat)
+    const meanDelaySec = (this.fdnLen[0] + this.fdnLen[1] + this.fdnLen[2] + this.fdnLen[3]) / (4 * sr);
+    const tauFbCap = Math.exp((-meanDelaySec * 4.2) / Math.max(0.015, washTauSec));
+    this.fdnBaseFeedback = Math.min(tauFbCap, clampFinite(0.895 - 4.5 * avgZeta, 0.55, 0.895));
+
+    // Seed two-band crash wash & sizzle envelopes proportionally to strike velocity
+    // (free crashes stay linear on soft taps; rim-clamped hi-hats [washTau < 0.10 s] sizzle even on light taps!)
+    const isClampedPair = washTauSec < 0.10;
+    this.modalDryGain = isClampedPair ? 0.24 : 0.62;
+    const crashDrive = isClampedPair
+      ? Math.max(0, Math.min(1.0, (etaLin - 0.02) / 0.45))
+      : Math.max(0, Math.min(1.0, (etaLin - 0.18) / 1.15));
     if (crashDrive > 0.01) {
-      this.splashEnv = Math.max(this.splashEnv, crashDrive * (0.85 + 0.25 * Math.min(1, etaLin / 2.2)));
-      this.tailEnv = Math.max(this.tailEnv, crashDrive * 0.28);
+      const strikeAmp = crashDrive * (0.85 + 0.22 * Math.min(1, etaLin / 2.2));
+      this.washEnv = Math.max(this.washEnv, strikeAmp * 1.15);
+      this.sizzleEnv = Math.max(this.sizzleEnv, strikeAmp * 1.65);
+      this.bloomGate = Math.min(this.bloomGate, isClampedPair ? 0.65 : 0.38);
     }
 
-    // Crisp metallic stick-tip attack transient
-    this.clickGain = clampFinite(msg.attackClickGain, 0, 0.45, 0.20) * this.targetLevel;
+    // Crisp metallic stick-tip attack transient (0..6 ms impact spike, peak RMS @ ~4 ms, crest factor ~3.9)
+    const stickAttackMult = clampFinite(msg.stickAttackGain, 0, 2.0, 1.0);
+    this.clickGain = clampFinite(msg.attackClickGain, 0, 0.45, 0.20) * this.targetLevel * 5.8 * stickAttackMult;
     this.clickStep = 0;
-    this.clickTotal = Math.max(8, Math.min(280, Math.round(tauC * 1.6 * sr)));
+    this.clickTotal = Math.max(16, Math.min(400, Math.round(0.0065 * sr)));
     this.clickBp1 = 0;
     this.clickBp2 = 0;
 
@@ -449,49 +517,64 @@ class VkPlateProcessor extends AudioWorkletProcessor {
   }
 
   /**
-   * 4x4 Hadamard Metallic Bronze FDN + Stress-Modulated Wave-Turbulence Shimmer:
+   * 4x4 Hadamard Metallic Bronze FDN + Two-Band Stress-Modulated Wave-Turbulence Shimmer:
    * Turns the live von Kármán membrane stress energy + upper Chladni modes into
-   * dense, glittering 2.4–13 kHz B20 bronze wash that blooms organically and
-   * chokes instantaneously when `chokeBoost > 1`.
+   * dense, glittering 2–12 kHz B20 bronze wash that blooms organically, darkens
+   * naturally as high frequencies decay faster (~24 dB/s vs ~14 dB/s mid-presence),
+   * and chokes instantaneously when `chokeBoost > 1`.
    */
   stepMetallicShimmer(modalNorm, hiModalNorm, chokeBoost) {
-    // 1. Track live von Kármán stress + two-stage exponential crash contour (fast splash -> quiet tail)
+    // 1. Track live von Kármán stress + two-band bronze decay envelopes
     const stressScale = Math.max(1e4, this.omega1Ref * this.omega1Ref * 0.85);
     const instStress = Math.tanh(Math.sqrt(this.lastVPot / stressScale) * 0.45);
 
     // When choked (felt pad / hand grab), drain all shimmer envelopes with a crisp ~12 ms felt-choke decay
     const isChoked = chokeBoost > 1.05;
     const chokeFall = isChoked ? Math.min(0.08, 0.0018 * Math.sqrt(chokeBoost)) : 0;
-    const tailFall = isChoked ? chokeFall : this.bloomAlphaFall;
-    const splashFall = isChoked ? chokeFall : this.splashAlphaFall;
+    const washFall = isChoked ? chokeFall : this.washAlphaFall;
+    const sizzleFall = isChoked ? chokeFall : this.sizzleAlphaFall;
 
     if (!isChoked && instStress > this.nlStressEnv) {
       this.nlStressEnv += (instStress - this.nlStressEnv) * this.bloomAlphaRise;
     } else {
-      this.nlStressEnv += ((isChoked ? 0 : instStress) - this.nlStressEnv) * tailFall;
+      this.nlStressEnv += ((isChoked ? 0 : instStress) - this.nlStressEnv) * washFall;
     }
-    // Fast initial splash decays ~4x faster than the quiet shimmering tail (no flat "tsssssh" plateau!)
-    this.splashEnv *= 1 - splashFall;
-    this.tailEnv *= 1 - tailFall;
+    this.bloomGate += (1.0 - this.bloomGate) * this.bloomAttackAlpha;
+    this.washEnv *= 1 - washFall;
+    this.sizzleEnv *= 1 - sizzleFall;
 
-    const shimmerDrive =
-      this.shimmerMix *
-      (1.35 * this.splashEnv + 0.24 * this.tailEnv + 0.30 * this.nlStressEnv * this.splashEnv);
+    // Bloom swells the shimmer wash smoothly over ~18-40 ms after stick contact
+    const bloomShape = 0.55 + 0.45 * this.bloomGate;
+    const washDrive = this.shimmerMix * bloomShape * (0.95 * this.washEnv + 0.35 * this.nlStressEnv * this.washEnv);
+    const sizzleDrive = this.shimmerMix * bloomShape * (1.05 * this.sizzleEnv + 0.40 * this.nlStressEnv * this.sizzleEnv);
 
-    // 2. Shape broadband turbulence into bright B20 bronze sheen (2.4 kHz HP + ~6.4 kHz metallic sheen)
+    // 2. Band-shape turbulence into two B20 bronze shimmer bands (no raw 12-20 kHz white-noise hiss!)
     const wn = this.nextNoise();
-    // 2-stage 1-pole highpass (~2.4 kHz at 48 kHz)
-    this.shimmerHp1 += 0.28 * (wn - this.shimmerHp1);
-    const shHp1 = wn - this.shimmerHp1;
-    this.shimmerHp2 += 0.36 * (shHp1 - this.shimmerHp2);
-    const brightNoise = shHp1 - this.shimmerHp2;
+
+    // Lower bronze wash band (~2.4–6.8 kHz): 2-pole HP + 2-pole LP
+    this.washHp1 += this.cWashHp * (wn - this.washHp1);
+    const wH1 = wn - this.washHp1;
+    this.washHp2 += this.cWashHp * (wH1 - this.washHp2);
+    const wH2 = wH1 - this.washHp2;
+    this.washLp1 += this.cWashLp * (wH2 - this.washLp1);
+    this.washLp2 += this.cWashLp * (this.washLp1 - this.washLp2);
+    const washNoise = this.washLp2;
+
+    // Upper bronze sizzle band (~6.2–10.8 kHz): 2-pole HP + 2-pole LP (tames 12–20 kHz cleanly!)
+    this.sizHp1 += this.cSizHp * (wn - this.sizHp1);
+    const sH1 = wn - this.sizHp1;
+    this.sizHp2 += this.cSizHp * (sH1 - this.sizHp2);
+    const sH2 = sH1 - this.sizHp2;
+    this.sizLp1 += this.cSizLp * (sH2 - this.sizLp1);
+    this.sizLp2 += this.cSizLp * (this.sizLp1 - this.sizLp2);
+    const sizzleNoise = this.sizLp2;
 
     // Modulate turbulence with live modal vibration so shimmer swirls/beats organically with the plate
-    const mod = 0.65 + 0.35 * Math.tanh(modalNorm * 4.5);
-    const turbExc = brightNoise * mod * shimmerDrive * 0.42;
+    const mod = 0.72 + 0.28 * Math.tanh(modalNorm * 4.5);
+    const turbExc = (washNoise * washDrive * 1.35 + sizzleNoise * sizzleDrive * 1.95) * mod * 0.42;
 
-    // Feed BOTH upper SAV modal velocity and nonlinearly-modulated turbulence into 4x4 Hadamard FDN
-    const fdnIn = turbExc + hiModalNorm * (0.28 + 0.35 * this.shimmerMix);
+    // Feed BOTH upper SAV modal velocity and shaped turbulence into 4x4 Hadamard metallic FDN
+    const fdnIn = turbExc + hiModalNorm * (0.30 + 0.35 * this.shimmerMix);
 
     const i0 = this.fdnIdx[0];
     const i1 = this.fdnIdx[1];
@@ -512,33 +595,36 @@ class VkPlateProcessor extends AudioWorkletProcessor {
     // Feedback drops sharply under viscoelastic choking
     const fb =
       chokeBoost > 1.05
-        ? this.fdnBaseFeedback / (1 + 0.10 * (chokeBoost - 1))
+        ? this.fdnBaseFeedback / (1 + 0.14 * (chokeBoost - 1))
         : this.fdnBaseFeedback;
 
-    // Slight per-line HF bronze damping + low-cut (~1.6 kHz) inside loop so FDN never gets boomy/tubby
-    const lp0 = (this.fdnLp[0] += 0.72 * (h0 - this.fdnLp[0]));
-    const lp1 = (this.fdnLp[1] += 0.68 * (h1 - this.fdnLp[1]));
-    const lp2 = (this.fdnLp[2] += 0.64 * (h2 - this.fdnLp[2]));
-    const lp3 = (this.fdnLp[3] += 0.60 * (h3 - this.fdnLp[3]));
+    // Sample-rate-invariant per-line HF bronze damping + low-cut inside loop
+    const lp0 = (this.fdnLp[0] += this.fdnLpCoeff[0] * (h0 - this.fdnLp[0]));
+    const lp1 = (this.fdnLp[1] += this.fdnLpCoeff[1] * (h1 - this.fdnLp[1]));
+    const lp2 = (this.fdnLp[2] += this.fdnLpCoeff[2] * (h2 - this.fdnLp[2]));
+    const lp3 = (this.fdnLp[3] += this.fdnLpCoeff[3] * (h3 - this.fdnLp[3]));
 
-    const hp0 = lp0 - (this.fdnHp[0] += 0.18 * (lp0 - this.fdnHp[0]));
-    const hp1 = lp1 - (this.fdnHp[1] += 0.21 * (lp1 - this.fdnHp[1]));
-    const hp2 = lp2 - (this.fdnHp[2] += 0.24 * (lp2 - this.fdnHp[2]));
-    const hp3 = lp3 - (this.fdnHp[3] += 0.27 * (lp3 - this.fdnHp[3]));
+    const hp0 = lp0 - (this.fdnHp[0] += this.fdnHpCoeff[0] * (lp0 - this.fdnHp[0]));
+    const hp1 = lp1 - (this.fdnHp[1] += this.fdnHpCoeff[1] * (lp1 - this.fdnHp[1]));
+    const hp2 = lp2 - (this.fdnHp[2] += this.fdnHpCoeff[2] * (lp2 - this.fdnHp[2]));
+    const hp3 = lp3 - (this.fdnHp[3] += this.fdnHpCoeff[3] * (lp3 - this.fdnHp[3]));
 
     this.fdnBuf0[i0] = hp0 * fb + fdnIn;
-    this.fdnBuf1[i1] = hp1 * fb - fdnIn * 0.85;
-    this.fdnBuf2[i2] = hp2 * fb + fdnIn * 0.92;
-    this.fdnBuf3[i3] = hp3 * fb - fdnIn * 0.78;
+    this.fdnBuf1[i1] = hp1 * fb - fdnIn * 0.88;
+    this.fdnBuf2[i2] = hp2 * fb + fdnIn * 0.94;
+    this.fdnBuf3[i3] = hp3 * fb - fdnIn * 0.82;
 
     this.fdnIdx[0] = i0 + 1 >= this.fdnLen[0] ? 0 : i0 + 1;
     this.fdnIdx[1] = i1 + 1 >= this.fdnLen[1] ? 0 : i1 + 1;
     this.fdnIdx[2] = i2 + 1 >= this.fdnLen[2] ? 0 : i2 + 1;
     this.fdnIdx[3] = i3 + 1 >= this.fdnLen[3] ? 0 : i3 + 1;
 
-    // Sum metallic FDN wash + direct airy shimmer sparkle
-    const fdnOut = 0.28 * (y0 - y1 + y2 - y3);
-    return fdnOut * 0.72 + turbExc * 0.85;
+    // FDN-dominant metallic bronze wash + 2-pole air-rolloff (~10.4 kHz) so 12-20 kHz sits naturally at ~-8.5 dB
+    const fdnOut = 0.34 * (y0 - y1 + y2 - y3);
+    const rawShim = fdnOut * 0.96 + (sizzleNoise * sizzleDrive * mod * 0.18);
+    this.shimOutLp1 += this.cShimOutLp * (rawShim - this.shimOutLp1);
+    this.shimOutLp2 += this.cShimOutLp * (this.shimOutLp1 - this.shimOutLp2);
+    return this.shimOutLp2;
   }
 
   process(_inputs, outputs) {
@@ -576,15 +662,15 @@ class VkPlateProcessor extends AudioWorkletProcessor {
       // 2. Nonlinearly-driven 4x4 Hadamard Metallic Bronze Shimmer FDN
       const shimmerSample = this.stepMetallicShimmer(modalNorm, hiModalNorm, this.chokeBoost);
 
-      let sample = (modalNorm * 0.78 + shimmerSample * 1.10) * this.outputLevel;
+      let sample = (modalNorm * (this.modalDryGain ?? 0.62) + shimmerSample * 1.88) * this.outputLevel;
 
-      // 3. Crisp metallic stick-tip attack transient (first ~1-2 ms)
+      // 3. Crisp metallic stick-tip attack transient (first ~5 ms, sharp onset peak -> natural decay)
       if (this.clickStep < this.clickTotal) {
         const u = this.clickStep / this.clickTotal;
-        const env = Math.sin(Math.PI * u) * (1 - u);
+        const env = Math.sin(Math.PI * Math.min(1, u * 4)) * Math.exp(-3.2 * u);
         const wn = this.nextNoise();
-        this.clickBp1 += 0.62 * (wn - this.clickBp1);
-        this.clickBp2 += 0.28 * (this.clickBp1 - this.clickBp2);
+        this.clickBp1 += this.cClickLp * (wn - this.clickBp1);
+        this.clickBp2 += this.cClickHp * (this.clickBp1 - this.clickBp2);
         sample += (this.clickBp1 - this.clickBp2) * env * this.clickGain;
         this.clickStep++;
       }

@@ -129,6 +129,7 @@ const MEMBRANE: UnitTable<AcousticMembraneSpec> = {
 };
 const PLATE: UnitTable<NonlinearPlateSpec> = {
   enabled: 'flag', crashSensitivity: 'ratio', bloomDelayMs: 'named', pitchGlideCents: 'named', shimmerMix: 'fraction', archRatio: 'ratio',
+  washDecaySec: 'named', sizzleDecaySec: 'named', airRolloffHz: 'named', stickAttackGain: 'ratio', bronzeDamping: 'ratio',
 };
 const TUBE: UnitTable<ResonatorTubeSpec> = {
   endCondition: 'text', coupledBarNodeId: 'refs', vaneJointName: 'text', vaneMaxOcclusion: 'fraction', tuningHz: 'named',

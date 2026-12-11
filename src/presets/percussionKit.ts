@@ -15,6 +15,9 @@ import { noteToHz, tuneMembraneToPitch } from '../utils/acousticTuning';
  *      50–250 ms upward energy cascade & ~3.6–4.8 s metallic shimmer), paired with a motorized
  *      crimson felt damper arm (`cymbal_choke_arm`) that clamps down ~0.49 s mid-shimmer in Bar 1
  *      and stays lifted in Bar 2 so both choked and unchoked crash sustains are showcased!
+ *   4. Far Right (`x = +0.765 m`): Paired 14" (Ø350 mm) B20 bronze closed hi-hat (`closed_hihat`,
+ *      opposing top & bottom spun-bronze shells clamped rim-to-rim on a chrome clutch stand)
+ *      playing crisp 8th-note grooves while stepping aside on the Bar 1 & Bar 2 crash accents.
  */
 export const percussionKitPreset: SceneGraph = (() => {
   const controllerScript = `// 2-Bar (4.00 s) orchestral & studio groove showcasing BOTH mid-ring felt choke & full unchoked crash!
@@ -60,6 +63,18 @@ for (let i = 0; i < crashHits.length; i++) {
   const dt = tLoop - crashHits[i];
   if (dt >= 0 && dt < 0.009) {
     api.applyJointForce('cymbal_mallet_hinge', -6.4);
+  }
+}
+
+// Crisp 8th-note closed hi-hat groove (drummer's right hand moves off hi-hat for crash hits at 0.50 & 2.06 s)
+const hihatHits = [
+  [0.06, -5.2], [0.28, -4.8], [0.78, -5.0], [1.04, -5.2], [1.28, -4.7], [1.52, -5.0], [1.78, -4.8],
+  [2.28, -4.9], [2.52, -5.2], [2.78, -4.8], [3.04, -5.2], [3.28, -4.7], [3.52, -5.0], [3.78, -4.8],
+];
+for (let i = 0; i < hihatHits.length; i++) {
+  const dt = tLoop - hihatHits[i][0];
+  if (dt >= 0 && dt < 0.010) {
+    api.applyJointForce('hihat_stick_hinge', hihatHits[i][1]);
   }
 }
 
@@ -396,7 +411,7 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
   // 3. Suspended Ø340 mm Thin B20 Bronze Crash Cymbal (`x = +0.390, y = 0.035`)
   //    Smooth 36-segment revolved spun-bronze visual profile (arched bow + rounded bell cup)
   //    paired with the thin analytical collision disk for exact von Kármán plate acoustics.
-  const buildSpunCymbalMesh = (): { vertices: number[]; renderVertices: number[]; faces: number[] } => {
+  const buildSpunCymbalMesh = (flipZ = false): { vertices: number[]; renderVertices: number[]; faces: number[] } => {
     const profileRZ: [number, number][] = [
       [0.006, 0.0245], // bell crown around center spindle hole
       [0.017, 0.0230],
@@ -419,7 +434,8 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
     for (let side = 0; side < 2; side++) {
       const zOff = side === 0 ? 0.5 * thickness : -0.5 * thickness;
       for (let i = 0; i < nRing; i++) {
-        const [r, z] = profileRZ[i];
+        const [r, zRaw] = profileRZ[i];
+        const z = flipZ ? -zRaw - 0.0195 : zRaw; // Mirrored bottom hi-hat meets top cymbal rim-to-rim at z ≈ -0.0095
         for (let s = 0; s < segs; s++) {
           const ang = (s / segs) * Math.PI * 2;
           const vx = +(r * Math.cos(ang)).toFixed(5);
@@ -470,7 +486,8 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
     }
     return { vertices, renderVertices, faces };
   };
-  const cymbalVisualMesh = buildSpunCymbalMesh();
+  const cymbalVisualMesh = buildSpunCymbalMesh(false);
+  const hihatBottomMesh = buildSpunCymbalMesh(true);
 
   const crashCymbal: SceneNode = {
     id: 'crash_cymbal',
@@ -597,21 +614,107 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
     children: [],
   };
 
-  // 5. Front Mallet Rail (`y = -0.255 m`, >= 95 mm clear of all drums/cymbals) & Cymbal Boom Stand
+  // 4b. Paired 14" (Ø340 mm) B20 Bronze Closed Hi-Hat (`x = +0.765, y = 0.035, z = 0.258`)
+  //     Opposing top & bottom spun-bronze cymbals clamped rim-to-rim on a chrome clutch stand.
+  //     Rim-contact damping + fast two-band metallic shimmer tuned to real closed hi-hat acoustics.
+  const closedHiHat: SceneNode = {
+    id: 'closed_hihat',
+    name: '14" B20 Closed Hi-Hat',
+    type: 'body',
+    pos: [0.765, 0.035, 0.258],
+    deformMaterial: 'softMetal',
+    density: 8600,
+    collision: 'hull',
+    nonlinearPlate: {
+      enabled: true,
+      crashSensitivity: 2.2,
+      bloomDelayMs: 6,
+      shimmerMix: 0.96,
+      archRatio: 0,
+      pitchGlideCents: 0,
+      washDecaySec: 0.036,
+      sizzleDecaySec: 0.025,
+      airRolloffHz: 15800,
+      stickAttackGain: 0.28,
+      bronzeDamping: 25.0,
+    },
+    joints: [
+      {
+        name: 'hihat_tilt',
+        type: 'hinge',
+        axis: [1, 0, 0],
+        pos: [0, 0, 0],
+        stiffness: 18.0,
+        damping: 0.65,
+        limited: true,
+        range: [-3, 3],
+        hardStop: false,
+      },
+    ],
+    geoms: [
+      {
+        name: 'hihat_top_bronze_shell',
+        type: 'mesh',
+        size: [1],
+        dynamic: true,
+        vertices: cymbalVisualMesh.vertices,
+        renderVertices: cymbalVisualMesh.renderVertices,
+        faces: cymbalVisualMesh.faces,
+        density: 8600,
+        solref: [0.0032, 0.24],
+        rgba: [0.90, 0.75, 0.34, 1],
+      },
+      {
+        name: 'hihat_bottom_bronze_shell',
+        type: 'mesh',
+        size: [1],
+        vertices: hihatBottomMesh.vertices,
+        renderVertices: hihatBottomMesh.renderVertices,
+        faces: hihatBottomMesh.faces,
+        rgba: [0.82, 0.66, 0.28, 1],
+        role: 'visual',
+        contype: 0,
+        conaffinity: 0,
+      },
+      {
+        name: 'hihat_clutch_felt',
+        type: 'cylinder',
+        size: [0.015, 0.005],
+        pos: [0, 0, 0.030],
+        rgba: [0.16, 0.16, 0.18, 1],
+        role: 'visual',
+        contype: 0,
+        conaffinity: 0,
+      },
+      {
+        name: 'hihat_clutch_collar',
+        type: 'cylinder',
+        size: [0.010, 0.010],
+        pos: [0, 0, 0.044],
+        rgba: [0.80, 0.82, 0.86, 1],
+        role: 'visual',
+        contype: 0,
+        conaffinity: 0,
+      },
+    ],
+    children: [],
+  };
+
+  // 5. Front Mallet Rail (`y = -0.255 m`, >= 95 mm clear of all drums/cymbals) & Cymbal/Hi-Hat Stands
   const percussionFrame: SceneNode = {
     id: 'percussion_rig_frame',
-    name: 'Percussion Rack & Cymbal Boom',
+    name: 'Percussion Rack & Cymbal Stands',
     type: 'body',
     pos: [0, 0, 0],
     deformMaterial: 'steel',
     script: controllerScript,
     joints: [],
     geoms: [
-      { name: 'rack_crossbar', type: 'box', size: [0.435, 0.010, 0.010], pos: [0, -0.255, 0.242], rgba: [0.20, 0.23, 0.28, 1] },
+      { name: 'rack_crossbar', type: 'box', size: [0.620, 0.010, 0.010], pos: [0.185, -0.255, 0.242], rgba: [0.20, 0.23, 0.28, 1] },
       { name: 'rack_post_l', type: 'box', size: [0.012, 0.012, 0.126], pos: [-0.425, -0.255, 0.126], rgba: [0.18, 0.20, 0.25, 1] },
-      { name: 'rack_post_r', type: 'box', size: [0.012, 0.012, 0.126], pos: [0.425, -0.255, 0.126], rgba: [0.18, 0.20, 0.25, 1] },
+      { name: 'rack_post_r', type: 'box', size: [0.012, 0.012, 0.126], pos: [0.795, -0.255, 0.126], rgba: [0.18, 0.20, 0.25, 1] },
       { name: 'rack_foot_l', type: 'box', size: [0.034, 0.048, 0.006], pos: [-0.425, -0.255, 0.006], rgba: [0.15, 0.17, 0.21, 1] },
-      { name: 'rack_foot_r', type: 'box', size: [0.034, 0.048, 0.006], pos: [0.425, -0.255, 0.006], rgba: [0.15, 0.17, 0.21, 1] },
+      { name: 'rack_foot_r', type: 'box', size: [0.034, 0.048, 0.006], pos: [0.795, -0.255, 0.006], rgba: [0.15, 0.17, 0.21, 1] },
       // Classic floor cymbal stand rising under `crash_cymbal` center spindle + rear post for `cymbal_choke_arm`
       { name: 'cymbal_stand_base', type: 'cylinder', size: [0.085, 0.006], pos: [0.390, 0.035, 0.006], rgba: [0.20, 0.22, 0.26, 1], role: 'visual' },
       { name: 'cymbal_stand_post', type: 'cylinder', fromto: [0.390, 0.035, 0.008, 0.390, 0.035, 0.260], size: [0.0085], rgba: [0.74, 0.77, 0.82, 1], contype: 0, conaffinity: 0 },
@@ -619,6 +722,10 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
       { name: 'cymbal_choke_post_base', type: 'cylinder', size: [0.042, 0.006], pos: [0.390, 0.225, 0.006], rgba: [0.20, 0.22, 0.26, 1], role: 'visual' },
       { name: 'cymbal_choke_post', type: 'cylinder', fromto: [0.390, 0.225, 0.008, 0.390, 0.225, 0.275], size: [0.007], rgba: [0.70, 0.73, 0.78, 1], contype: 0, conaffinity: 0 },
       { name: 'cymbal_choke_clamp', type: 'box', size: [0.014, 0.009, 0.009], pos: [0.390, 0.225, 0.2693], rgba: [0.20, 0.22, 0.26, 1], contype: 0, conaffinity: 0 },
+      // Hi-hat floor stand + pull-rod rising through paired `closed_hihat` cymbals
+      { name: 'hihat_stand_base', type: 'cylinder', size: [0.085, 0.006], pos: [0.765, 0.035, 0.006], rgba: [0.20, 0.22, 0.26, 1], role: 'visual' },
+      { name: 'hihat_stand_tube', type: 'cylinder', fromto: [0.765, 0.035, 0.008, 0.765, 0.035, 0.214], size: [0.0095], rgba: [0.74, 0.77, 0.82, 1], contype: 0, conaffinity: 0 },
+      { name: 'hihat_pull_rod', type: 'cylinder', fromto: [0.765, 0.035, 0.214, 0.765, 0.035, 0.335], size: [0.0038], rgba: [0.84, 0.86, 0.90, 1], contype: 0, conaffinity: 0 },
     ],
     children: [],
   };
@@ -756,6 +863,50 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
     children: [],
   };
 
+  const hihatStick: SceneNode = {
+    id: 'hihat_drumstick',
+    name: 'Hickory Hi-Hat Drumstick',
+    type: 'body',
+    pos: [0.765, -0.255, 0.294],
+    deformMaterial: 'wood',
+    joints: [
+      {
+        name: 'hihat_stick_hinge',
+        type: 'hinge',
+        axis: [1, 0, 0],
+        pos: [0, 0, 0],
+        stiffness: 1.85,
+        springref: 0.04,
+        damping: 0.14,
+        limited: true,
+        range: [-16, 52],
+        hardStop: false,
+      },
+    ],
+    geoms: [
+      {
+        name: 'hihat_stick_shaft',
+        type: 'capsule',
+        fromto: [0, 0.018, 0, 0, 0.174, 0],
+        size: [0.0032],
+        density: 760,
+        rgba: [0.82, 0.68, 0.44, 1],
+        contype: 0,
+        conaffinity: 0,
+      },
+      {
+        name: 'hihat_acorn_tip',
+        type: 'sphere',
+        pos: [0, 0.180, -0.002], // Strikes front bow of 14" closed hi-hat at y ≈ -0.075 m (r = 0.65 R)
+        size: [0.011],
+        density: 4200,
+        solref: [0.0032, 0.22],
+        rgba: [0.88, 0.74, 0.48, 1],
+      },
+    ],
+    children: [],
+  };
+
   return {
     nodes: [
       percussionFrame,
@@ -766,9 +917,11 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
       snareResonantHead,
       crashCymbal,
       cymbalChokeArm,
+      closedHiHat,
       timpaniMallet,
       snareStick,
       cymbalMallet,
+      hihatStick,
     ],
   };
 })();

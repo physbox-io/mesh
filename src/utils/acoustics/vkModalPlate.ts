@@ -95,6 +95,14 @@ export interface VkPlateWorkletPayload {
   shimmerMix: number;
   /** Nonlinear cascade bloom time constant (s, 0.025..0.25). */
   bloomSec: number;
+  /** Optional VST voicing: lower bronze shimmer wash decay time constant (s, 0.15..1.5). */
+  washDecaySec?: number;
+  /** Optional VST voicing: upper bronze sizzle decay time constant (s, 0.08..0.8). */
+  sizzleDecaySec?: number;
+  /** Optional VST voicing: high-frequency bronze air/sheen lowpass cutoff (Hz, 5000..18000). */
+  airRolloffHz?: number;
+  /** Optional VST voicing: stick-tip metallic impact transient multiplier (0..2). */
+  stickAttackGain?: number;
   /** Spatial parameters for the worklet's SpatialAudioStage. */
   pan?: number;
   distanceGain?: number;
@@ -140,7 +148,9 @@ function buildPlateModalBasis(
   archRatio: number,
   aspectRatio: number,
   strikeNormRadius: number,
+  plateRadiusM: number,
   qBase: number,
+  bronzeDamping: number,
   brightness: number,
   seedHash: number,
 ): VkPlateModeSpec[] {
@@ -250,38 +260,45 @@ function buildPlateModalBasis(
   const rNorm = clamp(strikeNormRadius, 0.08, 1.0);
   const modes: VkPlateModeSpec[] = [];
 
+  // Acoustic dipole cutoff derived from 3D unbaffled plate radius R: ka = 2 -> f_dip = 2 c / (pi R)
+  const dipoleCutoffHz = clamp((2 * 343) / (Math.PI * Math.max(0.04, plateRadiusM)), 450, 2600);
+
   for (let k = 0; k < chosen.length; k++) {
     const { freqHz, m, n } = chosen[k];
 
-    // Realistic bronze crash cymbal damping:
-    // Thin crash cymbals decay cleanly in ~1.8–2.8 s (higher partials decay faster via
-    // thermoelastic + air radiation loss: 1/Q_k = 1/Q_0 + c_hi * (f/1200)^0.85).
-    const qEff = clamp(
-      qBase / (1 + 0.38 * Math.pow(Math.max(0.2, freqHz / 1200), 0.85)),
-      45,
-      850,
-    );
-    // Cap fundamental T60 at ~2.8 s so crash cymbals don't ring excessively long
-    const minZetaForMaxT60 = 6.91 / (2 * Math.PI * freqHz * 2.8);
-    const zeta = Math.max(minZetaForMaxT60, 1 / (2 * qEff));
+    // Realistic B20 bronze crash cymbal damping (matched to real crash decay curve):
+    // In real thin bronze plates, the decay rate D(f) in dB/s rises gently with frequency
+    // via thermoelastic + air-radiation loss (~12.8 dB/s at 0.5–2.5 kHz, ~19 dB/s at 5 kHz,
+    // ~26+ dB/s at 9–12 kHz) rather than constant-Q (which kills mid/high modes 5x too fast).
+    const qNorm = clamp(700 / Math.max(120, qBase), 0.45, 3.2) * clamp(bronzeDamping, 0.4, 25.0);
+    const decayDbPerSec = (12.2 + 15.5 * Math.pow(freqHz / 7200, 1.5)) * qNorm;
+    const zeta = clamp((0.11513 * decayDbPerSec) / (2 * Math.PI * freqHz), 0.00003, 0.25);
 
     // Strike-position participation:
     // Rim modes (n=0, large m) peak near r = 1; bell/interior modes (n>=1) peak near r = 0.25..0.65.
-    // Physical Hertzian stick spectrum stays flat across 200 Hz..4 kHz and rolls off gently above.
+    // Physical Hertzian stick spectrum stays flat across 200 Hz..4.5 kHz and rolls off gently above.
     const radialShape =
       n === 0
         ? Math.pow(rNorm, Math.min(2.6, 0.55 + 0.22 * m))
         : Math.cos(Math.PI * (n * rNorm + 0.12)) * Math.pow(rNorm, Math.min(1.4, 0.22 * m));
-    const directRoll = 1 / Math.pow(1 + Math.pow(freqHz / 4800, 1.6), 0.45);
+    const directRoll = 1 / Math.pow(1 + Math.pow(freqHz / 5200, 1.5), 0.42);
     const sign = hash01(seedHash + k * 71 + 13) < 0.5 ? 1 : -1;
     const excWeight = sign * clamp((0.35 + 0.65 * Math.abs(radialShape)) * directRoll, 0.08, 1.0);
 
-    // Acoustic radiation efficiency rises smoothly toward coincidence (~3-9 kHz on thin bronze)
+    // Acoustic radiation efficiency:
+    // 1. Acoustic dipole cancellation below f_dip = 2 c / (pi R) on an unbaffled thin plate:
+    //    suppresses boxy/gongy low-mid radiation while preserving modal vibration.
+    // 2. Strong B20 bronze coincidence/shimmer radiation across 2.4–10 kHz.
+    // 3. Natural high-frequency rolloff above 10 kHz.
     const brightTilt = clamp(brightness, 0.35, 1.45);
-    const radEff = Math.pow(clamp(freqHz / 650, 0.20, 9.0), 0.36 * brightTilt);
-    // Gentle rolloff above 11.5 kHz
-    const airTame = freqHz > 11500 ? 1 / (1 + (freqHz - 11500) / 4500) : 1.0;
-    const radWeight = clamp(0.24 * radEff * airTame, 0.06, 1.15);
+    const dipoleRoll = freqHz < dipoleCutoffHz ? Math.pow(clamp(freqHz / dipoleCutoffHz, 0.08, 1.0), 1.85) : 1.0;
+    const presenceLift =
+      freqHz >= 2200 && freqHz <= 7800
+        ? 1 + 0.65 * Math.sin(Math.PI * clamp((freqHz - 2200) / 5600, 0, 1))
+        : 1.0;
+    const radEff = Math.pow(clamp(freqHz / 1100, 0.20, 8.0), 0.34 * brightTilt) * dipoleRoll * presenceLift;
+    const airTame = freqHz > 10000 ? 1 / (1 + Math.pow((freqHz - 10000) / 3200, 1.5)) : 1.0;
+    const radWeight = clamp(0.28 * radEff * airTame, 0.008, 1.45);
 
     modes.push({
       freqHz: Math.round(freqHz * 100) / 100,
@@ -489,12 +506,15 @@ export function buildVkModalPlatePayload(
     1.45,
   );
 
+  const bronzeDamping = clamp(spec.bronzeDamping ?? 1.0, 0.4, 25.0);
   const modes = buildPlateModalBasis(
     profile,
     inferredArch,
     aspectRatio,
     strikeNormRadius,
+    plateRadiusM,
     qBase,
+    bronzeDamping,
     brightness,
     seedHash,
   );
@@ -540,7 +560,7 @@ export function buildVkModalPlatePayload(
   const shimmerMix = clamp(spec.shimmerMix ?? (0.72 * (profile.material.brightness ?? 0.9)), 0, 1.0);
   const bloomSec =
     typeof spec.bloomDelayMs === 'number' && Number.isFinite(spec.bloomDelayMs) && spec.bloomDelayMs > 0
-      ? clamp(spec.bloomDelayMs * 1e-3, 0.020, 0.30)
+      ? clamp(spec.bloomDelayMs * 1e-3, 0.004, 0.30)
       : clamp(0.045 + 0.035 * Math.min(3.0, etaLin), 0.040, 0.18);
 
   // Estimate sustain duration from lowest mode T60
@@ -569,6 +589,18 @@ export function buildVkModalPlatePayload(
       brightness,
       shimmerMix,
       bloomSec,
+      ...(typeof spec.washDecaySec === 'number' && Number.isFinite(spec.washDecaySec)
+        ? { washDecaySec: clamp(spec.washDecaySec, 0.015, 1.5) }
+        : {}),
+      ...(typeof spec.sizzleDecaySec === 'number' && Number.isFinite(spec.sizzleDecaySec)
+        ? { sizzleDecaySec: clamp(spec.sizzleDecaySec, 0.010, 0.8) }
+        : {}),
+      ...(typeof spec.airRolloffHz === 'number' && Number.isFinite(spec.airRolloffHz)
+        ? { airRolloffHz: clamp(spec.airRolloffHz, 5000, 18000) }
+        : {}),
+      ...(typeof spec.stickAttackGain === 'number' && Number.isFinite(spec.stickAttackGain)
+        ? { stickAttackGain: clamp(spec.stickAttackGain, 0, 2.0) }
+        : {}),
       pan: opts?.pan,
       distanceGain: opts?.distanceGain,
       airLowpassHz: opts?.airLowpassHz,

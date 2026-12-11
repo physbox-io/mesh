@@ -264,6 +264,11 @@ export interface MeshVstNonlinearPlate {
   pitch_glide_cents: number;
   shimmer_mix: number;
   arch_ratio: number;
+  wash_decay_sec: number;
+  sizzle_decay_sec: number;
+  air_rolloff_hz: number;
+  stick_attack_gain: number;
+  bronze_damping: number;
 }
 
 export interface MeshVstRimSingingMode {
@@ -1545,6 +1550,11 @@ function buildModalPercussionPreset(
           pitch_glide_cents: roundTo(clamp(finite(np.pitchGlideCents, 25), -200, 200), 1),
           shimmer_mix: roundTo(clamp(finite(np.shimmerMix, 0.35), 0, 1), 3),
           arch_ratio: roundTo(clamp(finite(np.archRatio, 0), 0, 2), 3),
+          wash_decay_sec: roundTo(clamp(finite(np.washDecaySec, 0.42), 0.015, 1.5), 3),
+          sizzle_decay_sec: roundTo(clamp(finite(np.sizzleDecaySec, 0.22), 0.010, 0.8), 3),
+          air_rolloff_hz: roundTo(clamp(finite(np.airRolloffHz, 11600), 5000, 18000), 1),
+          stick_attack_gain: roundTo(clamp(finite(np.stickAttackGain, 1.0), 0, 2.0), 3),
+          bronze_damping: roundTo(clamp(finite(np.bronzeDamping, 1.0), 0.4, 25.0), 3),
         }
       : null;
 
