@@ -200,7 +200,7 @@ export function computeHighResBodyIrSignature(
       ? 'bridge'
       : 'center';
   return [
-    'hr-stereo-v1',
+    'hr-stereo-v3',
     hostSig,
     `${hostMat.modulusGPa.toFixed(3)}:${hostMat.density.toFixed(0)}:${hostMat.qualityQ.toFixed(0)}:o${rOrtho.toFixed(2)}`,
     bridgeSig,
@@ -850,7 +850,7 @@ function finalizeStereoIr(
   rawMicRight: Float32Array,
   rawBridgeVel: Float32Array,
 ): VibroAcousticIRResult | null {
-  const { nSteps, nOutSamples, simRate, substepsPerOutSample, dt, hasHollowCavity, signature } = grid;
+  const { nSteps, nOutSamples, simRate, substepsPerOutSample, dt, h, hasHollowCavity, signature } = grid;
   const rateScale = 24000 / simRate;
   const pulseLen = Math.max(6, Math.round(6 * (simRate / 24000)));
   const velPotPole = Math.pow(0.985, rateScale);
@@ -858,8 +858,9 @@ function finalizeStereoIr(
   const accelRateScale = simRate / 24000;
   const hpBridgeAlpha = 1 - Math.pow(1 - 0.24, rateScale);
   const sheenStartStep = pulseLen + Math.round(2 * accelRateScale);
-  const airPMicW = hasHollowCavity ? 0.35 : 0.48;
-  const airVelPotW = hasHollowCavity ? 0.86 : 0.72;
+  // Balanced direct pressure + velocity potential (avoids excessive +15 dB 60-300 Hz integrator mud on large plates)
+  const airPMicW = hasHollowCavity ? 0.62 : 0.68;
+  const airVelPotW = hasHollowCavity ? 0.42 : 0.38;
 
   const irAirL = new Float32Array(nSteps);
   const irAirR = new Float32Array(nSteps);
@@ -924,12 +925,52 @@ function finalizeStereoIr(
     sumSqSolid += yS * yS;
   }
 
+  // Far-field M/S low-frequency phase coherence (< 780 Hz):
+  // Near-field virtual mics placed on opposite sides of a large soundboard can straddle an antisymmetric
+  // bending nodal line and produce anti-phase L/R bass/low-mids (LR < 0). Real acoustic far-field miking is
+  // strongly phase-coherent below ~600 Hz while retaining 3D stereo decorrelation in the upper mids/treble.
+  const lfAlpha = 1 - Math.exp((-2 * Math.PI * 780) / simRate);
+  const lpL = new Float32Array(nSteps);
+  const lpR = new Float32Array(nSteps);
+  let sLpL = 0;
+  let sLpR = 0;
+  let lfDot = 0;
+  for (let i = 0; i < nSteps; i++) {
+    sLpL += lfAlpha * (irAirL[i] - sLpL);
+    sLpR += lfAlpha * (irAirR[i] - sLpR);
+    lpL[i] = sLpL;
+    lpR[i] = sLpR;
+    lfDot += sLpL * sLpR;
+  }
+  const lfSign = lfDot < 0 ? -1 : 1;
+  sumSqAirL = 0;
+  sumSqAirR = 0;
+  for (let i = 0; i < nSteps; i++) {
+    const hiL = irAirL[i] - lpL[i];
+    const hiR = irAirR[i] - lpR[i];
+    const aLpR = lpR[i] * lfSign;
+    const midLp = 0.5 * (lpL[i] + aLpR);
+    const sideLp = 0.5 * (lpL[i] - aLpR) * 0.25;
+    const yL = midLp + sideLp + hiL;
+    const yR = midLp - sideLp + hiR;
+    irAirL[i] = yL;
+    irAirR[i] = yR;
+    sumSqAirL += yL * yL;
+    sumSqAirR += yR * yR;
+  }
+
   const meanSumSqAir = 0.5 * (sumSqAirL + sumSqAirR);
   const rawRmsPa = Math.sqrt(meanSumSqAir / Math.max(1, nSteps));
   const airL2 = Math.sqrt(meanSumSqAir);
   const solidL2 = Math.sqrt(sumSqSolid);
-  const scaleAir = airL2 > 1e-14 ? 0.88 / airL2 : 0;
-  const solidBlend = hasHollowCavity ? 0.14 : 0.24;
+  const scaleAir = airL2 > 1e-14 ? 0.82 / airL2 : 0;
+  // On large soundboards (h > 10 mm, e.g. 1.5 m concert grand on GPU), the 3D air voxel grid rolls off above ~2 kHz.
+  // Blend more of the bridge's own 3D plate acceleration (`irSolid`) on GPU grids, while capping CPU coarse grids
+  // (h > 30 mm) so coarse-grid plate aliasing at ~1.9 kHz never creates a narrow resonant spike.
+  const coarseVoxelBoost = h <= 0.032
+    ? Math.max(0, Math.min(0.22, (h - 0.010) * 14.0))
+    : 0.06;
+  const solidBlend = (hasHollowCavity ? 0.20 : 0.26) + coarseVoxelBoost;
   const scaleSolid = solidL2 > 1e-14 ? (airL2 > 1e-14 ? solidBlend : 0.84) / solidL2 : 0;
 
   const mixL = new Float32Array(nSteps);
@@ -938,6 +979,23 @@ function finalizeStereoIr(
     const sTerm = irSolid[i] * scaleSolid;
     mixL[i] = irAirL[i] * scaleAir + sTerm;
     mixR[i] = irAirR[i] * scaleAir + sTerm;
+  }
+
+  // Sub-voxel HF direct radiation compensation for large bodies (h > 12 mm):
+  // Adds a gentle, minimum-phase >2.4 kHz direct bridge radiation component at the bridge arrival step
+  // so 3-8 kHz string partials aren't brick-walled by the coarse 3D FDTD voxel spacing.
+  if (h > 0.012 && sheenStartStep < nSteps - 8) {
+    const hfWeight = Math.min(0.14, (h - 0.012) * 10.0);
+    const hpPole = Math.exp((-2 * Math.PI * 2400) / simRate);
+    let hpState = 0;
+    const hfLen = Math.min(nSteps - sheenStartStep, Math.round(0.008 * simRate));
+    for (let k = 0; k < hfLen; k++) {
+      const imp = k === 0 ? 1.0 : 0.0;
+      hpState = hpPole * hpState + (1 - hpPole) * imp;
+      const hfSample = (imp - hpState) * hfWeight;
+      mixL[sheenStartStep + k] += hfSample;
+      mixR[sheenStartStep + k] += hfSample;
+    }
   }
 
   const irLeft = new Float32Array(new ArrayBuffer(nOutSamples * 4));

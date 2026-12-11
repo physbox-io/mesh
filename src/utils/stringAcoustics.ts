@@ -2394,13 +2394,16 @@ export function tuneStringToPitch(
 
   let tensionN = computeTension(diameterMm);
   const areaOf = (dMm: number) => Math.PI * Math.pow(dMm / 2000, 2);
-  const maxSafeStressPa = mat.ultimateStrengthMPa * 1e6 * 0.65;
+  // Real ASTM A228 piano music wire operates safely up to ~72-75% of ultimate tensile strength
+  const safeStressFrac = cur.material === 'steel' ? 0.75 : 0.65;
+  const maxSafeStressPa = mat.ultimateStrengthMPa * 1e6 * safeStressFrac;
 
+  const maxPracticalTensionN = cur.material === 'steel' ? 1200 : 180;
   if (
     tensionN <= 0 ||
     tensionN / areaOf(diameterMm) > maxSafeStressPa ||
     tensionN < 12 ||
-    tensionN > 140
+    tensionN > maxPracticalTensionN
   ) {
     const targetT = Math.min(85, Math.max(18, lengthM < 0.22 ? 220 * lengthM : 48));
     const idealMu = targetT / (4 * lengthM * lengthM * safeTargetHz * safeTargetHz);
@@ -2413,7 +2416,7 @@ export function tuneStringToPitch(
     }
   }
 
-  const cleanTension = +Math.max(2, Math.min(280, tensionN)).toFixed(2);
+  const cleanTension = +Math.max(2, Math.min(1400, tensionN)).toFixed(2);
   const kTransverse = +(4 * cleanTension / lengthM).toFixed(1);
   const visRadiusM = +Math.max(0.0009, (diameterMm / 2000) * 1.8).toFixed(5);
 

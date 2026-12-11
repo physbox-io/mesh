@@ -113,7 +113,7 @@ function tabIdentity(): { sessionId: string; label: string; href: string; starte
 
 /** Every command but the machine ones, by name; the modules under ./mcp each add a family. */
 const COMMANDS: McpCommands = {
-  ...sceneCommands,
+  ...sceneCommands, // includes RECORD_AUDIO & EXPORT_VST
   ...proceduralCommands,
   ...profileCommands,
   ...garmentCommands,

@@ -55,6 +55,7 @@ import { prewarmSceneAcousticIRs, waitForPendingAcousticBakes } from '../../stor
 import { unlockAudioContext } from '../../utils/modalAudio';
 import { getSharedAcousticCaptureNode } from '../../utils/modalAudioWorklet';
 import { captureSharedAudioOutput, type WavSampleFormat } from '../../utils/audioCapture';
+import { buildMeshVstPreset } from '../../utils/vstExporter';
 import { settleScene } from './settleScene';
 import { withUniqueRawIds } from '../../utils/uniqueNames';
 import { scriptWarnings } from '../../utils/scriptCheck';
@@ -282,6 +283,34 @@ export const sceneCommands: McpCommands = {
     // opening frame that build had just recorded.
     store.resetSimulation();
     return { ok: true };
+  },
+  EXPORT_VST: async (msg) => {
+    try {
+      const soundStore = useSoundStore.getState();
+      const prevSound = soundStore.soundEnabled;
+      if (!prevSound) soundStore.setSoundEnabled(true);
+      try {
+        prewarmSceneAcousticIRs(useStore.getState().sceneGraph.nodes, true);
+        await waitForPendingAcousticBakes();
+      } finally {
+        if (!prevSound) useSoundStore.getState().setSoundEnabled(false);
+      }
+      const res = buildMeshVstPreset(useStore.getState().sceneGraph, {
+        name: typeof msg.name === 'string' ? msg.name : undefined,
+        nodeId: typeof msg.nodeId === 'string' ? msg.nodeId : undefined,
+        includeBodyIr: msg.includeBodyIr !== false,
+      });
+      return {
+        ok: true,
+        filename: res.filename,
+        bytes: res.json.length,
+        hasStereoIr: Boolean(res.preset.body_ir?.right_f32_base64),
+        irSignature: res.preset.body_ir?.signature ?? null,
+        json: res.json,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   },
   RECORD_AUDIO: async (msg, { store }) => {
     if (audioCaptureInFlight) {

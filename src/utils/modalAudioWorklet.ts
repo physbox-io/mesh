@@ -2514,9 +2514,9 @@ export function postWorkletPluckTrigger(
   const isSlotRinging = now < slot.expiresAtTime;
   const hasIr = !!(wantIr && slot.bodyConvolver);
   const isHammer = payload.excitationType === 'hammer';
-  // Real piano radiates ~95% through the spruce soundboard (eliminates raw dry-wire plucky edge!)
-  const targetWet = hasIr ? (isHammer ? 1.48 : 1.55) : 0;
-  const targetDry = hasIr ? (isHammer ? 0.08 : 0.35) : 0.92;
+  // Real piano radiates ~86% through the spruce soundboard + ~14% direct upper-register clarity
+  const targetWet = hasIr ? (isHammer ? 1.38 : 1.55) : 0;
+  const targetDry = hasIr ? (isHammer ? 0.22 : 0.35) : 0.92;
   cancelParamHold(slot.wetBodyGain.gain, now);
   cancelParamHold(slot.dryWireGain.gain, now);
   if (isSlotRinging && typeof slot.wetBodyGain.gain.setTargetAtTime === 'function') {
@@ -2530,7 +2530,7 @@ export function postWorkletPluckTrigger(
   const pitchHz = clampAudioFreq(ctx, payload.pitchHz, 220, 28);
   const bright = safeClamp(payload.materialBrightness, 0.78, 0.15, 1.0);
   const lpHz = isHammer
-    ? clampAudioFreq(ctx, 4200 + bright * 4200, 7400, 300)
+    ? clampAudioFreq(ctx, 5500 + bright * 6500, 10600, 300)
     : clampAudioFreq(ctx, 4200 + bright * 9500, 11000, 300);
   cancelParamHold(slot.pluckLowpass.frequency, now);
   if (isSlotRinging && typeof slot.pluckLowpass.frequency.setTargetAtTime === 'function') {

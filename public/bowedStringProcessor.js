@@ -193,10 +193,11 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.hammerActive = false;
     this.hammerY = 0;
     this.hammerV = 0;
+    this.hammerV0 = 0.75;
     this.stringStrikeY = 0;
     this.hammerK = 0;
     this.hammerInvM = 0;
-    this.hammerP = 2.3;
+    this.hammerP = 2.75;
     this.hammerAlpha = 0.0004;
     this.hammerZ0 = 0.25;
     this.hammerMaxTicks = 0;
@@ -205,6 +206,9 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.knockDecay = 0.996;
     this.knockPhase = 0;
     this.knockInc = 0.01;
+    this.feltTransientEnv = 0;
+    this.feltTransientDecay = 0.99;
+    this.feltTransientLp = 0;
     this.rng = 0x51a7c3d9;
     this.reportedRunning = false;
 
@@ -647,7 +651,9 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       ? 0
       : explicitDroop > 0
         ? Math.min(0.25, explicitDroop)
-        : Math.min(0.14, 0.024 * vel * vel * droopScale);
+        : isHammer
+          ? Math.min(0.015, 0.0015 * vel * vel * droopScale)
+          : Math.min(0.14, 0.024 * vel * vel * droopScale);
     const e0 = vel * vel * beta * (1 - beta);
     const targetSq = (1 + initDroopFrac) * (1 + initDroopFrac) - 1;
     this.pluckDroopCoeff = e0 > 1e-9 ? targetSq / e0 : 0;
@@ -699,14 +705,16 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       const bloomSec = clampFinite(msg.soundboardBloomMs, 2.0, 45.0, 20.0) * 0.001;
       const knockGain = clampFinite(msg.hammerKnockGain, 0.0, 0.05, 0.007);
 
-      const massRatio = Math.max(0.35, Math.min(0.70, 0.52 * Math.pow(261.63 / Math.max(55, pitch), 0.16)));
+      const massRatio = Math.max(0.32, Math.min(0.68, 0.48 * Math.pow(261.63 / Math.max(55, pitch), 0.15)));
       const mHammer = Math.max(1e-5, mStringEff * massRatio);
-      const pExp = 2.45;
-      const v0 = Math.max(0.15, Math.min(2.6, vel * 1.10));
-      const trebleSoftBoost = Math.pow(Math.max(1.0, pitch / 261.63), 0.42);
+      // Real piano wool felt power-law stiffness (p ~ 2.75) yields strong velocity-dependent brightening:
+      // pp strikes have long, round contact (warm fundamental), ff strikes compress sharply (bright bite).
+      const pExp = 2.75;
+      const v0 = Math.max(0.14, Math.min(2.6, vel * 1.10));
+      const regCurve = Math.pow(Math.max(55, pitch) / 261.63, 0.28);
       const targetTau = Math.max(
-        0.00075,
-        Math.min(0.0055, (0.28 / feltHardness) * periodSec * trebleSoftBoost * Math.pow(0.75 / v0, 0.21)),
+        0.00028,
+        Math.min(0.0040, (0.21 / feltHardness) * periodSec * regCurve * Math.pow(0.68 / v0, 0.44)),
       );
       // Solve K = m * (3.1 / targetTau)^(p+1) * v0^(1-p)
       const kFelt = mHammer * Math.pow(3.1 / targetTau, pExp + 1) * Math.pow(v0, 1 - pExp);
@@ -714,6 +722,7 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       this.hammerActive = true;
       this.hammerY = 0;
       this.hammerV = v0;
+      this.hammerV0 = v0;
       this.stringStrikeY = 0;
       this.hammerK = kFelt;
       this.hammerInvM = 1 / mHammer;
@@ -722,13 +731,16 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       this.hammerZ0 = z0Eff;
       this.hammerTicks = 0;
       this.hammerMaxTicks = Math.round(0.015 * osRate);
-      // Subtle warm wooden soundboard thump (~18 ms decay, VST-adjustable via hammerKnockGain)
+      // Warm wooden soundboard thump (~16 ms) + crisp broadband felt-on-wire attack transient (~3.5 ms)
       this.knockEnv = vel * knockGain;
-      this.knockDecay = Math.exp(-1 / (0.018 * osRate));
+      this.knockDecay = Math.exp(-1 / (0.016 * osRate));
       this.knockPhase = 0;
       this.knockInc = (2 * Math.PI * (115 + 0.12 * Math.min(600, pitch))) / osRate;
+      this.feltTransientEnv = Math.pow(Math.max(0, vel), 1.55) * (knockGain * 3.8) * Math.min(1.6, 0.7 + feltHardness * 0.5);
+      this.feltTransientDecay = Math.exp(-1 / (0.0038 * osRate));
+      this.feltTransientLp = 0;
       if (!isSameNoteRestrike) {
-        // Real concert-grand spruce soundboard modal bloom (VST-adjustable via soundboardBloomMs)
+        // Spruce soundboard bloom window (preserves crisp t=0..4ms hammer attack via partial floor)
         this.pluckRampLen = Math.max(24, Math.round(bloomSec * sr));
         this.bridgeLp = 0;
         this.dispX1 = this.dispY1 = 0;
@@ -1165,21 +1177,31 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         const vh = vbIn + vnIn;
         let dv = 0;
         if (this.isHammerMode && this.hammerActive) {
-          const delta = this.hammerY - this.stringStrikeY;
-          if (delta > 0) {
-            const dDelta = this.hammerV - vh;
-            const lossTerm = Math.max(0.15, Math.min(2.2, 1 + this.hammerAlpha * dDelta));
-            let fH = this.hammerK * Math.pow(delta, this.hammerP) * lossTerm;
-            // Energy-safe force ceiling prevents numerical overshoot on extreme strikes at 96 kHz
-            const maxF = 1.8 * this.hammerZ0 * (Math.abs(this.hammerV) + Math.abs(vh) + 0.5);
-            if (fH > maxF) fH = maxF;
-            dv = fH / (2 * this.hammerZ0);
-            this.hammerV -= fH * this.hammerInvM * dtOs;
+          // 4x sub-stepped 1-DOF Hunt-Crossley felt ODE during the ~1-3 ms contact window:
+          // prevents peak-force clipping on loud ff strikes while costing zero steady-state CPU.
+          const subDt = dtOs * 0.25;
+          const maxF = 14.0 * this.hammerZ0 * (this.hammerV0 + 0.5);
+          let dvSum = 0;
+          let lastDelta = this.hammerY - this.stringStrikeY;
+          for (let sub = 0; sub < 4; sub++) {
+            const delta = this.hammerY - this.stringStrikeY;
+            lastDelta = delta;
+            let subDv = 0;
+            if (delta > 0) {
+              const dDelta = this.hammerV - vh;
+              const lossTerm = Math.max(0.15, Math.min(2.2, 1 + this.hammerAlpha * dDelta));
+              let fH = this.hammerK * Math.pow(delta, this.hammerP) * lossTerm;
+              if (fH > maxF) fH = maxF;
+              subDv = fH / (2 * this.hammerZ0);
+              this.hammerV -= fH * this.hammerInvM * subDt;
+            }
+            this.hammerY += this.hammerV * subDt;
+            this.stringStrikeY = this.stringStrikeY * 0.9999 + (vh + subDv) * subDt;
+            dvSum += subDv;
           }
-          this.hammerY += this.hammerV * dtOs;
-          this.stringStrikeY = this.stringStrikeY * 0.9996 + (vh + dv) * dtOs;
+          dv = dvSum * 0.25;
           this.hammerTicks++;
-          if ((delta < -1e-5 && this.hammerV < 0 && this.hammerTicks > 24) || this.hammerTicks >= this.hammerMaxTicks) {
+          if ((lastDelta < -1e-5 && this.hammerV < 0 && this.hammerTicks > 24) || this.hammerTicks >= this.hammerMaxTicks) {
             this.hammerActive = false;
           }
         }
@@ -1195,7 +1217,8 @@ class BowedStringProcessor extends AudioWorkletProcessor {
           pluckEnergy += energyAlpha * (instE - pluckEnergy);
 
           // Unilateral fretboard / fingerboard contact buzz when downward vertical displacement exceeds actionHeightMm
-          if (actionHeightMm < 15.0) {
+          // (never applied to hammered pianos, which have no fretboard!)
+          if (!this.isHammerMode && actionHeightMm < 15.0) {
             fretDisp = fretLeak * fretDisp + vh * fretDispScale;
             if (fretDisp < -actionHeightMm) {
               const penetration = -actionHeightMm - fretDisp;
@@ -1248,6 +1271,13 @@ class BowedStringProcessor extends AudioWorkletProcessor {
           this.knockPhase += this.knockInc;
           this.knockEnv *= this.knockDecay;
         }
+        if (this.feltTransientEnv > 1e-5) {
+          // Band-limited felt-on-string crisp attack transient (~2-6 kHz) that gives mf/ff strikes tactile immediacy
+          const rawN = this.nextNoise();
+          this.feltTransientLp += 0.42 * (rawN - this.feltTransientLp);
+          knockSample += this.feltTransientEnv * (this.feltTransientLp - 0.35 * rawN * 0.25);
+          this.feltTransientEnv *= this.feltTransientDecay;
+        }
         const rawBridge = isPluckMode
           ? (this.isHammerMode
             ? (vAtBridge + 0.56 * vpIn) * 0.62 + knockSample
@@ -1275,7 +1305,15 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       // C^1-continuous soft-knee safety guard: exact unity up to 0.65, smooth asymptote at 0.90 (never > 1.0)
       let sampleOut = absS > 0.65 ? Math.sign(dcOut) * (0.65 + 0.25 * Math.tanh((absS - 0.65) / 0.25)) : dcOut;
       if (isPluckMode && pluckRampPos < pluckRampLen) {
-        sampleOut *= 0.5 - 0.5 * Math.cos((Math.PI * pluckRampPos) / pluckRampLen);
+        if (this.isHammerMode) {
+          // Short 1.5 ms anti-click onset + gentle soundboard bloom floor (0.45 -> 1.0) so crisp hammer attack is never muted
+          const clickLen = Math.max(12, Math.round(0.0015 * sampleRate));
+          const clickEnv = pluckRampPos < clickLen ? 0.5 - 0.5 * Math.cos((Math.PI * pluckRampPos) / clickLen) : 1.0;
+          const bloomEnv = 0.45 + 0.55 * (0.5 - 0.5 * Math.cos((Math.PI * pluckRampPos) / pluckRampLen));
+          sampleOut *= clickEnv * bloomEnv;
+        } else {
+          sampleOut *= 0.5 - 0.5 * Math.cos((Math.PI * pluckRampPos) / pluckRampLen);
+        }
         pluckRampPos++;
       }
       if (prevTail !== 0) {

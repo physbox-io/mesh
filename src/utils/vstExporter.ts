@@ -1269,11 +1269,13 @@ function buildPluckedStringPreset(
         wave_impedance_z0: roundTo(Math.max(0.01, finite(wg.waveImpedanceZ0, ev.waveImpedanceZ0)), 4),
         pitch_droop_frac: roundTo(clamp(finite(wg.pitchDroopFrac, 0), 0, 0.15), 5),
         pitch_droop_scale: roundTo(clamp(finite(wg.pitchDroopScale, 1.0), 0, 4.0), 3),
-        action_height_mm: roundTo(clamp(finite(wg.actionHeightMm, spec.actionHeightMm ?? 3.5), 0.2, 20), 2),
+        action_height_mm: isHammered
+          ? 20
+          : roundTo(clamp(finite(wg.actionHeightMm, spec.actionHeightMm ?? 3.5), 0.2, 20), 2),
         pick_width_frac: roundTo(clamp(finite(wg.pickWidthFrac, 0.04), 0.005, 0.25), 4),
         radiation_gain: roundTo(clamp(finite(wg.radiationGain, 1.0), 0.1, 4.0), 3),
         unison_detune_cents: roundTo(
-          clamp(finite(wg.unisonDetuneCents ?? spec.unisonDetuneCents, isHammered ? 1.6 : 2.4), 0, 15),
+          clamp(finite(wg.unisonDetuneCents ?? spec.unisonDetuneCents, 2.4), 0, 15),
           2,
         ),
         sympathetic_resonance: roundTo(
@@ -1283,21 +1285,23 @@ function buildPluckedStringPreset(
         hammer_contact_sec:
           wg.hammerContactSec != null && Number.isFinite(wg.hammerContactSec)
             ? roundTo(wg.hammerContactSec, 6)
-            : null,
+            : isHammered
+              ? 0.002
+              : null,
         felt_hardness:
-          (wg.feltHardness ?? spec.feltHardness) != null
+          (wg.feltHardness ?? spec.feltHardness) != null || isHammered
             ? roundTo(clamp(finite(wg.feltHardness ?? spec.feltHardness, 1.0), 0.3, 2.2), 3)
             : null,
         felt_hysteresis:
-          (wg.feltHysteresis ?? spec.feltHysteresis) != null
+          (wg.feltHysteresis ?? spec.feltHysteresis) != null || isHammered
             ? roundTo(clamp(finite(wg.feltHysteresis ?? spec.feltHysteresis, 0.0005), 0, 0.003), 6)
             : null,
         soundboard_bloom_ms:
-          (wg.soundboardBloomMs ?? spec.soundboardBloomMs) != null
+          (wg.soundboardBloomMs ?? spec.soundboardBloomMs) != null || isHammered
             ? roundTo(clamp(finite(wg.soundboardBloomMs ?? spec.soundboardBloomMs, 20), 2, 45), 2)
             : null,
         hammer_knock_gain:
-          (wg.hammerKnockGain ?? spec.hammerKnockGain) != null
+          (wg.hammerKnockGain ?? spec.hammerKnockGain) != null || isHammered
             ? roundTo(clamp(finite(wg.hammerKnockGain ?? spec.hammerKnockGain, 0.007), 0, 0.05), 4)
             : null,
       }

@@ -38,3 +38,9 @@ scripts/clothGpuBench/contact.js
 scripts/clothGpuBench/substep.js
 scripts/clothGpuBench/cloth.js
 scripts/clothGpuBench/accept.js
+
+# Local working notes
+CLOTH_GENERIC_TODO.md
+
+# Local Python DSP / analysis virtual environment
+.venv/
