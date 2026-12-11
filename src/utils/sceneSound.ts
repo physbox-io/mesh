@@ -18,7 +18,8 @@ export function sceneHasInstruments(nodes: readonly SceneNode[] | null | undefin
       n.nonlinearPlate ||
       n.resonatorTube ||
       n.acousticBow ||
-      (n.deformMaterial === 'glass' && (n.geoms ?? []).some((g) => g.type === 'mesh' && g.role !== 'visual'))
+      (n.deformMaterial === 'glass' && (n.geoms ?? []).some((g) => g.type === 'mesh' && g.role !== 'visual')) ||
+      ((n.deformMaterial === 'softMetal' || n.deformMaterial === 'steel') && /(?:^|_)chime(?:_|$)/i.test(n.id))
     ) {
       return true;
     }
