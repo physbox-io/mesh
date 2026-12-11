@@ -2339,6 +2339,30 @@ export function ensureTautStringJointAndContact(node: SceneNode): SceneNode {
 }
 
 /**
+ * Lightweight geometric-only span lookup for `tuneStringToPitch`.
+ * Computes the exact `vibratingSpanFraction` from physical bridge/nut support
+ * WITHOUT triggering synchronous CPU FDTD or async WebGPU stereo IR bakes
+ * (critical so preset module initialization and pitch-tuning never bake IRs).
+ */
+function resolveStringVibratingSpanFraction(
+  node: SceneNode,
+  sceneNodes?: SceneNode[],
+): number {
+  const spec = node.acousticString;
+  if (!spec || !sceneNodes?.length) return 1.0;
+
+  const resonatorNode = resolveResonatorHost(node, sceneNodes);
+  if (!resonatorNode) return 1.0;
+
+  const cacheKey = buildCoupledSoundboxCacheKey(node, resonatorNode, sceneNodes);
+  const cached = coupledSoundboxCache.get(cacheKey);
+  if (cached) return cached.vibratingSpanFraction;
+
+  const support = measurePhysicalStringSupport(node, resonatorNode, sceneNodes);
+  return support.bridgeCoupling <= 0.02 ? 1.0 : support.vibratingSpanFraction;
+}
+
+/**
  * Tunes a taut string node to `targetHz` via Mersenne + Fletcher stiff-string law:
  *   T = 4 * L_eff² * f_target² * μ - (π³ * E * r⁴) / (4 * L_eff²)
  * accounting for coupled `vibratingSpanFraction` when `sceneNodes` is supplied, automatically
@@ -2355,8 +2379,7 @@ export function tuneStringToPitch(
   const mat = resolveStringMaterial(cur.material);
   const seededNode: SceneNode = node.acousticString ? node : { ...node, acousticString: cur };
 
-  const coupled = sceneNodes?.length ? resolveCoupledSoundboxAndSpan(seededNode, sceneNodes) : null;
-  const spanFrac = coupled ? coupled.vibratingSpanFraction : 1.0;
+  const spanFrac = sceneNodes?.length ? resolveStringVibratingSpanFraction(seededNode, sceneNodes) : 1.0;
   const lengthM = Math.max(0.02, measureStringLengthM(seededNode) * spanFrac);
   const E = mat.modulusGPa * 1e9;
 
