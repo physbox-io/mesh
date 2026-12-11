@@ -235,7 +235,7 @@ describe('Live WebGPU Stereo IR Hot-Swap & Baking Status', () => {
       const evalFrame1 = evaluateTautString(stringNode, sceneNodes);
       expect(evalFrame1).not.toBeNull();
       expect(evalFrame1!.profile.bodyIr).not.toBeNull();
-      expect(evalFrame1!.profile.bodyIrSig).not.toContain('hr-stereo-v1');
+      expect(evalFrame1!.profile.bodyIrSig).not.toContain('hr-stereo-v3');
       expect(evalFrame1!.profile.bodyIrRight ?? null).toBeNull();
 
       // Bowed string voice on frame 1 also hits the same cached CPU IR
@@ -271,7 +271,7 @@ describe('Live WebGPU Stereo IR Hot-Swap & Baking Status', () => {
       // seamlessly return the hot-swapped 2-channel stereo IR from coupledSoundboxCache
       const evalFrame2 = evaluateTautString(stringNode, sceneNodes);
       expect(evalFrame2).not.toBeNull();
-      expect(evalFrame2!.profile.bodyIrSig).toContain('hr-stereo-v1');
+      expect(evalFrame2!.profile.bodyIrSig).toContain('hr-stereo-v3');
       expect(evalFrame2!.profile.bodyIr).toBe(hotSwaps[0].vibroIr.irLeft);
       expect(evalFrame2!.profile.bodyIrRight).toBe(hotSwaps[0].vibroIr.irRight);
 
@@ -282,7 +282,7 @@ describe('Live WebGPU Stereo IR Hot-Swap & Baking Status', () => {
         bowForceN: 1.2,
         bowBeta: 0.12,
       });
-      expect(bowedFrame2.bodyIrSig).toContain('hr-stereo-v1');
+      expect(bowedFrame2.bodyIrSig).toContain('hr-stereo-v3');
       expect(bowedFrame2.bodyIr).toBe(hotSwaps[0].vibroIr.irLeft);
       expect(bowedFrame2.bodyIrRight).toBe(hotSwaps[0].vibroIr.irRight);
     } finally {
@@ -315,14 +315,14 @@ describe('Live WebGPU Stereo IR Hot-Swap & Baking Status', () => {
       const v1 = makeCoupledStringAndSoundbox({ sculptVersion: 1, portOffsetX: 0.03 });
       const evalV1 = evaluateTautString(v1.stringNode, v1.sceneNodes);
       expect(evalV1).not.toBeNull();
-      expect(evalV1!.profile.bodyIrSig).not.toContain('hr-stereo-v1');
+      expect(evalV1!.profile.bodyIrSig).not.toContain('hr-stereo-v3');
 
       // Before v1 finishes, user sculpts an f-hole (Geometry v2 supersedes v1 for the same stringNode.id)
       const v2 = makeCoupledStringAndSoundbox({ sculptVersion: 2, portOffsetX: 0.055 });
       const evalV2 = evaluateTautString(v2.stringNode, v2.sceneNodes);
       expect(evalV2).not.toBeNull();
       const v2CpuSig = evalV2!.profile.bodyIrSig;
-      expect(v2CpuSig).not.toContain('hr-stereo-v1');
+      expect(v2CpuSig).not.toContain('hr-stereo-v3');
 
       // Now let the stale v1 bake complete!
       // Note: both v1 and v2 share `initAcousticsGpuDevice()`'s singleton promise when gate1 resolves,
@@ -341,7 +341,7 @@ describe('Live WebGPU Stereo IR Hot-Swap & Baking Status', () => {
       // v2 must hold v2's own stereo IR (not v1's!)
       const evalV2After = evaluateTautString(v2.stringNode, v2.sceneNodes);
       expect(evalV2After).not.toBeNull();
-      expect(evalV2After!.profile.bodyIrSig).toContain('hr-stereo-v1');
+      expect(evalV2After!.profile.bodyIrSig).toContain('hr-stereo-v3');
       expect(evalV2After!.profile.bodyIrSig).toContain('|||2|0|1|');
       expect(evalV2After!.profile.bodyIrSig).toContain('0.055,0.02,0.036');
       expect(evalV2After!.profile.bodyIrSig).not.toContain('0.03,0.02,0.036');

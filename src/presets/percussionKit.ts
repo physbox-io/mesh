@@ -868,7 +868,7 @@ if (tLoop >= 0.90 && tLoop < 1.55) {
     name: 'Hickory Hi-Hat Drumstick',
     type: 'body',
     pos: [0.765, -0.255, 0.294],
-    deformMaterial: 'wood',
+    deformMaterial: 'hardwood',
     joints: [
       {
         name: 'hihat_stick_hinge',
