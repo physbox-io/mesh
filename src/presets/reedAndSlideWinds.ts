@@ -191,13 +191,15 @@ function generateTromboneBellSectionMesh() {
   const rInner: number[] = [];
 
   // 1. Slide-receiver gooseneck connecting the rear end of `inner_slide_bot` (-0.03, -0.016, -0.028)
-  //    smoothly back and across in Y to the rear tuning-bow entry (-0.26, +0.016, -0.028)
+  //    smoothly back and across in Y to the rear tuning-bow entry (-0.26, +0.078, -0.028)
+  const bellY = 0.078;
+  const bellZ = 0.096;
   const neckPts = 12;
   for (let i = 0; i < neckPts; i++) {
     const u = i / (neckPts - 1);
     const s = 0.5 - 0.5 * Math.cos(Math.PI * u); // smooth S-curve in Y
     const x = -0.03 - 0.23 * u;
-    const y = -0.016 + 0.032 * s;
+    const y = -0.016 + (bellY - -0.016) * s;
     const z = -0.028;
     spine.push([x, y, z]);
     const ri = 0.0062 + 0.0006 * u;
@@ -205,25 +207,25 @@ function generateTromboneBellSectionMesh() {
     rOuter.push(ri + 0.0012);
   }
 
-  // 2. Rear tuning bow (U-bend at x = -0.26..-0.335 m, y = +0.016 m) transitioning into forward bell branch
-  const bowPts = 14;
+  // 2. Rear tuning bow (U-bend at x = -0.26..-0.335 m, y = bellY) sweeping from z = -0.028 up to z = bellZ
+  const bowPts = 16;
   for (let i = 1; i < bowPts; i++) {
     const th = (i / (bowPts - 1)) * Math.PI; // 0 (bottom) -> pi (top)
     const x = -0.26 - 0.075 * Math.sin(th);
-    const z = -0.028 + 0.056 * (0.5 - 0.5 * Math.cos(th));
-    spine.push([x, 0.016, z]);
+    const z = -0.028 + (bellZ - -0.028) * (0.5 - 0.5 * Math.cos(th));
+    spine.push([x, bellY, z]);
     rInner.push(0.0068 + 0.0012 * (i / (bowPts - 1)));
     rOuter.push(0.0080 + 0.0012 * (i / (bowPts - 1)));
   }
 
-  // 3. Forward bell stem + exponential Bessel horn flare (x = -0.26 -> +0.26 m)
+  // 3. Forward bell stem + exponential Bessel horn flare (x = -0.26 -> +0.26 m) — cleanly clears slide tubes!
   const bellPts = 24;
   for (let i = 1; i <= bellPts; i++) {
     const u = i / bellPts;
     const x = -0.26 + 0.52 * u;
     const ri = 0.0080 + 0.014 * u + 0.080 * Math.pow(u, 3.2);
     const wall = 0.0012 + 0.0005 * u;
-    spine.push([x, 0.016, 0.028]);
+    spine.push([x, bellY, bellZ]);
     rInner.push(ri);
     rOuter.push(ri + wall);
   }
@@ -580,8 +582,8 @@ if (tCycle >= 8.0 && tCycle < 11.8) {
       { name: 'inner_slide_bot', type: 'cylinder', size: [0.0056, 0.235], pos: [0.205, -0.016, -0.028], euler: [0, 90, 0], rgba: [0.85, 0.87, 0.92, 1], role: 'visual' },
       // Structural brass cross-braces connecting inner slide, gooseneck, and bell stem
       { name: 'inner_slide_brace', type: 'capsule', fromto: [-0.022, -0.016, -0.028, -0.022, -0.016, 0.014], size: [0.0028], rgba: [0.90, 0.75, 0.28, 1], role: 'visual' },
-      { name: 'bell_neck_brace', type: 'capsule', fromto: [-0.03, -0.016, -0.028, -0.03, 0.016, 0.028], size: [0.0028], rgba: [0.90, 0.75, 0.28, 1], role: 'visual' },
-      { name: 'tuning_bow_brace', type: 'capsule', fromto: [-0.25, 0.016, -0.028, -0.25, 0.016, 0.028], size: [0.0028], rgba: [0.90, 0.75, 0.28, 1], role: 'visual' },
+      { name: 'bell_neck_brace', type: 'capsule', fromto: [-0.03, -0.016, -0.028, -0.03, 0.078, 0.096], size: [0.0028], rgba: [0.90, 0.75, 0.28, 1], role: 'visual' },
+      { name: 'tuning_bow_brace', type: 'capsule', fromto: [-0.25, 0.078, -0.028, -0.25, 0.078, 0.096], size: [0.0028], rgba: [0.90, 0.75, 0.28, 1], role: 'visual' },
       // Brass mouthpiece cup & shank seated flush into upper inner slide at x = -0.03
       { name: 'mp_cup', type: 'cylinder', size: [0.0145, 0.012], pos: [-0.068, -0.016, 0.014], euler: [0, 90, 0], rgba: [0.90, 0.92, 0.96, 1], role: 'acoustic' },
       { name: 'mp_shank', type: 'cylinder', size: [0.0062, 0.018], pos: [-0.045, -0.016, 0.014], euler: [0, 90, 0], rgba: [0.90, 0.92, 0.96, 1], role: 'acoustic' },
