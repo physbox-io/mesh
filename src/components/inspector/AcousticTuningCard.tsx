@@ -391,6 +391,8 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
         vibratoDepth: windSpec.vibratoDepth,
         reedStiffness: windSpec.reedStiffness,
         breathSmoothingMs: windSpec.breathSmoothingMs,
+        freeReedBendCents: windSpec.freeReedBendCents,
+        doubleReedNasality: windSpec.doubleReedNasality,
         shunts: windBore.toneholes
           .filter((t) => t.openAmount > 0.05)
           .map((t) => ({ cell: t.cellIndex, coeff: t.shuntCoeff * t.openAmount })),
@@ -765,12 +767,18 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
             title="0 kPa is silent until a script, bellows or ambient wind drives it; above 0 it sounds continuously on Play."
             onChange={(v) => patchWind({ breathKPa: v })}
           />
-          <Slider
-            label={windSpec.exciter === 'flap_valve' ? 'Flap frequency' : 'Embouchure / lip tension'}
+          <TypeableSlider
+            label={
+              windSpec.exciter === 'flap_valve'
+                ? 'Flap frequency'
+                : windSpec.exciter === 'free_reed'
+                  ? 'Reed tongue pitch'
+                  : 'Embouchure / lip tension'
+            }
             value={windSpec.embouchureHz}
-            shown={`${windSpec.embouchureHz.toFixed(0)} Hz`}
-            min={windSpec.exciter === 'flap_valve' ? 24 : 120}
-            max={windSpec.exciter === 'flap_valve' ? 320 : 1100}
+            unit="Hz"
+            min={windSpec.exciter === 'flap_valve' ? 24 : 80}
+            max={windSpec.exciter === 'flap_valve' ? 320 : 1600}
             step={windSpec.exciter === 'flap_valve' ? 1 : 5}
             accent="accent-sky-500"
             onChange={(v) => patchWind({ embouchureHz: v })}
@@ -780,33 +788,32 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
               VST Voicing
             </summary>
             <div className="flex flex-col gap-1.5 pt-1.5">
-              <Slider
+              <TypeableSlider
                 label="Vibrato rate"
                 value={windSpec.vibratoRateHz ?? 5.05}
-                shown={`${(windSpec.vibratoRateHz ?? 5.05).toFixed(2)} Hz`}
+                unit="Hz"
                 min={0.5}
                 max={10}
                 step={0.05}
                 accent="accent-sky-500"
                 onChange={(v) => patchWind({ vibratoRateHz: v })}
               />
-              <Slider
+              <TypeableSlider
                 label="Vibrato depth"
                 title="Performer breath vibrato depth (0 = straight tone)"
                 value={windSpec.vibratoDepth ?? 0.014}
-                shown={`${((windSpec.vibratoDepth ?? 0.014) * 100).toFixed(1)}%`}
                 min={0}
                 max={0.06}
                 step={0.001}
                 accent="accent-sky-500"
                 onChange={(v) => patchWind({ vibratoDepth: v })}
               />
-              {windSpec.exciter === 'reed' && (
-                <Slider
+              {(windSpec.exciter === 'reed' || windSpec.exciter === 'double_reed') && (
+                <TypeableSlider
                   label="Reed stiffness"
                   title="Cane reed strength (1.0 = medium; <1 soft, >1 hard)"
                   value={windSpec.reedStiffness ?? 1.0}
-                  shown={`${(windSpec.reedStiffness ?? 1.0).toFixed(2)}×`}
+                  unit="×"
                   min={0.5}
                   max={2.0}
                   step={0.05}
@@ -814,11 +821,37 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
                   onChange={(v) => patchWind({ reedStiffness: v })}
                 />
               )}
-              <Slider
+              {windSpec.exciter === 'double_reed' && (
+                <TypeableSlider
+                  label="Double-reed nasality"
+                  title="Nasal double-reed formant prominence (<1 darker bassoon, >1 brighter oboe)"
+                  value={windSpec.doubleReedNasality ?? 1.0}
+                  unit="×"
+                  min={0.3}
+                  max={2.0}
+                  step={0.05}
+                  accent="accent-sky-500"
+                  onChange={(v) => patchWind({ doubleReedNasality: v })}
+                />
+              )}
+              {windSpec.exciter === 'free_reed' && (
+                <TypeableSlider
+                  label="Free-reed bend"
+                  title="Maximum breath-pressure pitch bend in cents (0..300 ¢)"
+                  value={windSpec.freeReedBendCents ?? 120}
+                  unit="¢"
+                  min={0}
+                  max={300}
+                  step={5}
+                  accent="accent-sky-500"
+                  onChange={(v) => patchWind({ freeReedBendCents: v })}
+                />
+              )}
+              <TypeableSlider
                 label="Breath smoothing"
                 title="Tonguing / legato breath attack & release time (ms)"
                 value={windSpec.breathSmoothingMs ?? 14}
-                shown={`${(windSpec.breathSmoothingMs ?? 14).toFixed(0)} ms`}
+                unit="ms"
                 min={3}
                 max={60}
                 step={1}

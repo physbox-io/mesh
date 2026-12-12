@@ -82,6 +82,8 @@ export interface WorkletWindVoicePayload {
   vibratoDepth?: number;
   reedStiffness?: number;
   breathSmoothingMs?: number;
+  freeReedBendCents?: number;
+  doubleReedNasality?: number;
   bodyIr?: Float32Array<ArrayBuffer> | null;
   bodyIrRight?: Float32Array<ArrayBuffer> | null;
   bodyIrSig?: string;
@@ -1406,7 +1408,7 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
 
     if (useWindWg && slot.workletNode) {
       // Match NativeWindV18's normalized PeriodicWave + +4 dB bodyFormant bus level
-      const wgLevel = v.exciter === 'reed' ? 2.1 : 1.85;
+      const wgLevel = v.exciter === 'reed' || v.exciter === 'double_reed' ? 2.1 : 1.85;
       cancelParamHold(slot.oscPathGain.gain, now);
       cancelParamHold(slot.wgGain.gain, now);
       if (isFreshAttack) {
@@ -1451,6 +1453,8 @@ export function postWorkletWindUpdate(ctx: AudioContext, voices: WorkletWindVoic
         ...(v.vibratoDepth !== undefined ? { vibratoDepth: safeClamp(v.vibratoDepth, 0.014, 0, 0.06) } : {}),
         ...(v.reedStiffness !== undefined ? { reedStiffness: safeClamp(v.reedStiffness, 1.0, 0.5, 2.0) } : {}),
         ...(v.breathSmoothingMs !== undefined ? { breathSmoothingMs: safeClamp(v.breathSmoothingMs, 14, 3, 60) } : {}),
+        ...(v.freeReedBendCents !== undefined ? { freeReedBendCents: safeClamp(v.freeReedBendCents, 120, 0, 300) } : {}),
+        ...(v.doubleReedNasality !== undefined ? { doubleReedNasality: safeClamp(v.doubleReedNasality, 1.0, 0.3, 2.0) } : {}),
         ...(sendReflIr && v.reflectionIr ? { reflectionIr: v.reflectionIr } : {}),
         ...(v.characteristicImpedanceZ0 !== undefined ? { characteristicImpedanceZ0: v.characteristicImpedanceZ0 } : {}),
         isFresh: isFreshAttack,

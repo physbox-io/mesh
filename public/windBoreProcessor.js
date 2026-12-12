@@ -11,7 +11,7 @@
 // Zero heap allocations inside `process()`!
 // ---------------------------------------------------------------------------
 
-const MAX_BORE_CELLS = 1024;
+const MAX_BORE_CELLS = 1536;
 const MAX_JET_DELAY = 256;
 const JET_MASK = MAX_JET_DELAY - 1;
 const MAX_REFLECTION_TAPS = 512;
@@ -65,13 +65,15 @@ class WindBoreProcessor extends AudioWorkletProcessor {
 
     // Exciter & bore configuration
     this.active = false;
-    this.exciter = 0; // 0 = reed, 1 = brass_lip, 2 = flute_jet
+    this.exciter = 0; // 0 = reed, 1 = brass_lip, 2 = flute_jet, 4 = free_reed, 5 = double_reed
     this.targetBreath = 0;
     this.breathEnv = 0;
     this.embouchureHz = 320;
     this.smoothEmbHz = 320;
     this.cellCount = 32;
     this.exactCellsScaled = 32;
+    this.targetRT = 64;
+    this.smoothTargetRT = 64;
     this.hasShunts = false;
     this.muteFactor = 0;
     this.breachFactor = 0;
@@ -88,6 +90,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.vibratoDepth = 0.014;
     this.reedStiffness = 1.0;
     this.breathSmoothingMs = 14;
+    this.freeReedBendCents = 120;
+    this.doubleReedNasality = 1.0;
     this.mouthRadiusM = 0.008;
     this.bellRadiusM = 0.035;
 
@@ -208,37 +212,51 @@ class WindBoreProcessor extends AudioWorkletProcessor {
 
   applyUpdate(msg) {
     const sr = this.ensureRateConstants();
-    const exc = msg.exciter === 'brass_lip' ? 1 : msg.exciter === 'flute_jet' ? 2 : 0;
+    const exc =
+      msg.exciter === 'brass_lip'
+        ? 1
+        : msg.exciter === 'flute_jet'
+          ? 2
+          : msg.exciter === 'free_reed'
+            ? 4
+            : msg.exciter === 'double_reed'
+              ? 5
+              : 0;
     this.silencing = false;
     const isFresh = msg.isFresh === true || (!this.active && this.energyEnv < 1e-6);
 
     if (isFresh) {
       this.resetState();
-      this.smoothEmbHz = clampFinite(msg.embouchureHz, 40, 2400, 320);
+      this.smoothEmbHz = clampFinite(msg.embouchureHz, 40, 2400, exc === 4 ? 440 : 320);
     }
 
     this.exciter = exc;
     const rawKPa = clampFinite(msg.breathKPa, 0, 25, 0);
     this.rawBreathKPa = rawKPa;
     this.brassiness = exc === 1 ? clampFinite(msg.brassiness, 0, 1, 0) : 0;
+    const minBreath = exc === 5 ? 0.25 : 0.08;
     this.targetBreath =
-      rawKPa < 0.08
+      rawKPa < minBreath
         ? 0
         : exc === 0
           ? 0.42 + 0.24 * Math.tanh((rawKPa - 0.5) / 2.8)
-          : exc === 2
-            ? Math.max(0, Math.min(0.90, 0.32 + 0.52 * Math.tanh(rawKPa / 2.2)))
-            : Math.max(0, Math.min(0.92, rawKPa / 4.8));
+          : exc === 5
+            ? 0.38 + 0.22 * Math.tanh((rawKPa - 0.8) / 3.0)
+            : exc === 4
+              ? Math.max(0, Math.min(0.92, 0.26 + 0.64 * Math.tanh(rawKPa / 3.0)))
+              : exc === 2
+                ? Math.max(0, Math.min(0.90, 0.32 + 0.52 * Math.tanh(rawKPa / 2.2)))
+                : Math.max(0, Math.min(0.92, rawKPa / 4.8));
 
-    this.embouchureHz = clampFinite(msg.embouchureHz, 40, 2400, 320);
+    this.embouchureHz = clampFinite(msg.embouchureHz, 40, 2400, exc === 4 ? 440 : 320);
     this.bellCutoffHz = clampFinite(msg.bellCutoffHz, 280, sr * 0.42, 1500);
     this.toneholeCutoffHz = Number.isFinite(msg.toneholeCutoffHz) && msg.toneholeCutoffHz > 0
       ? clampFinite(msg.toneholeCutoffHz, 350, sr * 0.38, 1550)
       : 0;
-    this.reedFormantQ = clampFinite(msg.reedFormantQ, 0.7, 2.2, 1.25);
+    this.reedFormantQ = clampFinite(msg.reedFormantQ, 0.7, 2.8, exc === 5 ? 1.85 : 1.25);
     this.shuntRadScale = clampFinite(msg.shuntRadScale, 0.04, 0.32, 0.14);
-    this.reedCutoffHz = clampFinite(msg.reedCutoffHz, 650, sr * 0.36, 1550);
-    this.reedAirScale = clampFinite(msg.reedAirScale, 0, 0.015, 0.0032);
+    this.reedCutoffHz = clampFinite(msg.reedCutoffHz, 650, sr * 0.36, exc === 5 ? 2350 : 1550);
+    this.reedAirScale = clampFinite(msg.reedAirScale, 0, 0.015, exc === 4 ? 0.0055 : 0.0032);
     this.mouthpieceCupHz = Number.isFinite(msg.mouthpieceCupHz) && msg.mouthpieceCupHz > 0
       ? clampFinite(msg.mouthpieceCupHz, 650, sr * 0.42, 0)
       : 0;
@@ -250,6 +268,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     this.vibratoDepth = clampFinite(msg.vibratoDepth, 0.0, 0.06, 0.014);
     this.reedStiffness = clampFinite(msg.reedStiffness, 0.5, 2.0, 1.0);
     this.breathSmoothingMs = clampFinite(msg.breathSmoothingMs, 3.0, 60.0, 14.0);
+    this.freeReedBendCents = clampFinite(msg.freeReedBendCents, 0, 300, 120);
+    this.doubleReedNasality = clampFinite(msg.doubleReedNasality, 0.3, 2.0, 1.0);
     this.muteFactor = clampFinite(msg.muteFactor, 0, 1, 0);
     this.breachFactor = clampFinite(msg.breachFactor, 0, 1, 0);
     this.mouthRadiusM = clampFinite(msg.mouthRadiusM, 0.002, 0.08, 0.008);
@@ -267,26 +287,31 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     // Compensate for 1-pole bell/wall/reed filter group delay so KL round-trip period matches 3D bore length
     const fBellEst = Math.max(260, this.bellCutoffHz * (1 - 0.42 * this.muteFactor));
     const bellDelaySamples = 1 / Math.max(0.05, (2 * Math.PI * fBellEst) / sr);
-    const fReedEst = exc === 0 ? this.reedCutoffHz : exc === 1 ? Math.max(550, this.embouchureHz * 2.4) : 1400;
+    const fReedEst = (exc === 0 || exc === 5) ? this.reedCutoffHz : exc === 1 ? Math.max(550, this.embouchureHz * 2.4) : 1400;
     const reedDelaySamples = 1 / Math.max(0.05, (2 * Math.PI * fReedEst) / sr);
     const loopDelayComp = Math.min(10.0, 0.53 * bellDelaySamples + 0.67 * reedDelaySamples + 1.05);
     const targetRT = clampFinite(2 * scaledExact - 1.5 - loopDelayComp, 13.5, 2 * (MAX_BORE_CELLS - 3) + 1.5, 64);
-    const M = Math.max(6, Math.min(MAX_BORE_CELLS - 3, Math.floor((targetRT - 1.5) * 0.5)));
-    const D = Math.max(1.5, Math.min(3.4999, targetRT - 2 * M));
-    this.thiranA1 = -2 * ((D - 2) / (D + 1));
-    this.thiranA2 = ((D - 1) * (D - 2)) / ((D + 1) * (D + 2));
+    this.targetRT = targetRT;
 
     const prevM = this.cellCount;
-    if (prevM !== M) {
-      if (M > prevM) {
-        const tailP = this.pPlus[Math.max(0, prevM - 1)];
-        const tailM = this.pMinus[Math.max(0, prevM - 1)];
-        for (let c = prevM; c < M; c++) {
-          this.pPlus[c] = tailP;
-          this.pMinus[c] = tailM;
+    let M = prevM;
+    if (isFresh || Math.abs(targetRT - this.smoothTargetRT) > 160) {
+      this.smoothTargetRT = targetRT;
+      M = Math.max(6, Math.min(MAX_BORE_CELLS - 3, Math.floor((targetRT - 1.5) * 0.5)));
+      const D = Math.max(1.5, Math.min(3.4999, targetRT - 2 * M));
+      this.thiranA1 = -2 * ((D - 2) / (D + 1));
+      this.thiranA2 = ((D - 1) * (D - 2)) / ((D + 1) * (D + 2));
+      if (prevM !== M) {
+        if (M > prevM) {
+          const tailP = this.pPlus[Math.max(0, prevM - 1)];
+          const tailM = this.pMinus[Math.max(0, prevM - 1)];
+          for (let c = prevM; c < M; c++) {
+            this.pPlus[c] = tailP;
+            this.pMinus[c] = tailM;
+          }
         }
+        this.cellCount = M;
       }
-      this.cellCount = M;
     }
 
     // Log-area resampling of 1D conical/flared junction reflection coefficients k_i
@@ -435,17 +460,25 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     const vibDepth = this.vibratoDepth;
     const reedSlope = 1.95 * this.reedStiffness;
     const reedOffset = -0.42 * (0.7 + 0.3 * this.reedStiffness);
+    const doubleSlope = 2.25 * this.reedStiffness;
+    const doubleOffset = -0.58 * (0.7 + 0.3 * this.reedStiffness);
+    const doubleNasality = this.doubleReedNasality;
+    const freeBendCents = this.freeReedBendCents;
+    const rawBreathKPa = this.rawBreathKPa;
+    const slideAlpha = 1 - Math.exp(-1 / (0.012 * sr));
 
-    const M = this.cellCount;
-    const Mm1 = M - 1;
+    let M = this.cellCount;
+    let Mm1 = M - 1;
     const kArr = this.k;
     const shArr = this.shunt;
     const shLpArr = this.shuntLp;
     const hasShunts = this.hasShunts;
     // Inductive Keefe tonehole lowpass cutoff (~2.5 kHz): reflects chalumeau fundamentals & H3/H5 cleanly while suppressing HF squeaks
     const alphaShunt = dt / (1 / (2 * Math.PI * Math.min(sr * 0.28, 2500)) + dt);
-    const a1 = this.thiranA1;
-    const a2 = this.thiranA2;
+    let a1 = this.thiranA1;
+    let a2 = this.thiranA2;
+    const targetRT = this.targetRT;
+    let smoothTargetRT = this.smoothTargetRT;
     const exc = this.exciter;
     const targetBreath = this.targetBreath;
     const embouchureHz = this.embouchureHz;
@@ -466,26 +499,31 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     const isReflMode = this.boreMode === 1 && this.reflTaps >= 2;
     const reedCut = isReflMode
       ? Math.min(sr * 0.38, 6500)
-      : exc === 0
-        ? Math.min(sr * 0.32, this.reedCutoffHz)
-        : exc === 2
-          ? Math.min(sr * 0.42, Math.max(750, Math.max(embouchureHz * 2.5, fOpenEst * 2.8)))
-          : Math.min(sr * 0.35, Math.max(550, embouchureHz * 2.4));
+      : exc === 0 || exc === 5
+        ? Math.min(sr * 0.34, this.reedCutoffHz)
+        : exc === 4
+          ? Math.min(sr * 0.36, 3200)
+          : exc === 2
+            ? Math.min(sr * 0.42, Math.max(750, Math.max(embouchureHz * 2.5, fOpenEst * 2.8)))
+            : Math.min(sr * 0.35, Math.max(550, embouchureHz * 2.4));
     const alphaReed = dt / (1 / (2 * Math.PI * reedCut) + dt);
     const alphaJetHp = Math.min(0.25, 2 * Math.PI * Math.max(45, (isReflMode ? embouchureHz : fOpenEst) * 0.35) * dt);
-    const noiseScale = exc === 2 ? 0.048 : exc === 1 ? 0.014 : 0.010;
+    const noiseScale = exc === 2 ? 0.048 : exc === 4 ? 0.020 : exc === 1 ? 0.014 : 0.010;
 
-    // Single-reed radiation & tonehole-lattice / bell formant TPT SVF (exc === 0 only, derived from 3D object)
+    // Single-reed & double-reed radiation / nasal formant TPT SVF (exc === 0 or 5, derived from 3D object)
     const baseReedFormHz = this.toneholeCutoffHz > 0
       ? this.toneholeCutoffHz * (1 - 0.35 * this.muteFactor)
       : effBellHz * 0.86;
     const reedFormHz = Math.min(sr * 0.38, Math.max(380, Math.min(2600, baseReedFormHz)));
     const reedFormG = Math.tan((Math.PI * reedFormHz) / sr);
-    const reedFormK = 1 / this.reedFormantQ;
+    const effFormQ = exc === 5
+      ? Math.max(1.2, Math.min(4.2, this.reedFormantQ * doubleNasality))
+      : this.reedFormantQ;
+    const reedFormK = 1 / effFormQ;
     const reedFormA1 = 1 / (1 + reedFormG * (reedFormG + reedFormK));
     const reedFormA2 = reedFormG * reedFormA1;
     const reedFormA3 = reedFormG * reedFormA2;
-    const shuntRad = exc === 0 ? this.shuntRadScale : 0.34;
+    const shuntRad = (exc === 0 || exc === 5) ? this.shuntRadScale : 0.34;
     const reedAirScale = this.reedAirScale;
     const alphaAirLp = dt / (1 / (2 * Math.PI * 3400) + dt);
     const alphaAirHp = dt / (1 / (2 * Math.PI * 1100) + dt);
@@ -564,9 +602,11 @@ class WindBoreProcessor extends AudioWorkletProcessor {
         let pIn0 = 0;
         let radiated = 0;
 
-        if (exc === 0) {
+        if (exc === 0 || exc === 5) {
           const dp = pMouth - reedLp;
-          let rReed = -0.42 + 1.95 * dp;
+          let rReed = exc === 5
+            ? doubleOffset + doubleSlope * dp + 0.16 * dp * Math.abs(dp)
+            : -0.42 + 1.95 * dp;
           if (rReed < -0.95) rReed = -0.95;
           else if (rReed > 0.98) rReed = 0.98;
           pIn0 = pMouth - rReed * dp;
@@ -772,6 +812,28 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       const vib = 1 + vibDepth * Math.sin(vibPhase);
       const pMouth = breathEnv * vib * (1 + noiseScale * this.nextNoise());
 
+      // Smooth continuous slide-bore modulation (click-free trombone / slide whistle glissando)
+      if (Math.abs(targetRT - smoothTargetRT) > 1e-4) {
+        smoothTargetRT += slideAlpha * (targetRT - smoothTargetRT);
+        let D = smoothTargetRT - 2 * M;
+        while (D >= 3.5 && M < MAX_BORE_CELLS - 3) {
+          pPlus[M] = pPlus[M - 1];
+          pMinus[M] = pMinus[M - 1];
+          kArr[M - 1] = 0;
+          M++;
+          Mm1 = M - 1;
+          D = smoothTargetRT - 2 * M;
+        }
+        while (D < 1.5 && M > 6) {
+          M--;
+          Mm1 = M - 1;
+          D = smoothTargetRT - 2 * M;
+        }
+        D = Math.max(1.5, Math.min(3.4999, D));
+        a1 = -2 * ((D - 2) / (D + 1));
+        a2 = ((D - 1) * (D - 2)) / ((D + 1) * (D + 2));
+      }
+
       // 1. Bell end: 2nd-order Thiran fractional delay + viscothermal wall loss + Levine-Schwinger radiation
       const pIncEnd = pPlus[Mm1];
       const pEnd = a2 * pIncEnd + apS1;
@@ -781,10 +843,9 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       wallLp += wallAlpha * (pEnd - wallLp);
       bellLp += bellAlpha * (wallLp - bellLp);
       const pReflBell = bellReflGain * bellLp;
-      // High-frequency pressure radiates out the bell; for single-reed winds (exc === 0),
-      // bell + open-tonehole waves feed a unified physical radiation/formant stage below
-      // so closed-bore and open-hole notes share coherent clarinet timbre without edge spikes.
-      let radiated = exc === 0 ? 0.68 * bellLp : (wallLp - bellLp) * 1.15 + 0.62 * bellLp;
+      // High-frequency pressure radiates out the bell; for reed/double-reed winds (exc === 0 or 5),
+      // bell + open-tonehole waves feed a unified physical radiation/formant stage below.
+      let radiated = (exc === 0 || exc === 5) ? 0.68 * bellLp : (wallLp - bellLp) * 1.15 + 0.62 * bellLp;
 
       // 2. Mouthpiece nonlinear exciter (2x-oversampled sub-stepping for crisp, alias-free oscillation)
       const pBack0 = pMinus[0];
@@ -804,6 +865,56 @@ class WindBoreProcessor extends AudioWorkletProcessor {
           rReed = -0.75 + 0.20 * Math.tanh((rLin + 0.75) / 0.20);
         }
         pIn0 = pMouth - rReed * dp;
+      } else if (exc === 5) {
+        // Oboe / bassoon / English horn double reed: two opposing cane blades with higher threshold,
+        // steeper nonlinear saturation, and subtle quadratic asymmetry enriching conical-bore upper harmonics.
+        const dp = pMouth - reedLp;
+        const rLin = doubleOffset + doubleSlope * dp + 0.14 * dp * Math.abs(dp);
+        let rReed = rLin;
+        if (rLin > 0.76) {
+          rReed = 0.76 + 0.22 * Math.tanh((rLin - 0.76) / 0.18);
+        } else if (rLin < -0.72) {
+          rReed = -0.72 + 0.22 * Math.tanh((rLin + 0.72) / 0.18);
+        }
+        pIn0 = pMouth - rReed * dp;
+      } else if (exc === 4) {
+        // Harmonica / accordion / melodica metal free-reed oscillating through a symmetric slot,
+        // weakly coupled to comb cavity, with breath-pressure-driven downward pitch bending.
+        const bendNorm = Math.max(0, Math.min(1, (rawBreathKPa - 1.5) / 5.0));
+        const fReed = Math.max(40, smoothEmbHz * Math.pow(2, -(freeBendCents * bendNorm) / 1200));
+        const omegaReed = 2 * Math.PI * fReed;
+        const omegaSq = omegaReed * omegaReed;
+        const dampReed = omegaReed / 26.0;
+        const driveGain = 0.14 * Math.min(1.25, pMouth * 1.45);
+        if (pMouth > 0.02 && Math.abs(lipY) < 1e-4 && Math.abs(lipV) < 1e-4) {
+          lipY = 0.05;
+        }
+        let flowSum = 0;
+        for (let sub = 0; sub < 2; sub++) {
+          const aeroTerm = omegaReed * driveGain * (1.0 - 4.0 * lipY * lipY) * lipV;
+          const acc =
+            omegaSq * (0.025 * reedLp + 0.03 * pMouth - lipY - 0.008 * lipY * lipY * lipY) +
+            aeroTerm -
+            dampReed * lipV;
+          lipV += dtHalf * acc;
+          lipY += dtHalf * lipV;
+          if (lipY < -1.6) {
+            lipY = -1.6;
+            lipV *= -0.25;
+          } else if (lipY > 1.6) {
+            lipY = 1.6;
+            lipV *= -0.25;
+          }
+          // Dominant fundamental slot opening + bidirectional symmetric component -> crisp H1 + rich odd/even harmonics
+          const slotOpen = 0.04 + 0.64 * Math.max(0, 0.25 + lipY) + 0.22 * Math.sqrt(lipY * lipY + 0.015);
+          const dp = pMouth - 0.25 * reedLp;
+          flowSum += 0.5 * slotOpen * Math.tanh(dp * 1.85);
+        }
+        pIn0 = 0.55 * reedLp + 0.55 * flowSum;
+        const rawChiff = this.nextNoise() * breathEnv * (0.35 + 0.65 * Math.abs(lipY));
+        reedAirLp += alphaAirLp * (rawChiff - reedAirLp);
+        reedAirHp += alphaAirHp * (reedAirLp - reedAirHp);
+        radiated = 0.28 * radiated + 0.92 * flowSum + (reedAirLp - reedAirHp) * (reedAirScale * 1.8);
       } else if (exc === 1) {
         // Outward-striking brass lip-reed: smooth 2nd-order nonlinear lip oscillator tuned to smoothEmbHz.
         // Oral-cavity / lip-tension highpass below ~0.62 * embouchureHz suppresses lower bore partials
@@ -938,8 +1049,8 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       const tmpP = pPlus; pPlus = nPlus; nPlus = tmpP;
       const tmpM = pMinus; pMinus = nMinus; nMinus = tmpM;
 
-      // 4. Unified clarinet radiation & tonehole-lattice/bell formant (exc === 0) + DC blocker + soft-knee limiter
-      if (exc === 0) {
+      // 4. Unified reed / double-reed radiation & nasal formant (exc === 0 or 5) + DC blocker + soft-knee limiter
+      if (exc === 0 || exc === 5) {
         const v3 = radiated - reedFormS2;
         const v1 = reedFormA1 * reedFormS1 + reedFormA2 * v3;
         const v2 = reedFormS2 + reedFormA2 * reedFormS1 + reedFormA3 * v3;
@@ -950,8 +1061,14 @@ class WindBoreProcessor extends AudioWorkletProcessor {
         reedAirLp += alphaAirLp * (rawAir - reedAirLp);
         reedAirHp += alphaAirHp * (reedAirLp - reedAirHp);
         const airJet = (reedAirLp - reedAirHp) * reedAirScale;
-        // Monopole radiation (+6 dB/oct bandpass v1) + warm woody body fundamental (v2)
-        radiated = 0.72 * v2 + 1.32 * v1 + airJet;
+        if (exc === 5) {
+          // Double-reed nasal formant prominence + crisp upper-harmonic edge
+          const hp = radiated - v2 - reedFormK * v1;
+          radiated = 0.44 * v2 + (1.62 * doubleNasality) * v1 + 0.26 * hp + airJet;
+        } else {
+          // Monopole radiation (+6 dB/oct bandpass v1) + warm woody body fundamental (v2)
+          radiated = 0.72 * v2 + 1.32 * v1 + airJet;
+        }
       }
 
       const dcOut = radiated - dcX1 + dcR * dcY1;
@@ -965,7 +1082,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
       }
 
       // Calibrate radiated waveguide output to match NativeWindV18 concert level (~0.22-0.30 RMS, zero limiter clipping)
-      const outGain = exc === 0 ? 5.4 : exc === 1 ? 4.4 : 1.5;
+      const outGain = exc === 0 ? 5.4 : exc === 5 ? 4.8 : exc === 4 ? 1.85 : exc === 1 ? 4.4 : 1.5;
       const scaled = dcOut * outGain;
       energyEnv = 0.9985 * energyEnv + 0.0015 * (scaled * scaled);
       const absS = Math.abs(scaled);
@@ -989,6 +1106,10 @@ class WindBoreProcessor extends AudioWorkletProcessor {
     }
 
     this.silenceFade = silenceFade;
+    this.cellCount = M;
+    this.thiranA1 = a1;
+    this.thiranA2 = a2;
+    this.smoothTargetRT = smoothTargetRT;
 
     this.pPlus = pPlus;
     this.pMinus = pMinus;

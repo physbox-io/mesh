@@ -12,6 +12,8 @@
 // (ocarinas, sculpted whistles, globular chambers, branched horns).
 // ---------------------------------------------------------------------------
 
+import type { WindExciterKind } from '../../types/scene';
+
 const SPEED_OF_SOUND_WARM_AIR = 349; // m/s at ~28 °C breath temperature
 const AIR_DENSITY = 1.18; // kg/m³
 const RHO_C = AIR_DENSITY * SPEED_OF_SOUND_WARM_AIR;
@@ -75,8 +77,8 @@ export interface HelmholtzCavityParams {
   mouthNeckLengthM?: number;
   /** Characteristic interior cavity span in meters (used for wall losses & upper chamber mode). */
   cavitySpanM?: number;
-  /** Exciter type: 'flute_jet' sees series labium+cavity (admittance peak -> R ~ -1); 'reed'/'brass_lip' sees parallel cavity (impedance peak -> R ~ +1). */
-  exciter: 'flute_jet' | 'reed' | 'brass_lip' | 'flap_valve';
+  /** Exciter type: 'flute_jet' sees series labium+cavity (admittance peak -> R ~ -1); reed/brass/free_reed/double_reed sees parallel cavity (impedance peak -> R ~ +1). */
+  exciter: WindExciterKind;
   /** Open fingerholes / vents on the globular cavity. */
   holes?: HelmholtzCavityHole[];
   /** Optional bell/exit radius for reed/brass globular cavities when all fingerholes are closed. */

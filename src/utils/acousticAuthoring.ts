@@ -42,14 +42,16 @@ export type AcousticRole = 'solid' | 'string' | 'wind' | 'bow' | 'membrane';
 export const ACOUSTIC_ROLE_LABELS: Record<AcousticRole, string> = {
   solid: 'Struck solid (modes)',
   string: 'Taut string (Mersenne)',
-  wind: 'Wind bore (reed / lip / jet / flap)',
+  wind: 'Wind bore (reed / double-reed / free-reed / lip / jet / flap)',
   bow: 'Acoustic bow (rosined hair)',
   membrane: 'Tensioned membrane (drum head)',
 };
 
 export const WIND_EXCITER_LABELS: Record<WindExciterKind, string> = {
   reed: 'Single reed (clarinet / sax)',
-  brass_lip: 'Brass lip-reed',
+  double_reed: 'Double reed (oboe / bassoon)',
+  free_reed: 'Free reed (harmonica / accordion)',
+  brass_lip: 'Brass lip-reed (horn / trombone)',
   flute_jet: 'Air jet (flute / ocarina)',
   flap_valve: 'Compliant flap-valve (bladder / spout)',
 };
@@ -173,11 +175,12 @@ const finiteOr = (v: unknown, fallback: number): number => (typeof v === 'number
 /** A wind spec with every number the card prints guaranteed finite. */
 export function safeWindSpec(spec: WindInstrumentSpec): WindInstrumentSpec {
   const flap = spec.exciter === 'flap_valve';
+  const freeReed = spec.exciter === 'free_reed';
   return {
     ...spec,
     exciter: spec.exciter ?? 'reed',
     breathKPa: Math.max(0, finiteOr(spec.breathKPa, 0)),
-    embouchureHz: Math.max(16, finiteOr(spec.embouchureHz, flap ? 55 : 260)),
+    embouchureHz: Math.max(16, finiteOr(spec.embouchureHz, flap ? 55 : freeReed ? 440 : 260)),
   };
 }
 

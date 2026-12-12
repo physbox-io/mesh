@@ -189,15 +189,21 @@ class ModalResonatorProcessor extends AudioWorkletProcessor {
             ? 2
             : cfg.exciter === 'flap_valve'
               ? 3
-              : 0;
+              : cfg.exciter === 'free_reed'
+                ? 4
+                : cfg.exciter === 'double_reed'
+                  ? 5
+                  : 0;
 
       const rawKPa = clampFinite(cfg.breathKPa, 0, 25, 0);
-      slot.targetBreath = rawKPa < 0.08
+      slot.rawBreathKPa = rawKPa;
+      slot.freeReedBendCents = clampFinite(cfg.freeReedBendCents ?? 120, 0, 300, 120);
+      slot.targetBreath = rawKPa < (slot.exciter === 5 ? 0.25 : 0.08)
         ? 0
-        : slot.exciter === 0
+        : slot.exciter === 0 || slot.exciter === 5
           ? 0.42 + 0.36 * Math.tanh((rawKPa - 0.5) / 3.2)
           : Math.max(0, Math.min(0.88, rawKPa / 5.5));
-      slot.embouchureHz = clampFinite(cfg.embouchureHz, slot.exciter === 3 ? 16 : 40, 2400, slot.exciter === 3 ? 55 : 320);
+      slot.embouchureHz = clampFinite(cfg.embouchureHz, slot.exciter === 3 ? 16 : 40, 2400, slot.exciter === 3 ? 55 : slot.exciter === 4 ? 440 : 320);
       slot.gain = clampFinite(cfg.gain ?? (slot.exciter === 1 ? 0.75 : slot.exciter === 3 ? 0.80 : 0.95), 0, 2.5, 0.80);
 
       const fBell = clampFinite(cfg.bellCutoffHz, 350, sr * 0.42, 1500);
@@ -533,13 +539,34 @@ class ModalResonatorProcessor extends AudioWorkletProcessor {
 
         let pIn0;
         const pBack0 = pMinus[0];
-        if (exc === 0) {
+        if (exc === 0 || exc === 5) {
           reedLp += alphaReed * (pBack0 - reedLp);
           const dp = pMouth - reedLp;
-          let rReed = 0.24 + 0.92 * dp;
+          let rReed = exc === 5 ? -0.34 + 1.95 * dp + 0.18 * dp * Math.abs(dp) : 0.24 + 0.92 * dp;
           if (rReed < -0.92) rReed = -0.92;
           else if (rReed > 0.995) rReed = 0.995;
           pIn0 = pMouth - rReed * dp;
+        } else if (exc === 4) {
+          reedLp += alphaReed * (pBack0 - reedLp);
+          const bendNorm = Math.max(0, Math.min(1, ((ws.rawBreathKPa || 0) - 1.5) / 5.0));
+          const fReed = Math.max(40, smoothEmbHz * Math.pow(2, -((ws.freeReedBendCents || 120) * bendNorm) / 1200));
+          const omegaReed = 2 * Math.PI * fReed;
+          const omegaSq = omegaReed * omegaReed;
+          const dampReed = omegaReed / 26.0;
+          const driveGain = 0.14 * Math.min(1.25, pMouth * 1.45);
+          if (pMouth > 0.02 && Math.abs(lipY) < 1e-4 && Math.abs(lipV) < 1e-4) lipY = 0.05;
+          const acc =
+            omegaSq * (0.025 * reedLp + 0.03 * pMouth - lipY - 0.008 * lipY * lipY * lipY) +
+            omegaReed * driveGain * (1.0 - 4.0 * lipY * lipY) * lipV -
+            dampReed * lipV;
+          lipV += dt * acc;
+          lipY += dt * lipV;
+          if (lipY < -1.6) { lipY = -1.6; lipV *= -0.25; }
+          else if (lipY > 1.6) { lipY = 1.6; lipV *= -0.25; }
+          const slotOpen = 0.04 + 0.64 * Math.max(0, 0.25 + lipY) + 0.22 * Math.sqrt(lipY * lipY + 0.015);
+          const flow = slotOpen * Math.tanh((pMouth - 0.35 * reedLp) * 1.85);
+          pIn0 = 0.62 * reedLp + 0.55 * flow;
+          radiated = 0.50 * radiated + 0.85 * flow;
         } else if (exc === 1) {
           const omegaLip = 2 * Math.PI * smoothEmbHz;
           const omegaLipSq = omegaLip * omegaLip;

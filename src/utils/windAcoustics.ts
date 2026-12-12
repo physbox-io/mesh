@@ -1864,7 +1864,7 @@ export function extractBoreWaveguide(
 
   const sr = Number.isFinite(sampleRate) && sampleRate > 8000 ? sampleRate : DEFAULT_SAMPLE_RATE;
 
-  const jointByName = (spec.valveJoints?.length || spec.toneholeJoints?.length) ? collectSubtreeJoints(node) : null;
+  const jointByName = (spec.valveJoints?.length || spec.toneholeJoints?.length || spec.slideJoint) ? collectSubtreeJoints(node) : null;
   const resolveJointTravel = (rawQ: number, jDef?: SceneJoint): number => {
     if (!Number.isFinite(rawQ)) return 0;
     if (jDef?.range) {
@@ -1889,6 +1889,26 @@ export function extractBoreWaveguide(
       totalSemitones += vj.semitones * engage;
     }
     valveLengthRatio = Math.pow(2, totalSemitones / 12);
+  }
+
+  // Compute continuous slide bore extension (m) from a MuJoCo slide joint (trombone, slide whistle)
+  let slideExtensionM = 0;
+  if (spec.slideJoint && jointPositions) {
+    const sj = spec.slideJoint;
+    const rawQ = jointPositions[sj.jointName] ?? 0;
+    const jDef = jointByName?.get(sj.jointName);
+    const travelM = sj.direction === 1
+      ? Math.max(0, rawQ)
+      : sj.direction === -1
+        ? Math.max(0, -rawQ)
+        : resolveJointTravel(rawQ, jDef);
+    const mult = typeof sj.lengthMultiplier === 'number' && Number.isFinite(sj.lengthMultiplier) && sj.lengthMultiplier > 0
+      ? sj.lengthMultiplier
+      : 1;
+    const rawExt = travelM * mult;
+    slideExtensionM = typeof sj.maxExtensionM === 'number' && Number.isFinite(sj.maxExtensionM) && sj.maxExtensionM > 0
+      ? Math.min(sj.maxExtensionM, rawExt)
+      : rawExt;
   }
 
   // Pre-resolve tonehole open amounts so steady-note 60 Hz frames hit boreWaveguideCache in O(1)
@@ -1919,7 +1939,7 @@ export function extractBoreWaveguide(
     }
   }
 
-  const wgKey = `${computeBoreGeomSig(node)}|${spec.exciter}|${spec.boreLengthM ?? ''}|${spec.mouthRadiusM ?? ''}|${spec.bellRadiusM ?? ''}|${spec.flareExponent ?? ''}|${sr}|${Math.round(valveLengthRatio * 1e5)}|${holeOpenSig}`;
+  const wgKey = `${computeBoreGeomSig(node)}|${spec.exciter}|${spec.boreLengthM ?? ''}|${spec.mouthRadiusM ?? ''}|${spec.bellRadiusM ?? ''}|${spec.flareExponent ?? ''}|${sr}|${Math.round(valveLengthRatio * 1e5)}|${Math.round(slideExtensionM * 1e5)}|${holeOpenSig}`;
   const cachedWg = boreWaveguideCache.get(wgKey);
   if (cachedWg) {
     boreWaveguideCache.delete(wgKey);
@@ -1949,7 +1969,7 @@ export function extractBoreWaveguide(
     ? Math.min(...rawRadii.slice(-5))
     : (rawRadii[rawRadii.length - 1] ?? mouthRadiusM);
 
-  const baseBoreLengthM = rawBoreLengthM * valveLengthRatio;
+  const baseBoreLengthM = rawBoreLengthM * valveLengthRatio + slideExtensionM;
   const embEndCorrM = spec.exciter === 'flute_jet' ? 0.85 * mouthRadiusM : 0;
   const acousticLengthM = baseBoreLengthM + 0.61 * bellRadiusM + embEndCorrM;
   const exactCells = Math.max(8, Math.min(MAX_WAVEGUIDE_CELLS, acousticLengthM / dxCell));
@@ -2053,6 +2073,8 @@ export function extractBoreWaveguide(
 
   const isExplicitTubular =
     spec.exciter === 'flap_valve' ||
+    spec.exciter === 'free_reed' ||
+    !!spec.slideJoint ||
     !!node.isTube ||
     slice.hasHollowFoldedMesh ||
     (!node.sculptEdited &&
@@ -2228,7 +2250,7 @@ export function extractBoreWaveguide(
   let reedCutoffHz: number | undefined;
   let reedAirScale: number | undefined;
 
-  if (spec.exciter === 'reed') {
+  if (spec.exciter === 'reed' || spec.exciter === 'double_reed') {
     const meanBoreR = Math.max(0.003, 0.5 * (mouthRadiusM + neckRadiusM));
     let meanHoleR = 0;
     let holeCount = 0;
@@ -2241,7 +2263,16 @@ export function extractBoreWaveguide(
       if (toneholes[i].axialFraction < minFrac) minFrac = toneholes[i].axialFraction;
       if (toneholes[i].axialFraction > maxFrac) maxFrac = toneholes[i].axialFraction;
     }
-    if (holeCount > 0) {
+    if (spec.exciter === 'double_reed') {
+      // Double-reed nasal formant scales from 3D bore length & mouth radius:
+      // ~1150-1350 Hz for oboe (L ~ 0.60 m), ~480-580 Hz for bassoon (L ~ 2.5 m).
+      const geomFormant = 920 / Math.max(0.45, Math.pow(Math.max(0.20, baseBoreLengthM), 0.55));
+      toneholeCutoffHz = +Math.max(450, Math.min(1550, geomFormant)).toFixed(1);
+      shuntRadScale = holeCount > 0
+        ? +Math.max(0.08, Math.min(0.30, 0.22 * ((meanHoleR / holeCount) / meanBoreR))).toFixed(4)
+        : 0.16;
+      reedFormantQ = +Math.max(1.5, Math.min(2.2, 1.75 + 0.15 * Math.min(3.0, Math.max(0, flareRatio - 1.0)))).toFixed(3);
+    } else if (holeCount > 0) {
       meanHoleR /= holeCount;
       const spacing2s = holeCount >= 2
         ? Math.max(0.014, ((maxFrac - minFrac) * baseBoreLengthM) / (holeCount - 1))
@@ -2254,14 +2285,14 @@ export function extractBoreWaveguide(
       const fCombined = Math.sqrt(Math.max(160000, fLattice * bellCutoffHz)) * 0.86;
       toneholeCutoffHz = +Math.max(420, Math.min(2600, fCombined)).toFixed(1);
       shuntRadScale = +Math.max(0.06, Math.min(0.28, 0.20 * (meanHoleR / meanBoreR))).toFixed(4);
+      reedFormantQ = +Math.max(0.85, Math.min(1.45, 0.85 + 0.18 * Math.min(3.0, Math.max(0, flareRatio - 1.0)))).toFixed(3);
     } else {
       toneholeCutoffHz = +Math.max(420, Math.min(2600, bellCutoffHz * 0.86)).toFixed(1);
       shuntRadScale = 0.14;
+      reedFormantQ = +Math.max(0.85, Math.min(1.45, 0.85 + 0.18 * Math.min(3.0, Math.max(0, flareRatio - 1.0)))).toFixed(3);
     }
 
-    reedFormantQ = +Math.max(0.85, Math.min(1.45, 0.85 + 0.18 * Math.min(3.0, Math.max(0, flareRatio - 1.0)))).toFixed(3);
-
-    // Inspect 3D reed geom (e.g. `cane_reed` box) for cantilever cutoff & slit air coupling
+    // Inspect 3D reed geom (e.g. `cane_reed` / `double_reed` box) for cantilever cutoff & slit air coupling
     const reedGeom = node.geoms?.find((g) => g.name && /reed/i.test(g.name) && g.size && g.size.length >= 3);
     if (reedGeom && reedGeom.size) {
       // MuJoCo box size is half-extents: sort descending to get [length, width, thickness] regardless of axis
@@ -2278,13 +2309,22 @@ export function extractBoreWaveguide(
       const freeLenM = reedLenM * 0.35;
       const tipThickM = reedButtThickM * 0.12;
       const fCantilever = 0.1615 * 4470 * 2.1 * (tipThickM / Math.max(1e-6, freeLenM * freeLenM));
-      reedCutoffHz = +Math.max(700, Math.min(3200, fCantilever)).toFixed(1);
+      reedCutoffHz = +Math.max(
+        spec.exciter === 'double_reed' ? 1400 : 700,
+        Math.min(3800, spec.exciter === 'double_reed' ? fCantilever * 1.35 : fCantilever),
+      ).toFixed(1);
       const slitRatio = reedWidthM / Math.max(0.012, 2 * Math.PI * mouthRadiusM);
-      reedAirScale = +Math.max(0.001, Math.min(0.008, 0.017 * slitRatio)).toFixed(5);
+      reedAirScale = +Math.max(0.001, Math.min(0.009, (spec.exciter === 'double_reed' ? 0.020 : 0.017) * slitRatio)).toFixed(5);
     } else {
-      reedCutoffHz = 1550;
-      reedAirScale = 0.0032;
+      reedCutoffHz = spec.exciter === 'double_reed' ? 2350 : 1550;
+      reedAirScale = spec.exciter === 'double_reed' ? 0.0042 : 0.0032;
     }
+  } else if (spec.exciter === 'free_reed') {
+    // Harmonica / accordion comb cavity formant & brass reed-slot air chiff
+    toneholeCutoffHz = +Math.max(900, Math.min(2400, bellCutoffHz * 0.72)).toFixed(1);
+    reedFormantQ = 1.35;
+    reedCutoffHz = 2800;
+    reedAirScale = 0.0055;
   }
 
   // Derive brass mouthpiece cup acoustics (Helmholtz cup cutoff & lip Q) from 3D cup/shank geoms
@@ -2409,6 +2449,9 @@ export interface PlayableWindVoiceInput {
   exactCells?: number;
   cellCount?: number;
   brassiness?: number;
+  toneholeCutoffHz?: number;
+  freeReedBendCents?: number;
+  doubleReedNasality?: number;
 }
 
 export interface SolvedPlayableWindVoice {
@@ -2468,11 +2511,14 @@ export function solvePlayableWindVoice(
   }
 
   const safeBreath = Number.isFinite(breathKPa) ? breathKPa : 0;
-  const thresholdKPa = 0.22 + 0.18 * breach;
+  const baseThreshold = bore.exciter === 'double_reed' ? 0.42 : 0.22;
+  const thresholdKPa = baseThreshold + 0.18 * breach;
   if (!(safeBreath > thresholdKPa) || modes.length === 0) {
     return {
       active: false,
-      pitchHz: modes[0] ?? 261.63,
+      pitchHz: bore.exciter === 'free_reed' || bore.exciter === 'flap_valve'
+        ? (Number.isFinite(embouchureHz) && embouchureHz > 0 ? embouchureHz : modes[0] ?? 261.63)
+        : (modes[0] ?? 261.63),
       modeIndex: 0,
       amplitude: 0,
       drive: 0.35,
@@ -2487,7 +2533,7 @@ export function solvePlayableWindVoice(
   }
 
   const bNorm = Math.max(0, Math.min(1.35, (safeBreath - thresholdKPa) / 3.8));
-  const defaultEmb = bore.exciter === 'flap_valve' ? 55 : 330;
+  const defaultEmb = bore.exciter === 'flap_valve' ? 55 : bore.exciter === 'free_reed' ? 440 : 330;
   const embHz = Math.max(
     16,
     Math.min(2400, Number.isFinite(embouchureHz) && embouchureHz > 0 ? embouchureHz : defaultEmb),
@@ -2500,6 +2546,12 @@ export function solvePlayableWindVoice(
   if (bore.exciter === 'flap_valve') {
     autonomousFlap = 1.0;
     pitchHz = embHz;
+  } else if (bore.exciter === 'free_reed') {
+    // Metal cantilever free reed: pitch governed primarily by embouchureHz with
+    // breath-pressure-driven downward pitch bending (up to freeReedBendCents, default 120 cents).
+    const maxBendCents = Math.max(0, Math.min(300, Number.isFinite(bore.freeReedBendCents) ? bore.freeReedBendCents! : 120));
+    const bendNorm = Math.max(0, Math.min(1, (safeBreath - 1.5) / 5.0));
+    pitchHz = embHz * Math.pow(2, -(maxBendCents * bendNorm) / 1200);
   } else if (bore.exciter === 'brass_lip') {
     const fBore1 = modes[0] ?? 330;
     autonomousFlap = Math.max(0, Math.min(1, (0.68 * fBore1 - embHz) / Math.max(10, 0.32 * fBore1)));
@@ -2581,7 +2633,20 @@ export function solvePlayableWindVoice(
           ? Math.pow(n, -1.85)
           : bore.exciter === 'brass_lip'
             ? Math.exp((-0.085 * (n - 1) * (n - 1)) / Math.max(0.45, 0.55 + 0.65 * bNorm))
-            : Math.pow(n, -1.05);
+            : bore.exciter === 'double_reed'
+              ? Math.pow(n, -0.72)
+              : bore.exciter === 'free_reed'
+                ? Math.pow(n, -0.78)
+                : Math.pow(n, -1.05);
+
+      const doubleFormBoost = bore.exciter === 'double_reed'
+        ? (() => {
+            const fNasal = bore.toneholeCutoffHz && bore.toneholeCutoffHz > 0 ? bore.toneholeCutoffHz : 1220;
+            const nasality = Math.max(0.3, Math.min(2.0, Number.isFinite(bore.doubleReedNasality) ? bore.doubleReedNasality! : 1.0));
+            const df = (fn - fNasal) / (fNasal * 0.34);
+            return 1 + 1.35 * nasality * Math.exp(-0.5 * df * df);
+          })()
+        : 1.0;
 
       const radHighpass = fn / Math.hypot(fn, bellCut * (0.48 - 0.15 * breach));
       const muteTiltBore = mute > 0.02
@@ -2590,7 +2655,7 @@ export function solvePlayableWindVoice(
 
       const rawWBore = n === 1
         ? Math.max(0.25, muteTiltBore)
-        : exciterFalloff * (0.16 + 0.95 * zCoop) * (0.55 + 0.65 * radHighpass) * muteTiltBore;
+        : exciterFalloff * doubleFormBoost * (0.16 + 0.95 * zCoop) * (0.55 + 0.65 * radHighpass) * muteTiltBore;
       wBore = n <= 10 ? Math.max(0.001, rawWBore) : rawWBore * Math.exp(-0.4 * (n - 10));
     }
 
@@ -2700,6 +2765,43 @@ export function solvePlayableWindVoice(
       bellLowpassHz: +Math.max(520, Math.min(2800, pitchHz * (2.1 + 2.2 * bNorm))).toFixed(1),
       bellQ: 0.72,
       noiseGain: +(amp * (0.11 + 0.10 * breach)).toFixed(5),
+      harmonicWeights,
+    };
+  }
+
+  if (bore.exciter === 'free_reed') {
+    const combFormantHz = Math.max(850, Math.min(2200, bore.toneholeCutoffHz ?? 1450));
+    return {
+      active: true,
+      pitchHz: +pitchHz.toFixed(2),
+      modeIndex: 0,
+      amplitude: +(Math.min(0.36, rawBlowAmp * 1.12) * (1 - 0.15 * mute)).toFixed(4),
+      drive: +(0.62 + 0.34 * bNorm).toFixed(4),
+      formantHz: +combFormantHz.toFixed(1),
+      formantGainDb: +(4.5 + 2.5 * mute).toFixed(2),
+      formantQ: 1.65,
+      bellLowpassHz: +Math.max(1400, Math.min(5200, pitchHz * (4.2 + 2.8 * bNorm))).toFixed(1),
+      bellQ: 0.85,
+      noiseGain: +(rawBlowAmp * (0.048 + 0.08 * breach)).toFixed(5),
+      harmonicWeights,
+    };
+  }
+
+  if (bore.exciter === 'double_reed') {
+    const nasality = Math.max(0.3, Math.min(2.0, Number.isFinite(bore.doubleReedNasality) ? bore.doubleReedNasality! : 1.0));
+    const nasalHz = Math.max(450, Math.min(1550, bore.toneholeCutoffHz ?? 1220));
+    return {
+      active: true,
+      pitchHz: +pitchHz.toFixed(2),
+      modeIndex: modeIdx,
+      amplitude: +(amp * 1.02).toFixed(4),
+      drive: +(0.66 + 0.38 * bNorm * qHealth).toFixed(4),
+      formantHz: +(nasalHz * (1 + 0.25 * mute)).toFixed(1),
+      formantGainDb: +(7.5 * nasality + 3.0 * mute).toFixed(2),
+      formantQ: +(2.4 * Math.sqrt(nasality) + 1.4 * mute).toFixed(2),
+      bellLowpassHz: +Math.max(950, Math.min(4200, Math.min(bellCut * (1.85 + 0.4 * breach), pitchHz * (3.6 + 3.4 * bNorm)))).toFixed(1),
+      bellQ: +(1.15 + 0.8 * mute).toFixed(2),
+      noiseGain: +(amp * (0.040 + 0.12 * breach)).toFixed(5),
       harmonicWeights,
     };
   }

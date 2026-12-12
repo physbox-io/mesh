@@ -688,7 +688,8 @@ function isWindSubtreeOrNonColliding(node: SceneNode, roots: SceneNode[]): boole
           for (const j of node.joints) {
             if (
               wi.toneholeJoints?.some((t) => t.jointName === j.name) ||
-              wi.valveJoints?.some((v) => v.jointName === j.name)
+              wi.valveJoints?.some((v) => v.jointName === j.name) ||
+              wi.slideJoint?.jointName === j.name
             ) {
               return true;
             }
@@ -847,6 +848,8 @@ function syncLiveWindAudio() {
       vibratoDepth: spec.vibratoDepth,
       reedStiffness: spec.reedStiffness,
       breathSmoothingMs: spec.breathSmoothingMs,
+      freeReedBendCents: spec.freeReedBendCents,
+      doubleReedNasality: spec.doubleReedNasality,
       shunts: (bore?.toneholes ?? [])
         .filter((th) => th.openAmount > 0.05)
         .map((th) => ({ cell: th.cellIndex, coeff: th.shuntCoeff * th.openAmount })),

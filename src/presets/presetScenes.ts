@@ -27,6 +27,7 @@ import { bowedCelloPreset } from './bowedCello';
 import { compliantFlexuresPreset } from './compliantFlexures';
 import { flexuresAtWorkPreset } from './flexuresAtWork';
 import { windInstrumentsPreset } from './windInstruments';
+import { reedAndSlideWindsPreset } from './reedAndSlideWinds';
 import { percussionKitPreset } from './percussionKit';
 import { bongoDrumsPreset } from './bongoDrums';
 import { shakerPercussionPreset } from './shakerPercussion';
@@ -3614,6 +3615,13 @@ export const PRESETS = {
     scene: windInstrumentsPreset,
     sound: true,
     camera: { position: [0.32, -0.42, 0.25], target: [0.0, 0, 0.068] } satisfies PresetCamera,
+  },
+  reed_and_slide_winds: {
+    name: 'Harmonica, Oboe & Slide Trombone',
+    emoji: '🎷',
+    scene: reedAndSlideWindsPreset,
+    sound: true,
+    camera: { position: [0.38, -0.62, 0.34], target: [0.0, 0.02, 0.08] } satisfies PresetCamera,
   },
   percussion_kit: {
     name: 'Timpani, Snare & Crash Gong',

@@ -108,13 +108,22 @@ const FLEXURE: UnitTable<FlexureSpec> = {
 };
 type ToneHole = NonNullable<WindInstrumentSpec['toneholeJoints']>[number];
 type Valve = NonNullable<WindInstrumentSpec['valveJoints']>[number];
+type SlideJoint = NonNullable<WindInstrumentSpec['slideJoint']>;
 const TONE_HOLE: UnitTable<ToneHole> = { jointName: 'text', axialFraction: 'fraction', diameterMm: 'named' };
 const VALVE: UnitTable<Valve> = { jointName: 'text', semitones: 'ratio', strokeM: { mm: 'strokeMm' } };
+const SLIDE_JOINT: UnitTable<SlideJoint> = {
+  jointName: 'text',
+  maxExtensionM: { mm: 'maxExtensionMm' },
+  direction: 'ratio',
+  lengthMultiplier: 'ratio',
+};
 const WIND: UnitTable<WindInstrumentSpec> = {
   exciter: 'text', breathKPa: 'named', embouchureHz: 'named',
   boreLengthM: { mm: 'boreLengthMm' }, mouthRadiusM: { mm: 'mouthRadiusMm' }, bellRadiusM: { mm: 'bellRadiusMm' },
   flareExponent: 'ratio', toneholeJoints: sub(() => TONE_HOLE), valveJoints: sub(() => VALVE),
+  slideJoint: sub(() => SLIDE_JOINT),
   vibratoRateHz: 'named', vibratoDepth: 'fraction', reedStiffness: 'ratio', breathSmoothingMs: 'named',
+  freeReedBendCents: 'named', doubleReedNasality: 'ratio',
 };
 const STRING: UnitTable<AcousticStringSpec> = {
   material: 'text', diameterMm: 'named', tensionN: 'named', pluckPos: 'fraction', resonatorNodeId: 'refs',

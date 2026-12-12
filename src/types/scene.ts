@@ -603,7 +603,7 @@ export type FlexureKind = 'blade' | 'cross_pivot' | 'serpentine' | 'bistable';
 
 export type StringMaterialId = 'steel' | 'bronze' | 'nylon' | 'gut';
 
-export type WindExciterKind = 'reed' | 'brass_lip' | 'flute_jet' | 'flap_valve';
+export type WindExciterKind = 'reed' | 'brass_lip' | 'flute_jet' | 'flap_valve' | 'free_reed' | 'double_reed';
 
 export type MembraneMaterialId = 'mylar' | 'coated_film' | 'calfskin' | 'kevlar';
 
@@ -611,12 +611,24 @@ export type MembraneShapeKind = 'circular' | 'rectangular';
 
 export type ResonatorTubeEndCondition = 'open_closed' | 'open_open';
 
-/** 1D Kelly–Lochbaum bore waveguide + reed / lip-reed / jet / flap-valve wind instrument spec; see utils/windAcoustics.ts. */
+/** Continuous MuJoCo slide joint modulating a wind bore's acoustic length (e.g. trombone slide, slide whistle). */
+export interface WindSlideJointSpec {
+  /** MuJoCo slide joint name. */
+  jointName: string;
+  /** Optional maximum acoustic bore extension in metres (clamps travel * lengthMultiplier). */
+  maxExtensionM?: number;
+  /** Sign convention: +1 = positive qpos extends bore, -1 = negative qpos extends bore (auto-inferred from joint range when omitted). */
+  direction?: 1 | -1;
+  /** Acoustic length multiplier per metre of joint travel (default 1.0; use 2.0 for folded U-slides such as trombones). */
+  lengthMultiplier?: number;
+}
+
+/** 1D Kelly–Lochbaum bore waveguide + reed / double-reed / free-reed / lip-reed / jet / flap-valve wind instrument spec; see utils/windAcoustics.ts. */
 export interface WindInstrumentSpec {
   exciter: WindExciterKind;
   /** Mouth / bellows blowing pressure in kPa (typical playing range 1.5–7.0 kPa; 0 = silent). */
   breathKPa: number;
-  /** Reed natural frequency, brass player lip tension frequency, or compliant flap-valve frequency (Hz, e.g. 24–1100 Hz). */
+  /** Reed natural frequency, brass player lip tension frequency, free-reed tongue pitch, or compliant flap-valve frequency (Hz, e.g. 24–1100 Hz). */
   embouchureHz: number;
   /** Optional unwrapped acoustic bore length (m) for coiled/folded brass horns (inferred from 3D span when omitted). */
   boreLengthM?: number;
@@ -630,14 +642,20 @@ export interface WindInstrumentSpec {
   toneholeJoints?: { jointName: string; axialFraction: number; diameterMm: number }[];
   /** Optional MuJoCo piston/rotary brass valve joints that switch in extra semitone tubing loops when depressed. */
   valveJoints?: { jointName: string; semitones: number; strokeM?: number }[];
+  /** Optional MuJoCo slide joint continuously varying the bore's acoustic length (e.g. slide trombone, slide whistle). */
+  slideJoint?: WindSlideJointSpec;
   /** Optional VST voicing: performer vibrato rate in Hz [0.5, 10] (default 5.05 Hz). */
   vibratoRateHz?: number;
   /** Optional VST voicing: performer vibrato depth fraction [0, 0.06] (default 0.014; 0 = straight tone). */
   vibratoDepth?: number;
-  /** Optional VST voicing: single-reed stiffness/strength multiplier [0.5, 2.0] (default 1.0; <1 soft cane, >1 hard cane). */
+  /** Optional VST voicing: single/double-reed stiffness/strength multiplier [0.5, 2.0] (default 1.0; <1 soft cane, >1 hard cane). */
   reedStiffness?: number;
   /** Optional VST voicing: breath attack/release smoothing time in ms [3, 60] (default 14 ms). */
   breathSmoothingMs?: number;
+  /** Optional VST voicing: maximum breath-pressure pitch bend in cents for free-reed winds [0, 300] (default 120 ¢). */
+  freeReedBendCents?: number;
+  /** Optional VST voicing: nasal formant prominence multiplier for double-reed winds [0.3, 2.0] (default 1.0; <1 darker bassoon, >1 brighter oboe). */
+  doubleReedNasality?: number;
 }
 
 /** Taut musical string mounted across a body or frame; see utils/stringAcoustics.ts. */

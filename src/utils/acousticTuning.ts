@@ -238,9 +238,9 @@ export function tuneWindInstrumentToPitch(
   const safeTargetHz = Number.isFinite(targetHzRaw) ? targetHzRaw : 261.63;
   const targetHz = Math.max(24, Math.min(3500, safeTargetHz));
 
-  // Autonomous compliant flap-valve (`flap_valve`):
-  // oscillation pitch is governed directly by the valve's mechanical natural frequency `embouchureHz`!
-  if (spec.exciter === 'flap_valve') {
+  // Autonomous compliant flap-valve (`flap_valve`) and metal cantilever free-reed (`free_reed`):
+  // oscillation pitch is governed directly by the mechanical natural frequency `embouchureHz`!
+  if (spec.exciter === 'flap_valve' || spec.exciter === 'free_reed') {
     return {
       ...node,
       tunedPitchHz: +targetHz.toFixed(2),

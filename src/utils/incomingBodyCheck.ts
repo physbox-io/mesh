@@ -120,7 +120,7 @@ export function checkIncomingBody(node: SceneNode, moves: boolean, fabrics: read
 // filled and checked as it comes in; the error names the field and what is valid.
 // ---------------------------------------------------------------------------
 
-const WIND_EXCITERS = ['reed', 'brass_lip', 'flute_jet', 'flap_valve'] as const;
+const WIND_EXCITERS = ['reed', 'brass_lip', 'flute_jet', 'flap_valve', 'free_reed', 'double_reed'] as const;
 const TUBE_ENDS = ['open_closed', 'open_open'] as const;
 const MEMBRANE_SHAPES = ['circular', 'rectangular'] as const;
 const SHAKER_KINDS = ['maraca', 'rainstick', 'tambourine', 'cabasa', 'guiro', 'sleigh_bells'] as const;
@@ -219,7 +219,7 @@ export function normalizeAcousticFields(node: SceneNode, only?: readonly string[
     const breath = num(body, f, s, 'breathKPa', 0);
     if (breath! < 0) throw new Error(`Body '${body}': ${f}.breathKPa is ${breath}, which is below 0 (0 is silent; playing is 1.5 to 7 kPa).`);
     s.breathKPa = breath;
-    s.embouchureHz = num(body, f, s, 'embouchureHz', s.exciter === 'flap_valve' ? 55 : 260, true);
+    s.embouchureHz = num(body, f, s, 'embouchureHz', s.exciter === 'flap_valve' ? 55 : s.exciter === 'free_reed' ? 440 : 260, true);
     for (const k of ['boreLengthM', 'mouthRadiusM', 'bellRadiusM', 'flareExponent']) num(body, f, s, k, undefined, true);
     for (const [k, fields] of [['toneholeJoints', ['axialFraction', 'diameterMm']], ['valveJoints', ['semitones']]] as const) {
       if (!has(s, k)) continue;
@@ -228,6 +228,22 @@ export function normalizeAcousticFields(node: SceneNode, only?: readonly string[
         && fields.every((q) => typeof (e as Spec)[q] === 'number' && Number.isFinite((e as Spec)[q] as number)));
       if (!ok) throw new Error(`Body '${body}': ${f}.${k} must be a list of { jointName, ${fields.join(', ')} }.`);
     }
+    if (has(s, 'slideJoint')) {
+      const sj = specOf(body, `${f}.slideJoint`, s.slideJoint);
+      if (typeof sj.jointName !== 'string' || sj.jointName === '') {
+        throw new Error(`Body '${body}': ${f}.slideJoint.jointName must be a non-empty joint name string.`);
+      }
+      num(body, `${f}.slideJoint`, sj, 'maxExtensionM', undefined, true);
+      num(body, `${f}.slideJoint`, sj, 'lengthMultiplier', undefined, true);
+      if (has(sj, 'direction') && sj.direction !== 1 && sj.direction !== -1) {
+        throw new Error(`Body '${body}': ${f}.slideJoint.direction must be 1 or -1, not ${JSON.stringify(sj.direction)}.`);
+      }
+      s.slideJoint = sj;
+    }
+    const bendCents = num(body, f, s, 'freeReedBendCents', undefined);
+    if (bendCents !== undefined) s.freeReedBendCents = clamp(bendCents, 0, 300);
+    const nasality = num(body, f, s, 'doubleReedNasality', undefined);
+    if (nasality !== undefined) s.doubleReedNasality = clamp(nasality, 0.3, 2.0);
     n[f] = s;
   }
 

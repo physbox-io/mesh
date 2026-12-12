@@ -28,21 +28,28 @@ export interface WindVoiceConfig {
   bellCutoffHz: number;
   shunts: { cell: number; coeff: number }[];
   gain?: number;
+  toneholeCutoffHz?: number;
+  freeReedBendCents?: number;
+  doubleReedNasality?: number;
+  reedStiffness?: number;
 }
 
-const MAX_BORE_CELLS = 1024;
+const MAX_BORE_CELLS = 1536;
 const REF_SAMPLE_RATE = 48000;
 
 interface WindSlot {
   id: string;
   active: boolean;
-  exciter: number; // 0 = reed, 1 = brass_lip, 2 = flute_jet, 3 = flap_valve
+  exciter: number; // 0 = reed, 1 = brass_lip, 2 = flute_jet, 3 = flap_valve, 4 = free_reed, 5 = double_reed
   targetBreath: number;
+  rawBreathKPa: number;
   breathEnv: number;
   embouchureHz: number;
   smoothEmbHz: number;
   cellCount: number;
   exactCellsScaled: number;
+  targetRT: number;
+  smoothTargetRT: number;
   thiranA1: number;
   thiranA2: number;
   apS1: number;
@@ -59,6 +66,12 @@ interface WindSlot {
   bellAlpha: number;
   bellLp: number;
   reedLp: number;
+  formS1: number;
+  formS2: number;
+  toneholeCutoffHz: number;
+  freeReedBendCents: number;
+  doubleReedNasality: number;
+  reedStiffness: number;
   outLp1: number;
   outLp2: number;
   lipY: number;
@@ -75,11 +88,14 @@ function createWindSlot(): WindSlot {
     active: false,
     exciter: 0,
     targetBreath: 0,
+    rawBreathKPa: 0,
     breathEnv: 0,
     embouchureHz: 320,
     smoothEmbHz: 320,
     cellCount: 32,
     exactCellsScaled: 32,
+    targetRT: 64,
+    smoothTargetRT: 64,
     thiranA1: 0,
     thiranA2: 0,
     apS1: 0,
@@ -96,6 +112,12 @@ function createWindSlot(): WindSlot {
     bellAlpha: 0.25,
     bellLp: 0,
     reedLp: 0,
+    formS1: 0,
+    formS2: 0,
+    toneholeCutoffHz: 1220,
+    freeReedBendCents: 120,
+    doubleReedNasality: 1.0,
+    reedStiffness: 1.0,
     outLp1: 0,
     outLp2: 0,
     lipY: 0,
@@ -117,6 +139,8 @@ function clearWindSlotState(slot: WindSlot): void {
   slot.apS2 = 0;
   slot.bellLp = 0;
   slot.reedLp = 0;
+  slot.formS1 = 0;
+  slot.formS2 = 0;
   slot.outLp1 = 0;
   slot.outLp2 = 0;
   slot.lipY = 0;
@@ -238,14 +262,16 @@ export class KellyLochbaumSynthBank {
           break;
         }
       }
+      let isFreshSlot = false;
       if (!slot) {
         for (let i = 0; i < this.slots.length; i++) {
           if (!this.slots[i].active) {
             slot = this.slots[i];
             slot.id = cfg.id;
             clearWindSlotState(slot);
-            const initEmb = clampFinite(cfg.embouchureHz, 16, 2400, cfg.exciter === 'flap_valve' ? 55 : 320);
+            const initEmb = clampFinite(cfg.embouchureHz, 16, 2400, cfg.exciter === 'flap_valve' ? 55 : cfg.exciter === 'free_reed' ? 440 : 320);
             slot.smoothEmbHz = initEmb;
+            isFreshSlot = true;
             break;
           }
         }
@@ -263,19 +289,33 @@ export class KellyLochbaumSynthBank {
             ? 2
             : cfg.exciter === 'flap_valve'
               ? 3
-              : 0;
+              : cfg.exciter === 'free_reed'
+                ? 4
+                : cfg.exciter === 'double_reed'
+                  ? 5
+                  : 0;
 
       const rawKPa = clampFinite(cfg.breathKPa, 0, 25, 0);
-      slot.targetBreath = rawKPa < 0.08
+      slot.rawBreathKPa = rawKPa;
+      const minBreath = slot.exciter === 5 ? 0.25 : 0.08;
+      slot.targetBreath = rawKPa < minBreath
         ? 0
         : slot.exciter === 0
           ? 0.42 + 0.34 * Math.tanh((rawKPa - 0.5) / 3.2)
-          : Math.max(0, Math.min(0.90, rawKPa / 5.2));
+          : slot.exciter === 5
+            ? 0.38 + 0.22 * Math.tanh((rawKPa - 0.8) / 3.0)
+            : slot.exciter === 4
+              ? Math.max(0, Math.min(0.92, 0.26 + 0.64 * Math.tanh(rawKPa / 3.0)))
+              : Math.max(0, Math.min(0.90, rawKPa / 5.2));
 
       const minEmb = slot.exciter === 3 ? 16 : 40;
-      slot.embouchureHz = clampFinite(cfg.embouchureHz, minEmb, 2400, slot.exciter === 3 ? 55 : 320);
+      slot.embouchureHz = clampFinite(cfg.embouchureHz, minEmb, 2400, slot.exciter === 3 ? 55 : slot.exciter === 4 ? 440 : 320);
+      slot.toneholeCutoffHz = clampFinite(cfg.toneholeCutoffHz ?? 1220, 380, sr * 0.38, 1220);
+      slot.freeReedBendCents = clampFinite(cfg.freeReedBendCents ?? 120, 0, 300, 120);
+      slot.doubleReedNasality = clampFinite(cfg.doubleReedNasality ?? 1.0, 0.3, 2.0, 1.0);
+      slot.reedStiffness = clampFinite(cfg.reedStiffness ?? 1.0, 0.5, 2.0, 1.0);
       slot.gain = clampFinite(
-        cfg.gain ?? (slot.exciter === 1 ? 0.85 : slot.exciter === 3 ? 0.85 : 0.90),
+        cfg.gain ?? (slot.exciter === 1 ? 0.85 : slot.exciter === 3 ? 0.85 : slot.exciter === 4 ? 0.82 : 0.90),
         0,
         2.5,
         0.80,
@@ -292,14 +332,16 @@ export class KellyLochbaumSynthBank {
       const fOpenEst = sr / Math.max(8, 2 * scaledExact);
       const loopCutHz = slot.exciter === 0
         ? Math.min(sr * 0.35, Math.max(280, slot.embouchureHz * 1.75))
-        : slot.exciter === 2
-          ? Math.min(sr * 0.42, Math.max(700, Math.max(slot.embouchureHz * 2.4, fOpenEst * 2.8)))
-          : Math.min(sr * 0.40, Math.max(380, slot.embouchureHz * 2.6));
+        : slot.exciter === 5
+          ? Math.min(sr * 0.38, Math.max(600, slot.embouchureHz * 2.5))
+          : slot.exciter === 2
+            ? Math.min(sr * 0.42, Math.max(700, Math.max(slot.embouchureHz * 2.4, fOpenEst * 2.8)))
+            : Math.min(sr * 0.40, Math.max(380, slot.embouchureHz * 2.6));
       const alphaLoop = dt / (1 / (2 * Math.PI * loopCutHz) + dt);
 
       const fRef = slot.exciter === 0
         ? sr / Math.max(16, 4 * scaledExact)
-        : slot.exciter === 2
+        : slot.exciter === 2 || slot.exciter === 5
           ? fOpenEst
           : Math.max(40, Math.min(1400, slot.embouchureHz * 0.92));
       const wRef = (2 * Math.PI * fRef) / sr;
@@ -316,22 +358,27 @@ export class KellyLochbaumSynthBank {
         2 * (MAX_BORE_CELLS - 3) + 1.5,
         64,
       );
-      const M = Math.max(6, Math.min(MAX_BORE_CELLS - 3, Math.floor((targetRoundTrip - 1.5) * 0.5)));
-      const D = Math.max(1.5, Math.min(3.4999, targetRoundTrip - 2 * M));
-      slot.thiranA1 = -2 * ((D - 2) / (D + 1));
-      slot.thiranA2 = ((D - 1) * (D - 2)) / ((D + 1) * (D + 2));
-
+      slot.targetRT = targetRoundTrip;
       const prevM = slot.cellCount;
-      if (prevM !== M) {
-        if (M > prevM) {
-          const tailP = slot.pPlus[Math.max(0, prevM - 1)];
-          const tailM = slot.pMinus[Math.max(0, prevM - 1)];
-          for (let c = prevM; c < M; c++) {
-            slot.pPlus[c] = tailP;
-            slot.pMinus[c] = tailM;
+      let M = prevM;
+      if (isFreshSlot || Math.abs(targetRoundTrip - slot.smoothTargetRT) > 160) {
+        slot.smoothTargetRT = targetRoundTrip;
+        M = Math.max(6, Math.min(MAX_BORE_CELLS - 3, Math.floor((targetRoundTrip - 1.5) * 0.5)));
+        const D = Math.max(1.5, Math.min(3.4999, targetRoundTrip - 2 * M));
+        slot.thiranA1 = -2 * ((D - 2) / (D + 1));
+        slot.thiranA2 = ((D - 1) * (D - 2)) / ((D + 1) * (D + 2));
+
+        if (prevM !== M) {
+          if (M > prevM) {
+            const tailP = slot.pPlus[Math.max(0, prevM - 1)];
+            const tailM = slot.pMinus[Math.max(0, prevM - 1)];
+            for (let c = prevM; c < M; c++) {
+              slot.pPlus[c] = tailP;
+              slot.pMinus[c] = tailM;
+            }
           }
+          slot.cellCount = M;
         }
-        slot.cellCount = M;
       }
 
       const clearEnd = Math.min(MAX_BORE_CELLS, Math.max(prevM, M));
@@ -449,32 +496,49 @@ export class KellyLochbaumSynthBank {
         continue;
       }
 
-      const M = ws.cellCount;
-      const Mm1 = M - 1;
+      let M = ws.cellCount;
+      let Mm1 = M - 1;
       const kArr = ws.k;
       const holeAlphaArr = ws.holeAlpha;
       const hState = ws.holeState;
       const hasOpenHoles = ws.hasOpenHoles;
       const bellAlpha = ws.bellAlpha;
-      const a1 = ws.thiranA1;
-      const a2 = ws.thiranA2;
+      let a1 = ws.thiranA1;
+      let a2 = ws.thiranA2;
+      const targetRT = ws.targetRT;
+      let smoothTargetRT = ws.smoothTargetRT;
+      const slideAlpha = 1 - Math.exp(-1 / (0.012 * sr));
       const exc = ws.exciter;
       const targetBreath = ws.targetBreath;
+      const rawBreathKPa = ws.rawBreathKPa;
       const embouchureHz = ws.embouchureHz;
+      const freeBendCents = ws.freeReedBendCents;
+      const doubleNasality = ws.doubleReedNasality;
+      const reedStiffness = ws.reedStiffness;
       const slotGain = ws.gain;
-      const turb = exc === 2 ? 0.032 : exc === 3 ? 0.018 : 0.007;
+      const turb = exc === 2 ? 0.032 : exc === 4 ? 0.022 : exc === 3 ? 0.018 : 0.007;
 
       const fOpenEst = sr / Math.max(8, 2 * ws.exactCellsScaled);
       const loopCutHz = exc === 0
         ? Math.min(sr * 0.35, Math.max(280, embouchureHz * 1.75))
-        : exc === 2
-          ? Math.min(sr * 0.42, Math.max(700, Math.max(embouchureHz * 2.4, fOpenEst * 2.8)))
-          : Math.min(sr * 0.40, Math.max(380, embouchureHz * 2.6));
+        : exc === 5
+          ? Math.min(sr * 0.38, Math.max(600, embouchureHz * 2.5))
+          : exc === 2
+            ? Math.min(sr * 0.42, Math.max(700, Math.max(embouchureHz * 2.4, fOpenEst * 2.8)))
+            : Math.min(sr * 0.40, Math.max(380, embouchureHz * 2.6));
       const alphaLoop = dt / (1 / (2 * Math.PI * loopCutHz) + dt);
       const alphaJetHp = Math.min(0.25, (2 * Math.PI * Math.max(45, fOpenEst * 0.35)) * dt);
 
-      const radCutHz = Math.min(sr * 0.42, 1300 + 1800 * Math.max(0.2, targetBreath));
+      const radCutHz = Math.min(sr * 0.42, (exc === 5 || exc === 4 ? 2600 : 1300) + 1800 * Math.max(0.2, targetBreath));
       const alphaRad = dt / (1 / (2 * Math.PI * radCutHz) + dt);
+
+      // Double-reed nasal formant TPT SVF coefficients
+      const formHz = Math.min(sr * 0.38, Math.max(400, ws.toneholeCutoffHz));
+      const formG = Math.tan((Math.PI * formHz) / sr);
+      const formK = 1 / Math.max(1.2, Math.min(4.0, 1.9 * doubleNasality));
+      const formA1 = 1 / (1 + formG * (formG + formK));
+      const formA2 = formG * formA1;
+      const formA3 = formG * formA2;
 
       // Hoist slot arrays & state into locals for tight register-allocated inner loop
       let pPlus = ws.pPlus;
@@ -488,6 +552,8 @@ export class KellyLochbaumSynthBank {
       let apS2 = ws.apS2;
       let bellLp = ws.bellLp;
       let reedLp = ws.reedLp;
+      let formS1 = ws.formS1;
+      let formS2 = ws.formS2;
       let lipY = ws.lipY;
       let lipV = ws.lipV;
       let outLp1 = ws.outLp1;
@@ -500,6 +566,28 @@ export class KellyLochbaumSynthBank {
         smoothEmbHz += embAlpha * (embouchureHz - smoothEmbHz);
         vibPhase += vibInc;
         if (vibPhase > Math.PI * 2) vibPhase -= Math.PI * 2;
+
+        // Smooth continuous slide-bore modulation (click-free glissando)
+        if (Math.abs(targetRT - smoothTargetRT) > 1e-4) {
+          smoothTargetRT += slideAlpha * (targetRT - smoothTargetRT);
+          let D = smoothTargetRT - 2 * M;
+          while (D >= 3.5 && M < MAX_BORE_CELLS - 3) {
+            pPlus[M] = pPlus[M - 1];
+            pMinus[M] = pMinus[M - 1];
+            kArr[M - 1] = 0;
+            M++;
+            Mm1 = M - 1;
+            D = smoothTargetRT - 2 * M;
+          }
+          while (D < 1.5 && M > 6) {
+            M--;
+            Mm1 = M - 1;
+            D = smoothTargetRT - 2 * M;
+          }
+          D = Math.max(1.5, Math.min(3.4999, D));
+          a1 = -2 * ((D - 2) / (D + 1));
+          a2 = ((D - 1) * (D - 2)) / ((D + 1) * (D + 2));
+        }
 
         const vib = 1 + 0.011 * Math.sin(vibPhase);
         const pMouth = breathEnv * vib * (1 + turb * this.nextNoise());
@@ -521,10 +609,48 @@ export class KellyLochbaumSynthBank {
         if (exc === 0) {
           const dp = pMouth - reedLp;
           const dc = dp < -1.1 ? -1.1 : dp > 1.1 ? 1.1 : dp;
-          let rReed = 0.24 + 0.88 * dc - 0.16 * dc * dc * dc;
+          let rReed = 0.24 + 0.88 * reedStiffness * dc - 0.16 * dc * dc * dc;
           if (rReed < -0.90) rReed = -0.90;
           else if (rReed > 0.97) rReed = 0.97;
           pIn0 = pMouth - rReed * dp;
+        } else if (exc === 5) {
+          // Double reed (oboe / bassoon): steeper nonlinear saturation & richer upper harmonics
+          const dp = pMouth - reedLp;
+          const dc = dp < -1.1 ? -1.1 : dp > 1.1 ? 1.1 : dp;
+          let rReed = -0.34 + 1.95 * reedStiffness * dc + 0.18 * dc * Math.abs(dc) - 0.22 * dc * dc * dc;
+          if (rReed < -0.92) rReed = -0.92;
+          else if (rReed > 0.98) rReed = 0.98;
+          pIn0 = pMouth - rReed * dp;
+        } else if (exc === 4) {
+          // Free reed (harmonica / accordion): metal cantilever tongue oscillating through symmetric slot
+          const bendNorm = Math.max(0, Math.min(1, (rawBreathKPa - 1.5) / 5.0));
+          const fReed = Math.max(40, smoothEmbHz * Math.pow(2, -(freeBendCents * bendNorm) / 1200));
+          const omegaReed = 2 * Math.PI * fReed;
+          const subSteps = omegaReed * dt > 0.25 ? 2 : 1;
+          const dtSub = dt / subSteps;
+          const omegaSq = omegaReed * omegaReed;
+          const dampReed = omegaReed / 26.0;
+          const driveGain = 0.14 * Math.min(1.25, pMouth * 1.45);
+          if (pMouth > 0.02 && Math.abs(lipY) < 1e-4 && Math.abs(lipV) < 1e-4) {
+            lipY = 0.05;
+          }
+          let flowSum = 0;
+          for (let st = 0; st < subSteps; st++) {
+            const aeroTerm = omegaReed * driveGain * (1.0 - 4.0 * lipY * lipY) * lipV;
+            const acc =
+              omegaSq * (0.025 * reedLp + 0.03 * pMouth - lipY - 0.008 * lipY * lipY * lipY) +
+              aeroTerm -
+              dampReed * lipV;
+            lipV += dtSub * acc;
+            lipY += dtSub * lipV;
+            if (lipY < -1.6) { lipY = -1.6; lipV *= -0.25; }
+            else if (lipY > 1.6) { lipY = 1.6; lipV *= -0.25; }
+            const slotOpen = 0.04 + 0.64 * Math.max(0, 0.25 + lipY) + 0.22 * Math.sqrt(lipY * lipY + 0.015);
+            const dp = pMouth - 0.25 * reedLp;
+            flowSum += (1 / subSteps) * slotOpen * Math.tanh(dp * 1.85);
+          }
+          pIn0 = 0.55 * reedLp + 0.55 * flowSum;
+          radiated = 0.28 * radiated + 0.92 * flowSum + 0.03 * breathEnv * this.nextNoise();
         } else if (exc === 1) {
           const qLip = 3.6;
           const omegaLip = 2 * Math.PI * smoothEmbHz;
@@ -629,6 +755,17 @@ export class KellyLochbaumSynthBank {
         const tmpP = pPlus; pPlus = nPlus; nPlus = tmpP;
         const tmpM = pMinus; pMinus = nMinus; nMinus = tmpM;
 
+        // Double-reed nasal formant TPT SVF stage (exc === 5)
+        if (exc === 5) {
+          const v3 = radiated - formS2;
+          const v1 = formA1 * formS1 + formA2 * v3;
+          const v2 = formS2 + formA2 * formS1 + formA3 * v3;
+          formS1 = 2 * v1 - formS1;
+          formS2 = 2 * v2 - formS2;
+          const hp = radiated - v2 - formK * v1;
+          radiated = 0.44 * v2 + (1.62 * doubleNasality) * v1 + 0.26 * hp;
+        }
+
         // Universal 2-pole radiation smoothing + sample-rate-scaled DC blocker
         outLp1 += alphaRad * (radiated - outLp1);
         outLp2 += alphaRad * (outLp1 - outLp2);
@@ -638,7 +775,7 @@ export class KellyLochbaumSynthBank {
         if (!Number.isFinite(dcOut)) {
           ws.pPlus = pPlus; ws.pMinus = pMinus; ws.nextPlus = nPlus; ws.nextMinus = nMinus;
           clearWindSlotState(ws);
-          apS1 = 0; apS2 = 0; bellLp = 0; reedLp = 0; outLp1 = 0; outLp2 = 0; lipY = 0; lipV = 0; dcX1 = 0; dcY1 = 0;
+          apS1 = 0; apS2 = 0; bellLp = 0; reedLp = 0; formS1 = 0; formS2 = 0; outLp1 = 0; outLp2 = 0; lipY = 0; lipV = 0; dcX1 = 0; dcY1 = 0;
           continue;
         }
         outL[i] += dcOut * slotGain;
@@ -648,6 +785,10 @@ export class KellyLochbaumSynthBank {
       ws.pMinus = pMinus;
       ws.nextPlus = nPlus;
       ws.nextMinus = nMinus;
+      ws.cellCount = M;
+      ws.thiranA1 = a1;
+      ws.thiranA2 = a2;
+      ws.smoothTargetRT = smoothTargetRT;
       ws.breathEnv = breathEnv;
       ws.smoothEmbHz = smoothEmbHz;
       ws.vibPhase = vibPhase;
@@ -655,6 +796,8 @@ export class KellyLochbaumSynthBank {
       ws.apS2 = apS2;
       ws.bellLp = bellLp;
       ws.reedLp = reedLp;
+      ws.formS1 = formS1;
+      ws.formS2 = formS2;
       ws.lipY = lipY;
       ws.lipV = lipV;
       ws.outLp1 = outLp1;

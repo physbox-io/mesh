@@ -143,6 +143,9 @@ function scaleAcoustics(n: SceneNode, sx: number, sy: number, sz: number) {
     if (next.valveJoints) {
       next.valveJoints = next.valveJoints.map((v) => (typeof v.strokeM === 'number' ? { ...v, strokeM: v.strokeM * mean } : v));
     }
+    if (next.slideJoint && typeof next.slideJoint.maxExtensionM === 'number') {
+      next.slideJoint = { ...next.slideJoint, maxExtensionM: next.slideJoint.maxExtensionM * mean };
+    }
     n.windInstrument = next;
   }
 }
