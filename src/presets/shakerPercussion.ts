@@ -225,12 +225,12 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
         mass: 0.36,
         acousticShaker: {
           kind: 'rainstick',
-          grainCount: 220,
+          grainCount: 360,
           grainMaterial: 'seed',
           shellMaterial: 'bamboo',
-          fillFraction: 0.20,
-          shakerSensitivity: 1.1,
-          shakerBrightness: 0.52,
+          fillFraction: 0.34,
+          shakerSensitivity: 1.25,
+          shakerBrightness: 0.58,
           shakerDamping: 0.95,
         },
         joints: [

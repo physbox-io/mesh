@@ -267,18 +267,17 @@ export function deriveShakerGeometry(
   switch (spec.kind) {
     case 'maraca':
       shellBands = [
-        { freqHz: clamp(shellResonanceHz * 0.58, 350, 4500), q: 2.2 * qScale, gain: 0.42 },
-        { freqHz: shellResonanceHz, q: 3.4 * qScale, gain: 1.0 },
-        { freqHz: clamp(shellResonanceHz * 2.05, 1800, 11500), q: 2.6 * qScale, gain: 0.72 },
+        { freqHz: clamp(shellResonanceHz * 0.72, 550, 4500), q: 3.0 * qScale, gain: 0.48 },
+        { freqHz: clamp(shellResonanceHz * 1.25, 1200, 6200), q: 4.2 * qScale, gain: 1.0 },
+        { freqHz: clamp(shellResonanceHz * 2.55, 2400, 11500), q: 2.8 * qScale, gain: 0.82 },
       ];
       break;
     case 'rainstick':
-      // Crisp individual seed-on-pin cascade (high-mid & bright bands) with subtle, low-Q bamboo warmth
-      // (avoiding a narrow low-mid bandpass drone!)
+      // Lush hollow bamboo-pin cascade: warm woody body + rich dense seed-on-pin click spectrum
       shellBands = [
-        { freqHz: shellResonanceHz, q: 1.35 * qScale, gain: 0.14 },
-        { freqHz: clamp(shellResonanceHz * 4.2, 1300, 4800), q: 1.75 * qScale, gain: 0.58 },
-        { freqHz: clamp(Math.max(4200, shellResonanceHz * 11.5), 3600, 10800), q: 1.25 * qScale, gain: 1.0 },
+        { freqHz: clamp(shellResonanceHz * 1.6, 520, 1400), q: 2.0 * qScale, gain: 0.36 },
+        { freqHz: clamp(shellResonanceHz * 4.8, 1500, 4800), q: 2.4 * qScale, gain: 0.78 },
+        { freqHz: clamp(Math.max(4600, shellResonanceHz * 12.0), 3800, 10800), q: 1.45 * qScale, gain: 1.0 },
       ];
       break;
     case 'tambourine': {
@@ -400,35 +399,35 @@ export function solveShakerAcousticVoice(
   switch (spec.kind) {
     case 'maraca': {
       // Beads fly freely at constant velocity (silent) and slam into the gourd wall on
-      // acceleration & reversal jerk peaks — do NOT sum angSpeed (which fills in |sin|+|cos| into a drone!).
+      // acceleration & reversal jerk peaks — keep grain rate in the audible discrete-rattle zone (100..520 Hz)
+      // so you hear individual dry seeds inside a hollow gourd instead of blurred white noise!
       const kinDrive = (accel * 0.18 + jerk * 0.0055) * sensitivity;
       if (kinDrive >= 0.18) {
         active = true;
         const norm = clamp((kinDrive - 0.14) / 1.6, 0, 1.35);
         burstEnergy = clamp(norm * freeFlightFactor * 1.45, 0, 2.0);
-        eventRateHz = clamp(grainCount * densityFactor * (1.4 + 10.5 * norm), 18, 2200);
-        gain = clamp(Math.pow(norm, 0.85) * 0.92 * freeFlightFactor, 0.01, 1.25);
-        systemDecaySec = clamp((0.036 + 0.024 * (1 - fillFraction)) / damping, 0.015, 0.18);
-        // Cavity settle-tail delay scales with cavity diameter & fill clearance
-        reboundDelayMs = clamp((geom.diameterM * (1 - fillFraction * 0.6) / 2.6) * 1000, 12, 38);
+        eventRateHz = clamp(grainCount * densityFactor * (0.9 + 5.8 * norm), 40, 620);
+        gain = clamp(Math.pow(norm, 0.85) * 0.95 * freeFlightFactor, 0.01, 1.25);
+        systemDecaySec = clamp((0.032 + 0.020 * (1 - fillFraction)) / damping, 0.014, 0.16);
+        reboundDelayMs = clamp((geom.diameterM * (1 - fillFraction * 0.6) / 2.6) * 1000, 14, 38);
       }
       break;
     }
 
     case 'rainstick': {
       // Gravity-driven cascade proportional to |sin(tilt)| even at zero linear acceleration!
-      const tiltEff = tilt > 0.12 ? (tilt - 0.12) / 0.88 : 0;
+      // Hundreds of tiny seeds/pebbles cascading over internal bamboo pins.
+      const tiltEff = tilt > 0.10 ? (tilt - 0.10) / 0.90 : 0;
       const shakeBoost = (accel * 0.05 + angSpeed * 0.10) * sensitivity;
       const totalDrive = tiltEff * sensitivity + shakeBoost;
-      if (totalDrive >= 0.06) {
+      if (totalDrive >= 0.05) {
         active = true;
-        // Crisp discrete pebble/seed trickle rate proportional to |sin(tilt)| * grainCount
-        const gravityRate = grainCount * (0.45 + 0.75 * fillFraction) * tiltEff * sensitivity * 1.45;
-        const motionRate = grainCount * 0.55 * shakeBoost;
-        eventRateHz = clamp(gravityRate + motionRate, 10, 1400);
-        burstEnergy = clamp(tiltEff * 0.58 * sensitivity + shakeBoost * 0.45, 0.04, 1.4);
-        gain = clamp((0.08 + 0.48 * tiltEff + 0.22 * Math.min(1, shakeBoost)) * Math.min(1.5, sensitivity), 0.02, 0.95);
-        systemDecaySec = clamp(0.085 / damping, 0.025, 0.35);
+        const gravityRate = grainCount * (1.2 + 1.8 * fillFraction) * tiltEff * sensitivity * 2.6;
+        const motionRate = grainCount * 0.9 * shakeBoost;
+        eventRateHz = clamp(gravityRate + motionRate, 35, 2800);
+        burstEnergy = clamp(tiltEff * 0.88 * sensitivity + shakeBoost * 0.55, 0.08, 1.7);
+        gain = clamp((0.24 + 0.72 * tiltEff + 0.25 * Math.min(1, shakeBoost)) * Math.min(1.5, sensitivity), 0.04, 1.25);
+        systemDecaySec = clamp(0.095 / damping, 0.03, 0.38);
       }
       break;
     }

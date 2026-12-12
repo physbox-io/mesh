@@ -15,6 +15,7 @@
 
 const MAX_SHELL_BANDS = 3;
 const MAX_JINGLE_PARTIALS = 6;
+const MAX_GRAIN_VOICES = 12;
 const REBOUND_BUF_LEN = 4096; // ~85 ms at 48 kHz, ~42 ms at 96 kHz
 const REF_SR = 48000;
 
@@ -51,9 +52,17 @@ class ShakerDspCore {
     this.grainEnv = 0;
     this.ratchetPhase = 0;
 
-    // Circular delay buffer for maraca cavity rebound double-attack ("ch-shh")
+    // Circular delay buffer for maraca cavity rebound settle-tail
     this.reboundBuf = new Float32Array(REBOUND_BUF_LEN);
     this.reboundWriteIdx = 0;
+
+    // 12-slot micro-grain woody/seed click bank (replaces flat white-noise bed with distinct taps!)
+    this.grainSlotCursor = 0;
+    this.gvY1 = new Float64Array(MAX_GRAIN_VOICES);
+    this.gvY2 = new Float64Array(MAX_GRAIN_VOICES);
+    this.gvA1 = new Float64Array(MAX_GRAIN_VOICES);
+    this.gvA2 = new Float64Array(MAX_GRAIN_VOICES);
+    this.grainBaseHz = 2800;
 
     // Grain spectral tilt filter state
     this.tiltLp = 0;
@@ -176,6 +185,11 @@ class ShakerDspCore {
 
     if (Array.isArray(msg.shellBands) && msg.shellBands.length > 0) {
       this.configureShellBands(msg.shellBands);
+      // Center micro-grain tap pitch on the upper-mid shell/pin band for natural wooden/seed timbre
+      const topBand = msg.shellBands[msg.shellBands.length - 1];
+      if (topBand && typeof topBand.freqHz === 'number' && Number.isFinite(topBand.freqHz)) {
+        this.grainBaseHz = clampFinite(topBand.freqHz * 0.88, 1200, this.sr * 0.40, 2800);
+      }
     }
     if (Array.isArray(msg.jinglePartials)) {
       this.configureJingles(msg.jinglePartials);
@@ -203,8 +217,26 @@ class ShakerDspCore {
     this.by2.fill(0);
     this.jy1.fill(0);
     this.jy2.fill(0);
+    this.gvY1.fill(0);
+    this.gvY2.fill(0);
     this.dcX1 = 0;
     this.dcY1 = 0;
+  }
+
+  /** Spawns a single physical damped seed/pebble/bead micro-click into the 12-slot voice ring. */
+  triggerGrainClick(amp, decaySec) {
+    const slot = this.grainSlotCursor;
+    this.grainSlotCursor = (slot + 1) % MAX_GRAIN_VOICES;
+    // Randomize each individual seed/pebble resonance pitch across ~1.3 octaves for organic granularity
+    const pitchMul = 0.62 + 0.92 * this.nextRand();
+    const fc = Math.min(this.sr * 0.42, Math.max(700, this.grainBaseHz * pitchMul));
+    const w0 = (2 * Math.PI * fc) / this.sr;
+    // Individual bead/seed tap decays in ~0.35..1.8 ms (crisp woody tap, not long pitched tone)
+    const tau = Math.max(0.00035, Math.min(0.0022, decaySec * (0.35 + 0.45 * this.nextRand())));
+    const r = Math.exp(-1 / (this.sr * tau));
+    this.gvA1[slot] = -2 * r * Math.cos(w0);
+    this.gvA2[slot] = r * r;
+    this.gvY1[slot] += amp * Math.sin(w0);
   }
 
   processBlock(out) {
@@ -230,6 +262,7 @@ class ShakerDspCore {
 
     const gainSmooth = 1 - Math.exp(-1 / (this.sr * 0.012));
     const rateSmooth = 1 - Math.exp(-1 / (this.sr * 0.015));
+    const grainDecaySecApprox = Math.max(0.0008, -1 / (this.sr * Math.log(Math.max(0.5, Math.min(0.9999, this.grainDecayMul)))));
     const srRatio = REF_SR / this.sr;
     const lpPole48 = 1 - (0.08 + 0.55 * (1 - this.brightness));
     const lpCoeff = 1 - Math.pow(Math.max(0.05, Math.min(0.99, lpPole48)), srRatio);
@@ -252,13 +285,16 @@ class ShakerDspCore {
         this.shakeEnergy *= this.systemDecayMul;
       }
 
-      // 1. Stochastic PhISEM micro-impact impulse generation
+      // 1. Stochastic PhISEM micro-impact grain clicks (heavy-tailed amplitude -> distinct loud + soft beads!)
       let impulse = 0;
-      const prob = Math.min(0.82, this.curEventRateHz * invSr);
+      const prob = Math.min(0.75, this.curEventRateHz * invSr);
       if (prob > 0 && this.nextRand() < prob) {
-        const amp = (0.45 + 0.55 * this.nextRand()) * (this.nextRand() < 0.5 ? -1 : 1);
-        impulse += amp * (0.25 + 0.85 * this.shakeEnergy);
-        this.grainEnv = Math.min(1.6, this.grainEnv + Math.abs(amp) * (0.35 + 0.65 * this.shakeEnergy));
+        const u = this.nextRand();
+        const mag = (0.18 + 1.15 * u * u) * (0.28 + 0.85 * this.shakeEnergy);
+        const signedAmp = mag * (this.nextRand() < 0.5 ? -1 : 1);
+        impulse += signedAmp;
+        this.triggerGrainClick(signedAmp * 1.15, grainDecaySecApprox);
+        this.grainEnv = Math.min(1.4, this.grainEnv + mag * 0.45);
       }
 
       // 2. Periodic ratchet click generator (guiro)
@@ -269,26 +305,38 @@ class ShakerDspCore {
           this.ratchetPhase -= 1.0;
           const click = (0.7 + 0.3 * this.nextRand()) * (0.4 + 0.7 * this.shakeEnergy);
           impulse += click;
-          this.grainEnv = Math.min(1.8, this.grainEnv + click * 0.9);
+          this.triggerGrainClick(click * 1.35, grainDecaySecApprox * 0.85);
+          this.grainEnv = Math.min(1.6, this.grainEnv + click * 0.7);
         }
       }
 
-      // 3. Maraca cavity rebound settle-tail: delay only the macro burst envelope (never the raw
-      //    impulse waveform, which would create a fixed-period comb-filter drone!)
+      // 3. Maraca cavity rebound settle-tail: spawn softer secondary settle clicks after cavity transit
       if (hasRebound) {
         const readIdx = (this.reboundWriteIdx - this.reboundDelaySamples + REBOUND_BUF_LEN) & (REBOUND_BUF_LEN - 1);
         const delayedEnv = this.reboundBuf[readIdx];
         this.reboundBuf[this.reboundWriteIdx] = Math.abs(impulse);
         this.reboundWriteIdx = (this.reboundWriteIdx + 1) & (REBOUND_BUF_LEN - 1);
-        if (delayedEnv > 0.01) {
-          this.grainEnv = Math.min(1.6, this.grainEnv + delayedEnv * 0.32);
+        if (delayedEnv > 0.08 && this.nextRand() < 0.45) {
+          const sec = delayedEnv * 0.48 * (this.nextRand() < 0.5 ? -1 : 1);
+          this.triggerGrainClick(sec, grainDecaySecApprox * 0.9);
         }
       }
 
+      // Step all 12 damped micro-grain woody/seed click voices
+      let grainSum = 0;
+      for (let g = 0; g < MAX_GRAIN_VOICES; g++) {
+        const y1 = this.gvY1[g];
+        const y2 = this.gvY2[g];
+        if (Math.abs(y1) + Math.abs(y2) < 1e-8) continue;
+        const y = -this.gvA1[g] * y1 - this.gvA2[g] * y2;
+        this.gvY2[g] = y1;
+        this.gvY1[g] = y;
+        grainSum += y;
+      }
+
       this.grainEnv *= this.grainDecayMul;
-      // Combine sharp micro-impulse with enveloped grain-collision texture (impulses lead so grains stay crisp, not droney)
-      const white = this.nextRand() * 2 - 1;
-      const rawExc = impulse * 0.85 + white * this.grainEnv * 0.16;
+      // Distinct woody micro-grain taps lead; minimal dry impulse bite; zero flat white-noise wash!
+      const rawExc = grainSum * 0.72 + impulse * 0.38;
 
       // 4. Grain-material spectral tilt
       this.tiltLp += (rawExc - this.tiltLp) * lpCoeff;
