@@ -40,13 +40,20 @@ const vRain = api.getJointVelocity('rainstick_tilt_hinge');
 const rainTarget = 0.88 * Math.sin((2 * Math.PI * t) / 6.0);
 api.applyJointForce('rainstick_tilt_hinge', 18.0 * (rainTarget - qRain) - 1.2 * vRain);
 
-// 3. Tambourine: brisk backbeat shake bursts on beats 2 & 4 (0.48..0.88 s of every 1.0 s beat)
+// 3. Tambourine: crisp backbeat "CHING-ch!" snap + quick shimmer rebound on beats 2 & 4,
+//    then cleanly still so the 12 brass zill modes ring & chatter naturally into the rest
 const qTamb = api.getJointPosition('tambourine_shake_hinge');
 const vTamb = api.getJointVelocity('tambourine_shake_hinge');
-const beatPhase = tLoop % 1.0;
-const tambActive = beatPhase >= 0.48 && beatPhase < 0.88;
-const tambTarget = tambActive ? 0.36 * Math.sin(2 * Math.PI * 6.5 * t) : 0.0;
-api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32 * vTamb);
+const beatPhase = tLoop % 1.12;
+let tambTarget = 0.0;
+if (beatPhase >= 0.56 && beatPhase < 0.635) {
+  const u = (beatPhase - 0.56) / 0.075;
+  tambTarget = 0.42 * 0.5 * (1 - Math.cos(2 * Math.PI * u));
+} else if (beatPhase >= 0.68 && beatPhase < 0.745) {
+  const u = (beatPhase - 0.68) / 0.065;
+  tambTarget = -0.22 * 0.5 * (1 - Math.cos(2 * Math.PI * u));
+}
+api.applyJointForce('tambourine_shake_hinge', 42.0 * (tambTarget - qTamb) - 0.42 * vTamb);
 `;
 
   // -------------------------------------------------------------------------

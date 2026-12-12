@@ -140,7 +140,7 @@ describe('shakerAcoustics solver & PhISEM AudioWorklet', () => {
     const tamb = solveShakerAcousticVoice(shake, { kind: 'tambourine', grainMaterial: 'brass', grainCount: 16 });
     expect(tamb.active).toBe(true);
     expect(tamb.jingleMix).toBeGreaterThan(0.6);
-    expect(tamb.jinglePartials.length).toBe(6);
+    expect(tamb.jinglePartials.length).toBe(12);
     for (const p of tamb.jinglePartials) {
       expect(p.freqHz).toBeGreaterThanOrEqual(4800);
       expect(p.freqHz).toBeLessThanOrEqual(17500);

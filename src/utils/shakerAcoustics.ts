@@ -282,20 +282,20 @@ export function deriveShakerGeometry(
       ];
       break;
     case 'tambourine': {
-      // Real tambourine zill spectrum: -20 dB below 4 kHz, strong 5–8 kHz metallic bite, peak sparkling air in 12–17 kHz
+      // Real tambourine zill spectrum: crisp frame/zill attack + 12 tightly clustered detuned brass
+      // disc modes across 5.1–16.3 kHz (matching real pair-beating clusters & 12–17 kHz sparkling air)
       shellBands = [
-        { freqHz: clamp(Math.max(5100, shellResonanceHz * 7.0), 4600, 6200), q: 2.1 * qScale, gain: 0.48 },
-        { freqHz: clamp(Math.max(7400, shellResonanceHz * 10.0), 6600, 9200), q: 1.9 * qScale, gain: 0.86 },
-        { freqHz: 14600, q: 1.35 * qScale, gain: 1.0 },
+        { freqHz: clamp(Math.max(5200, shellResonanceHz * 7.0), 4600, 6200), q: 2.2 * qScale, gain: 0.42 },
+        { freqHz: clamp(Math.max(8200, shellResonanceHz * 11.0), 7200, 10200), q: 2.0 * qScale, gain: 0.78 },
+        { freqHz: 15200, q: 1.45 * qScale, gain: 1.0 },
       ];
-      // Clustered inharmonic brass/steel zill disk partials across 5.4–16.5 kHz with crisp 50–100 ms shimmer
-      const jingleScale = clamp(Math.pow(0.24 / Math.max(0.12, dMid), 0.25), 0.85, 1.22);
-      const baseJingle = 5400 * jingleScale;
-      const ratios = [1.0, 1.24, 1.54, 1.92, 2.38, 2.95];
-      const qs = [28, 34, 32, 38, 36, 30];
-      const gains = [0.72, 0.92, 1.0, 0.96, 0.95, 0.92];
-      jinglePartials = ratios.map((r, idx) => ({
-        freqHz: clamp(baseJingle * r, 4800, 17200),
+      // 12 clustered, slightly detuned brass zill disc partials (tight 120–260 Hz pairs -> lush shimmer!)
+      const jingleScale = clamp(Math.pow(0.24 / Math.max(0.12, dMid), 0.22), 0.88, 1.18);
+      const freqs = [5080, 5210, 6040, 6290, 6520, 6650, 9760, 10020, 12650, 15680, 15920, 16240];
+      const qs    = [ 260,  290,  340,  380,  440,  410,  480,   520,   460,   380,   420,   360];
+      const gains = [0.58, 0.56, 0.72, 0.76, 1.00, 0.88, 0.82,  0.94,  0.76,  0.88,  0.96,  0.84];
+      jinglePartials = freqs.map((f, idx) => ({
+        freqHz: clamp(f * jingleScale, 4800, 17400),
         q: qs[idx],
         gain: gains[idx],
       }));
@@ -434,16 +434,16 @@ export function solveShakerAcousticVoice(
     }
 
     case 'tambourine': {
-      // Brass/steel jingle pairs clatter cleanly on shake acceleration bursts (no numerical jerk brickwall)
-      const effAccel = (accel + angSpeed * 0.35) * sensitivity;
-      if (effAccel >= 2.8) {
+      // Brass/steel jingle pairs clatter cleanly on sharp shake/snap acceleration bursts
+      const effAccel = (accel + angSpeed * 0.25) * sensitivity;
+      if (effAccel >= 3.0) {
         active = true;
-        const norm = clamp((effAccel - 2.2) / 22.0, 0, 1.25);
-        burstEnergy = clamp(Math.pow(norm, 1.1) * 1.35, 0.05, 1.6);
-        eventRateHz = clamp(grainCount * (2.5 + 14.0 * norm), 18, 1200);
-        gain = clamp(Math.pow(norm, 1.15) * 0.92, 0.02, 1.15);
-        systemDecaySec = clamp(0.055 / damping, 0.020, 0.22);
-        jingleMix = 0.72;
+        const norm = clamp((effAccel - 2.4) / 28.0, 0, 1.25);
+        burstEnergy = clamp(Math.pow(norm, 1.15) * 1.45, 0.05, 1.6);
+        eventRateHz = clamp(grainCount * (3.2 + 16.0 * norm), 24, 1400);
+        gain = clamp(Math.pow(norm, 1.15) * 0.96, 0.02, 1.15);
+        systemDecaySec = clamp(0.068 / damping, 0.025, 0.24);
+        jingleMix = 0.86;
       }
       break;
     }

@@ -14,7 +14,7 @@
 // ---------------------------------------------------------------------------
 
 const MAX_SHELL_BANDS = 3;
-const MAX_JINGLE_PARTIALS = 6;
+const MAX_JINGLE_PARTIALS = 12;
 const MAX_GRAIN_VOICES = 12;
 const REBOUND_BUF_LEN = 4096; // ~85 ms at 48 kHz, ~42 ms at 96 kHz
 const REF_SR = 48000;
@@ -143,7 +143,7 @@ class ShakerDspCore {
     for (let i = 0; i < count; i++) {
       const p = partials[i];
       const fc = clampFinite(p && p.freqHz, 1200, nyquist, 4500);
-      const q = clampFinite(p && p.q, 8, 220, 48);
+      const q = clampFinite(p && p.q, 8, 1600, 48);
       const g = clampFinite(p && p.gain, 0, 2.0, 0.75);
       const w0 = (2 * Math.PI * fc) / this.sr;
       // Pole radius r = exp(-pi * f / (Q * sr))
@@ -364,22 +364,28 @@ class ShakerDspCore {
         shellOut += y * this.bGain[b];
       }
 
-      // 6. Metallic jingle/bell high-Q modal bank (tambourine / sleigh bells).
+      // 6. Metallic jingle/bell high-Q modal bank (12 detuned zill/bell modes + disc-on-disc chatter)
       // Scale excitation by curGain so high-Q metallic modes ring out smoothly when motion stops
       // without any post-gain step discontinuity or click.
       let jingleOut = 0;
       if (this.jingleCount > 0 && this.jingleMix > 0.001) {
-        const jExc = (impulse * 0.95 + exc * 0.28) * this.curGain;
+        // Disc-on-disc micro-slap chatter: stochastic sharp metallic impulses + high-passed grain bite
+        const chatterSpike = (this.curGain > 0.02 && this.nextRand() < prob * 0.45)
+          ? (this.nextRand() * 2 - 1) * (0.45 + 0.85 * this.shakeEnergy)
+          : 0;
+        const jExc = (impulse * 1.15 + chatterSpike * 0.9 + exc * 0.25) * this.curGain;
         for (let j = 0; j < this.jingleCount; j++) {
           const y = this.jb0[j] * jExc - this.ja1[j] * this.jy1[j] - this.ja2[j] * this.jy2[j];
           this.jy2[j] = this.jy1[j];
           this.jy1[j] = y;
           jingleOut += y * this.jGain[j];
         }
-        jingleOut *= 0.85;
+        // Subtle loose-disc buzzing modulation during active ring (two discs chattering against each other)
+        const buzzMod = 1.0 - 0.16 * this.shakeEnergy * Math.min(1, this.grainEnv);
+        jingleOut *= 0.68 * buzzMod;
       }
 
-      const mixed = (shellOut * this.curGain * (1 - this.jingleMix * 0.55) + jingleOut * this.jingleMix) * 1.55;
+      const mixed = (shellOut * this.curGain * (1 - this.jingleMix * 0.65) + jingleOut * this.jingleMix) * 1.60;
 
       // Output DC blocker
       const dcY = mixed - this.dcX1 + dcPole * this.dcY1;
