@@ -266,11 +266,11 @@ export function deriveShakerGeometry(
 
   switch (spec.kind) {
     case 'maraca':
-      // Crisp bright "tssh" dry-seed high-frequency sizzle (5–9.5 kHz) with light hollow gourd body (~2.4 kHz)
+      // Real maraca / shaker spectrum peaks sharply in 8–16 kHz with -17 dB at 2–4 kHz and -32 dB below 1 kHz!
       shellBands = [
-        { freqHz: clamp(shellResonanceHz * 1.25, 1900, 3400), q: 2.8 * qScale, gain: 0.28 },
-        { freqHz: clamp(Math.max(4800, shellResonanceHz * 2.7), 4400, 7200), q: 2.6 * qScale, gain: 0.88 },
-        { freqHz: clamp(Math.max(8200, shellResonanceHz * 4.5), 7200, 12500), q: 1.9 * qScale, gain: 1.0 },
+        { freqHz: clamp(Math.max(4600, shellResonanceHz * 2.5), 4200, 6200), q: 2.0 * qScale, gain: 0.28 },
+        { freqHz: clamp(Math.max(9200, shellResonanceHz * 4.9), 8200, 11800), q: 1.65 * qScale, gain: 0.95 },
+        { freqHz: clamp(Math.max(14200, shellResonanceHz * 7.2), 12500, 16800), q: 1.35 * qScale, gain: 1.0 },
       ];
       break;
     case 'rainstick':
@@ -282,19 +282,20 @@ export function deriveShakerGeometry(
       ];
       break;
     case 'tambourine': {
+      // Real tambourine zill spectrum: -20 dB below 4 kHz, strong 5–8 kHz metallic bite, peak sparkling air in 12–17 kHz
       shellBands = [
-        { freqHz: shellResonanceHz, q: 2.8 * qScale, gain: 0.55 },
-        { freqHz: clamp(shellResonanceHz * 3.8, 1800, 6500), q: 2.4 * qScale, gain: 0.65 },
-        { freqHz: 7800, q: 1.9 * qScale, gain: 0.75 },
+        { freqHz: clamp(Math.max(5100, shellResonanceHz * 7.0), 4600, 6200), q: 2.1 * qScale, gain: 0.48 },
+        { freqHz: clamp(Math.max(7400, shellResonanceHz * 10.0), 6600, 9200), q: 1.9 * qScale, gain: 0.86 },
+        { freqHz: 14600, q: 1.35 * qScale, gain: 1.0 },
       ];
-      // Clustered inharmonic high-Q brass/steel jingle disk partials (3.5–11.8 kHz)
-      const jingleScale = clamp(Math.pow(0.24 / Math.max(0.12, dMid), 0.25), 0.82, 1.28);
-      const baseJingle = 3850 * jingleScale;
-      const ratios = [1.0, 1.247, 1.563, 1.942, 2.388, 2.895];
-      const qs = [42, 54, 48, 62, 55, 46];
-      const gains = [0.85, 1.0, 0.92, 0.80, 0.68, 0.52];
+      // Clustered inharmonic brass/steel zill disk partials across 5.4–16.5 kHz with crisp 50–100 ms shimmer
+      const jingleScale = clamp(Math.pow(0.24 / Math.max(0.12, dMid), 0.25), 0.85, 1.22);
+      const baseJingle = 5400 * jingleScale;
+      const ratios = [1.0, 1.24, 1.54, 1.92, 2.38, 2.95];
+      const qs = [28, 34, 32, 38, 36, 30];
+      const gains = [0.72, 0.92, 1.0, 0.96, 0.95, 0.92];
       jinglePartials = ratios.map((r, idx) => ({
-        freqHz: clamp(baseJingle * r, 3500, 12000),
+        freqHz: clamp(baseJingle * r, 4800, 17200),
         q: qs[idx],
         gain: gains[idx],
       }));

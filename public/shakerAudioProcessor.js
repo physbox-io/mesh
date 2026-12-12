@@ -185,10 +185,10 @@ class ShakerDspCore {
 
     if (Array.isArray(msg.shellBands) && msg.shellBands.length > 0) {
       this.configureShellBands(msg.shellBands);
-      // Center micro-grain tap pitch on the upper-mid shell/pin band for natural wooden/seed timbre
+      // Center micro-grain tap pitch on the upper shell/pin band for natural seed/zill timbre
       const topBand = msg.shellBands[msg.shellBands.length - 1];
       if (topBand && typeof topBand.freqHz === 'number' && Number.isFinite(topBand.freqHz)) {
-        this.grainBaseHz = clampFinite(topBand.freqHz * 0.88, 1200, this.sr * 0.40, 2800);
+        this.grainBaseHz = clampFinite(topBand.freqHz * 0.82, 1200, this.sr * 0.43, 3200);
       }
     }
     if (Array.isArray(msg.jinglePartials)) {
@@ -341,7 +341,7 @@ class ShakerDspCore {
       const sizzleAmt = Math.max(0, this.brightness - 0.45) * 0.28;
       const rawExc = grainSum * 0.68 + impulse * 0.44 + sizzleWhite * this.grainEnv * sizzleAmt;
 
-      // 4. Grain-material spectral tilt
+      // 4. Grain-material spectral tilt (steep high-pass air for bright shakers so < 2 kHz stays clean)
       this.tiltLp += (rawExc - this.tiltLp) * lpCoeff;
       const hp = rawExc - this.tiltHpPrevX + hpPole * this.tiltHpPrevY;
       this.tiltHpPrevX = rawExc;

@@ -142,9 +142,9 @@ describe('shakerAcoustics solver & PhISEM AudioWorklet', () => {
     expect(tamb.jingleMix).toBeGreaterThan(0.6);
     expect(tamb.jinglePartials.length).toBe(6);
     for (const p of tamb.jinglePartials) {
-      expect(p.freqHz).toBeGreaterThanOrEqual(3500);
-      expect(p.freqHz).toBeLessThanOrEqual(12000);
-      expect(p.q).toBeGreaterThanOrEqual(40);
+      expect(p.freqHz).toBeGreaterThanOrEqual(4800);
+      expect(p.freqHz).toBeLessThanOrEqual(17500);
+      expect(p.q).toBeGreaterThanOrEqual(25);
     }
 
     const bells = solveShakerAcousticVoice(shake, { kind: 'sleigh_bells', grainMaterial: 'brass', grainCount: 24 });
