@@ -613,6 +613,45 @@ class WindBoreProcessor extends AudioWorkletProcessor {
           const pCav = 0.5 * (pIn0 + pMinusNow);
           reflRadLp += bellAlpha * (pCav - reflRadLp);
           radiated = (pCav - reflRadLp) * 1.15 + 0.58 * reflRadLp;
+          if (exc === 5) {
+            const v3 = radiated - reedFormS2;
+            const v1 = reedFormA1 * reedFormS1 + reedFormA2 * v3;
+            const v2 = reedFormS2 + reedFormA2 * reedFormS1 + reedFormA3 * v3;
+            reedFormS1 = 2 * v1 - reedFormS1;
+            reedFormS2 = 2 * v2 - reedFormS2;
+            const hp = radiated - v2 - reedFormK * v1;
+            radiated = 0.44 * v2 + (1.62 * doubleNasality) * v1 + 0.26 * hp;
+          }
+        } else if (exc === 4) {
+          const bendNorm = Math.max(0, Math.min(1, (rawBreathKPa - 1.5) / 5.0));
+          const fReed = Math.max(40, smoothEmbHz * Math.pow(2, -(freeBendCents * bendNorm) / 1200));
+          const omegaReed = 2 * Math.PI * fReed;
+          const omegaSq = omegaReed * omegaReed;
+          const dampReed = omegaReed / 26.0;
+          const driveGain = 0.14 * Math.min(1.25, pMouth * 1.45);
+          if (pMouth > 0.02 && Math.abs(lipY) < 1e-4 && Math.abs(lipV) < 1e-4) lipY = 0.05;
+          let flowSum = 0;
+          for (let sub = 0; sub < 2; sub++) {
+            const aeroTerm = omegaReed * driveGain * (1.0 - 4.0 * lipY * lipY) * lipV;
+            const acc =
+              omegaSq * (0.025 * reedLp + 0.03 * pMouth - lipY - 0.008 * lipY * lipY * lipY) +
+              aeroTerm -
+              dampReed * lipV;
+            lipV += dtHalf * acc;
+            lipY += dtHalf * lipV;
+            if (lipY < -1.6) { lipY = -1.6; lipV *= -0.25; }
+            else if (lipY > 1.6) { lipY = 1.6; lipV *= -0.25; }
+            const slotOpen = 0.04 + 0.64 * Math.max(0, 0.25 + lipY) + 0.22 * Math.sqrt(lipY * lipY + 0.015);
+            const dp = pMouth - 0.25 * reedLp;
+            flowSum += 0.5 * slotOpen * Math.tanh(dp * 1.85);
+          }
+          pIn0 = 0.55 * reedLp + 0.55 * flowSum;
+          const pCav = 0.5 * (pIn0 + pMinusNow);
+          reflRadLp += bellAlpha * (pCav - reflRadLp);
+          const rawChiff = this.nextNoise() * breathEnv * (0.35 + 0.65 * Math.abs(lipY));
+          reedAirLp += alphaAirLp * (rawChiff - reedAirLp);
+          reedAirHp += alphaAirHp * (reedAirLp - reedAirHp);
+          radiated = 0.28 * reflRadLp + 0.92 * flowSum + (reedAirLp - reedAirHp) * (reedAirScale * 1.8);
         } else if (exc === 1) {
           const omegaLip = 2 * Math.PI * (smoothEmbHz * 0.94);
           const omegaLipSq = omegaLip * omegaLip;
@@ -722,7 +761,7 @@ class WindBoreProcessor extends AudioWorkletProcessor {
           return true;
         }
 
-        const outGain = exc === 0 ? 3.2 : exc === 1 ? 3.4 : 1.5;
+        const outGain = exc === 0 || exc === 5 ? 3.2 : exc === 4 ? 1.85 : exc === 1 ? 3.4 : 1.5;
         const scaled = dcOut * outGain;
         energyEnv = 0.9985 * energyEnv + 0.0015 * (scaled * scaled);
         const absS = Math.abs(scaled);

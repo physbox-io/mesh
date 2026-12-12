@@ -549,7 +549,7 @@ class ModalResonatorProcessor extends AudioWorkletProcessor {
         } else if (exc === 4) {
           reedLp += alphaReed * (pBack0 - reedLp);
           const bendNorm = Math.max(0, Math.min(1, ((ws.rawBreathKPa || 0) - 1.5) / 5.0));
-          const fReed = Math.max(40, smoothEmbHz * Math.pow(2, -((ws.freeReedBendCents || 120) * bendNorm) / 1200));
+          const fReed = Math.max(40, smoothEmbHz * Math.pow(2, -((ws.freeReedBendCents ?? 120) * bendNorm) / 1200));
           const omegaReed = 2 * Math.PI * fReed;
           const omegaSq = omegaReed * omegaReed;
           const dampReed = omegaReed / 26.0;

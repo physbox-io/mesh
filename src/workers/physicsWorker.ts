@@ -1609,9 +1609,33 @@ const rebuildHydroAndFlexureCaches = (
             } else if (g.type === 'ellipsoid') {
               hx = g.size?.[0] ?? 0.02; hy = g.size?.[1] ?? 0.02; hz = g.size?.[2] ?? 0.02;
             }
-            minX = Math.min(minX, px - hx); maxX = Math.max(maxX, px + hx);
-            minY = Math.min(minY, py - hy); maxY = Math.max(maxY, py + hy);
-            minZ = Math.min(minZ, pz - hz); maxZ = Math.max(maxZ, pz + hz);
+            // Rotate local half-extents by geom euler (XYZ deg) or quat [w,x,y,z] so rotated tubes
+            // (e.g. horizontal rainsticks with euler: [0, 90, 0]) get the true body-local long axis.
+            let rx = hx, ry = hy, rz = hz;
+            if (g.quat && g.quat.length >= 4) {
+              const [qw, qx, qy, qz] = g.quat;
+              const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qz * qw), r02 = 2 * (qx * qz + qy * qw);
+              const r10 = 2 * (qx * qy + qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qx * qw);
+              const r20 = 2 * (qx * qz - qy * qw), r21 = 2 * (qy * qz + qx * qw), r22 = 1 - 2 * (qx * qx + qy * qy);
+              rx = Math.abs(r00) * hx + Math.abs(r01) * hy + Math.abs(r02) * hz;
+              ry = Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz;
+              rz = Math.abs(r20) * hx + Math.abs(r21) * hy + Math.abs(r22) * hz;
+            } else if (g.euler && g.euler.length >= 3) {
+              const deg = Math.PI / 180;
+              const cx = Math.cos(g.euler[0] * deg), sx = Math.sin(g.euler[0] * deg);
+              const cy = Math.cos(g.euler[1] * deg), sy = Math.sin(g.euler[1] * deg);
+              const cz = Math.cos(g.euler[2] * deg), sz = Math.sin(g.euler[2] * deg);
+              // MuJoCo default intrinsic XYZ: R = Rx * Ry * Rz
+              const r00 = cy * cz, r01 = -cy * sz, r02 = sy;
+              const r10 = cx * sz + sx * sy * cz, r11 = cx * cz - sx * sy * sz, r12 = -sx * cy;
+              const r20 = sx * sz - cx * sy * cz, r21 = sx * cz + cx * sy * sz, r22 = cx * cy;
+              rx = Math.abs(r00) * hx + Math.abs(r01) * hy + Math.abs(r02) * hz;
+              ry = Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz;
+              rz = Math.abs(r20) * hx + Math.abs(r21) * hy + Math.abs(r22) * hz;
+            }
+            minX = Math.min(minX, px - rx); maxX = Math.max(maxX, px + rx);
+            minY = Math.min(minY, py - ry); maxY = Math.max(maxY, py + ry);
+            minZ = Math.min(minZ, pz - rz); maxZ = Math.max(maxZ, pz + rz);
           }
           let localLongAxis: [number, number, number] = [0, 0, 1];
           if (Number.isFinite(minX) && Number.isFinite(maxX)) {
@@ -4394,6 +4418,8 @@ const resetAudioWatchState = () => {
     w.lastAccelMps2 = 0;
     w.lastJerkMps3 = 0;
     w.lastAngularSpeedRadPerSec = 0;
+    w.lastGravityAxisProj = 0;
+    w.lastSignedGravityProj = 0;
   }
   if (hadActiveShakerVoices) {
     hadActiveShakerVoices = false;

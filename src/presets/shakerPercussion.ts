@@ -43,12 +43,12 @@ api.applyJointForce('tambourine_shake_hinge', 34.0 * (tambTarget - qTamb) - 1.6 
 `;
 
   // -------------------------------------------------------------------------
-  // 1. Hollow CSG Gourd Maraca (Left: x = -0.32 m)
+  // 1. Hollow CSG Gourd Maraca (Left: x = -0.44 m)
   // -------------------------------------------------------------------------
   const maracaStand: SceneNode = {
     id: 'maraca_stand',
     name: 'Maraca Stand',
-    pos: [-0.32, 0, 0],
+    pos: [-0.44, 0, 0],
     deformMaterial: 'hardwood',
     joints: [],
     geoms: [
@@ -314,7 +314,7 @@ api.applyJointForce('tambourine_shake_hinge', 34.0 * (tambTarget - qTamb) - 1.6 
   const tambourineStand: SceneNode = {
     id: 'tambourine_stand',
     name: 'Tambourine Stand',
-    pos: [0.34, 0, 0],
+    pos: [0.44, 0, 0],
     deformMaterial: 'hardwood',
     joints: [],
     geoms: [

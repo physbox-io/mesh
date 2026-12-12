@@ -259,9 +259,15 @@ export function normalizeAcousticFields(node: SceneNode, only?: readonly string[
     s.thicknessMm = num(body, f, s, 'thicknessMm', 0.19, true);
     if (has(s, 'shape')) s.shape = oneOf(body, f, 'shape', s.shape, MEMBRANE_SHAPES);
     str(body, f, s, 'shellNodeId');
-    for (const k of ['kettleCoupling', 'snareBuzz']) {
+    for (const k of ['kettleCoupling', 'snareBuzz', 'bridgeCoupling']) {
       const v = num(body, f, s, k, undefined);
       if (v !== undefined) s[k] = clamp(v, 0, 1);
+    }
+    if (has(s, 'coupledMembraneIds')) {
+      const ids = s.coupledMembraneIds;
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string' && id.length > 0)) {
+        throw new Error(`Body '${body}': ${f}.coupledMembraneIds must be an array of non-empty body id strings.`);
+      }
     }
     const glide = num(body, f, s, 'nonlinearGlide', undefined);
     if (glide !== undefined) s.nonlinearGlide = clamp(glide, 0, 2);

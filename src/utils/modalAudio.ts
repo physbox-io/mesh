@@ -1727,6 +1727,7 @@ function getAudioContext(): AudioContext | null {
   getOrInitModalWorklet(sharedAudioCtx);
   void preloadVkPlateWorklet(sharedAudioCtx);
   void preloadCoupledDrumWorklet(sharedAudioCtx);
+  void preloadShakerWorklet(sharedAudioCtx);
   setSharedBusSuspended(sharedAudioCtx, false, 0.020);
   if (sharedAudioCtx.state === 'suspended') {
     void sharedAudioCtx.resume().catch(() => {});
@@ -1786,6 +1787,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
         postWorkletPluckSilence(ctx);
         postWorkletAeroSilence(ctx);
         postWorkletFrictionSilence(ctx);
+        postWorkletShakerSilence(ctx);
         scheduleIdleAudioSuspend(120);
       } else if (useSoundStore.getState().soundEnabled) {
         clearPendingSuspend();

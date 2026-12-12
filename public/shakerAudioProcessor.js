@@ -15,7 +15,7 @@
 
 const MAX_SHELL_BANDS = 3;
 const MAX_JINGLE_PARTIALS = 6;
-const REBOUND_BUF_LEN = 2048; // ~42 ms at 48 kHz
+const REBOUND_BUF_LEN = 4096; // ~85 ms at 48 kHz, ~42 ms at 96 kHz
 const REF_SR = 48000;
 
 function clampFinite(v, lo, hi, fallback) {
@@ -155,7 +155,9 @@ class ShakerDspCore {
     this.targetBurstEnergy = active ? clampFinite(msg.burstEnergy, 0, 2.0, 0) : 0;
     this.periodicRateHz = active ? clampFinite(msg.periodicRateHz, 0, 800, 0) : 0;
     this.brightness = clampFinite(msg.brightness, 0.05, 0.98, 0.55);
-    this.jingleMix = active ? clampFinite(msg.jingleMix, 0, 1, 0) : 0;
+    if (active) {
+      this.jingleMix = clampFinite(msg.jingleMix, 0, 1, 0);
+    }
 
     const sysDecaySec = clampFinite(msg.systemDecaySec, 0.01, 0.8, 0.055);
     const grainDecaySec = clampFinite(msg.grainDecaySec, 0.0005, 0.025, 0.0028);
@@ -228,7 +230,11 @@ class ShakerDspCore {
 
     const gainSmooth = 1 - Math.exp(-1 / (this.sr * 0.012));
     const rateSmooth = 1 - Math.exp(-1 / (this.sr * 0.015));
-    const lpCoeff = 0.08 + 0.55 * (1 - this.brightness);
+    const srRatio = REF_SR / this.sr;
+    const lpPole48 = 1 - (0.08 + 0.55 * (1 - this.brightness));
+    const lpCoeff = 1 - Math.pow(Math.max(0.05, Math.min(0.99, lpPole48)), srRatio);
+    const hpPole = Math.pow(0.86, srRatio);
+    const dcPole = Math.pow(0.995, srRatio);
     const hpMix = 0.25 + 0.75 * this.brightness;
     const hasRebound = this.reboundDelaySamples > 16;
 
@@ -283,7 +289,7 @@ class ShakerDspCore {
 
       // 4. Grain-material spectral tilt
       this.tiltLp += (rawExc - this.tiltLp) * lpCoeff;
-      const hp = rawExc - this.tiltHpPrevX + 0.86 * this.tiltHpPrevY;
+      const hp = rawExc - this.tiltHpPrevX + hpPole * this.tiltHpPrevY;
       this.tiltHpPrevX = rawExc;
       this.tiltHpPrevY = hp;
       const exc = this.tiltLp * (1 - hpMix) + hp * hpMix;
@@ -304,10 +310,12 @@ class ShakerDspCore {
         shellOut += y * this.bGain[b];
       }
 
-      // 6. Metallic jingle/bell high-Q modal bank (tambourine / sleigh bells)
+      // 6. Metallic jingle/bell high-Q modal bank (tambourine / sleigh bells).
+      // Scale excitation by curGain so high-Q metallic modes ring out smoothly when motion stops
+      // without any post-gain step discontinuity or click.
       let jingleOut = 0;
-      if (this.jingleCount > 0 && (this.jingleMix > 0.001 || !this.active)) {
-        const jExc = impulse * 0.85 + exc * 0.22;
+      if (this.jingleCount > 0 && this.jingleMix > 0.001) {
+        const jExc = (impulse * 0.85 + exc * 0.22) * this.curGain;
         for (let j = 0; j < this.jingleCount; j++) {
           const y = this.jb0[j] * jExc - this.ja1[j] * this.jy1[j] - this.ja2[j] * this.jy2[j];
           this.jy2[j] = this.jy1[j];
@@ -317,16 +325,15 @@ class ShakerDspCore {
         jingleOut *= 0.24;
       }
 
-      const mixed = shellOut * (1 - this.jingleMix * 0.55) + jingleOut * (this.jingleMix > 0 ? this.jingleMix : 0.65);
+      const mixed = shellOut * this.curGain * (1 - this.jingleMix * 0.55) + jingleOut * this.jingleMix;
 
       // Output DC blocker
-      const dcY = mixed - this.dcX1 + 0.995 * this.dcY1;
+      const dcY = mixed - this.dcX1 + dcPole * this.dcY1;
       this.dcX1 = mixed;
       this.dcY1 = dcY;
 
-      // Gain + soft limiter to guarantee bounded [-0.95, 0.95] PCM with zero clipping/NaN
-      const scaled = dcY * (this.curGain + (this.jingleCount > 0 && !this.active ? 0.35 : 0));
-      const safe = Number.isFinite(scaled) ? Math.tanh(scaled * 0.85) * 0.92 : 0;
+      // Soft limiter to guarantee bounded [-0.95, 0.95] PCM with zero clipping/NaN
+      const safe = Number.isFinite(dcY) ? Math.tanh(dcY * 0.85) * 0.92 : 0;
       out[i] = safe;
     }
   }
