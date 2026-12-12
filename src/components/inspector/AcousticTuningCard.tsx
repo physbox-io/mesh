@@ -3,11 +3,15 @@ import { Music, Volume2, AlertTriangle } from 'lucide-react';
 import type {
   AcousticBowSpec,
   AcousticMembraneSpec,
+  AcousticShakerKind,
+  AcousticShakerSpec,
   MembraneMaterialId,
   NonlinearPlateSpec,
   ResonatorTubeSpec,
   SceneGraph,
   SceneNode,
+  ShakerGrainMaterial,
+  ShakerShellMaterial,
   StringMaterialId,
   WindExciterKind,
 } from '../../types/scene';
@@ -32,6 +36,7 @@ import { analyzeSoundboxResonance, solveBowedStringVoice, STRING_MATERIALS } fro
 import { MEMBRANE_MATERIALS, solveMembraneImpact } from '../../utils/membraneAcoustics';
 import { extractTubeAirColumn } from '../../utils/resonatorAcoustics';
 import { solveVonKarmanPlateImpact } from '../../utils/nonlinearPlateAcoustics';
+import { deriveShakerGeometry, SHAKER_DEFAULTS } from '../../utils/shakerAcoustics';
 import {
   ACOUSTIC_ROLE_LABELS,
   applyAcousticRole,
@@ -621,6 +626,11 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
 
   const patchPlate = (patch: Partial<NonlinearPlateSpec>) => {
     updateNode(node.id, { nonlinearPlate: { ...(node.nonlinearPlate ?? { enabled: true }), ...patch } });
+  };
+
+  const patchShaker = (patch: Partial<AcousticShakerSpec>) => {
+    if (!node.acousticShaker) return;
+    updateNode(node.id, { acousticShaker: { ...node.acousticShaker, ...patch } });
   };
 
   const patchBow = (patch: Partial<AcousticBowSpec>) => {
@@ -1566,6 +1576,168 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
           )}
         </div>
       )}
+
+      {/* ---- Shaker & Granular Percussion (PhISEM) ---- */}
+      <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800/70">
+        <label className="flex items-center gap-1.5 text-[10px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={Boolean(node.acousticShaker)}
+            onChange={(e) => {
+              if (e.target.checked) {
+                const def = SHAKER_DEFAULTS.maraca;
+                updateNode(node.id, {
+                  acousticShaker: {
+                    kind: 'maraca',
+                    grainCount: def.grainCount,
+                    grainMaterial: def.grainMaterial,
+                    shellMaterial: def.shellMaterial,
+                    fillFraction: def.fillFraction,
+                    shakerSensitivity: 1.0,
+                    shakerBrightness: 0.5,
+                    shakerDamping: 1.0,
+                  },
+                });
+              } else {
+                const { acousticShaker: _removed, ...rest } = node;
+                writeNode(rest);
+              }
+            }}
+            className="accent-amber-500 cursor-pointer"
+          />
+          <span>Shaker / Granular Idiophone (PhISEM)</span>
+        </label>
+
+        {node.acousticShaker && (() => {
+          const sh = node.acousticShaker;
+          const def = SHAKER_DEFAULTS[sh.kind] ?? SHAKER_DEFAULTS.maraca;
+          const derivedResHz = Math.round(deriveShakerGeometry(sh, node).shellResonanceHz);
+          return (
+            <div className="flex flex-col gap-1.5 text-[10px] bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/50 rounded px-2 py-1.5">
+              <div className="grid grid-cols-3 gap-1">
+                <label className="flex flex-col gap-0.5">
+                  <span className={labelClass}>Type</span>
+                  <select
+                    className={selectClass}
+                    value={sh.kind}
+                    onChange={(e) => {
+                      const nextKind = e.target.value as AcousticShakerKind;
+                      const nextDef = SHAKER_DEFAULTS[nextKind] ?? SHAKER_DEFAULTS.maraca;
+                      patchShaker({
+                        kind: nextKind,
+                        grainCount: nextDef.grainCount,
+                        grainMaterial: nextDef.grainMaterial,
+                        shellMaterial: nextDef.shellMaterial,
+                        fillFraction: nextDef.fillFraction,
+                        shellResonanceHz: undefined,
+                      });
+                    }}
+                  >
+                    <option value="maraca">Maraca</option>
+                    <option value="rainstick">Rainstick</option>
+                    <option value="tambourine">Tambourine</option>
+                    <option value="cabasa">Cabasa</option>
+                    <option value="guiro">Guiro</option>
+                    <option value="sleigh_bells">Sleigh Bells</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className={labelClass}>Grains</span>
+                  <select
+                    className={selectClass}
+                    value={sh.grainMaterial ?? def.grainMaterial}
+                    onChange={(e) => patchShaker({ grainMaterial: e.target.value as ShakerGrainMaterial })}
+                  >
+                    <option value="seed">Seed</option>
+                    <option value="shot">Shot</option>
+                    <option value="sand">Sand</option>
+                    <option value="wood">Wood</option>
+                    <option value="brass">Brass</option>
+                    <option value="steel">Steel</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className={labelClass}>Shell</span>
+                  <select
+                    className={selectClass}
+                    value={sh.shellMaterial ?? def.shellMaterial}
+                    onChange={(e) => patchShaker({ shellMaterial: e.target.value as ShakerShellMaterial })}
+                  >
+                    <option value="gourd">Gourd</option>
+                    <option value="wood">Wood</option>
+                    <option value="plastic">Plastic</option>
+                    <option value="bamboo">Bamboo</option>
+                    <option value="metal">Metal</option>
+                  </select>
+                </label>
+              </div>
+              <TypeableSlider
+                label="Grain count"
+                value={sh.grainCount ?? def.grainCount}
+                min={12}
+                max={400}
+                step={1}
+                accent="accent-amber-500"
+                onChange={(v) => patchShaker({ grainCount: Math.round(v) })}
+                title="Number of internal beads, pellets, jingles, or ratchet teeth"
+              />
+              <TypeableSlider
+                label="Fill fraction"
+                value={sh.fillFraction ?? def.fillFraction}
+                min={0.05}
+                max={0.85}
+                step={0.01}
+                accent="accent-amber-500"
+                onChange={(v) => patchShaker({ fillFraction: v })}
+                title="Fraction of internal cavity occupied by grains (0.05–0.85)"
+              />
+              <TypeableSlider
+                label="Shell resonance"
+                value={Math.round(sh.shellResonanceHz ?? derivedResHz)}
+                unit="Hz"
+                min={120}
+                max={12000}
+                step={10}
+                accent="accent-amber-500"
+                onChange={(v) => patchShaker({ shellResonanceHz: v })}
+                title={`Cavity/shell resonance (3D geometry derived: ${derivedResHz} Hz)`}
+              />
+              <TypeableSlider
+                label="Sensitivity"
+                value={sh.shakerSensitivity ?? 1.0}
+                unit="×"
+                min={0.2}
+                max={3.0}
+                step={0.05}
+                accent="accent-amber-500"
+                onChange={(v) => patchShaker({ shakerSensitivity: v })}
+                title="Kinematic excitation sensitivity multiplier"
+              />
+              <TypeableSlider
+                label="Brightness"
+                value={sh.shakerBrightness ?? 0.5}
+                min={0}
+                max={1}
+                step={0.01}
+                accent="accent-amber-500"
+                onChange={(v) => patchShaker({ shakerBrightness: v })}
+                title="High-frequency grain & jingle spectral brightness"
+              />
+              <TypeableSlider
+                label="Damping"
+                value={sh.shakerDamping ?? 1.0}
+                unit="×"
+                min={0.2}
+                max={3.0}
+                step={0.05}
+                accent="accent-amber-500"
+                onChange={(v) => patchShaker({ shakerDamping: v })}
+                title="Cavity & grain energy decay damping scale"
+              />
+            </div>
+          );
+        })()}
+      </div>
 
       {summary && (
         <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">

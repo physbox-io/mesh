@@ -123,6 +123,9 @@ export function checkIncomingBody(node: SceneNode, moves: boolean, fabrics: read
 const WIND_EXCITERS = ['reed', 'brass_lip', 'flute_jet', 'flap_valve'] as const;
 const TUBE_ENDS = ['open_closed', 'open_open'] as const;
 const MEMBRANE_SHAPES = ['circular', 'rectangular'] as const;
+const SHAKER_KINDS = ['maraca', 'rainstick', 'tambourine', 'cabasa', 'guiro', 'sleigh_bells'] as const;
+const SHAKER_GRAIN_MATERIALS = ['seed', 'shot', 'sand', 'wood', 'brass', 'steel'] as const;
+const SHAKER_SHELL_MATERIALS = ['gourd', 'wood', 'plastic', 'bamboo', 'metal'] as const;
 const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -292,6 +295,27 @@ export function normalizeAcousticFields(node: SceneNode, only?: readonly string[
       // A new geom, not an edit: `node.geoms` may be the stored scene's own.
       if (Object.keys(stamp).length > 0) node.geoms = (node.geoms || []).map((g) => (g === hair ? { ...g, ...stamp } : g));
     }
+  }
+
+  if (on('acousticShaker')) {
+    const f = 'acousticShaker';
+    const s = specOf(body, f, n[f]);
+    s.kind = oneOf(body, f, 'kind', s.kind, SHAKER_KINDS);
+    if (has(s, 'grainMaterial')) s.grainMaterial = oneOf(body, f, 'grainMaterial', s.grainMaterial, SHAKER_GRAIN_MATERIALS);
+    if (has(s, 'shellMaterial')) s.shellMaterial = oneOf(body, f, 'shellMaterial', s.shellMaterial, SHAKER_SHELL_MATERIALS);
+    const grainCount = num(body, f, s, 'grainCount', undefined, true);
+    if (grainCount !== undefined) s.grainCount = Math.round(clamp(grainCount, 12, 400));
+    const fillFraction = num(body, f, s, 'fillFraction', undefined);
+    if (fillFraction !== undefined) s.fillFraction = clamp(fillFraction, 0.05, 0.85);
+    const shellResHz = num(body, f, s, 'shellResonanceHz', undefined, true);
+    if (shellResHz !== undefined) s.shellResonanceHz = clamp(shellResHz, 120, 14000);
+    const sens = num(body, f, s, 'shakerSensitivity', undefined, true);
+    if (sens !== undefined) s.shakerSensitivity = clamp(sens, 0.2, 3.0);
+    const bright = num(body, f, s, 'shakerBrightness', undefined);
+    if (bright !== undefined) s.shakerBrightness = clamp(bright, 0, 1);
+    const damp = num(body, f, s, 'shakerDamping', undefined, true);
+    if (damp !== undefined) s.shakerDamping = clamp(damp, 0.2, 3.0);
+    n[f] = s;
   }
   return node;
 }

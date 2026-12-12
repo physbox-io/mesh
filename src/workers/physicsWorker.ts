@@ -73,6 +73,7 @@ import type {
   ImpactEvent,
   JointHistory,
   SeedState,
+  ShakerVoiceTelemetry,
   WorkerToMainMessage,
 } from './physicsWorkerProtocol';
 import { evaluateGustWind } from '../utils/aeroAcoustics';
@@ -1393,6 +1394,32 @@ const pendingAeroSnaps = new Map<string, AeroSnapEvent>();
 let lastAeroEmitMs = 0;
 let hadActiveAeroVoices = false;
 
+interface ShakerBodyWatch {
+  nodeId: string;
+  bodyId: number;
+  localLongAxis: [number, number, number];
+  prevVx: number;
+  prevVy: number;
+  prevVz: number;
+  prevAx: number;
+  prevAy: number;
+  prevAz: number;
+  hasPrevVel: boolean;
+  hasPrevAcc: boolean;
+  lastSpeedMps: number;
+  lastAccelMps2: number;
+  peakAccelMps2: number;
+  lastJerkMps3: number;
+  peakJerkMps3: number;
+  lastAngularSpeedRadPerSec: number;
+  lastGravityAxisProj: number;
+  lastSignedGravityProj: number;
+}
+
+let shakerBodyWatches: ShakerBodyWatch[] = [];
+let lastShakerEmitMs = 0;
+let hadActiveShakerVoices = false;
+
 const SOFTNESS_BY_MATERIAL: Record<string, number> = {
   rubber: 0.92,
   plastic: 0.58,
@@ -1444,6 +1471,7 @@ const rebuildHydroAndFlexureCaches = (
   aeroBladeGroupByNodeId = new Map();
   clothTrailingWatches = [];
   pendingAeroSnaps.clear();
+  shakerBodyWatches = [];
   const mdl = model;
   if (!mdl) return;
 
@@ -1548,9 +1576,63 @@ const rebuildHydroAndFlexureCaches = (
           node.acousticString ||
           node.acousticMembrane ||
           node.nonlinearPlate ||
-          node.resonatorTube
+          node.resonatorTube ||
+          node.acousticShaker
         ) {
           distinctAcousticChildBodyIds.add(bId);
+        }
+        if (node.acousticShaker) {
+          // Infer the body's primary longitudinal axis in local coordinates from its solid geoms
+          let minX = Infinity, maxX = -Infinity;
+          let minY = Infinity, maxY = -Infinity;
+          let minZ = Infinity, maxZ = -Infinity;
+          for (const g of node.geoms ?? []) {
+            if (g.csg === 'difference' || g.csgDerived || g.type === 'plane') continue;
+            const px = g.pos?.[0] ?? 0, py = g.pos?.[1] ?? 0, pz = g.pos?.[2] ?? 0;
+            let hx = 0.02, hy = 0.02, hz = 0.02;
+            if (g.fromto && g.fromto.length >= 6) {
+              const r = g.size?.[0] ?? 0.01;
+              minX = Math.min(minX, Math.min(g.fromto[0], g.fromto[3]) - r);
+              maxX = Math.max(maxX, Math.max(g.fromto[0], g.fromto[3]) + r);
+              minY = Math.min(minY, Math.min(g.fromto[1], g.fromto[4]) - r);
+              maxY = Math.max(maxY, Math.max(g.fromto[1], g.fromto[4]) + r);
+              minZ = Math.min(minZ, Math.min(g.fromto[2], g.fromto[5]) - r);
+              maxZ = Math.max(maxZ, Math.max(g.fromto[2], g.fromto[5]) + r);
+              continue;
+            }
+            if (g.type === 'box') {
+              hx = g.size?.[0] ?? 0.02; hy = g.size?.[1] ?? 0.02; hz = g.size?.[2] ?? 0.02;
+            } else if (g.type === 'cylinder' || g.type === 'capsule') {
+              hx = g.size?.[0] ?? 0.02; hy = hx; hz = g.size?.[1] ?? 0.05;
+            } else if (g.type === 'sphere') {
+              hx = hy = hz = g.size?.[0] ?? 0.02;
+            } else if (g.type === 'ellipsoid') {
+              hx = g.size?.[0] ?? 0.02; hy = g.size?.[1] ?? 0.02; hz = g.size?.[2] ?? 0.02;
+            }
+            minX = Math.min(minX, px - hx); maxX = Math.max(maxX, px + hx);
+            minY = Math.min(minY, py - hy); maxY = Math.max(maxY, py + hy);
+            minZ = Math.min(minZ, pz - hz); maxZ = Math.max(maxZ, pz + hz);
+          }
+          let localLongAxis: [number, number, number] = [0, 0, 1];
+          if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+            const dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+            if (dx >= dy && dx >= dz) localLongAxis = [1, 0, 0];
+            else if (dy >= dx && dy >= dz) localLongAxis = [0, 1, 0];
+            else localLongAxis = [0, 0, 1];
+          }
+          shakerBodyWatches.push({
+            nodeId: node.id,
+            bodyId: bId,
+            localLongAxis,
+            prevVx: 0, prevVy: 0, prevVz: 0,
+            prevAx: 0, prevAy: 0, prevAz: 0,
+            hasPrevVel: false, hasPrevAcc: false,
+            lastSpeedMps: 0, lastAccelMps2: 0, peakAccelMps2: 0,
+            lastJerkMps3: 0, peakJerkMps3: 0,
+            lastAngularSpeedRadPerSec: 0,
+            lastGravityAxisProj: 0,
+            lastSignedGravityProj: 0,
+          });
         }
         if (activeBow) {
           acousticBowBodyIds.add(bId);
@@ -3705,6 +3787,106 @@ const flushAeroAudio = () => {
   }
 };
 
+/**
+ * Per-substep kinematic tracker for shaker & granular idiophone bodies.
+ * Computes exact linear velocity, dv/dt acceleration, da/dt jerk, angular rate,
+ * and longitudinal axis projection onto world gravity (-Z).
+ */
+const sampleShakerKinematics = (dt: number) => {
+  if (!soundEnabled || shakerBodyWatches.length === 0 || !model || !data || dt <= 0) return;
+  const views = velocityViews(model, data);
+  const xmat = data.xmat;
+  const invDt = 1 / Math.max(1e-5, dt);
+
+  for (const w of shakerBodyWatches) {
+    const bId = w.bodyId;
+    if (bId <= 0 || bId >= model.nbody) continue;
+    const [vx, vy, vz] = bodyPointVelocity(views, bId);
+    const [wx, wy, wz] = bodyAngularVelocity(views, bId);
+    const speed = Math.hypot(vx, vy, vz);
+    const angSpeed = Math.hypot(wx, wy, wz);
+
+    let accelMag = 0;
+    let jerkMag = 0;
+    if (w.hasPrevVel) {
+      const ax = (vx - w.prevVx) * invDt;
+      const ay = (vy - w.prevVy) * invDt;
+      const az = (vz - w.prevVz) * invDt;
+      accelMag = Math.min(250, Math.hypot(ax, ay, az));
+      if (w.hasPrevAcc) {
+        const jx = (ax - w.prevAx) * invDt;
+        const jy = (ay - w.prevAy) * invDt;
+        const jz = (az - w.prevAz) * invDt;
+        jerkMag = Math.min(8000, Math.hypot(jx, jy, jz));
+      }
+      w.prevAx = ax; w.prevAy = ay; w.prevAz = az;
+      w.hasPrevAcc = true;
+    }
+    w.prevVx = vx; w.prevVy = vy; w.prevVz = vz;
+    w.hasPrevVel = true;
+
+    w.lastSpeedMps = speed;
+    w.lastAccelMps2 = accelMag;
+    if (accelMag > w.peakAccelMps2) w.peakAccelMps2 = accelMag;
+    w.lastJerkMps3 = jerkMag;
+    if (jerkMag > w.peakJerkMps3) w.peakJerkMps3 = jerkMag;
+    w.lastAngularSpeedRadPerSec = angSpeed;
+
+    // Project body's local longitudinal axis through xmat onto world gravity [0, 0, -1]
+    const mOff = bId * 9;
+    const [lx, ly, lz] = w.localLongAxis;
+    const worldAxisZ = xmat[mOff + 6] * lx + xmat[mOff + 7] * ly + xmat[mOff + 8] * lz;
+    const signedProj = Math.max(-1, Math.min(1, -worldAxisZ));
+    w.lastSignedGravityProj = signedProj;
+    w.lastGravityAxisProj = Math.abs(signedProj);
+  }
+};
+
+/**
+ * Throttled (20 ms / 50 Hz) shaker kinematic telemetry emitter.
+ */
+const flushShakerAudio = () => {
+  if (!soundEnabled || shakerBodyWatches.length === 0 || !model || !data) {
+    if (hadActiveShakerVoices) {
+      hadActiveShakerVoices = false;
+      post({ type: 'SHAKER_AUDIO', voices: [] });
+    }
+    return;
+  }
+
+  const now = performance.now();
+  if (now - lastShakerEmitMs < 20) return;
+  lastShakerEmitMs = now;
+
+  const xpos = data.xpos;
+  const voices: ShakerVoiceTelemetry[] = [];
+  for (const w of shakerBodyWatches) {
+    const bId = w.bodyId;
+    const px = bId > 0 && bId < model.nbody ? xpos[bId * 3] : 0;
+    const py = bId > 0 && bId < model.nbody ? xpos[bId * 3 + 1] : 0;
+    const pz = bId > 0 && bId < model.nbody ? xpos[bId * 3 + 2] : 0;
+    voices.push({
+      nodeId: w.nodeId,
+      linearSpeedMps: +w.lastSpeedMps.toFixed(4),
+      linearAccelMps2: +w.lastAccelMps2.toFixed(4),
+      peakAccelMps2: +w.peakAccelMps2.toFixed(4),
+      jerkMps3: +w.lastJerkMps3.toFixed(3),
+      peakJerkMps3: +w.peakJerkMps3.toFixed(3),
+      angularSpeedRadPerSec: +w.lastAngularSpeedRadPerSec.toFixed(4),
+      gravityAxisProj: +w.lastGravityAxisProj.toFixed(4),
+      signedGravityProj: +w.lastSignedGravityProj.toFixed(4),
+      worldPos: [+px.toFixed(4), +py.toFixed(4), +pz.toFixed(4)],
+    });
+    w.peakAccelMps2 = 0;
+    w.peakJerkMps3 = 0;
+  }
+
+  if (voices.length > 0 || hadActiveShakerVoices) {
+    hadActiveShakerVoices = voices.length > 0;
+    post({ type: 'SHAKER_AUDIO', voices });
+  }
+};
+
 /** Lets go of the zip slider the drag held, and tells the main thread how far it is done up, for the graph. */
 const releaseClothZip = () => {
   const zip = clothGrabZip;
@@ -4203,6 +4385,20 @@ const resetAudioWatchState = () => {
     hadActiveAeroVoices = false;
     post({ type: 'AERO_AUDIO', voices: [], snaps: [] });
   }
+  for (const w of shakerBodyWatches) {
+    w.hasPrevVel = false;
+    w.hasPrevAcc = false;
+    w.peakAccelMps2 = 0;
+    w.peakJerkMps3 = 0;
+    w.lastSpeedMps = 0;
+    w.lastAccelMps2 = 0;
+    w.lastJerkMps3 = 0;
+    w.lastAngularSpeedRadPerSec = 0;
+  }
+  if (hadActiveShakerVoices) {
+    hadActiveShakerVoices = false;
+    post({ type: 'SHAKER_AUDIO', voices: [] });
+  }
 };
 
 /**
@@ -4324,6 +4520,7 @@ const stepOnce = (stepSize: number, deadline = Infinity): boolean | 'owed' => {
       checkImpacts(stepSize);
       sampleAudioImpacts(stepSize);
       sampleAeroSnaps(stepSize);
+      sampleShakerKinematics(stepSize);
       stepCount++;
 
       if (stepCount % 10 === 0) {
@@ -4491,6 +4688,7 @@ const postFrame = () => {
   lastFramePost = performance.now();
   postScriptStatus();
   flushAeroAudio();
+  flushShakerAudio();
   flushAudioImpacts();
   flushBowedStrings();
   const snap = snapshot();
@@ -4989,6 +5187,7 @@ const runHeadless = async (
   const savedAeroCoveredIds = aeroCoveredBodyIds;
   const savedBluffBodyAero = bluffBodyAeroByBodyId;
   const savedAeroVoiceGroups = aeroVoiceGroups;
+  const savedShakerBodyWatches = shakerBodyWatches;
   const savedAeroBladeGroupByNodeId = aeroBladeGroupByNodeId;
   const savedClothTrailingWatches = clothTrailingWatches;
   const savedBowStartMap = new Map(bowContactStartSimTime);
@@ -5272,6 +5471,7 @@ const runHeadless = async (
     aeroCoveredBodyIds = savedAeroCoveredIds;
     bluffBodyAeroByBodyId = savedBluffBodyAero;
     aeroVoiceGroups = savedAeroVoiceGroups;
+    shakerBodyWatches = savedShakerBodyWatches;
     aeroBladeGroupByNodeId = savedAeroBladeGroupByNodeId;
     clothTrailingWatches = savedClothTrailingWatches;
     bowContactStartSimTime.clear();

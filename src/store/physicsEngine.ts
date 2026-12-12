@@ -34,18 +34,21 @@ import {
   silenceFrictionVoices,
   silenceModalVoices,
   silencePluckedVoices,
+  silenceShakerVoices,
   silenceVkPlateVoices,
   silenceWindVoices,
   triggerSympatheticStringPluck,
   updateLiveAeroVoices,
   updateLiveBowedVoices,
   updateLiveFrictionVoices,
+  updateLiveShakerVoices,
   updateLiveWindVoices,
   type BodyModalProfile,
   type ModalVoice,
 } from '../utils/modalAudio';
 import { solveAeroAcousticVoice, solveClothSnapPulse } from '../utils/aeroAcoustics';
 import { solveContactFrictionVoice } from '../utils/contactFrictionAcoustics';
+import { solveShakerAcousticVoice } from '../utils/shakerAcoustics';
 import { resolveExternalTubeResonator } from '../utils/resonatorAcoustics';
 import { type VibroAcousticIRResult } from '../utils/solidAcoustics3D';
 import {
@@ -542,6 +545,7 @@ let lastWindAudioSyncMs = 0;
 let lastTremoloSyncMs = 0;
 let hadActiveWindVoices = false;
 let hadActiveFrictionVoices = false;
+let hadActiveShakerVoices = false;
 let hadActiveBowedSympathy = false;
 
 interface ActiveTremoloBarState {
@@ -557,6 +561,7 @@ export function silenceAllLiveAcoustics(): void {
   cancelDeferredPrewarm();
   hadActiveWindVoices = false;
   hadActiveFrictionVoices = false;
+  hadActiveShakerVoices = false;
   hadActiveBowedSympathy = false;
   activeTremoloBars.clear();
   silenceModalVoices();
@@ -567,6 +572,7 @@ export function silenceAllLiveAcoustics(): void {
   silencePluckedVoices();
   silenceAeroVoices();
   silenceFrictionVoices();
+  silenceShakerVoices();
 }
 
 /**
@@ -1291,6 +1297,33 @@ export const getPhysicsWorkerClient = (): PhysicsWorkerClient => {
         const spatial = resolveNodeSpatial(sn.nodeId, snapNode, null, sn.worldPos ?? null);
         playAeroSnapPulse(snapParams, spatial);
       }
+    };
+    client.onShakerAudio = (voices) => {
+      if (!useSoundStore.getState().soundEnabled || !store().getState().isPlaying) {
+        if (hadActiveShakerVoices) {
+          hadActiveShakerVoices = false;
+          silenceShakerVoices();
+        }
+        return;
+      }
+      if (voices.length === 0) {
+        if (hadActiveShakerVoices) {
+          hadActiveShakerVoices = false;
+          updateLiveShakerVoices([]);
+        }
+        return;
+      }
+      const s = store().getState();
+      const nodes = liveModelGraph(s).graph.nodes;
+      const payloads = [];
+      for (const v of voices) {
+        const shakerNode = findNode(nodes, v.nodeId);
+        if (!shakerNode?.acousticShaker) continue;
+        const spatial = resolveNodeSpatial(v.nodeId, shakerNode, null, v.worldPos ?? null);
+        payloads.push(solveShakerAcousticVoice(v, shakerNode.acousticShaker, shakerNode, spatial));
+      }
+      hadActiveShakerVoices = payloads.some((p) => p.active);
+      updateLiveShakerVoices(payloads);
     };
     client.onContactFriction = (contacts) => {
       if (!useSoundStore.getState().soundEnabled || !store().getState().isPlaying) {

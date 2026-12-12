@@ -578,6 +578,28 @@ export interface ClothTieImpactEvent {
   isGrommetClink: boolean;
 }
 
+export interface ShakerVoiceTelemetry {
+  nodeId: string;
+  /** Live linear speed magnitude |v| (m/s). */
+  linearSpeedMps: number;
+  /** Live linear acceleration magnitude |dv/dt| (m/s²). */
+  linearAccelMps2: number;
+  /** Peak linear acceleration observed since last telemetry emit (m/s²). */
+  peakAccelMps2: number;
+  /** Live linear jerk magnitude |da/dt| (m/s³). */
+  jerkMps3: number;
+  /** Peak jerk observed since last telemetry emit (m/s³). */
+  peakJerkMps3: number;
+  /** Live angular speed magnitude |ω| (rad/s). */
+  angularSpeedRadPerSec: number;
+  /** Unsigned projection |ê_long · ê_g| in [0, 1] (|sin(tilt)| from horizontal). */
+  gravityAxisProj: number;
+  /** Signed projection ê_long · ê_g in [-1, 1]. */
+  signedGravityProj: number;
+  /** Live 3D body position in MuJoCo Z-up world coordinates [x, y, z] (m). */
+  worldPos?: [number, number, number];
+}
+
 export type WorkerToMainMessage =
   | ({ type: 'BUILT'; id: string } & BuiltResult)
   | ({ type: 'FRAME' } & FrameSnapshot)
@@ -589,6 +611,7 @@ export type WorkerToMainMessage =
   | { type: 'CONTACT_FRICTION'; contacts: ContinuousContactEvent[] }
   | { type: 'AUDIO_DAMPING'; contacts: AudioDampingEvent[] }
   | { type: 'AERO_AUDIO'; voices: AeroVoiceTelemetry[]; snaps: AeroSnapEvent[] }
+  | { type: 'SHAKER_AUDIO'; voices: ShakerVoiceTelemetry[] }
   /** A zip's slider let go: how far it is now done up, for the graph. */
   | ({ type: 'CLOTH_ZIP' } & ClothZipState)
   | ({ type: 'HEADLESS_RESULT'; id: string } & HeadlessResult)

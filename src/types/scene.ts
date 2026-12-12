@@ -758,6 +758,37 @@ export interface AcousticBowSpec {
   forceScale?: number;
 }
 
+/** Supported granular percussion / shaker idiophone kinds; see utils/shakerAcoustics.ts. */
+export type AcousticShakerKind = 'maraca' | 'rainstick' | 'tambourine' | 'cabasa' | 'guiro' | 'sleigh_bells';
+
+/** Internal bead, pellet, jingle, or ridge material for shaker idiophones. */
+export type ShakerGrainMaterial = 'seed' | 'shot' | 'sand' | 'wood' | 'brass' | 'steel';
+
+/** Resonating shell / cavity wall material for shaker idiophones. */
+export type ShakerShellMaterial = 'gourd' | 'wood' | 'plastic' | 'bamboo' | 'metal';
+
+/** Shaker & granular idiophone specification (PhISEM micro-impact synthesis); see utils/shakerAcoustics.ts. */
+export interface AcousticShakerSpec {
+  /** Granular instrument physics archetype. */
+  kind: AcousticShakerKind;
+  /** Number of internal beads, pellets, jingles, or ratchet teeth (12–400). */
+  grainCount?: number;
+  /** Grain / jingle impact material ('seed' | 'shot' | 'sand' | 'wood' | 'brass' | 'steel'). */
+  grainMaterial?: ShakerGrainMaterial;
+  /** Resonating shell / cavity wall material ('gourd' | 'wood' | 'plastic' | 'bamboo' | 'metal'). */
+  shellMaterial?: ShakerShellMaterial;
+  /** Fraction of internal cavity filled by grains [0.05..0.85] (affects collision density & travel). */
+  fillFraction?: number;
+  /** Optional shell Helmholtz/cavity resonance frequency override in Hz (derived from 3D geometry when omitted). */
+  shellResonanceHz?: number;
+  /** Lumped VST voicing: kinematic excitation sensitivity multiplier [0.2..3.0] (default 1.0). */
+  shakerSensitivity?: number;
+  /** Lumped VST voicing: high-frequency grain/jingle spectral brightness [0..1] (default 0.5). */
+  shakerBrightness?: number;
+  /** Lumped VST voicing: cavity & grain energy decay damping scale [0.2..3.0] (default 1.0). */
+  shakerDamping?: number;
+}
+
 /**
  * Authoring parameters & derived pseudo-rigid-body mechanics for a monolithic
  * compliant flexure joint (see utils/flexure.ts).
@@ -1044,6 +1075,8 @@ export interface SceneNode {
   resonatorTube?: ResonatorTubeSpec;
   /** Rosined horsehair bow / friction exciter specification; see utils/stringAcoustics.ts. */
   acousticBow?: AcousticBowSpec;
+  /** Shaker & granular idiophone specification (maraca, rainstick, tambourine, cabasa, guiro, sleigh bells); see utils/shakerAcoustics.ts. */
+  acousticShaker?: AcousticShakerSpec;
   /** Optional explicit coupled resonator / tube / soundbox SceneNode id for suspended bars, plates, or membranes. */
   resonatorNodeId?: string;
   /** Fraction (0..1) of an open-top container's interior basin filled with freshwater; see utils/hydrostatics.ts. */

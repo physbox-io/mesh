@@ -29,6 +29,7 @@ import { flexuresAtWorkPreset } from './flexuresAtWork';
 import { windInstrumentsPreset } from './windInstruments';
 import { percussionKitPreset } from './percussionKit';
 import { bongoDrumsPreset } from './bongoDrums';
+import { shakerPercussionPreset } from './shakerPercussion';
 import { singingBowlFrictionPreset } from './singingBowlFriction';
 import { crystalBowlsPreset } from './crystalBowls';
 import { vibraphoneResonatorsPreset } from './vibraphoneResonators';
@@ -3627,6 +3628,13 @@ export const PRESETS = {
     scene: bongoDrumsPreset,
     sound: true,
     camera: { position: [0.02, -0.46, 0.34], target: [0, 0.01, 0.14] } satisfies PresetCamera,
+  },
+  shaker_percussion: {
+    name: 'Shaker & Granular Percussion',
+    emoji: '🪇',
+    scene: shakerPercussionPreset,
+    sound: true,
+    camera: { position: [0.02, -0.78, 0.42], target: [0.01, 0, 0.22] } satisfies PresetCamera,
   },
   singing_bowl_friction: {
     name: 'Singing Bowl & Rolling Chute',

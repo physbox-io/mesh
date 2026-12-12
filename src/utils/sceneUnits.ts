@@ -14,7 +14,7 @@
  */
 
 import type {
-  AcousticBowSpec, AcousticMembraneSpec, AcousticStringSpec, BrickworkSource, CastPrep, EdgeRoundFeature,
+  AcousticBowSpec, AcousticMembraneSpec, AcousticShakerSpec, AcousticStringSpec, BrickworkSource, CastPrep, EdgeRoundFeature,
   FeedRoute, FlexureBend, FlexureSpec, HardwarePart, LoadStrength, NonlinearPlateSpec, ReferenceImage, ResonatorTubeSpec,
   RoundEdge, SceneEnvironment, SceneGeom, SceneGraph, SceneJoint, SceneNode, VentStub, WindInstrumentSpec,
 } from '../types/scene';
@@ -135,6 +135,10 @@ const TUBE: UnitTable<ResonatorTubeSpec> = {
   endCondition: 'text', coupledBarNodeId: 'refs', vaneJointName: 'text', vaneMaxOcclusion: 'fraction', tuningHz: 'named',
 };
 const BOW: UnitTable<AcousticBowSpec> = { rosinGrip: 'ratio', rosinFriction: 'ratio', hairWidthMm: 'named', forceScale: 'ratio' };
+const SHAKER: UnitTable<AcousticShakerSpec> = {
+  kind: 'text', grainCount: 'count', grainMaterial: 'text', shellMaterial: 'text', fillFraction: 'fraction',
+  shellResonanceHz: 'named', shakerSensitivity: 'ratio', shakerBrightness: 'fraction', shakerDamping: 'ratio',
+};
 const BRICKWORK: UnitTable<BrickworkSource> = {
   shape: sub(() => GEOM_UNITS), standardId: 'text', bond: 'text', jointMm: 'named', toySizes: 'text', toyInventory: 'count',
   hollowStuds: 'count', colour: 'text',
@@ -199,7 +203,7 @@ export const NODE_UNITS: UnitTable<SceneNode & NodeShorthand & NodeReplyFields> 
   basePos: 'len', isHardwareComponent: 'flag', hardwareType: 'text', hardwareSpec: 'stored', hardwarePart: sub(() => HARDWARE_PART),
   flexure: sub(() => FLEXURE), tunedPitchHz: 'named', acousticString: sub(() => STRING), windInstrument: sub(() => WIND),
   acousticMembrane: sub(() => MEMBRANE), nonlinearPlate: sub(() => PLATE), resonatorTube: sub(() => TUBE),
-  acousticBow: sub(() => BOW), resonatorNodeId: 'refs', waterFill: 'fraction', script: 'text', meshScript: 'text', scad: 'text', scadUnits: 'text',
+  acousticBow: sub(() => BOW), acousticShaker: sub(() => SHAKER), resonatorNodeId: 'refs', waterFill: 'fraction', script: 'text', meshScript: 'text', scad: 'text', scadUnits: 'text',
   brickwork: sub(() => BRICKWORK), laidFrom: 'refs', csgEnabled: 'flag', csgCollision: 'text', csgSectors: 'count',
   csgFn: 'count', csgHoleAxis: 'text', csgMass: 'kg', csgHash: 'stored', csgScad: 'text', csgVolume: 'volume',
   csgHullVolume: 'volume', csgCentroid: 'len', csgWarning: 'text', csgError: 'text', edgeRounds: sub(() => EDGE_ROUND),

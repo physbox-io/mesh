@@ -1,0 +1,519 @@
+// ---------------------------------------------------------------------------
+// Pure Physical Solver for Shakers & Granular Idiophones (PhISEM-inspired)
+// ---------------------------------------------------------------------------
+//
+// Store-free, deterministic acoustic solver deriving:
+//   - Shell / cavity Helmholtz & tube resonances from 3D SceneNode geometry
+//   - Grain collision spectral shaping from grainMaterial & shellMaterial
+//   - Real-time granular synthesis parameters from 3D kinematic telemetry
+//     (linear velocity, dv/dt acceleration, da/dt jerk, angular velocity,
+//      and longitudinal-axis gravity projection for rainsticks)
+//
+// Reference: Perry R. Cook (1997), "Physically Informed Sonic Modeling
+// (PhISM): Synthesis of Percussive Sounds", Computer Music Journal 21(3).
+// ---------------------------------------------------------------------------
+
+import type {
+  AcousticShakerKind,
+  AcousticShakerSpec,
+  SceneNode,
+  ShakerGrainMaterial,
+  ShakerShellMaterial,
+} from '../types/scene';
+import type { ShakerVoiceTelemetry } from '../workers/physicsWorkerProtocol';
+import type { SpatialAcousticParams } from './spatialAcoustics';
+import { geomBounds } from './csg';
+
+const SPEED_OF_SOUND_MPS = 343.0;
+
+export interface ShakerDefaultProfile {
+  grainCount: number;
+  grainMaterial: ShakerGrainMaterial;
+  shellMaterial: ShakerShellMaterial;
+  fillFraction: number;
+  fallbackDimsM: [number, number, number]; // [dMin, dMid, dMax]
+}
+
+export const SHAKER_DEFAULTS: Record<AcousticShakerKind, ShakerDefaultProfile> = {
+  maraca: {
+    grainCount: 90,
+    grainMaterial: 'seed',
+    shellMaterial: 'gourd',
+    fillFraction: 0.25,
+    fallbackDimsM: [0.075, 0.075, 0.105],
+  },
+  rainstick: {
+    grainCount: 220,
+    grainMaterial: 'seed',
+    shellMaterial: 'bamboo',
+    fillFraction: 0.18,
+    fallbackDimsM: [0.055, 0.055, 0.55],
+  },
+  tambourine: {
+    grainCount: 16,
+    grainMaterial: 'brass',
+    shellMaterial: 'wood',
+    fillFraction: 0.20,
+    fallbackDimsM: [0.048, 0.24, 0.24],
+  },
+  cabasa: {
+    grainCount: 160,
+    grainMaterial: 'steel',
+    shellMaterial: 'metal',
+    fillFraction: 0.45,
+    fallbackDimsM: [0.085, 0.085, 0.11],
+  },
+  guiro: {
+    grainCount: 36,
+    grainMaterial: 'wood',
+    shellMaterial: 'gourd',
+    fillFraction: 0.30,
+    fallbackDimsM: [0.085, 0.085, 0.28],
+  },
+  sleigh_bells: {
+    grainCount: 24,
+    grainMaterial: 'brass',
+    shellMaterial: 'metal',
+    fillFraction: 0.25,
+    fallbackDimsM: [0.045, 0.055, 0.22],
+  },
+};
+
+export interface ShakerShellBand {
+  freqHz: number;
+  q: number;
+  gain: number;
+}
+
+export interface ShakerJinglePartial {
+  freqHz: number;
+  q: number;
+  gain: number;
+}
+
+export interface ShakerGeometryMetrics {
+  /** Shortest, middle, and longest 3D bounding dimensions in metres. */
+  dimsSortedM: [number, number, number];
+  /** Primary longitudinal length in metres. */
+  lengthM: number;
+  /** Characteristic cross-sectional cavity diameter in metres. */
+  diameterM: number;
+  /** Estimated internal cavity volume in m³. */
+  cavityVolumeM3: number;
+  /** Primary derived (or overridden) shell/cavity resonance frequency in Hz. */
+  shellResonanceHz: number;
+  /** Three parallel biquad resonator bands characterizing the shell/cavity. */
+  shellBands: ShakerShellBand[];
+  /** High-Q metallic jingle/bell modal partials (populated for tambourine & sleigh_bells). */
+  jinglePartials: ShakerJinglePartial[];
+}
+
+export interface WorkletShakerVoicePayload {
+  id: string;
+  kind: AcousticShakerKind;
+  active: boolean;
+  /** Output gain [0..1.5]. Strictly 0 when stationary/inactive. */
+  gain: number;
+  /** Target stochastic micro-impact rate (impulses/sec) for PhISEM Poisson generator. */
+  eventRateHz: number;
+  /** Instantaneous kinematic burst energy injection [0..2.0]. */
+  burstEnergy: number;
+  /** Periodic ratchet click rate in Hz (used for guiro; 0 otherwise). */
+  periodicRateHz: number;
+  /** Grain collision spectral brightness [0..1]. */
+  brightness: number;
+  /** Macro shake-energy decay time constant in seconds. */
+  systemDecaySec: number;
+  /** Single-grain micro-impact decay time constant in seconds. */
+  grainDecaySec: number;
+  /** Fill fraction [0.05..0.85] affecting grain clustering & double-attack delay. */
+  fillFraction: number;
+  /** Double-attack bounce delay in ms (non-zero for maraca cavity rebound). */
+  reboundDelayMs: number;
+  /** 3-band shell/cavity biquad resonators. */
+  shellBands: ShakerShellBand[];
+  /** High-Q metallic jingle/bell modal partials (for tambourine & sleigh_bells). */
+  jinglePartials: ShakerJinglePartial[];
+  /** Blend weight [0..1] of metallic jingle modal bank vs granular shell output. */
+  jingleMix: number;
+  pan?: number;
+  distanceGain?: number;
+  airLowpassHz?: number;
+  itdSec?: number;
+}
+
+const GRAIN_BRIGHTNESS: Record<ShakerGrainMaterial, number> = {
+  seed: 0.48,
+  wood: 0.42,
+  sand: 0.68,
+  shot: 0.78,
+  brass: 0.84,
+  steel: 0.90,
+};
+
+const GRAIN_DECAY_SEC: Record<ShakerGrainMaterial, number> = {
+  seed: 0.0028,
+  wood: 0.0036,
+  sand: 0.0014,
+  shot: 0.0022,
+  brass: 0.0042,
+  steel: 0.0032,
+};
+
+const SHELL_STIFFNESS_FACTOR: Record<ShakerShellMaterial, number> = {
+  gourd: 1.0,
+  bamboo: 0.94,
+  wood: 1.12,
+  plastic: 1.24,
+  metal: 1.38,
+};
+
+const SHELL_Q_FACTOR: Record<ShakerShellMaterial, number> = {
+  gourd: 1.0,
+  bamboo: 1.15,
+  wood: 1.08,
+  plastic: 0.85,
+  metal: 1.45,
+};
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/** Measures the 3D bounding dimensions [dMin, dMid, dMax] of a SceneNode's solid geoms in metres. */
+function measureNodeDimsM(node: SceneNode | null | undefined, fallback: [number, number, number]): [number, number, number] {
+  if (!node?.geoms?.length) return fallback;
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  let count = 0;
+  for (const g of node.geoms) {
+    if (g.csg === 'difference' || g.csgDerived || g.role === 'visual' || g.type === 'plane') continue;
+    const b = geomBounds(g);
+    if (!b) continue;
+    minX = Math.min(minX, b.min[0]);
+    maxX = Math.max(maxX, b.max[0]);
+    minY = Math.min(minY, b.min[1]);
+    maxY = Math.max(maxY, b.max[1]);
+    minZ = Math.min(minZ, b.min[2]);
+    maxZ = Math.max(maxZ, b.max[2]);
+    count++;
+  }
+  if (count === 0 || !Number.isFinite(minX)) return fallback;
+  const dims = [
+    Math.max(0.008, maxX - minX),
+    Math.max(0.008, maxY - minY),
+    Math.max(0.008, maxZ - minZ),
+  ].sort((a, b) => a - b) as [number, number, number];
+  return dims;
+}
+
+/**
+ * Derives shell/cavity resonance frequencies, biquad filter bands, and metallic
+ * jingle partials directly from the 3D body's bounding geometry and `AcousticShakerSpec`.
+ */
+export function deriveShakerGeometry(
+  spec: AcousticShakerSpec,
+  node?: SceneNode | null,
+): ShakerGeometryMetrics {
+  const defaults = SHAKER_DEFAULTS[spec.kind] ?? SHAKER_DEFAULTS.maraca;
+  const shellMat = spec.shellMaterial ?? defaults.shellMaterial;
+  const dimsSortedM = measureNodeDimsM(node, defaults.fallbackDimsM);
+  const [dMin, dMid, dMax] = dimsSortedM;
+  const lengthM = dMax;
+  const diameterM = spec.kind === 'tambourine' ? dMid : Math.sqrt(dMin * dMid);
+  const cavityVolumeM3 = (Math.PI / 6) * dMin * dMid * dMax;
+
+  const stiff = SHELL_STIFFNESS_FACTOR[shellMat] ?? 1.0;
+  const qScale = SHELL_Q_FACTOR[shellMat] ?? 1.0;
+
+  let derivedHz: number;
+  switch (spec.kind) {
+    case 'maraca':
+      // Spherical/ovoid cavity air + gourd wall resonance: f ~ c / (2 * D_cavity) * stiffness
+      derivedHz = clamp((SPEED_OF_SOUND_MPS / (2.0 * Math.max(0.035, diameterM))) * stiff, 750, 5600);
+      break;
+    case 'rainstick':
+      // Hollow bamboo tube longitudinal air column resonance f_1 = c / (2 * L)
+      derivedHz = clamp((SPEED_OF_SOUND_MPS / (2.0 * Math.max(0.18, lengthM))) * stiff, 180, 1200);
+      break;
+    case 'tambourine':
+      // Frame drum hoop resonance ~ c / (2.4 * D_frame)
+      derivedHz = clamp((SPEED_OF_SOUND_MPS / (2.4 * Math.max(0.12, dMid))) * stiff, 350, 1800);
+      break;
+    case 'cabasa':
+      // Textured steel cylinder + bead mesh resonance
+      derivedHz = clamp((SPEED_OF_SOUND_MPS / (1.3 * Math.max(0.04, diameterM))) * stiff, 1800, 6500);
+      break;
+    case 'guiro':
+      // Hollow gourd body Helmholtz/cavity resonance
+      derivedHz = clamp((SPEED_OF_SOUND_MPS / (2.2 * Math.max(0.05, Math.sqrt(dMid * dMax)))) * stiff, 550, 2600);
+      break;
+    case 'sleigh_bells':
+      // Small spherical bell cluster fundamental
+      derivedHz = clamp(3200 * stiff * Math.pow(0.045 / Math.max(0.02, dMin), 0.35), 2200, 6200);
+      break;
+  }
+
+  const shellResonanceHz =
+    typeof spec.shellResonanceHz === 'number' && Number.isFinite(spec.shellResonanceHz) && spec.shellResonanceHz > 0
+      ? clamp(spec.shellResonanceHz, 120, 14000)
+      : derivedHz;
+
+  let shellBands: ShakerShellBand[];
+  let jinglePartials: ShakerJinglePartial[] = [];
+
+  switch (spec.kind) {
+    case 'maraca':
+      shellBands = [
+        { freqHz: clamp(shellResonanceHz * 0.58, 350, 4500), q: 2.2 * qScale, gain: 0.42 },
+        { freqHz: shellResonanceHz, q: 3.4 * qScale, gain: 1.0 },
+        { freqHz: clamp(shellResonanceHz * 2.05, 1800, 11500), q: 2.6 * qScale, gain: 0.72 },
+      ];
+      break;
+    case 'rainstick':
+      // Warm hollow bamboo tube fundamental + 3rd harmonic + crisp pin-cascade high band
+      shellBands = [
+        { freqHz: shellResonanceHz, q: 4.2 * qScale, gain: 0.65 },
+        { freqHz: clamp(shellResonanceHz * 2.95, 700, 4800), q: 3.0 * qScale, gain: 0.78 },
+        { freqHz: clamp(Math.max(3600, shellResonanceHz * 9.5), 2800, 10500), q: 1.6 * qScale, gain: 0.95 },
+      ];
+      break;
+    case 'tambourine': {
+      shellBands = [
+        { freqHz: shellResonanceHz, q: 2.8 * qScale, gain: 0.55 },
+        { freqHz: clamp(shellResonanceHz * 3.8, 1800, 6500), q: 2.4 * qScale, gain: 0.65 },
+        { freqHz: 7800, q: 1.9 * qScale, gain: 0.75 },
+      ];
+      // Clustered inharmonic high-Q brass/steel jingle disk partials (3.5–11.8 kHz)
+      const jingleScale = clamp(Math.pow(0.24 / Math.max(0.12, dMid), 0.25), 0.82, 1.28);
+      const baseJingle = 3850 * jingleScale;
+      const ratios = [1.0, 1.247, 1.563, 1.942, 2.388, 2.895];
+      const qs = [42, 54, 48, 62, 55, 46];
+      const gains = [0.85, 1.0, 0.92, 0.80, 0.68, 0.52];
+      jinglePartials = ratios.map((r, idx) => ({
+        freqHz: clamp(baseJingle * r, 3500, 12000),
+        q: qs[idx],
+        gain: gains[idx],
+      }));
+      break;
+    }
+    case 'cabasa':
+      shellBands = [
+        { freqHz: clamp(shellResonanceHz * 0.35, 650, 2600), q: 2.1 * qScale, gain: 0.35 },
+        { freqHz: shellResonanceHz, q: 2.8 * qScale, gain: 0.92 },
+        { freqHz: clamp(shellResonanceHz * 1.85, 4200, 12500), q: 2.2 * qScale, gain: 1.0 },
+      ];
+      break;
+    case 'guiro':
+      shellBands = [
+        { freqHz: shellResonanceHz, q: 4.8 * qScale, gain: 1.0 },
+        { freqHz: clamp(shellResonanceHz * 1.92, 1100, 5800), q: 4.2 * qScale, gain: 0.88 },
+        { freqHz: clamp(shellResonanceHz * 3.25, 2200, 9200), q: 3.1 * qScale, gain: 0.56 },
+      ];
+      break;
+    case 'sleigh_bells': {
+      shellBands = [
+        { freqHz: clamp(shellResonanceHz * 0.72, 1500, 4800), q: 3.2 * qScale, gain: 0.45 },
+        { freqHz: shellResonanceHz, q: 4.0 * qScale, gain: 0.72 },
+        { freqHz: clamp(shellResonanceHz * 1.95, 4500, 12000), q: 2.6 * qScale, gain: 0.68 },
+      ];
+      // Bright clustered small spherical bell modal ring swarm
+      const ratios = [1.0, 1.135, 1.318, 1.545, 1.862, 2.248];
+      const qs = [68, 74, 82, 76, 65, 58];
+      const gains = [0.95, 1.0, 0.88, 0.82, 0.70, 0.55];
+      jinglePartials = ratios.map((r, idx) => ({
+        freqHz: clamp(shellResonanceHz * r, 2400, 12000),
+        q: qs[idx],
+        gain: gains[idx],
+      }));
+      break;
+    }
+  }
+
+  return {
+    dimsSortedM,
+    lengthM,
+    diameterM,
+    cavityVolumeM3,
+    shellResonanceHz,
+    shellBands,
+    jinglePartials,
+  };
+}
+
+/**
+ * Pure deterministic solver mapping live 3D shaker kinematic telemetry + spec +
+ * 3D node geometry into real-time PhISEM AudioWorklet parameters.
+ */
+export function solveShakerAcousticVoice(
+  telemetry: ShakerVoiceTelemetry,
+  spec: AcousticShakerSpec,
+  node?: SceneNode | null,
+  spatial?: Partial<SpatialAcousticParams> | null,
+): WorkletShakerVoicePayload {
+  const defaults = SHAKER_DEFAULTS[spec.kind] ?? SHAKER_DEFAULTS.maraca;
+  const grainCount = clamp(spec.grainCount ?? defaults.grainCount, 12, 400);
+  const grainMat = spec.grainMaterial ?? defaults.grainMaterial;
+  const fillFraction = clamp(spec.fillFraction ?? defaults.fillFraction, 0.05, 0.85);
+  const sensitivity = clamp(spec.shakerSensitivity ?? 1.0, 0.2, 3.0);
+  const userBrightness = clamp(spec.shakerBrightness ?? 0.5, 0, 1);
+  const damping = clamp(spec.shakerDamping ?? 1.0, 0.2, 3.0);
+
+  const geom = deriveShakerGeometry(spec, node);
+
+  const speed = Math.max(0, Number.isFinite(telemetry.linearSpeedMps) ? telemetry.linearSpeedMps : 0);
+  const accel = Math.max(
+    0,
+    Number.isFinite(telemetry.linearAccelMps2) ? telemetry.linearAccelMps2 : 0,
+    Number.isFinite(telemetry.peakAccelMps2) ? telemetry.peakAccelMps2 : 0,
+  );
+  const jerk = Math.max(
+    0,
+    Number.isFinite(telemetry.jerkMps3) ? telemetry.jerkMps3 : 0,
+    Number.isFinite(telemetry.peakJerkMps3) ? telemetry.peakJerkMps3 : 0,
+  );
+  const angSpeed = Math.max(0, Number.isFinite(telemetry.angularSpeedRadPerSec) ? telemetry.angularSpeedRadPerSec : 0);
+  const tilt = clamp(Math.abs(telemetry.gravityAxisProj ?? 0), 0, 1);
+
+  // Blend material intrinsic brightness with user VST brightness control (0.5 = neutral material)
+  const matBright = GRAIN_BRIGHTNESS[grainMat] ?? 0.55;
+  const brightness = clamp(matBright + (userBrightness - 0.5) * 0.75, 0.05, 0.98);
+  const grainDecaySec = clamp((GRAIN_DECAY_SEC[grainMat] ?? 0.0028) / Math.sqrt(damping), 0.0008, 0.015);
+
+  let active = false;
+  let gain = 0;
+  let eventRateHz = 0;
+  let burstEnergy = 0;
+  let periodicRateHz = 0;
+  let systemDecaySec = 0.055 / damping;
+  let reboundDelayMs = 0;
+  let jingleMix = 0;
+
+  // Fill factor: moderately filled shakers have maximum free-flight collision energy;
+  // overfilled (>0.75) dampens travel distance, very low fill (<0.1) has sparser hits.
+  const freeFlightFactor = clamp(1.0 - Math.max(0, fillFraction - 0.55) * 1.15, 0.35, 1.0);
+  const densityFactor = 0.35 + 1.15 * fillFraction;
+
+  switch (spec.kind) {
+    case 'maraca': {
+      // Bidirectional acceleration + jerk bursts drive internal bead clusters
+      const kinDrive = (accel * 0.14 + jerk * 0.0045 + angSpeed * 0.16) * sensitivity;
+      if (kinDrive >= 0.045) {
+        active = true;
+        const norm = clamp(kinDrive / 1.8, 0, 1.35);
+        burstEnergy = clamp(norm * freeFlightFactor * 1.35, 0, 2.0);
+        eventRateHz = clamp(grainCount * densityFactor * (1.8 + 11.5 * norm), 18, 2600);
+        gain = clamp(Math.pow(norm, 0.82) * 0.85 * freeFlightFactor, 0.01, 1.25);
+        systemDecaySec = clamp((0.048 + 0.032 * (1 - fillFraction)) / damping, 0.015, 0.25);
+        // Double-attack "ch-shh" cavity rebound delay scales with cavity diameter & fill clearance
+        reboundDelayMs = clamp((geom.diameterM * (1 - fillFraction * 0.6) / 2.6) * 1000, 12, 38);
+      }
+      break;
+    }
+
+    case 'rainstick': {
+      // Gravity-driven cascade proportional to |sin(tilt)| even at zero linear acceleration!
+      const tiltEff = tilt > 0.05 ? tilt : 0;
+      const shakeBoost = (accel * 0.06 + angSpeed * 0.12) * sensitivity;
+      const totalDrive = tiltEff * sensitivity + shakeBoost;
+      if (totalDrive >= 0.05) {
+        active = true;
+        // Trickle rate directly proportional to |sin(tilt)| * grainCount
+        const gravityRate = grainCount * (0.65 + 1.1 * fillFraction) * tiltEff * sensitivity * 2.2;
+        const motionRate = grainCount * 0.85 * shakeBoost;
+        eventRateHz = clamp(gravityRate + motionRate, 12, 2200);
+        burstEnergy = clamp(tiltEff * 0.72 * sensitivity + shakeBoost * 0.55, 0.05, 1.6);
+        gain = clamp((0.12 + 0.62 * tiltEff + 0.28 * Math.min(1, shakeBoost)) * Math.min(1.5, sensitivity), 0.02, 1.15);
+        systemDecaySec = clamp(0.11 / damping, 0.03, 0.45);
+      }
+      break;
+    }
+
+    case 'tambourine': {
+      // Shake acceleration + impact jerk excites brass/steel jingle pairs
+      const kinDrive = (accel * 0.15 + jerk * 0.006 + angSpeed * 0.22 + speed * 0.25) * sensitivity;
+      if (kinDrive >= 0.04) {
+        active = true;
+        const norm = clamp(kinDrive / 1.6, 0, 1.4);
+        burstEnergy = clamp(norm * 1.45, 0, 2.0);
+        eventRateHz = clamp(grainCount * (3.2 + 16.0 * norm), 16, 1400);
+        gain = clamp(Math.pow(norm, 0.78) * 0.92, 0.01, 1.35);
+        systemDecaySec = clamp(0.085 / damping, 0.025, 0.35);
+        jingleMix = 0.74;
+      }
+      break;
+    }
+
+    case 'cabasa': {
+      // Rotational / tangential bead-chain scraping on textured steel cylinder
+      const rotDrive = (angSpeed * 0.38 + speed * 0.55 + accel * 0.05) * sensitivity;
+      if (rotDrive >= 0.04) {
+        active = true;
+        const norm = clamp(rotDrive / 2.2, 0, 1.3);
+        burstEnergy = clamp(norm * 1.15, 0, 1.8);
+        eventRateHz = clamp(grainCount * (2.5 + 13.5 * norm), 25, 3200);
+        gain = clamp(Math.pow(norm, 0.85) * 0.82, 0.01, 1.2);
+        systemDecaySec = clamp(0.032 / damping, 0.012, 0.14);
+      }
+      break;
+    }
+
+    case 'guiro': {
+      // Scrape / oscillation speed drives periodic notched-ridge ratchet clicks
+      const scrapeSpeedMps = speed + angSpeed * (geom.lengthM * 0.35);
+      const drive = (scrapeSpeedMps * 1.6 + accel * 0.04) * sensitivity;
+      if (drive >= 0.045) {
+        active = true;
+        const norm = clamp(drive / 1.5, 0, 1.35);
+        // Physical ridge spacing = length / grainCount -> click rate = v / ridgeSpacing
+        const ridgeSpacingM = Math.max(0.0025, geom.lengthM / Math.max(12, grainCount));
+        const basePeriodic = (scrapeSpeedMps > 0.01 ? scrapeSpeedMps : accel * 0.04) / ridgeSpacingM;
+        periodicRateHz = clamp(basePeriodic * sensitivity, 14, 420);
+        eventRateHz = clamp(periodicRateHz * 0.65, 10, 450);
+        burstEnergy = clamp(norm * 1.25, 0, 1.9);
+        gain = clamp(Math.pow(norm, 0.8) * 0.88, 0.01, 1.25);
+        systemDecaySec = clamp(0.036 / damping, 0.012, 0.16);
+      }
+      break;
+    }
+
+    case 'sleigh_bells': {
+      // Shake acceleration excites bright spherical bell cluster swarm
+      const kinDrive = (accel * 0.16 + jerk * 0.0055 + angSpeed * 0.24) * sensitivity;
+      if (kinDrive >= 0.04) {
+        active = true;
+        const norm = clamp(kinDrive / 1.5, 0, 1.4);
+        burstEnergy = clamp(norm * 1.5, 0, 2.0);
+        eventRateHz = clamp(grainCount * (2.8 + 14.0 * norm), 18, 1200);
+        gain = clamp(Math.pow(norm, 0.8) * 0.95, 0.01, 1.35);
+        systemDecaySec = clamp(0.11 / damping, 0.03, 0.42);
+        jingleMix = 0.82;
+      }
+      break;
+    }
+  }
+
+  return {
+    id: telemetry.nodeId,
+    kind: spec.kind,
+    active,
+    gain: active ? gain : 0,
+    eventRateHz: active ? eventRateHz : 0,
+    burstEnergy: active ? burstEnergy : 0,
+    periodicRateHz: active ? periodicRateHz : 0,
+    brightness,
+    systemDecaySec,
+    grainDecaySec,
+    fillFraction,
+    reboundDelayMs,
+    shellBands: geom.shellBands,
+    jinglePartials: geom.jinglePartials,
+    jingleMix: active ? jingleMix : 0,
+    ...(spatial?.pan !== undefined ? { pan: spatial.pan } : {}),
+    ...(spatial?.distanceGain !== undefined ? { distanceGain: spatial.distanceGain } : {}),
+    ...(spatial?.airLowpassHz !== undefined ? { airLowpassHz: spatial.airLowpassHz } : {}),
+    ...(spatial?.itdSec !== undefined ? { itdSec: spatial.itdSec } : {}),
+  };
+}

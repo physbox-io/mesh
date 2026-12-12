@@ -56,9 +56,12 @@ import {
   postWorkletPluckChoke,
   postWorkletPluckSilence,
   postWorkletPluckTrigger,
+  postWorkletShakerSilence,
+  postWorkletShakerUpdate,
   postWorkletWindSilence,
   postWorkletWindUpdate,
   preloadCoupledDrumWorklet,
+  preloadShakerWorklet,
   preloadVkPlateWorklet,
   setSharedBusSuspended,
   setStudioReverbEnabled,
@@ -73,6 +76,7 @@ import {
   type WorkletWindVoicePayload,
 } from './modalAudioWorklet';
 import type { WorkletFrictionVoicePayload } from './contactFrictionAcoustics';
+import type { WorkletShakerVoicePayload } from './shakerAcoustics';
 import {
   buildCoupledDrumConfig,
   evaluateTensionedMembrane,
@@ -2160,4 +2164,25 @@ export function silenceCoupledDrumVoices(): void {
   silenceCoupledDrumVoicesWorklet(peekSharedAudioContext());
 }
 
-export type { WorkletBowedVoicePayload, WorkletFrictionVoicePayload, WorkletPluckVoicePayload };
+/** Streams active shaker & granular idiophone voices to the `physbox-shaker` AudioWorklet. */
+export function updateLiveShakerVoices(voices: WorkletShakerVoicePayload[]): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  const ctx = voices.length === 0 ? peekSharedAudioContext() : getAudioContext();
+  if (!ctx) return;
+  if (voices.some((v) => v.active)) {
+    void preloadShakerWorklet(ctx);
+  }
+  postWorkletShakerUpdate(ctx, voices);
+}
+
+/** Immediately silences all shaker & granular idiophone voices synchronously (on Stop, Reset, or Mute). */
+export function silenceShakerVoices(): void {
+  postWorkletShakerSilence(peekSharedAudioContext());
+}
+
+export type {
+  WorkletBowedVoicePayload,
+  WorkletFrictionVoicePayload,
+  WorkletPluckVoicePayload,
+  WorkletShakerVoicePayload,
+};

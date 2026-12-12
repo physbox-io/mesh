@@ -23,6 +23,7 @@ import type { WindExciterKind } from '../types/scene';
 import { useSoundStore } from '../store/soundStore';
 import type { AeroSynthParams, SnapSynthParams } from './aeroAcoustics';
 import type { WorkletFrictionVoicePayload } from './contactFrictionAcoustics';
+import type { WorkletShakerVoicePayload } from './shakerAcoustics';
 import type { ModalVoice } from './modalAudio';
 import { resampleIrToContextRate } from './solidAcoustics3D';
 import {
@@ -4149,6 +4150,216 @@ export function silenceCoupledDrumVoices(ctx?: AudioContext | null): void {
     cancelParamHold(slot.voiceGain.gain, now);
     slot.voiceGain.gain.setValueAtTime(0, now);
     slot.expiresAtAudioTime = now;
+    try {
+      slot.worklet.port.postMessage({ type: 'SILENCE' });
+    } catch { /* ignore */ }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Real-Time PhISEM Granular Shaker & Idiophone AudioWorklet Bank
+// ---------------------------------------------------------------------------
+
+interface ShakerVoiceSlot {
+  id: string;
+  worklet: AudioWorkletNode;
+  voiceGain: GainNode;
+  spatial: SpatialAudioStage;
+  lastUpdatedAtAudioTime: number;
+}
+
+interface ShakerWorkletBank {
+  state: 'idle' | 'loading' | 'ready' | 'failed';
+  loadPromise: Promise<boolean> | null;
+  slots: Map<string, ShakerVoiceSlot>;
+}
+
+const MAX_SHAKER_SLOTS = 8;
+const shakerBanks = new WeakMap<AudioContext, ShakerWorkletBank>();
+let lastKnownShakerAudioCtx: AudioContext | null = null;
+
+function getOrCreateShakerBank(ctx: AudioContext): ShakerWorkletBank {
+  let bank = shakerBanks.get(ctx);
+  if (!bank) {
+    bank = { state: 'idle', loadPromise: null, slots: new Map() };
+    shakerBanks.set(ctx, bank);
+  }
+  return bank;
+}
+
+/** Preloads `/shakerAudioProcessor.js` asynchronously so shaker voices start cleanly without latency. */
+export function preloadShakerWorklet(ctx: AudioContext | null | undefined): Promise<boolean> {
+  if (!ctx) return Promise.resolve(false);
+  lastKnownShakerAudioCtx = ctx;
+  const bank = getOrCreateShakerBank(ctx);
+  if (bank.state === 'ready') return Promise.resolve(true);
+  if (bank.state === 'failed') return Promise.resolve(false);
+  if (bank.loadPromise) return bank.loadPromise;
+  if (
+    typeof ctx.audioWorklet?.addModule !== 'function' ||
+    typeof AudioWorkletNode !== 'function'
+  ) {
+    bank.state = 'failed';
+    return Promise.resolve(false);
+  }
+
+  bank.state = 'loading';
+  bank.loadPromise = ctx.audioWorklet
+    .addModule('/shakerAudioProcessor.js')
+    .then(() => {
+      bank.state = 'ready';
+      return true;
+    })
+    .catch(() => {
+      bank.state = 'failed';
+      return false;
+    });
+  return bank.loadPromise;
+}
+
+/** Streams active shaker & granular idiophone voice payloads to the `physbox-shaker` AudioWorklet bank. */
+export function postWorkletShakerUpdate(
+  ctx: AudioContext | null | undefined,
+  voices: WorkletShakerVoicePayload[],
+): void {
+  if (!ctx) return;
+  lastKnownShakerAudioCtx = ctx;
+  const bank = getOrCreateShakerBank(ctx);
+  if (bank.state !== 'ready') {
+    if (voices.some((v) => v.active)) {
+      void preloadShakerWorklet(ctx);
+    }
+    return;
+  }
+
+  const now = finiteOr(ctx.currentTime, 0);
+  const seenIds = new Set<string>();
+
+  for (const v of voices) {
+    if (!v || !v.id) continue;
+    seenIds.add(v.id);
+
+    let slot = bank.slots.get(v.id);
+    const isFresh = !slot;
+
+    if (!slot) {
+      if (!v.active) continue;
+      if (bank.slots.size >= MAX_SHAKER_SLOTS) {
+        let evictKey: string | null = null;
+        let oldest = Infinity;
+        for (const [k, s] of bank.slots.entries()) {
+          if (s.lastUpdatedAtAudioTime < oldest) {
+            oldest = s.lastUpdatedAtAudioTime;
+            evictKey = k;
+          }
+        }
+        if (evictKey) {
+          const old = bank.slots.get(evictKey);
+          if (old) {
+            try { old.worklet.port.postMessage({ type: 'SILENCE' }); } catch { /* ignore */ }
+            try { old.worklet.disconnect(); } catch { /* ignore */ }
+            try { old.voiceGain.disconnect(); } catch { /* ignore */ }
+            old.spatial.disconnect();
+          }
+          bank.slots.delete(evictKey);
+        }
+      }
+
+      try {
+        const worklet = new AudioWorkletNode(ctx, 'physbox-shaker', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [1],
+        });
+        const voiceGain = ctx.createGain();
+        voiceGain.gain.setValueAtTime(1.0, now);
+        const bus = getSharedAcousticOutputBus(ctx);
+        const stage = createSpatialStage(ctx, bus, {
+          includeGain: true,
+          smoothingTauSec: 0.018,
+          initial: {
+            pan: v.pan,
+            distanceGain: v.distanceGain,
+            airLowpassHz: v.airLowpassHz,
+            itdSec: v.itdSec,
+          },
+        });
+        worklet.connect(voiceGain);
+        voiceGain.connect(stage.input);
+        slot = {
+          id: v.id,
+          worklet,
+          voiceGain,
+          spatial: stage,
+          lastUpdatedAtAudioTime: now,
+        };
+        bank.slots.set(v.id, slot);
+      } catch {
+        continue;
+      }
+    }
+
+    cancelParamHold(slot.voiceGain.gain, now);
+    slot.voiceGain.gain.setValueAtTime(1.0, now);
+    slot.spatial.apply(
+      {
+        pan: v.pan,
+        distanceGain: v.distanceGain,
+        airLowpassHz: v.airLowpassHz,
+        itdSec: v.itdSec,
+      },
+      now,
+      isFresh,
+    );
+    slot.lastUpdatedAtAudioTime = now;
+
+    try {
+      slot.worklet.port.postMessage({
+        type: 'UPDATE',
+        active: v.active,
+        gain: v.gain,
+        eventRateHz: v.eventRateHz,
+        burstEnergy: v.burstEnergy,
+        periodicRateHz: v.periodicRateHz,
+        brightness: v.brightness,
+        systemDecaySec: v.systemDecaySec,
+        grainDecaySec: v.grainDecaySec,
+        reboundDelayMs: v.reboundDelayMs,
+        shellBands: v.shellBands,
+        jinglePartials: v.jinglePartials,
+        jingleMix: v.jingleMix,
+      });
+    } catch { /* ignore */ }
+  }
+
+  // Deactivate any existing slot omitted from this telemetry frame
+  for (const [id, slot] of bank.slots.entries()) {
+    if (!seenIds.has(id)) {
+      try {
+        slot.worklet.port.postMessage({
+          type: 'UPDATE',
+          active: false,
+          gain: 0,
+          eventRateHz: 0,
+          burstEnergy: 0,
+          periodicRateHz: 0,
+          jingleMix: 0,
+        });
+      } catch { /* ignore */ }
+    }
+  }
+}
+
+/** Synchronously silences all shaker & granular idiophone voices immediately on stop/pause/reset. */
+export function postWorkletShakerSilence(ctx?: AudioContext | null): void {
+  const targetCtx = ctx ?? lastKnownShakerAudioCtx;
+  if (!targetCtx) return;
+  const bank = shakerBanks.get(targetCtx);
+  if (!bank) return;
+  const now = finiteOr(targetCtx.currentTime, 0);
+  for (const slot of bank.slots.values()) {
+    cancelParamHold(slot.voiceGain.gain, now);
+    slot.voiceGain.gain.setValueAtTime(0, now);
     try {
       slot.worklet.port.postMessage({ type: 'SILENCE' });
     } catch { /* ignore */ }

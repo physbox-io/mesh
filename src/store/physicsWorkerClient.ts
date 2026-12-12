@@ -335,6 +335,10 @@ export class PhysicsWorkerClient {
     voices: import('../workers/physicsWorkerProtocol').AeroVoiceTelemetry[],
     snaps: import('../workers/physicsWorkerProtocol').AeroSnapEvent[],
   ) => void) | null = null;
+  /** Throttled granular shaker & idiophone kinematic telemetry events when audio synthesis is unmuted. */
+  onShakerAudio: ((
+    voices: import('../workers/physicsWorkerProtocol').ShakerVoiceTelemetry[],
+  ) => void) | null = null;
   /** A zip's slider let go in the viewport, done up this far. */
   onClothZip: ((zip: ClothZipState) => void) | null = null;
 
@@ -402,6 +406,9 @@ export class PhysicsWorkerClient {
           break;
         case 'AERO_AUDIO':
           this.onAeroAudio?.(msg.voices, msg.snaps);
+          break;
+        case 'SHAKER_AUDIO':
+          this.onShakerAudio?.(msg.voices);
           break;
         case 'CLOTH_ZIP':
           this.onClothZip?.({ cloth: msg.cloth, trim: msg.trim, fastened: msg.fastened });
