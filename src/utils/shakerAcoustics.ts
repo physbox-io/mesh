@@ -399,16 +399,17 @@ export function solveShakerAcousticVoice(
 
   switch (spec.kind) {
     case 'maraca': {
-      // Bidirectional acceleration + jerk bursts drive internal bead clusters
-      const kinDrive = (accel * 0.14 + jerk * 0.0045 + angSpeed * 0.16) * sensitivity;
-      if (kinDrive >= 0.045) {
+      // Beads fly freely at constant velocity (silent) and slam into the gourd wall on
+      // acceleration & reversal jerk peaks — do NOT sum angSpeed (which fills in |sin|+|cos| into a drone!).
+      const kinDrive = (accel * 0.18 + jerk * 0.0055) * sensitivity;
+      if (kinDrive >= 0.18) {
         active = true;
-        const norm = clamp(kinDrive / 1.8, 0, 1.35);
-        burstEnergy = clamp(norm * freeFlightFactor * 1.35, 0, 2.0);
-        eventRateHz = clamp(grainCount * densityFactor * (1.8 + 11.5 * norm), 18, 2600);
-        gain = clamp(Math.pow(norm, 0.82) * 0.85 * freeFlightFactor, 0.01, 1.25);
-        systemDecaySec = clamp((0.048 + 0.032 * (1 - fillFraction)) / damping, 0.015, 0.25);
-        // Double-attack "ch-shh" cavity rebound delay scales with cavity diameter & fill clearance
+        const norm = clamp((kinDrive - 0.14) / 1.6, 0, 1.35);
+        burstEnergy = clamp(norm * freeFlightFactor * 1.45, 0, 2.0);
+        eventRateHz = clamp(grainCount * densityFactor * (1.4 + 10.5 * norm), 18, 2200);
+        gain = clamp(Math.pow(norm, 0.85) * 0.92 * freeFlightFactor, 0.01, 1.25);
+        systemDecaySec = clamp((0.036 + 0.024 * (1 - fillFraction)) / damping, 0.015, 0.18);
+        // Cavity settle-tail delay scales with cavity diameter & fill clearance
         reboundDelayMs = clamp((geom.diameterM * (1 - fillFraction * 0.6) / 2.6) * 1000, 12, 38);
       }
       break;
@@ -433,16 +434,16 @@ export function solveShakerAcousticVoice(
     }
 
     case 'tambourine': {
-      // Shake acceleration + impact jerk excites brass/steel jingle pairs
-      const kinDrive = (accel * 0.15 + jerk * 0.006 + angSpeed * 0.22 + speed * 0.25) * sensitivity;
-      if (kinDrive >= 0.04) {
+      // Brass/steel jingle pairs clatter on acceleration & impact jerk reversals (not smooth drift)
+      const kinDrive = (accel * 0.20 + jerk * 0.0065 + angSpeed * 0.04) * sensitivity;
+      if (kinDrive >= 0.14) {
         active = true;
-        const norm = clamp(kinDrive / 1.6, 0, 1.4);
-        burstEnergy = clamp(norm * 1.45, 0, 2.0);
+        const norm = clamp((kinDrive - 0.10) / 1.5, 0, 1.4);
+        burstEnergy = clamp(norm * 1.55, 0, 2.0);
         eventRateHz = clamp(grainCount * (3.2 + 16.0 * norm), 16, 1400);
-        gain = clamp(Math.pow(norm, 0.78) * 0.92, 0.01, 1.35);
-        systemDecaySec = clamp(0.085 / damping, 0.025, 0.35);
-        jingleMix = 0.74;
+        gain = clamp(Math.pow(norm, 0.78) * 0.95, 0.01, 1.35);
+        systemDecaySec = clamp(0.075 / damping, 0.025, 0.30);
+        jingleMix = 0.78;
       }
       break;
     }

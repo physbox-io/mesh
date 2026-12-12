@@ -21,11 +21,12 @@ const t = api.getTime();
 const period = 4.0;
 const tLoop = t % period;
 
-// 1. Maraca: crisp 8th-note wrist shakes with clear reversal acceleration bursts
+// 1. Maraca: crisp rhythmic 8th-note wrist shakes with brief rests between accents
 const qMaraca = api.getJointPosition('maraca_shake_hinge');
 const vMaraca = api.getJointVelocity('maraca_shake_hinge');
-const maracaTarget = 0.44 * Math.sin(2 * Math.PI * 2.0 * t);
-api.applyJointForce('maraca_shake_hinge', 34.0 * (maracaTarget - qMaraca) - 0.28 * vMaraca);
+const maracaPhase = tLoop % 0.5;
+const maracaTarget = maracaPhase < 0.32 ? 0.44 * Math.sin((Math.PI * maracaPhase) / 0.16) : 0.0;
+api.applyJointForce('maraca_shake_hinge', 38.0 * (maracaTarget - qMaraca) - 0.30 * vMaraca);
 
 // 2. Rainstick: slow smooth tilt from -52° to +52° so |sin(tilt)| drives crisp seed cascade
 const qRain = api.getJointPosition('rainstick_tilt_hinge');
@@ -63,15 +64,17 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
         name: 'maraca_post',
         type: 'cylinder',
         size: [0.011, 0.095],
-        pos: [0, -0.022, 0.115],
+        pos: [0, -0.032, 0.115],
         rgba: [0.32, 0.34, 0.38, 1],
       },
       {
         name: 'maraca_pivot_pin',
         type: 'cylinder',
-        size: [0.008, 0.022],
-        pos: [0, 0, 0.205],
+        size: [0.008, 0.024],
+        pos: [0, -0.012, 0.205],
         euler: [90, 0, 0],
+        contype: 0,
+        conaffinity: 0,
         rgba: [0.55, 0.58, 0.62, 1],
       },
     ],
@@ -191,14 +194,14 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
         name: 'rainstick_yoke_back',
         type: 'box',
         size: [0.016, 0.010, 0.145],
-        pos: [0, -0.044, 0.165],
+        pos: [0, -0.048, 0.165],
         rgba: [0.36, 0.26, 0.17, 1],
       },
       {
         name: 'rainstick_yoke_front',
         type: 'box',
         size: [0.016, 0.010, 0.145],
-        pos: [0, 0.044, 0.165],
+        pos: [0, 0.048, 0.165],
         rgba: [0.36, 0.26, 0.17, 1],
       },
       {
@@ -207,6 +210,8 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
         size: [0.007, 0.048],
         pos: [0, 0, 0.295],
         euler: [90, 0, 0],
+        contype: 0,
+        conaffinity: 0,
         rgba: [0.58, 0.60, 0.64, 1],
       },
     ],
@@ -328,9 +333,18 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
       {
         name: 'tambourine_post',
         type: 'cylinder',
-        size: [0.011, 0.085],
-        pos: [0, 0, 0.105],
+        size: [0.011, 0.075],
+        pos: [0, 0, 0.098],
         rgba: [0.32, 0.34, 0.38, 1],
+      },
+      {
+        name: 'tambourine_pivot_collar',
+        type: 'cylinder',
+        size: [0.010, 0.014],
+        pos: [0, 0, 0.184],
+        contype: 0,
+        conaffinity: 0,
+        rgba: [0.55, 0.58, 0.62, 1],
       },
     ],
     children: [

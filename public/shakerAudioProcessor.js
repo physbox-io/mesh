@@ -273,13 +273,16 @@ class ShakerDspCore {
         }
       }
 
-      // 3. Maraca cavity rebound double-attack ("ch-shh")
+      // 3. Maraca cavity rebound settle-tail: delay only the macro burst envelope (never the raw
+      //    impulse waveform, which would create a fixed-period comb-filter drone!)
       if (hasRebound) {
         const readIdx = (this.reboundWriteIdx - this.reboundDelaySamples + REBOUND_BUF_LEN) & (REBOUND_BUF_LEN - 1);
-        const delayed = this.reboundBuf[readIdx];
-        this.reboundBuf[this.reboundWriteIdx] = impulse;
+        const delayedEnv = this.reboundBuf[readIdx];
+        this.reboundBuf[this.reboundWriteIdx] = Math.abs(impulse);
         this.reboundWriteIdx = (this.reboundWriteIdx + 1) & (REBOUND_BUF_LEN - 1);
-        impulse += delayed * 0.42;
+        if (delayedEnv > 0.01) {
+          this.grainEnv = Math.min(1.6, this.grainEnv + delayedEnv * 0.32);
+        }
       }
 
       this.grainEnv *= this.grainDecayMul;
