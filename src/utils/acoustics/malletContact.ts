@@ -28,7 +28,8 @@ export type MalletMaterialClass =
   | 'softwood'
   | 'plastic'
   | 'rubber'
-  | 'felt_yarn';
+  | 'felt_yarn'
+  | 'hand_flesh';
 
 export interface MalletMaterialSpec {
   materialClass: MalletMaterialClass;
@@ -169,7 +170,31 @@ export const MALLET_MATERIAL_SPECS: Record<MalletMaterialClass, MalletMaterialSp
     surfaceComplianceScale: 5.5,
     coreFloor: 0.13,
   },
+  hand_flesh: {
+    materialClass: 'hand_flesh',
+    exponentP: 2.55,
+    huntCrossleyEta: 0.52,
+    stulovEpsilon: 0.24,
+    stulovTau0Sec: 0.00070,
+    surfaceComplianceScale: 5.2,
+    coreFloor: 0.16,
+  },
 };
+
+const HAND_STRIKER_RE = /(^|[_\s-])(hand|palm|finger|fingertip|thumb|knuckle|slap)($|[_\s-\d])/i;
+
+/**
+ * Returns true when `node` / `geomName` represents a fleshy human hand, palm,
+ * finger, or fingertip striker (e.g. bongo/conga/djembe hand-drum percussion).
+ */
+export function isHandStrikerNode(
+  node: SceneNode | null | undefined,
+  geomName?: string,
+): boolean {
+  if (!node && !geomName) return false;
+  const tag = `${node?.name ?? ''} ${node?.id ?? ''} ${geomName ?? ''}`;
+  return HAND_STRIKER_RE.test(tag);
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
@@ -191,6 +216,11 @@ export function inferMalletMaterialClass(
 
   const matId = node.deformMaterial;
   const tag = `${node.name ?? ''} ${node.id ?? ''} ${geomName ?? ''}`.toLowerCase();
+
+  // Fleshy hand / palm / finger / slap striker cues take precedence when compliant
+  if (isHandStrikerNode(node, geomName) && modulusPa < 2.5e9) {
+    return 'hand_flesh';
+  }
 
   // Explicit felt/yarn/wool/timpani/piano-hammer cues take precedence when compliant
   if (

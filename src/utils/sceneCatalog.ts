@@ -76,6 +76,7 @@ export const PRESET_SHELF: Record<string, ExampleShelf> = {
   bowed_cello: 'Instruments',
   wind_instruments: 'Instruments',
   percussion_kit: 'Instruments',
+  bongo_drums: 'Instruments',
   singing_bowl_friction: 'Instruments',
   crystal_bowls: 'Instruments',
   vibraphone_resonators: 'Instruments',

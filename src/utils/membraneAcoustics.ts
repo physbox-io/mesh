@@ -41,7 +41,9 @@ import {
 import {
   extractGeomMembraneThicknessMm,
   extractSnareWireGeometry,
+  measureOpenShellConicalProfile,
 } from './acoustics/coupledDrumFdtd';
+import { isHandStrikerNode } from './acoustics/malletContact';
 import {
   analyze3DCavityAndPorts,
   analyze3DSolidCrossSections,
@@ -198,8 +200,11 @@ export interface MembraneEvaluation {
   modeRatios: number[];
   hasShellCavity: boolean;
   isClosedKettle: boolean;
+  isOpenBottomShell: boolean;
+  shellTaperRatio: number;
   shellVolumeLitres: number;
   shellHelmholtzHz: number | null;
+  strikeArticulation: 'open' | 'muffled' | 'slap';
   warnings: string[];
   profile: BodyModalProfile;
   pitchGlide: MembranePitchGlideEnvelope;
@@ -223,6 +228,38 @@ function findNodeById(nodes: SceneNode[] | undefined, id: string): SceneNode | n
     if (sub) return sub;
   }
   return null;
+}
+
+/**
+ * Finds companion `acousticMembrane` nodes structurally joined to `node` via a shared
+ * wooden bridge (`coupledMembraneIds`, checked symmetrically in both directions).
+ */
+export function findBridgedCompanionMembranes(
+  node: SceneNode,
+  sceneNodes?: SceneNode[],
+): SceneNode[] {
+  if (!sceneNodes || !node.acousticMembrane) return [];
+  const explicitIds = new Set(node.acousticMembrane.coupledMembraneIds ?? []);
+  const out: SceneNode[] = [];
+  const seen = new Set<string>([node.id]);
+
+  const walk = (list: SceneNode[]) => {
+    for (const cand of list) {
+      if (!seen.has(cand.id) && cand.acousticMembrane) {
+        const directMatch = explicitIds.has(cand.id) || explicitIds.has(cand.name);
+        const reverseMatch = (cand.acousticMembrane.coupledMembraneIds ?? []).some(
+          (id) => id === node.id || id === node.name,
+        );
+        if (directMatch || reverseMatch) {
+          seen.add(cand.id);
+          out.push(cand);
+        }
+      }
+      if (cand.children?.length) walk(cand.children);
+    }
+  };
+  walk(sceneNodes);
+  return out;
 }
 
 function hasSiblingHeadOnShell(
@@ -423,10 +460,20 @@ interface ResolvedMembraneShellInfo {
   shellNode: SceneNode | null;
   hasShellCavity: boolean;
   isClosedKettle: boolean;
+  isOpenBottomShell: boolean;
   isDualHeadOrVentedSnare: boolean;
   shellVolumeM3: number;
   shellDepthM: number;
+  shellTaperRatio: number;
   shellHelmholtzHz: number | null;
+}
+
+function measureShellAxialSpan(shellNode: SceneNode, normalAxis: 0 | 1 | 2, fallbackM: number): number {
+  const rayScene = buildBodyRayScene(shellNode, false) ?? buildBodyRayScene(shellNode, true);
+  if (!rayScene) return fallbackM;
+  const b = rayScene.bounds;
+  const span = b[2 * normalAxis + 1] - b[2 * normalAxis];
+  return Number.isFinite(span) && span > 0.02 ? span : fallbackM;
 }
 
 function resolveMembraneShellInfo(
@@ -443,16 +490,22 @@ function resolveMembraneShellInfo(
   const shellNode = resolveCoupledDrumShell(node, spec, a, sceneNodes);
   let hasShellCavity = false;
   let isClosedKettle = false;
+  let isOpenBottomShell = false;
   let isDualHeadOrVentedSnare = snareAmount > 0.05;
   let shellVolumeM3 = 0;
   let shellDepthM = 0.14;
+  let shellTaperRatio = 1.0;
   let shellHelmholtzHz: number | null = null;
 
   if (shellNode) {
     const shellCav = analyze3DCavityAndPorts(shellNode);
     const shellSec = analyze3DSolidCrossSections(shellNode);
     const [shThick, shW, shL] = shellSec.dimsSortedAsc;
-    shellDepthM = Math.max(0.06, shThick > 0.04 ? shThick : 0.45 * shW);
+    shellDepthM = measureShellAxialSpan(
+      shellNode,
+      plan.normalAxis,
+      Math.max(0.06, shThick > 0.04 ? shThick : 0.45 * shW),
+    );
     const hasClosedBottom = shellHasClosedAxialEnd(shellNode, plan.normalAxis);
     const hasSiblingHead = hasSiblingHeadOnShell(node, shellNode, sceneNodes);
     if (hasSiblingHead || !hasClosedBottom) {
@@ -465,11 +518,15 @@ function resolveMembraneShellInfo(
       let wideRimPortCount = 0;
       let ventPortCount = 0;
       let ventConductance = 0;
-      const rimThresh = 0.35 * areaM2;
+      let minWidePortArea = Infinity;
+      let maxWidePortArea = 0;
+      const rimThresh = 0.30 * areaM2;
       for (let i = 0; i < shellCav.ports.length; i++) {
         const p = shellCav.ports[i];
         if (p.areaM2 >= rimThresh) {
           wideRimPortCount++;
+          if (p.areaM2 < minWidePortArea) minWidePortArea = p.areaM2;
+          if (p.areaM2 > maxWidePortArea) maxWidePortArea = p.areaM2;
         } else {
           ventPortCount++;
           ventConductance += p.conductanceM;
@@ -486,13 +543,26 @@ function resolveMembraneShellInfo(
         isClosedKettle = true;
       }
 
-      if (!isClosedKettle && ventPortCount > 0) {
+      if (!isClosedKettle && ventPortCount > 0 && hasClosedBottom) {
         if (ventConductance > 0) {
           shellHelmholtzHz = (SPEED_OF_SOUND_AIR / (2 * Math.PI)) * Math.sqrt(ventConductance / shellVolumeM3);
         }
       } else if (!isClosedKettle && !hasClosedBottom && !isDualHeadOrVentedSnare) {
-        const tubeDepth = Math.max(0.08, shellNode.height ?? shL * 0.6);
-        shellHelmholtzHz = SPEED_OF_SOUND_AIR / (2 * (tubeDepth + 1.2266 * a));
+        // Open-bottom single-head conical/cylindrical hand-drum shell (bongo / conga / open tom):
+        // Closed at top by the vibrating head and open at the bottom -> quarter-wave + conical taper air resonance!
+        isOpenBottomShell = true;
+        const cone = measureOpenShellConicalProfile(shellNode, plan.normalAxis, a);
+        shellTaperRatio = cone.taperRatio;
+        if (cone.frustumVolumeM3 > shellVolumeM3) {
+          shellVolumeM3 = cone.frustumVolumeM3;
+        }
+        const bottomRadM = Math.max(0.02, cone.bottomInnerRadiusM);
+        const tubeDepth = Math.max(0.06, shellNode.height ?? cone.axialLenM);
+        const effLenM = tubeDepth + 0.6133 * bottomRadM + 0.20 * a;
+        const taperFactor = Math.pow(Math.max(0.5, Math.min(1.1, shellTaperRatio)), 0.42);
+        shellHelmholtzHz = (SPEED_OF_SOUND_AIR / (4 * effLenM)) * taperFactor;
+      } else if (!isClosedKettle && ventPortCount > 0 && ventConductance > 0) {
+        shellHelmholtzHz = (SPEED_OF_SOUND_AIR / (2 * Math.PI)) * Math.sqrt(ventConductance / shellVolumeM3);
       }
     } else if (shellCav.isOpenCupOrShell || shellNode.isTube || shellSec.hollowFraction >= 0.18) {
       shellVolumeM3 = Math.max(1e-4, areaM2 * shellDepthM);
@@ -503,8 +573,10 @@ function resolveMembraneShellInfo(
         isClosedKettle = !isDualHeadOrVentedSnare && hasClosedBottom && !shellNode.isTube;
       }
       if (!isClosedKettle && !isDualHeadOrVentedSnare && (shellNode.isTube || !hasClosedBottom)) {
-        const tubeDepth = Math.max(0.08, shellNode.height ?? shellDepthM);
-        shellHelmholtzHz = SPEED_OF_SOUND_AIR / (2 * (tubeDepth + 1.2266 * a));
+        isOpenBottomShell = true;
+        const tubeDepth = Math.max(0.06, shellNode.height ?? Math.max(shellDepthM, shL * 0.6));
+        const effLenM = tubeDepth + 0.8133 * a;
+        shellHelmholtzHz = SPEED_OF_SOUND_AIR / (4 * effLenM);
       }
     }
   } else if (spec.kettleCoupling !== undefined && spec.kettleCoupling >= 0.45) {
@@ -518,9 +590,11 @@ function resolveMembraneShellInfo(
     shellNode,
     hasShellCavity,
     isClosedKettle,
+    isOpenBottomShell,
     isDualHeadOrVentedSnare,
     shellVolumeM3,
     shellDepthM,
+    shellTaperRatio,
     shellHelmholtzHz,
   };
 }
@@ -549,9 +623,11 @@ function evaluateTensionedMembraneInternal(
     shellNode,
     hasShellCavity,
     isClosedKettle,
+    isOpenBottomShell,
     isDualHeadOrVentedSnare,
     shellVolumeM3,
     shellDepthM,
+    shellTaperRatio,
     shellHelmholtzHz,
   } = resolved;
   const { shape, radiusM: a, spanXM, spanYM } = plan;
@@ -606,6 +682,16 @@ function evaluateTensionedMembraneInternal(
     normU = Math.max(0.03, Math.min(0.97, (du + 0.5 * spanXM) / Math.max(1e-4, spanXM)));
     normV = Math.max(0.03, Math.min(0.97, (dv + 0.5 * spanYM) / Math.max(1e-4, spanYM)));
   }
+
+  const impulseNs = Math.max(0.002, strikeCtx?.impulseNs ?? 0.35);
+  const isHandStriker = isHandStrikerNode(strikeCtx?.strikerNode, strikeCtx?.strikerGeomName);
+  const isCenterMuffle = isHandStriker && normRadius < 0.28;
+  const isRimSlap = normRadius >= 0.68 && (isHandStriker ? impulseNs >= 0.12 : impulseNs >= 0.25);
+  const strikeArticulation: 'open' | 'muffled' | 'slap' = isRimSlap
+    ? 'slap'
+    : isCenterMuffle
+      ? 'muffled'
+      : 'open';
 
   const rawFreqsHz: number[] = [];
   const rawBaseGains: number[] = [];
@@ -676,20 +762,23 @@ function evaluateTensionedMembraneInternal(
       // while snare-wire contact chatter on snare drums (`snareAmount > 0.05`) damps high ring so the fat (0,1) body dominates cleanly!
       const snareRingDamp =
         snareAmount > 0.05 && idx > 0 ? 1 + 2.4 * snareAmount * Math.sqrt(idx) : 1.0;
+      const handMuffleDamp = isCenterMuffle ? 1.85 : 1.0;
       const kettleSustainBoost =
         isClosedKettle && kettleStrength >= 0.45 && snareAmount <= 0.05
           ? 1 + 4.5 * Math.min(1, kettleStrength)
           : 1.0;
-      const modeQ = bm.m === 0
+      const modeQ = (bm.m === 0
         ? Math.min(mat.intrinsicQ * 0.42, 26) / (bm.n >= 2 && snareAmount > 0.05 ? 1 + 1.5 * snareAmount : 1)
-        : (mat.intrinsicQ * kettleSustainBoost) / ((1 + 0.16 * idx) * snareRingDamp);
+        : (mat.intrinsicQ * kettleSustainBoost) / ((1 + 0.16 * idx) * snareRingDamp)) / handMuffleDamp;
 
+      // Open-bottom conical hardwood shell reinforces the low-mid woody (0,1) pop without shifting m >= 1 into timpani ratios
+      const openBottomPopBoost = isOpenBottomShell && bm.m === 0 && bm.n === 1 ? 1.12 : 1.0;
       const modeWeight =
-        snareAmount > 0.05 && idx === 0
+        (snareAmount > 0.05 && idx === 0
           ? bm.baseWeight * (1 + 0.22 * snareAmount)
           : snareAmount > 0.05 && (bm.m >= 2 || bm.n >= 2)
             ? bm.baseWeight * (1 - 0.34 * snareAmount)
-            : bm.baseWeight;
+            : bm.baseWeight) * openBottomPopBoost;
 
       rawFreqsHz.push(fMode);
       rawBaseGains.push(modeWeight);
@@ -788,7 +877,6 @@ function evaluateTensionedMembraneInternal(
   const strikerProps = strikeCtx?.strikerNode !== undefined
     ? inferColliderContactProps(strikeCtx.strikerNode, strikeCtx.strikerGeomName)
     : null;
-  const impulseNs = Math.max(0.002, strikeCtx?.impulseNs ?? 0.35);
   const headEffectiveMassKg = Math.max(0.004, 0.43 * (sigmaFilm + AIR_DENSITY_KGM3 * a * 0.3) * areaM2);
   const mBeater = strikerProps ? Math.min(0.18, strikerProps.massKg) : 0.032;
   const kHead = Math.max(120, 4 * Math.PI * tensionNPerM);
@@ -796,7 +884,10 @@ function evaluateTensionedMembraneInternal(
   const beaterSoftFactor = strikerProps
     ? Math.max(0.65, Math.min(1.65, Math.pow(2e9 / Math.max(1e7, strikerProps.modulusPa), 0.12)))
     : 1.0;
-  const tauC = Math.max(0.00055, Math.min(0.0065, tauBase * beaterSoftFactor * 0.55));
+  // Hand articulation modulates contact duration: crisp rim-edge slaps whip the head with short tau_c,
+  // whereas fleshy center palm muffling widens and softens the contact pulse.
+  const handTauScale = isRimSlap ? 0.62 : isCenterMuffle ? 1.32 : isHandStriker ? 1.05 : 1.0;
+  const tauC = Math.max(0.00045, Math.min(0.0065, tauBase * beaterSoftFactor * 0.55 * handTauScale));
 
   const voices: ModalVoice[] = [];
   for (let i = 0; i < sortedFreqs.length; i++) {
@@ -822,9 +913,10 @@ function evaluateTensionedMembraneInternal(
   //   T(t) = T_0 + dT_0 * exp(-2*t / tau_01),   dT_0 = (E * h / (2 * a^2)) * A_0^2
   const omega01 = 2 * Math.PI * Math.max(25, sortedFreqs[0] ?? 100);
   const peakDeflectionM = Math.min(0.025, impulseNs / Math.max(1e-4, headEffectiveMassKg * omega01));
-  const nlScale = Math.max(0, Math.min(3.0, spec.nonlinearGlide ?? 1.0));
+  const slapNlBoost = isRimSlap ? 1.55 : isCenterMuffle ? 0.65 : 1.0;
+  const nlScale = Math.max(0, Math.min(3.5, (spec.nonlinearGlide ?? 1.0) * slapNlBoost));
   const dT0 = nlScale * ((0.5 * E * h * peakDeflectionM * peakDeflectionM) / Math.max(4e-4, a * a));
-  const physicalGammaNl = Math.max(0, Math.min(0.65, dT0 / Math.max(15, tensionNPerM)));
+  const physicalGammaNl = Math.max(0, Math.min(0.85, dT0 / Math.max(15, tensionNPerM)));
 
   let pitchGlideSemitones: number;
   let initialRatio: number;
@@ -857,12 +949,18 @@ function evaluateTensionedMembraneInternal(
         }
       : null;
 
+  const baseBrightness = strikerProps ? Math.min(mat.brightness, strikerProps.brightness) : mat.brightness;
+  const effectiveBrightness = isRimSlap
+    ? Math.min(0.88, baseBrightness * 1.45 + 0.18)
+    : isCenterMuffle
+      ? Math.max(0.12, baseBrightness * 0.72)
+      : baseBrightness;
   const acousticMat: AcousticMaterialProps = {
     label: mat.label,
     density: mat.densityKgM3,
     modulusGPa: mat.modulusGPa,
     qualityQ: mat.intrinsicQ,
-    brightness: strikerProps ? Math.min(mat.brightness, strikerProps.brightness) : mat.brightness,
+    brightness: effectiveBrightness,
   };
 
   const shellIr = !skipShellIr && shellNode
@@ -904,8 +1002,11 @@ function evaluateTensionedMembraneInternal(
     modeRatios,
     hasShellCavity,
     isClosedKettle,
+    isOpenBottomShell,
+    shellTaperRatio: +shellTaperRatio.toFixed(3),
     shellVolumeLitres: +(shellVolumeM3 * 1000).toFixed(3),
     shellHelmholtzHz: shellHelmholtzHz !== null ? +shellHelmholtzHz.toFixed(2) : null,
+    strikeArticulation,
     warnings,
     profile,
     pitchGlide: {

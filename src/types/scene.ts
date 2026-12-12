@@ -700,6 +700,10 @@ export interface AcousticMembraneSpec {
   snareStrainerTension?: number;
   /** Optional VST voicing: rimshot transient sensitivity multiplier in [0, 2] (default 1.0). */
   rimshotSensitivity?: number;
+  /** Optional IDs of companion drumheads structurally joined via a shared wooden bridge (e.g. twin Macho/Hembra bongos) for sympathetic excitation. */
+  coupledMembraneIds?: string[];
+  /** Optional VST voicing: wooden-bridge sympathetic coupling depth in [0, 1] between bridged drums (default 0.14 when bridged, 0 otherwise). */
+  bridgeCoupling?: number;
 }
 
 /** von Kármán geometric nonlinearity specification for thin metal plates, cymbals, and gongs; see utils/nonlinearPlateAcoustics.ts. */

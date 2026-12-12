@@ -43,6 +43,7 @@ import {
   buildBodyRayScene,
   castSceneRay,
 } from '../solidAcoustics3D';
+import { isHandStrikerNode } from './malletContact';
 
 const AIR_DENSITY_KGM3 = 1.204;
 const SPEED_OF_SOUND_AIR = 343.0;
@@ -103,9 +104,11 @@ export interface CoupledDrumConfig {
   dx: number;
   dy: number;
   dz: number;
-  /** 0 = cylindrical shell, > 0 = parabolic timpani kettle taper in [0, 0.7]. */
+  /** 0 = cylindrical shell, > 0 = parabolic timpani kettle or conical hand-drum taper in [0, 0.7]. */
   kettleTaper: number;
   isClosedKettle: boolean;
+  /** True for open-bottom single-head conical/cylindrical shells (e.g. bongos, congas) radiating from the open bottom face. */
+  isOpenBottom?: boolean;
   hasBottomHead: boolean;
   /** Effective cavity volume represented by the FDTD grid (m^3). */
   cavityVolumeM3: number;
@@ -311,6 +314,90 @@ function shellHasClosedBottom(shellNode: SceneNode, normalAxis: 0 | 1 | 2): bool
   dir[normalAxis] = 1;
   const ivs = castSceneRay(rayScene, org[0], org[1], org[2], dir[0], dir[1], dir[2]);
   return ivs.length >= 1;
+}
+
+/**
+ * Measures the exact axial span and top/bottom inner bore radii of a hollow conical
+ * or cylindrical drum shell by casting orthogonal transverse rays near its top (+axis)
+ * and bottom (-axis) open ends.
+ */
+export function measureOpenShellConicalProfile(
+  shellNode: SceneNode,
+  normalAxis: 0 | 1 | 2,
+  fallbackRadiusM: number,
+): {
+  axialLenM: number;
+  topInnerRadiusM: number;
+  bottomInnerRadiusM: number;
+  taperRatio: number;
+  frustumVolumeM3: number;
+} {
+  const rayScene = buildBodyRayScene(shellNode, false) ?? buildBodyRayScene(shellNode, true);
+  if (!rayScene) {
+    return {
+      axialLenM: 0.14,
+      topInnerRadiusM: fallbackRadiusM,
+      bottomInnerRadiusM: fallbackRadiusM,
+      taperRatio: 1.0,
+      frustumVolumeM3: Math.PI * fallbackRadiusM * fallbackRadiusM * 0.14,
+    };
+  }
+  const b = rayScene.bounds;
+  const zMin = b[2 * normalAxis];
+  const zMax = b[2 * normalAxis + 1];
+  const axialLenM = Math.max(0.04, zMax - zMin);
+  const uAxis = ((normalAxis + 1) % 3) as 0 | 1 | 2;
+  const vAxis = ((normalAxis + 2) % 3) as 0 | 1 | 2;
+  const center: [number, number, number] = [
+    0.5 * (b[0] + b[1]),
+    0.5 * (b[2] + b[3]),
+    0.5 * (b[4] + b[5]),
+  ];
+
+  const probeInnerRadiusAt = (axCoord: number): number | null => {
+    let sumR = 0;
+    let cnt = 0;
+    for (const transAxis of [uAxis, vAxis]) {
+      const org: [number, number, number] = [center[0], center[1], center[2]];
+      org[normalAxis] = axCoord;
+      org[transAxis] = b[2 * transAxis] - 0.05;
+      const dir: [number, number, number] = [0, 0, 0];
+      dir[transAxis] = 1;
+      const ivs = castSceneRay(rayScene, org[0], org[1], org[2], dir[0], dir[1], dir[2]);
+      if (ivs.length >= 2) {
+        // Inner bore is the air gap between the first and last solid wall segments
+        const gap = ivs[ivs.length - 1][0] - ivs[0][1];
+        if (gap > 0.01) {
+          sumR += 0.5 * gap;
+          cnt++;
+        }
+      }
+    }
+    return cnt > 0 ? sumR / cnt : null;
+  };
+
+  const rTopSample = probeInnerRadiusAt(zMax - 0.12 * axialLenM);
+  const rBotSample = probeInnerRadiusAt(zMin + 0.12 * axialLenM);
+  // Extrapolate linearly from [0.12, 0.88] probe stations to the exact top/bottom openings [0, 1]
+  let topInnerRadiusM = rTopSample ?? fallbackRadiusM;
+  let bottomInnerRadiusM = rBotSample ?? topInnerRadiusM;
+  if (rTopSample !== null && rBotSample !== null) {
+    const slope = (rTopSample - rBotSample) / 0.76;
+    topInnerRadiusM = Math.max(0.015, rTopSample + 0.12 * slope);
+    bottomInnerRadiusM = Math.max(0.015, rBotSample - 0.12 * slope);
+  }
+  const taperRatio = clamp(bottomInnerRadiusM / Math.max(1e-4, topInnerRadiusM), 0.42, 1.15);
+  const frustumVolumeM3 =
+    (Math.PI * axialLenM / 3) *
+    (topInnerRadiusM * topInnerRadiusM + topInnerRadiusM * bottomInnerRadiusM + bottomInnerRadiusM * bottomInnerRadiusM);
+
+  return {
+    axialLenM,
+    topInnerRadiusM,
+    bottomInnerRadiusM,
+    taperRatio,
+    frustumVolumeM3,
+  };
 }
 
 /**
@@ -591,9 +678,11 @@ export function buildCoupledDrumConfig(
   const snareBandHz: [number, number, number] = snareWireGeom?.snareBandHz ?? [1950, 3650, 6400];
   let hasShellCavity = false;
   let isClosedKettle = false;
+  let isOpenBottom = false;
   let hasBottomHead = snareBuzz > 0.05;
   let shellVolumeM3 = 0;
   let shellDepthM = opts?.cavityDepthM ?? 0.14;
+  let shellTaperRatio = 1.0;
   let ventAreaM2 = 0;
   let ventEffLenM = 0.015;
   let hasVent = false;
@@ -603,7 +692,9 @@ export function buildCoupledDrumConfig(
     const shellSec = analyze3DSolidCrossSections(shellNode);
     const [shThick, shW] = shellSec.dimsSortedAsc;
     if (opts?.cavityDepthM === undefined) {
-      shellDepthM = Math.max(0.06, shThick > 0.04 ? shThick : 0.45 * shW);
+      const rayScene = buildBodyRayScene(shellNode, false) ?? buildBodyRayScene(shellNode, true);
+      const axialSpan = rayScene ? rayScene.bounds[2 * thickAxis + 1] - rayScene.bounds[2 * thickAxis] : 0;
+      shellDepthM = Math.max(0.06, axialSpan > 0.03 ? axialSpan : shThick > 0.04 ? shThick : 0.45 * shW);
     }
     const closedBottom = shellHasClosedBottom(shellNode, thickAxis);
     const siblingHead = hasSiblingMembraneOnShell(node, shellNode, sceneNodes);
@@ -612,14 +703,18 @@ export function buildCoupledDrumConfig(
     if (shellCav.hasHollowCavity && shellCav.cavityVolumeM3 > 1e-5) {
       hasShellCavity = true;
       shellVolumeM3 = shellCav.cavityVolumeM3;
-      const rimThresh = 0.35 * areaM2;
+      const rimThresh = 0.30 * areaM2;
       let sideVentArea = 0;
       let sideVentCount = 0;
       let wideRimCount = 0;
+      let minWidePortArea = Infinity;
+      let maxWidePortArea = 0;
       for (let i = 0; i < shellCav.ports.length; i++) {
         const p = shellCav.ports[i];
         if (p.areaM2 >= rimThresh) {
           wideRimCount++;
+          if (p.areaM2 < minWidePortArea) minWidePortArea = p.areaM2;
+          if (p.areaM2 > maxWidePortArea) maxWidePortArea = p.areaM2;
         } else {
           sideVentCount++;
           sideVentArea += p.areaM2;
@@ -630,16 +725,28 @@ export function buildCoupledDrumConfig(
       } else {
         isClosedKettle = !hasBottomHead && closedBottom && wideRimCount <= 1 && sideVentCount === 0;
       }
-      if (!isClosedKettle && sideVentCount > 0 && sideVentArea > 1e-6) {
+      if (!isClosedKettle && sideVentCount > 0 && sideVentArea > 1e-6 && closedBottom) {
         hasVent = true;
         ventAreaM2 = sideVentArea;
         const rVent = Math.sqrt(sideVentArea / Math.PI);
         ventEffLenM = 0.008 + 1.7 * rVent;
       } else if (!isClosedKettle && !closedBottom && !hasBottomHead) {
-        // Open-bottom single-head tom/conga shell
+        // Open-bottom single-head conical/cylindrical shell (bongo / conga / open tom)
+        isOpenBottom = true;
         hasVent = true;
-        ventAreaM2 = 0.35 * areaM2;
-        ventEffLenM = 0.65 * radiusM;
+        const cone = measureOpenShellConicalProfile(shellNode, thickAxis, radiusM);
+        shellTaperRatio = cone.taperRatio;
+        if (cone.frustumVolumeM3 > shellVolumeM3) {
+          shellVolumeM3 = cone.frustumVolumeM3;
+        }
+        const rBot = Math.max(0.02, cone.bottomInnerRadiusM);
+        ventAreaM2 = Math.PI * rBot * rBot;
+        ventEffLenM = Math.max(0.015, 0.6133 * rBot);
+      } else if (!isClosedKettle && sideVentCount > 0 && sideVentArea > 1e-6) {
+        hasVent = true;
+        ventAreaM2 = sideVentArea;
+        const rVent = Math.sqrt(sideVentArea / Math.PI);
+        ventEffLenM = 0.008 + 1.7 * rVent;
       }
     } else if (shellCav.isOpenCupOrShell || shellNode.isTube || shellSec.hollowFraction >= 0.18) {
       hasShellCavity = true;
@@ -650,9 +757,10 @@ export function buildCoupledDrumConfig(
         isClosedKettle = !hasBottomHead && closedBottom && !shellNode.isTube;
       }
       if (!isClosedKettle && !hasBottomHead && (shellNode.isTube || !closedBottom)) {
+        isOpenBottom = true;
         hasVent = true;
-        ventAreaM2 = 0.35 * areaM2;
-        ventEffLenM = 0.65 * radiusM;
+        ventAreaM2 = Math.PI * radiusM * radiusM;
+        ventEffLenM = Math.max(0.015, 0.6133 * radiusM);
       }
     }
   } else if ((spec.kettleCoupling ?? 0) >= 0.45 && !hasBottomHead) {
@@ -700,7 +808,9 @@ export function buildCoupledDrumConfig(
 
   const dx = (shape === 'circular' ? 2 * radiusM : spanXM) / (nxy - 1);
   const dy = (shape === 'circular' ? 2 * radiusM : spanYM) / (nxy - 1);
-  const kettleTaper = shape === 'circular' && isClosedKettle ? 0.56 : 0.0;
+  const kettleTaper = shape === 'circular'
+    ? (isClosedKettle ? 0.56 : isOpenBottom ? clamp(1 - shellTaperRatio * shellTaperRatio, 0, 0.52) : 0.0)
+    : 0.0;
 
   const masks = buildCoupledDrumMasks(nxy, nz, shape, radiusM, dx, dy, kettleTaper);
 
@@ -770,7 +880,7 @@ export function buildCoupledDrumConfig(
 
   // Vent port acoustic inertance and radiation resistance
   const ventInertance = AIR_DENSITY_KGM3 * Math.max(0.005, ventEffLenM);
-  const ventResistance = AIR_DENSITY_KGM3 * SPEED_OF_SOUND_AIR * (hasBottomHead ? 0.14 : 0.22);
+  const ventResistance = AIR_DENSITY_KGM3 * SPEED_OF_SOUND_AIR * (hasBottomHead ? 0.14 : isOpenBottom ? 0.28 : 0.22);
 
   // Bottom resonant head oscillator (for dual-head snare / tom)
   const bottomHeadMassPerArea = 0.14 + 0.12 * AIR_DENSITY_KGM3 * radiusM;
@@ -807,17 +917,34 @@ export function buildCoupledDrumConfig(
   const beaterSoftFactor = strikerProps
     ? clamp(Math.pow(2e9 / Math.max(1e7, strikerProps.modulusPa), 0.12), 0.65, 1.65)
     : 1.0;
+  const isHandStriker = isHandStrikerNode(opts?.strikerNode, opts?.strikerGeomName);
+  const isCenterMuffle = isHandStriker && strikeRadiusNorm < 0.28;
+  const isRimSlap = strikeRadiusNorm >= 0.68 && (isHandStriker ? safeImpulse >= 0.12 : safeImpulse >= 0.25);
+
+  const handTauScale = isRimSlap ? 0.65 : isCenterMuffle ? 1.28 : isHandStriker ? 1.05 : 1.0;
   const tauC = profile?.contactDurationSec && profile.contactDurationSec > 1e-4
-    ? clamp(profile.contactDurationSec, 0.00045, 0.0065)
-    : clamp(tauBase * beaterSoftFactor * 0.55, 0.00045, 0.0065);
+    ? clamp(profile.contactDurationSec * (isRimSlap ? 0.72 : 1.0), 0.00045, 0.0065)
+    : clamp(tauBase * beaterSoftFactor * 0.55 * handTauScale, 0.00045, 0.0065);
 
-  const malletRadiusM = clamp(radiusM * (0.11 + 0.05 * (beaterSoftFactor - 0.65)), dx * 0.65, radiusM * 0.28);
+  const handFootprintScale = isCenterMuffle ? 1.32 : isRimSlap ? 0.82 : isHandStriker ? 1.12 : 1.0;
+  const malletRadiusM = clamp(
+    radiusM * (0.11 + 0.05 * (beaterSoftFactor - 0.65)) * handFootprintScale,
+    dx * 0.65,
+    radiusM * 0.34,
+  );
 
-  // Rimshot transient activates smoothly near the rim (r/R >= 0.72), scaled by VST rimshotSensitivity
+  // Hand-drum center palm muffling increases damping; rim-edge slap boosts nonlinear tension stretch
+  const finalGamma0 = clamp(isCenterMuffle ? gamma0 * 1.75 : gamma0, 1.8, 55);
+  const finalNlTensionGain = isRimSlap ? nlTensionGain * 1.55 : isCenterMuffle ? nlTensionGain * 0.65 : nlTensionGain;
+
+  // Rimshot / hand-slap transient activates smoothly near the rim (r/R >= 0.68..0.72), scaled by VST rimshotSensitivity
   const rimSens = clamp(spec.rimshotSensitivity ?? 1.0, 0, 2.0);
-  const rimshotGain = strikeRadiusNorm > 0.72
+  const baseRimshotGain = strikeRadiusNorm > 0.72
     ? clamp(((strikeRadiusNorm - 0.72) / 0.22) * (0.35 + 0.65 * mat.brightness) * rimSens, 0, 1.5)
     : 0;
+  const rimshotGain = isRimSlap
+    ? Math.max(baseRimshotGain, clamp(0.45 * rimSens, 0, 1.5))
+    : baseRimshotGain;
 
   // Snare wire contact thresholds (calibrated to physical bottom-cavity Pa, adjustable via snareStrainerTension)
   const strainerTension = clamp(spec.snareStrainerTension ?? 0.5, 0, 1);
@@ -845,14 +972,15 @@ export function buildCoupledDrumConfig(
     dz,
     kettleTaper,
     isClosedKettle,
+    isOpenBottom,
     hasBottomHead,
     cavityVolumeM3,
     tensionNPerM,
     sigmaEff,
     stiffnessD,
-    gamma0,
+    gamma0: finalGamma0,
     gamma1,
-    nlTensionGain,
+    nlTensionGain: finalNlTensionGain,
     maxTensionBoost,
     cavityCoupling,
     airVelDamp,
@@ -1214,7 +1342,17 @@ export function stepCoupledDrumFdtd(state: CoupledDrumState, dampBoost = 1.0): n
       }
 
       if (cfg.hasVent) {
-        const pVent = p[cfg.ventCellIdx];
+        let pVent: number;
+        if (cfg.isOpenBottom) {
+          let sumPB = 0;
+          const botOff = (nz - 1) * n2;
+          for (let idx2 = 0; idx2 < n2; idx2++) {
+            if (bottomMask[idx2] === 1) sumPB += p[botOff + idx2];
+          }
+          pVent = sumPB / Math.max(1, state.bottomCount);
+        } else {
+          pVent = p[cfg.ventCellIdx];
+        }
         state.uVent = (ventNum * state.uVent + ventPDrive * pVent) * ventDenInv;
       }
     }
@@ -1305,9 +1443,20 @@ export function stepCoupledDrumFdtd(state: CoupledDrumState, dampBoost = 1.0): n
       }
 
       if (cfg.hasVent) {
-        // Outward vent volume flux drains pressure passively from ventCellIdx
-        const ventFlux = (state.uVent * cfg.ventAreaM2) / cellVol;
-        p[cfg.ventCellIdx] -= pressCoeff * ventFlux;
+        if (cfg.isOpenBottom) {
+          // Open-bottom conical/cylindrical shell radiates passively across the full bottom aperture
+          const botFlux = (state.uVent * cfg.ventAreaM2) / (Math.max(1, state.bottomCount) * cellVol);
+          const botOff = (nz - 1) * n2;
+          for (let idx2 = 0; idx2 < n2; idx2++) {
+            if (bottomMask[idx2] === 1) {
+              p[botOff + idx2] -= pressCoeff * botFlux;
+            }
+          }
+        } else {
+          // Outward vent volume flux drains pressure passively from ventCellIdx
+          const ventFlux = (state.uVent * cfg.ventAreaM2) / cellVol;
+          p[cfg.ventCellIdx] -= pressCoeff * ventFlux;
+        }
       }
     }
   }

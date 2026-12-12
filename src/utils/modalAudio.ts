@@ -21,6 +21,7 @@ import { deformMaterial, geomVolume } from './deformMaterials';
 import { resolveBestVibroAcousticIR } from './acoustics/fdtdBodyIrGpu';
 import {
   inferMalletMaterialClass,
+  isHandStrikerNode,
   solveMalletContact,
   type MalletContactResult,
   type MalletContactSummary,
@@ -75,6 +76,7 @@ import type { WorkletFrictionVoicePayload } from './contactFrictionAcoustics';
 import {
   buildCoupledDrumConfig,
   evaluateTensionedMembrane,
+  findBridgedCompanionMembranes,
   isMembraneCandidate,
   solveMembraneImpact,
   type CoupledDrumConfig,
@@ -278,6 +280,13 @@ export interface TwoBodyImpactResult {
   crashEnvelope?: NonlinearPlateCrashEnvelope | null;
   vkPlate?: VkPlateSynthesisResult | null;
   coupledDrum?: CoupledDrumConfig | null;
+  /** Sympathetic wooden-bridge excitations on companion bridged drums (e.g. twin Macho ↔ Hembra bongos). */
+  sympatheticStrikes?: Array<{
+    nodeId: string;
+    coupledDrum: CoupledDrumConfig;
+    levelScale: number;
+    delayMs: number;
+  }>;
   resonator?: CoupledTubeResonatorResult | null;
   tremolo?: TremoloModulationParams;
   pluckWaveguide?: PluckedWaveguideParams;
@@ -432,7 +441,10 @@ export function inferColliderContactProps(
   // unless the user explicitly changed `node.deformMaterial` to steel/softMetal/glass/ceramic/hardwood!
   const matId = node.deformMaterial;
   const isRoundBeaterHead = hitGeom && (hitGeom.type === 'sphere' || hitGeom.type === 'capsule');
-  if (isRoundBeaterHead && (matId === 'plastic' || (!matId && (hitGeom.density ?? 1200) < 2100 && (hitGeom.density ?? 1200) > 950))) {
+  if (isHandStrikerNode(node, geomName) && modulusGPa > 0.25 && matId !== 'steel' && matId !== 'softMetal' && matId !== 'glass' && matId !== 'ceramic') {
+    modulusGPa = 0.09;
+    brightness = 0.34;
+  } else if (isRoundBeaterHead && (matId === 'plastic' || (!matId && (hitGeom.density ?? 1200) < 2100 && (hitGeom.density ?? 1200) > 950))) {
     modulusGPa = 0.18;
     brightness = 0.22;
   } else if (!matId && hitGeom?.density) {
@@ -1235,6 +1247,45 @@ export function resolveTwoBodyImpact(
         strikerGeomName: opts.strikerGeomName,
         sampleRate: peekSharedAudioContext()?.sampleRate,
       });
+      // Twin-drum wooden-bridge sympathetic excitation (e.g. Macho ↔ Hembra bongos)
+      const bridgeDepth = Math.max(
+        0,
+        Math.min(
+          1,
+          targetNode.acousticMembrane.bridgeCoupling ??
+            (targetNode.acousticMembrane.coupledMembraneIds?.length ? 0.14 : 0),
+        ),
+      );
+      const sympatheticStrikes: NonNullable<TwoBodyImpactResult['sympatheticStrikes']> = [];
+      if (bridgeDepth > 0.005 && safeImpulseNs >= 0.015 && opts.sceneNodes) {
+        const companions = findBridgedCompanionMembranes(targetNode, opts.sceneNodes);
+        for (let i = 0; i < companions.length; i++) {
+          const comp = companions[i];
+          const compSpec = comp.acousticMembrane;
+          if (!compSpec) continue;
+          const pairDepth = Math.max(
+            0,
+            Math.min(1, compSpec.bridgeCoupling !== undefined ? 0.5 * (bridgeDepth + compSpec.bridgeCoupling) : bridgeDepth),
+          );
+          if (pairDepth <= 0.005) continue;
+          const sympImpulse = Math.max(0.004, safeImpulseNs * pairDepth * 0.42);
+          const compDrum = buildCoupledDrumConfig(comp, null, sympImpulse, {
+            sceneNodes: opts.sceneNodes,
+            strikeRadiusNorm: 0.32,
+            strikeAngleRad: 0.0,
+            sampleRate: peekSharedAudioContext()?.sampleRate,
+          });
+          if (compDrum) {
+            compDrum.rimshotGain = 0;
+            sympatheticStrikes.push({
+              nodeId: comp.id,
+              coupledDrum: compDrum,
+              levelScale: Math.max(0.02, Math.min(0.55, pairDepth * 0.65)),
+              delayMs: 0.8,
+            });
+          }
+        }
+      }
       const glideFrac = mem.pitchGlide.initialRatio > 0.0004 ? mem.pitchGlide.initialRatio : undefined;
       const glideTau = glideFrac ? mem.pitchGlide.glideTauSec : undefined;
       const memVoices: ModalVoiceSpec[] = mem.voices.map((v) => ({
@@ -1251,6 +1302,7 @@ export function resolveTwoBodyImpact(
         strikerMassKg: propsB.massKg,
         bodyMassKg: mem.evaluation.profile.massKg ?? propsA.massKg,
         ...(coupledDrum ? { coupledDrum } : {}),
+        ...(sympatheticStrikes.length > 0 ? { sympatheticStrikes } : {}),
         ...(mem.snareRattle
           ? {
               snare: {
@@ -1923,6 +1975,31 @@ export function playModalImpact(
       3.5,
     );
     if (drumHandled) {
+      const sympList = twoBodyOverride.sympatheticStrikes;
+      if (sympList && sympList.length > 0) {
+        const spatial = {
+          pan: twoBodyOverride.pan,
+          distanceGain: twoBodyOverride.distanceGain,
+          airLowpassHz: twoBodyOverride.airLowpassHz,
+          itdSec: twoBodyOverride.itdSec,
+          directivityGain: twoBodyOverride.directivityGain,
+          directivityLowpassHz: twoBodyOverride.directivityLowpassHz,
+          earlyReflectionDelaySec: twoBodyOverride.earlyReflectionDelaySec,
+          earlyReflectionGain: twoBodyOverride.earlyReflectionGain,
+          earlyReflectionLowpassHz: twoBodyOverride.earlyReflectionLowpassHz,
+        };
+        for (let i = 0; i < sympList.length; i++) {
+          const symp = sympList[i];
+          triggerCoupledDrumStrike(
+            ctx,
+            symp.nodeId,
+            symp.coupledDrum,
+            Math.min(0.65, level * 1.55 * symp.levelScale),
+            spatial,
+            2.4,
+          );
+        }
+      }
       return null;
     }
   }

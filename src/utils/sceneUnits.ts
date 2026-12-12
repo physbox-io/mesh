@@ -125,7 +125,7 @@ const STRING: UnitTable<AcousticStringSpec> = {
 const MEMBRANE: UnitTable<AcousticMembraneSpec> = {
   material: 'text', tensionNPerM: 'named', thicknessMm: 'named', shape: 'text', shellNodeId: 'refs', kettleCoupling: 'fraction',
   snareBuzz: 'fraction', pitchGlideSemitones: 'named', pitchGlideDecayMs: 'named', nonlinearGlide: 'ratio',
-  snareStrainerTension: 'fraction', rimshotSensitivity: 'ratio',
+  snareStrainerTension: 'fraction', rimshotSensitivity: 'ratio', coupledMembraneIds: 'refs', bridgeCoupling: 'fraction',
 };
 const PLATE: UnitTable<NonlinearPlateSpec> = {
   enabled: 'flag', crashSensitivity: 'ratio', bloomDelayMs: 'named', pitchGlideCents: 'named', shimmerMix: 'fraction', archRatio: 'ratio',

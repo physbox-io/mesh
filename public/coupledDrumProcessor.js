@@ -79,6 +79,7 @@ class CoupledDrumProcessor extends AudioWorkletProcessor {
 
     // Vent port state & parameters
     this.hasVent = false;
+    this.isOpenBottom = false;
     this.ventCellIdx = 0;
     this.ventAreaM2 = 0.0001;
     this.ventInertance = 0.02;
@@ -423,6 +424,7 @@ class CoupledDrumProcessor extends AudioWorkletProcessor {
     this.airPressDamp = clampFinite(cfg.airPressDamp, 0.9, 1.0, 0.9996);
 
     this.hasVent = Boolean(cfg.hasVent);
+    this.isOpenBottom = Boolean(cfg.isOpenBottom);
     const maxCell = Math.max(0, this.n3 - 1);
     this.ventCellIdx = Math.round(clampFinite(cfg.ventCellIdx, 0, maxCell, 0));
     this.ventAreaM2 = clampFinite(cfg.ventAreaM2, 1e-7, 1.0, 1e-4);
@@ -529,6 +531,7 @@ class CoupledDrumProcessor extends AudioWorkletProcessor {
     const da = this.airVelDamp;
     const dp = this.airPressDamp;
     const hasVent = this.hasVent;
+    const isOpenBottom = this.isOpenBottom;
     const ventIdx = this.ventCellIdx;
     const ventAlpha = (0.5 * this.ventResistance * dtSub) / Math.max(1e-6, this.ventInertance);
     const ventNum = 1 - ventAlpha;
@@ -613,7 +616,17 @@ class CoupledDrumProcessor extends AudioWorkletProcessor {
             if (activeCavHasZ[c]) uz[idx] = da * uz[idx] - velCoeffZ * (p[idx + n2] - pc);
           }
           if (hasVent) {
-            this.uVent = (ventNum * this.uVent + ventPDrive * p[ventIdx]) * ventDenInv;
+            let pVent;
+            if (isOpenBottom) {
+              let sumPB = 0;
+              for (let b = 0; b < bottomCount; b++) {
+                sumPB += p[bottomIdx[b]];
+              }
+              pVent = sumPB * invBottomCount;
+            } else {
+              pVent = p[ventIdx];
+            }
+            this.uVent = (ventNum * this.uVent + ventPDrive * pVent) * ventDenInv;
           }
         }
 
@@ -668,7 +681,14 @@ class CoupledDrumProcessor extends AudioWorkletProcessor {
             p[idx] = dp * p[idx] - pressCoeff * (divX + divY + divZ);
           }
           if (hasVent) {
-            p[ventIdx] -= pressCoeff * ((this.uVent * this.ventAreaM2) / cellVol);
+            if (isOpenBottom) {
+              const botFlux = (this.uVent * this.ventAreaM2 * invBottomCount) / cellVol;
+              for (let b = 0; b < bottomCount; b++) {
+                p[bottomIdx[b]] -= pressCoeff * botFlux;
+              }
+            } else {
+              p[ventIdx] -= pressCoeff * ((this.uVent * this.ventAreaM2) / cellVol);
+            }
           }
         }
       }

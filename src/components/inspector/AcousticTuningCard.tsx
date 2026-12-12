@@ -974,6 +974,16 @@ export function AcousticTuningCard({ node }: { node: SceneNode }) {
             accent="accent-rose-500"
             onChange={(v) => patchMembrane({ rimshotSensitivity: v })}
           />
+          <TypeableSlider
+            label="Bridge sympathy"
+            title="Wooden-bridge sympathetic transfer to bridged companion drums (e.g. Macho ↔ Hembra bongos)"
+            value={membraneSpec.bridgeCoupling ?? (membraneSpec.coupledMembraneIds?.length ? 0.14 : 0)}
+            min={0}
+            max={1.0}
+            step={0.02}
+            accent="accent-rose-500"
+            onChange={(v) => patchMembrane({ bridgeCoupling: v })}
+          />
           <Slider
             label="Hard-strike pitch drop"
             value={membraneSpec.pitchGlideSemitones ?? membraneEval?.pitchGlide.semitones ?? 0}

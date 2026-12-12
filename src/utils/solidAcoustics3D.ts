@@ -2024,7 +2024,14 @@ export function analyze3DCavityAndPorts(node: SceneNode): Cavity3DAnalysis {
         normalAxis: nAxis,
         sideSign,
       });
-      portNeckVolTotal += areaM2 * neckLengthM;
+      // Only subtract finite neck volume for constricted Helmholtz ports; wide open tube mouths
+      // (especially on tapered conical shells) are the open ends of the cavity itself, not thick necks.
+      const spanA = nAxis === 0 ? dySpan : nAxis === 1 ? dzSpan : dxSpan;
+      const spanB = nAxis === 0 ? dzSpan : nAxis === 1 ? dxSpan : dySpan;
+      const isWideMouth = areaM2 >= 0.30 * spanA * spanB;
+      if (!isWideMouth) {
+        portNeckVolTotal += areaM2 * neckLengthM;
+      }
     }
   }
 
