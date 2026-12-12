@@ -139,7 +139,7 @@ class ShakerDspCore {
       const w0 = (2 * Math.PI * fc) / this.sr;
       // Pole radius r = exp(-pi * f / (Q * sr))
       const r = Math.exp((-Math.PI * fc) / (q * this.sr));
-      this.jb0[i] = (1 - r) * Math.sin(w0) * 1.85;
+      this.jb0[i] = (1 - r) * Math.sin(w0) * 3.4;
       this.ja1[i] = -2 * r * Math.cos(w0);
       this.ja2[i] = r * r;
       this.jGain[i] = g;
@@ -283,9 +283,9 @@ class ShakerDspCore {
       }
 
       this.grainEnv *= this.grainDecayMul;
-      // Combine sharp micro-impulse with enveloped grain-collision broadband texture
+      // Combine sharp micro-impulse with enveloped grain-collision texture (impulses lead so grains stay crisp, not droney)
       const white = this.nextRand() * 2 - 1;
-      const rawExc = impulse * 0.62 + white * this.grainEnv * 0.32;
+      const rawExc = impulse * 0.85 + white * this.grainEnv * 0.16;
 
       // 4. Grain-material spectral tilt
       this.tiltLp += (rawExc - this.tiltLp) * lpCoeff;
@@ -315,17 +315,17 @@ class ShakerDspCore {
       // without any post-gain step discontinuity or click.
       let jingleOut = 0;
       if (this.jingleCount > 0 && this.jingleMix > 0.001) {
-        const jExc = (impulse * 0.85 + exc * 0.22) * this.curGain;
+        const jExc = (impulse * 1.15 + exc * 0.35) * this.curGain;
         for (let j = 0; j < this.jingleCount; j++) {
           const y = this.jb0[j] * jExc - this.ja1[j] * this.jy1[j] - this.ja2[j] * this.jy2[j];
           this.jy2[j] = this.jy1[j];
           this.jy1[j] = y;
           jingleOut += y * this.jGain[j];
         }
-        jingleOut *= 0.24;
+        jingleOut *= 1.85;
       }
 
-      const mixed = shellOut * this.curGain * (1 - this.jingleMix * 0.55) + jingleOut * this.jingleMix;
+      const mixed = (shellOut * this.curGain * (1 - this.jingleMix * 0.55) + jingleOut * this.jingleMix) * 3.6;
 
       // Output DC blocker
       const dcY = mixed - this.dcX1 + dcPole * this.dcY1;

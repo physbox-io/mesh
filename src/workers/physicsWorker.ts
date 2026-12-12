@@ -3820,12 +3820,16 @@ const sampleShakerKinematics = (dt: number) => {
   if (!soundEnabled || shakerBodyWatches.length === 0 || !model || !data || dt <= 0) return;
   const views = velocityViews(model, data);
   const xmat = data.xmat;
+  const xipos = data.xipos;
   const invDt = 1 / Math.max(1e-5, dt);
 
   for (const w of shakerBodyWatches) {
     const bId = w.bodyId;
     if (bId <= 0 || bId >= model.nbody) continue;
-    const [vx, vy, vz] = bodyPointVelocity(views, bId);
+    // Sample linear velocity at the body's center of mass (`xipos`), NOT its hinge origin,
+    // so pivoted shakers (maraca, tambourine) get true radial/tangential acceleration & reversal jerk!
+    const comPt: [number, number, number] = [xipos[bId * 3], xipos[bId * 3 + 1], xipos[bId * 3 + 2]];
+    const [vx, vy, vz] = bodyPointVelocity(views, bId, comPt);
     const [wx, wy, wz] = bodyAngularVelocity(views, bId);
     const speed = Math.hypot(vx, vy, vz);
     const angSpeed = Math.hypot(wx, wy, wz);

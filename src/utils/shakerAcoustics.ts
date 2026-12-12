@@ -273,11 +273,12 @@ export function deriveShakerGeometry(
       ];
       break;
     case 'rainstick':
-      // Warm hollow bamboo tube fundamental + 3rd harmonic + crisp pin-cascade high band
+      // Crisp individual seed-on-pin cascade (high-mid & bright bands) with subtle, low-Q bamboo warmth
+      // (avoiding a narrow low-mid bandpass drone!)
       shellBands = [
-        { freqHz: shellResonanceHz, q: 4.2 * qScale, gain: 0.65 },
-        { freqHz: clamp(shellResonanceHz * 2.95, 700, 4800), q: 3.0 * qScale, gain: 0.78 },
-        { freqHz: clamp(Math.max(3600, shellResonanceHz * 9.5), 2800, 10500), q: 1.6 * qScale, gain: 0.95 },
+        { freqHz: shellResonanceHz, q: 1.35 * qScale, gain: 0.14 },
+        { freqHz: clamp(shellResonanceHz * 4.2, 1300, 4800), q: 1.75 * qScale, gain: 0.58 },
+        { freqHz: clamp(Math.max(4200, shellResonanceHz * 11.5), 3600, 10800), q: 1.25 * qScale, gain: 1.0 },
       ];
       break;
     case 'tambourine': {
@@ -415,18 +416,18 @@ export function solveShakerAcousticVoice(
 
     case 'rainstick': {
       // Gravity-driven cascade proportional to |sin(tilt)| even at zero linear acceleration!
-      const tiltEff = tilt > 0.05 ? tilt : 0;
-      const shakeBoost = (accel * 0.06 + angSpeed * 0.12) * sensitivity;
+      const tiltEff = tilt > 0.12 ? (tilt - 0.12) / 0.88 : 0;
+      const shakeBoost = (accel * 0.05 + angSpeed * 0.10) * sensitivity;
       const totalDrive = tiltEff * sensitivity + shakeBoost;
-      if (totalDrive >= 0.05) {
+      if (totalDrive >= 0.06) {
         active = true;
-        // Trickle rate directly proportional to |sin(tilt)| * grainCount
-        const gravityRate = grainCount * (0.65 + 1.1 * fillFraction) * tiltEff * sensitivity * 2.2;
-        const motionRate = grainCount * 0.85 * shakeBoost;
-        eventRateHz = clamp(gravityRate + motionRate, 12, 2200);
-        burstEnergy = clamp(tiltEff * 0.72 * sensitivity + shakeBoost * 0.55, 0.05, 1.6);
-        gain = clamp((0.12 + 0.62 * tiltEff + 0.28 * Math.min(1, shakeBoost)) * Math.min(1.5, sensitivity), 0.02, 1.15);
-        systemDecaySec = clamp(0.11 / damping, 0.03, 0.45);
+        // Crisp discrete pebble/seed trickle rate proportional to |sin(tilt)| * grainCount
+        const gravityRate = grainCount * (0.45 + 0.75 * fillFraction) * tiltEff * sensitivity * 1.45;
+        const motionRate = grainCount * 0.55 * shakeBoost;
+        eventRateHz = clamp(gravityRate + motionRate, 10, 1400);
+        burstEnergy = clamp(tiltEff * 0.58 * sensitivity + shakeBoost * 0.45, 0.04, 1.4);
+        gain = clamp((0.08 + 0.48 * tiltEff + 0.22 * Math.min(1, shakeBoost)) * Math.min(1.5, sensitivity), 0.02, 0.95);
+        systemDecaySec = clamp(0.085 / damping, 0.025, 0.35);
       }
       break;
     }

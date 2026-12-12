@@ -21,25 +21,25 @@ const t = api.getTime();
 const period = 4.0;
 const tLoop = t % period;
 
-// 1. Maraca: sinusoidal wrist shake modulated by 8th-note groove accents
+// 1. Maraca: crisp 8th-note wrist shakes with clear reversal acceleration bursts
 const qMaraca = api.getJointPosition('maraca_shake_hinge');
 const vMaraca = api.getJointVelocity('maraca_shake_hinge');
-const maracaTarget = 0.42 * Math.sin(2 * Math.PI * 2.0 * t);
-api.applyJointForce('maraca_shake_hinge', 28.0 * (maracaTarget - qMaraca) - 1.4 * vMaraca);
+const maracaTarget = 0.44 * Math.sin(2 * Math.PI * 2.0 * t);
+api.applyJointForce('maraca_shake_hinge', 34.0 * (maracaTarget - qMaraca) - 0.28 * vMaraca);
 
-// 2. Rainstick: slow smooth tilt from -52° to +52° so |sin(tilt)| drives continuous cascade
+// 2. Rainstick: slow smooth tilt from -52° to +52° so |sin(tilt)| drives crisp seed cascade
 const qRain = api.getJointPosition('rainstick_tilt_hinge');
 const vRain = api.getJointVelocity('rainstick_tilt_hinge');
-const rainTarget = 0.90 * Math.sin((2 * Math.PI * t) / 6.0);
-api.applyJointForce('rainstick_tilt_hinge', 16.0 * (rainTarget - qRain) - 2.6 * vRain);
+const rainTarget = 0.88 * Math.sin((2 * Math.PI * t) / 6.0);
+api.applyJointForce('rainstick_tilt_hinge', 18.0 * (rainTarget - qRain) - 1.2 * vRain);
 
-// 3. Tambourine: brisk backbeat shake bursts on beats 2 & 4 (0.5..0.95 s, 1.5..1.95 s, 2.5..2.95 s, 3.5..3.95 s)
+// 3. Tambourine: brisk backbeat shake bursts on beats 2 & 4 (0.48..0.88 s of every 1.0 s beat)
 const qTamb = api.getJointPosition('tambourine_shake_hinge');
 const vTamb = api.getJointVelocity('tambourine_shake_hinge');
 const beatPhase = tLoop % 1.0;
 const tambActive = beatPhase >= 0.48 && beatPhase < 0.88;
-const tambTarget = tambActive ? 0.28 * Math.sin(2 * Math.PI * 7.5 * t) : 0.0;
-api.applyJointForce('tambourine_shake_hinge', 34.0 * (tambTarget - qTamb) - 1.6 * vTamb);
+const tambTarget = tambActive ? 0.36 * Math.sin(2 * Math.PI * 6.5 * t) : 0.0;
+api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32 * vTamb);
 `;
 
   // -------------------------------------------------------------------------
