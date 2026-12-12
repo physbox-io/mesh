@@ -335,8 +335,11 @@ class ShakerDspCore {
       }
 
       this.grainEnv *= this.grainDecayMul;
-      // Distinct woody micro-grain taps lead; minimal dry impulse bite; zero flat white-noise wash!
-      const rawExc = grainSum * 0.72 + impulse * 0.38;
+      // Distinct micro-grain taps + dry impulse bite + bright high-frequency seed-skimming "tssh" sizzle
+      // scaled by brightness so bright shakers (maraca/cabasa) have authentic papery air without deep white-noise wash!
+      const sizzleWhite = this.nextRand() * 2 - 1;
+      const sizzleAmt = Math.max(0, this.brightness - 0.45) * 0.28;
+      const rawExc = grainSum * 0.68 + impulse * 0.44 + sizzleWhite * this.grainEnv * sizzleAmt;
 
       // 4. Grain-material spectral tilt
       this.tiltLp += (rawExc - this.tiltLp) * lpCoeff;

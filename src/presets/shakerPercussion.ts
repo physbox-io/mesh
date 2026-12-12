@@ -21,12 +21,16 @@ const t = api.getTime();
 const period = 4.0;
 const tLoop = t % period;
 
-// 1. Maraca: crisp rhythmic 8th-note wrist shakes with brief rests between accents
+// 1. Maraca: tight 16th-note Latin groove (strong - weak - medium - weak every 0.125 s: "TSSH-ts-tsh-ts")
 const qMaraca = api.getJointPosition('maraca_shake_hinge');
 const vMaraca = api.getJointVelocity('maraca_shake_hinge');
-const maracaPhase = tLoop % 0.5;
-const maracaTarget = maracaPhase < 0.32 ? 0.44 * Math.sin((Math.PI * maracaPhase) / 0.16) : 0.0;
-api.applyJointForce('maraca_shake_hinge', 38.0 * (maracaTarget - qMaraca) - 0.30 * vMaraca);
+const stepDur = 0.125;
+const stepIdx = Math.floor(t / stepDur) % 4;
+const stepU = (t % stepDur) / stepDur;
+const accents = [0.46, 0.19, 0.33, 0.19];
+const dir = stepIdx % 2 === 0 ? 1 : -1;
+const maracaTarget = dir * accents[stepIdx] * Math.sin(Math.PI * stepU);
+api.applyJointForce('maraca_shake_hinge', 72.0 * (maracaTarget - qMaraca) - 0.26 * vMaraca);
 
 // 2. Rainstick: slow smooth tilt from -52° to +52° so |sin(tilt)| drives crisp seed cascade
 const qRain = api.getJointPosition('rainstick_tilt_hinge');
@@ -89,13 +93,13 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
         mass: 0.18,
         acousticShaker: {
           kind: 'maraca',
-          grainCount: 95,
+          grainCount: 110,
           grainMaterial: 'seed',
           shellMaterial: 'gourd',
           fillFraction: 0.28,
-          shakerSensitivity: 1.15,
-          shakerBrightness: 0.55,
-          shakerDamping: 1.0,
+          shakerSensitivity: 1.2,
+          shakerBrightness: 0.78,
+          shakerDamping: 1.15,
         },
         joints: [
           {

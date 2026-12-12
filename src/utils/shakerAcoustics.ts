@@ -266,10 +266,11 @@ export function deriveShakerGeometry(
 
   switch (spec.kind) {
     case 'maraca':
+      // Crisp bright "tssh" dry-seed high-frequency sizzle (5–9.5 kHz) with light hollow gourd body (~2.4 kHz)
       shellBands = [
-        { freqHz: clamp(shellResonanceHz * 0.72, 550, 4500), q: 3.0 * qScale, gain: 0.48 },
-        { freqHz: clamp(shellResonanceHz * 1.25, 1200, 6200), q: 4.2 * qScale, gain: 1.0 },
-        { freqHz: clamp(shellResonanceHz * 2.55, 2400, 11500), q: 2.8 * qScale, gain: 0.82 },
+        { freqHz: clamp(shellResonanceHz * 1.25, 1900, 3400), q: 2.8 * qScale, gain: 0.28 },
+        { freqHz: clamp(Math.max(4800, shellResonanceHz * 2.7), 4400, 7200), q: 2.6 * qScale, gain: 0.88 },
+        { freqHz: clamp(Math.max(8200, shellResonanceHz * 4.5), 7200, 12500), q: 1.9 * qScale, gain: 1.0 },
       ];
       break;
     case 'rainstick':
