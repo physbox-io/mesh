@@ -21,16 +21,18 @@ const t = api.getTime();
 const period = 4.0;
 const tLoop = t % period;
 
-// 1. Maraca: tight 16th-note Latin groove (strong - weak - medium - weak every 0.125 s: "TSSH-ts-tsh-ts")
+// 1. Maraca: tight 16th-note Latin groove (strong - weak - medium - weak every 0.14 s)
+//    with a snappy flick (first 45%) followed by a clean hold (last 55%) so each "TSSH-ts-tsh-ts" breathes!
 const qMaraca = api.getJointPosition('maraca_shake_hinge');
 const vMaraca = api.getJointVelocity('maraca_shake_hinge');
-const stepDur = 0.125;
+const stepDur = 0.14;
 const stepIdx = Math.floor(t / stepDur) % 4;
 const stepU = (t % stepDur) / stepDur;
-const accents = [0.46, 0.19, 0.33, 0.19];
+const accents = [0.48, 0.15, 0.31, 0.14];
 const dir = stepIdx % 2 === 0 ? 1 : -1;
-const maracaTarget = dir * accents[stepIdx] * Math.sin(Math.PI * stepU);
-api.applyJointForce('maraca_shake_hinge', 72.0 * (maracaTarget - qMaraca) - 0.26 * vMaraca);
+const flick = stepU < 0.46 ? 0.5 * (1 - Math.cos((2 * Math.PI * stepU) / 0.46)) : 0.0;
+const maracaTarget = dir * accents[stepIdx] * flick;
+api.applyJointForce('maraca_shake_hinge', 9.5 * (maracaTarget - qMaraca) - 0.26 * vMaraca);
 
 // 2. Rainstick: slow smooth tilt from -52° to +52° so |sin(tilt)| drives crisp seed cascade
 const qRain = api.getJointPosition('rainstick_tilt_hinge');
@@ -89,6 +91,7 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
         name: 'Gourd Maraca',
         pos: [0, 0, 0.205],
         csgEnabled: true,
+        collision: 'hull',
         deformMaterial: 'hardwood',
         mass: 0.18,
         acousticShaker: {
@@ -225,6 +228,7 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
         name: 'Bamboo Rainstick',
         pos: [0, 0, 0.295],
         csgEnabled: true,
+        collision: 'hull',
         deformMaterial: 'softwood',
         mass: 0.36,
         acousticShaker: {
@@ -357,6 +361,7 @@ api.applyJointForce('tambourine_shake_hinge', 58.0 * (tambTarget - qTamb) - 0.32
         name: 'Concert Tambourine',
         pos: [0, 0, 0.195],
         csgEnabled: true,
+        collision: 'hull',
         deformMaterial: 'hardwood',
         mass: 0.28,
         acousticShaker: {

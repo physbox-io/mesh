@@ -399,51 +399,50 @@ export function solveShakerAcousticVoice(
 
   switch (spec.kind) {
     case 'maraca': {
-      // Beads fly freely at constant velocity (silent) and slam into the gourd wall on
-      // acceleration & reversal jerk peaks — keep grain rate in the audible discrete-rattle zone (100..520 Hz)
-      // so you hear individual dry seeds inside a hollow gourd instead of blurred white noise!
-      const kinDrive = (accel * 0.18 + jerk * 0.0055) * sensitivity;
-      if (kinDrive >= 0.18) {
+      // Pure physical acceleration drives bead-on-gourd bursts (avoid numerical da/dt jerk spikes
+      // which saturate every frame into a flat brickwall!). Wide dynamic range (1.8..48 m/s²)
+      // preserves crisp strong / medium / weak 16th-note accents with clean silence between flicks.
+      const effAccel = accel * sensitivity;
+      if (effAccel >= 1.8) {
         active = true;
-        const norm = clamp((kinDrive - 0.14) / 1.6, 0, 1.35);
-        burstEnergy = clamp(norm * freeFlightFactor * 1.45, 0, 2.0);
-        eventRateHz = clamp(grainCount * densityFactor * (0.9 + 5.8 * norm), 40, 620);
-        gain = clamp(Math.pow(norm, 0.85) * 0.95 * freeFlightFactor, 0.01, 1.25);
-        systemDecaySec = clamp((0.032 + 0.020 * (1 - fillFraction)) / damping, 0.014, 0.16);
-        reboundDelayMs = clamp((geom.diameterM * (1 - fillFraction * 0.6) / 2.6) * 1000, 14, 38);
+        const norm = clamp((effAccel - 1.5) / 72.0, 0, 1.25);
+        burstEnergy = clamp(Math.pow(norm, 1.25) * freeFlightFactor * 1.5, 0.03, 1.6);
+        eventRateHz = clamp(grainCount * densityFactor * (0.7 + 8.0 * norm), 45, 780);
+        gain = clamp(Math.pow(norm, 1.35) * 1.15 * freeFlightFactor, 0.02, 1.15);
+        systemDecaySec = clamp((0.014 + 0.008 * (1 - fillFraction)) / damping, 0.008, 0.055);
+        reboundDelayMs = clamp((geom.diameterM * (1 - fillFraction * 0.6) / 2.6) * 1000, 14, 34);
       }
       break;
     }
 
     case 'rainstick': {
       // Gravity-driven cascade proportional to |sin(tilt)| even at zero linear acceleration!
-      // Hundreds of tiny seeds/pebbles cascading over internal bamboo pins.
       const tiltEff = tilt > 0.10 ? (tilt - 0.10) / 0.90 : 0;
-      const shakeBoost = (accel * 0.05 + angSpeed * 0.10) * sensitivity;
+      const shakeBoost = (accel * 0.04 + angSpeed * 0.08) * sensitivity;
       const totalDrive = tiltEff * sensitivity + shakeBoost;
       if (totalDrive >= 0.05) {
         active = true;
         const gravityRate = grainCount * (1.2 + 1.8 * fillFraction) * tiltEff * sensitivity * 2.6;
         const motionRate = grainCount * 0.9 * shakeBoost;
         eventRateHz = clamp(gravityRate + motionRate, 35, 2800);
-        burstEnergy = clamp(tiltEff * 0.88 * sensitivity + shakeBoost * 0.55, 0.08, 1.7);
-        gain = clamp((0.24 + 0.72 * tiltEff + 0.25 * Math.min(1, shakeBoost)) * Math.min(1.5, sensitivity), 0.04, 1.25);
+        burstEnergy = clamp(tiltEff * 1.15 * sensitivity + shakeBoost * 0.55, 0.08, 1.8);
+        gain = clamp((0.38 + 1.05 * tiltEff + 0.28 * Math.min(1, shakeBoost)) * Math.min(1.5, sensitivity), 0.06, 1.45);
         systemDecaySec = clamp(0.095 / damping, 0.03, 0.38);
       }
       break;
     }
 
     case 'tambourine': {
-      // Brass/steel jingle pairs clatter on acceleration & impact jerk reversals (not smooth drift)
-      const kinDrive = (accel * 0.20 + jerk * 0.0065 + angSpeed * 0.04) * sensitivity;
-      if (kinDrive >= 0.14) {
+      // Brass/steel jingle pairs clatter cleanly on shake acceleration bursts (no numerical jerk brickwall)
+      const effAccel = (accel + angSpeed * 0.35) * sensitivity;
+      if (effAccel >= 2.8) {
         active = true;
-        const norm = clamp((kinDrive - 0.10) / 1.5, 0, 1.4);
-        burstEnergy = clamp(norm * 1.55, 0, 2.0);
-        eventRateHz = clamp(grainCount * (3.2 + 16.0 * norm), 16, 1400);
-        gain = clamp(Math.pow(norm, 0.78) * 0.95, 0.01, 1.35);
-        systemDecaySec = clamp(0.075 / damping, 0.025, 0.30);
-        jingleMix = 0.78;
+        const norm = clamp((effAccel - 2.2) / 22.0, 0, 1.25);
+        burstEnergy = clamp(Math.pow(norm, 1.1) * 1.35, 0.05, 1.6);
+        eventRateHz = clamp(grainCount * (2.5 + 14.0 * norm), 18, 1200);
+        gain = clamp(Math.pow(norm, 1.15) * 0.92, 0.02, 1.15);
+        systemDecaySec = clamp(0.055 / damping, 0.020, 0.22);
+        jingleMix = 0.72;
       }
       break;
     }

@@ -369,17 +369,17 @@ class ShakerDspCore {
       // without any post-gain step discontinuity or click.
       let jingleOut = 0;
       if (this.jingleCount > 0 && this.jingleMix > 0.001) {
-        const jExc = (impulse * 1.15 + exc * 0.35) * this.curGain;
+        const jExc = (impulse * 0.95 + exc * 0.28) * this.curGain;
         for (let j = 0; j < this.jingleCount; j++) {
           const y = this.jb0[j] * jExc - this.ja1[j] * this.jy1[j] - this.ja2[j] * this.jy2[j];
           this.jy2[j] = this.jy1[j];
           this.jy1[j] = y;
           jingleOut += y * this.jGain[j];
         }
-        jingleOut *= 1.85;
+        jingleOut *= 0.85;
       }
 
-      const mixed = (shellOut * this.curGain * (1 - this.jingleMix * 0.55) + jingleOut * this.jingleMix) * 3.6;
+      const mixed = (shellOut * this.curGain * (1 - this.jingleMix * 0.55) + jingleOut * this.jingleMix) * 1.55;
 
       // Output DC blocker
       const dcY = mixed - this.dcX1 + dcPole * this.dcY1;
