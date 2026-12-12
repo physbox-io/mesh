@@ -61,6 +61,8 @@ export type VstArticulationMode =
   | 'perc_mallet'
   | 'perc_hard_stick'
   | 'perc_choke'
+  | 'chime_run_up'
+  | 'chime_run_down'
   | 'rim_rub'
   | 'drum_center'
   | 'drum_edge'
@@ -388,9 +390,51 @@ export interface MeshVstVoicing {
   vibrato_depth?: number;
   reed_stiffness?: number;
   breath_smoothing_ms?: number;
+  free_reed_bend_cents?: number;
+  double_reed_nasality?: number;
   // Drum / Membrane voicing
   snare_strainer_tension?: number;
   rimshot_sensitivity?: number;
+}
+
+export interface MeshVstGestureEvent {
+  time_sec: number;
+  semitone_offset: number;
+  velocity: number;
+  pan: number;
+  is_secondary?: boolean;
+}
+
+export interface MeshVstGesture {
+  id: string;
+  label: string;
+  articulation: VstArticulationMode;
+  duration_sec: number;
+  events: MeshVstGestureEvent[];
+}
+
+export interface MeshVstSequencerStep {
+  active: boolean;
+  accent: boolean;
+  volume: number;
+  duration: number;
+  pitch_semitones: number;
+}
+
+export interface MeshVstSequencer {
+  enabled: boolean;
+  tempo_sync: boolean;
+  bpm: number;
+  subdivision: '1/8' | '1/16' | '1/16T' | '1/32';
+  shuffle: number;
+  accent_boost: number;
+  length: number;
+  steps: MeshVstSequencerStep[];
+}
+
+export interface MeshVstPerformance {
+  gestures?: MeshVstGesture[];
+  sequencer?: MeshVstSequencer | null;
 }
 
 export interface MeshVstPreset {
@@ -422,6 +466,8 @@ export interface MeshVstPreset {
   default_articulation?: VstArticulationMode;
   /** Default MIDI keyswitches (C0 = 24 base) for switching excitation modes in real time. */
   keyswitches?: MeshVstKeyswitch[];
+  /** Optional physics-captured one-shot gestures (e.g. Mark Tree runs) and 16-step groove sequencer. */
+  performance?: MeshVstPerformance | null;
   /** Searchable browser tags (e.g. 'bowed', 'piano', 'membrane', 'vk_plate'). */
   tags?: string[];
 }
@@ -896,8 +942,10 @@ function buildWindPreset(
   }
 
   const isFlapValve = bore.exciter === 'flap_valve';
+  const isFreeReed = bore.exciter === 'free_reed';
+  const isDoubleReed = bore.exciter === 'double_reed';
   const vstExciter: VstWindExciter =
-    bore.exciter === 'reed'
+    bore.exciter === 'reed' || isFreeReed || isDoubleReed
       ? 'reed'
       : bore.exciter === 'flute_jet'
         ? 'flute_jet'
@@ -1005,6 +1053,9 @@ function buildWindPreset(
   const solverFeatures = ['tmm_bore', wind.bore_mode === 'reflection' ? 'reflection_ir' : 'kl_ladder'];
   if (brassiness > 0.01) solverFeatures.push('burgers_brass');
   if (wind.toneholes.length > 0) solverFeatures.push('keefe_toneholes');
+  if (node.windInstrument?.slideJoint) solverFeatures.push('continuous_slide_bore');
+  if (isFreeReed) solverFeatures.push('free_reed');
+  if (isDoubleReed) solverFeatures.push('double_reed');
 
   const windSpec = node.windInstrument;
   const voicing: MeshVstVoicing = {
@@ -1016,12 +1067,18 @@ function buildWindPreset(
     vibrato_rate_hz: roundTo(clamp(finite(windSpec?.vibratoRateHz, 5.05), 0.5, 10), 2),
     vibrato_depth: roundTo(clamp(finite(windSpec?.vibratoDepth, 0.014), 0, 0.06), 4),
     breath_smoothing_ms: roundTo(clamp(finite(windSpec?.breathSmoothingMs, 14), 3, 60), 1),
-    ...(vstExciter === 'reed'
+    ...(bore.exciter === 'reed' || isDoubleReed
       ? { reed_stiffness: roundTo(clamp(finite(windSpec?.reedStiffness, 1.0), 0.5, 2.0), 3) }
+      : {}),
+    ...(isFreeReed
+      ? { free_reed_bend_cents: roundTo(clamp(finite(windSpec?.freeReedBendCents, 120), 0, 300), 1) }
+      : {}),
+    ...(isDoubleReed
+      ? { double_reed_nasality: roundTo(clamp(finite(windSpec?.doubleReedNasality, 1.0), 0.3, 2.0), 3) }
       : {}),
   };
 
-  const fundamentalHz = isFlapValve ? wind.default_embouchure_hz : mode0;
+  const fundamentalHz = isFlapValve || isFreeReed ? wind.default_embouchure_hz : mode0;
   const shapeLabel =
     wind.bore_mode === 'reflection'
       ? (wind.non_tubular_kind?.replace('_', ' ') ?? '3D cavity')
@@ -1032,11 +1089,15 @@ function buildWindPreset(
           : 'Cylindrical';
   const excLabel = isFlapValve
     ? 'flap-valve'
-    : vstExciter === 'reed'
-      ? 'reed'
-      : vstExciter === 'flute_jet'
-        ? 'air-jet flute'
-        : 'brass lip-reed';
+    : isFreeReed
+      ? 'free reed'
+      : isDoubleReed
+        ? 'double reed'
+        : vstExciter === 'reed'
+          ? 'reed'
+          : vstExciter === 'flute_jet'
+            ? 'air-jet flute'
+            : 'brass lip-reed';
 
   const autoDescription = `${shapeLabel} ${excLabel} wind bore (${Math.round(lengthM * 1000)} mm length, ${wind.toneholes.length} tonehole${wind.toneholes.length === 1 ? '' : 's'}, f0 = ${roundTo(fundamentalHz, 1)} Hz) exported from Mesh 3D waveguide solver.`;
   const detailLines = [
@@ -1638,6 +1699,119 @@ function buildModalPercussionPreset(
   };
 }
 
+/**
+ * Extracts physics-derived ascending & descending strike event timelines for graduated
+ * chime-rod arrays (e.g. Mark Tree / Bar Chimes) directly from the 3D rod positions,
+ * modal fundamentals, smoothstep striker kinematics, and pendulum-rebound neighbor tinkles.
+ */
+function buildChimeArrayPerformance(allNodes: SceneNode[]): MeshVstPerformance | null {
+  const chimeNodes = allNodes.filter((n) => /^mark_chime_\d+$/.test(n.id));
+  if (chimeNodes.length < 6) return null;
+
+  const rods = chimeNodes
+    .map((n) => {
+      const profile = estimateBodyModes(n);
+      const x = n.pos?.[0] ?? 0;
+      const rodGeom = n.geoms?.find((g) => g.role !== 'visual' && g.type === 'cylinder');
+      const lengthM = rodGeom?.size?.[1] ? rodGeom.size[1] * 2 : 0.15;
+      return {
+        id: n.id,
+        x,
+        lengthM,
+        f0: Math.max(80, finite(profile.fundamentalHz, 1200)),
+      };
+    })
+    .sort((a, b) => a.f0 - b.f0);
+
+  const xMin = rods.reduce((m, r) => Math.min(m, r.x), Infinity);
+  const xMax = rods.reduce((m, r) => Math.max(m, r.x), -Infinity);
+  const xSpan = Math.max(1e-4, xMax - xMin);
+
+  // Invert cubic smoothstep S(u) = 3u^2 - 2u^3 = y via Newton-Raphson
+  const invertSmoothstep = (y: number): number => {
+    const yc = clamp(y, 0.001, 0.999);
+    let u = yc;
+    for (let iter = 0; iter < 6; iter++) {
+      const f = u * u * (3 - 2 * u) - yc;
+      const df = Math.max(1e-4, 6 * u * (1 - u));
+      u = clamp(u - f / df, 0, 1);
+    }
+    return u;
+  };
+
+  const buildSweep = (
+    id: string,
+    label: string,
+    articulation: VstArticulationMode,
+    ordered: typeof rods,
+    durSec: number,
+  ): MeshVstGesture => {
+    const fStart = ordered[0].f0;
+    const rawEvents: MeshVstGestureEvent[] = [];
+    const n = ordered.length;
+    const u0 = invertSmoothstep(0.05);
+    const u1 = invertSmoothstep(0.95);
+    const tOffset = u0 * durSec;
+
+    for (let i = 0; i < n; i++) {
+      const rod = ordered[i];
+      const frac = n > 1 ? i / (n - 1) : 0;
+      // Map rod position along striker sweep (with 5% lead-in/lead-out park clearance like markTree.ts)
+      const u = invertSmoothstep(0.05 + 0.90 * frac);
+      const tHit = Math.max(0, (u * durSec) - tOffset);
+      // Striker velocity peaks in the middle of the smoothstep glide
+      const speedNorm = clamp((6 * u * (1 - u)) / 1.5, 0.35, 1.0);
+      const velocity = roundTo(clamp(0.58 + 0.36 * speedNorm, 0.35, 0.98), 3);
+      const semitoneOffset = roundTo(12 * Math.log2(rod.f0 / fStart), 3);
+      const pan = roundTo(clamp(((rod.x - xMin) / xSpan) * 1.3 - 0.65, -0.65, 0.65), 3);
+
+      rawEvents.push({
+        time_sec: roundTo(tHit, 4),
+        semitone_offset: semitoneOffset,
+        velocity,
+        pan,
+        is_secondary: false,
+      });
+
+      // Secondary neighbor gimbal tinkle as rod rebounds on its braided cord (~1/4 pendulum period)
+      if (i + 1 < n && i % 2 === 1) {
+        const nextRod = ordered[i + 1];
+        const reboundSec = 0.085 + 0.18 * Math.sqrt(Math.max(0.05, rod.lengthM));
+        const nextSt = roundTo(12 * Math.log2(nextRod.f0 / fStart), 3);
+        const nextPan = roundTo(clamp(((nextRod.x - xMin) / xSpan) * 1.3 - 0.65, -0.65, 0.65), 3);
+        rawEvents.push({
+          time_sec: roundTo(tHit + reboundSec, 4),
+          semitone_offset: nextSt,
+          velocity: roundTo(velocity * 0.24, 3),
+          pan: nextPan,
+          is_secondary: true,
+        });
+      }
+    }
+
+    rawEvents.sort((a, b) => a.time_sec - b.time_sec);
+    const totalDur = roundTo(
+      Math.max(durSec * (u1 - u0), rawEvents[rawEvents.length - 1]?.time_sec ?? durSec),
+      3,
+    );
+    return {
+      id,
+      label,
+      articulation,
+      duration_sec: totalDur,
+      events: rawEvents,
+    };
+  };
+
+  return {
+    gestures: [
+      buildSweep('run_up', 'Run Up (Starfall)', 'chime_run_up', rods, 1.20),
+      buildSweep('run_down', 'Run Down', 'chime_run_down', [...rods].reverse(), 1.30),
+    ],
+    sequencer: null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Public Exporter Entry Point
 // ---------------------------------------------------------------------------
@@ -1750,6 +1924,13 @@ export function buildMeshVstPreset(
     }
   }
 
+  const performance: MeshVstPerformance | null =
+    chosen.kind === 'modal_percussion' ? buildChimeArrayPerformance(allNodes) : null;
+  const hasChimeRuns = Boolean(performance?.gestures && performance.gestures.length > 0);
+  if (hasChimeRuns && !solverFeatures.includes('physics_gesture_timeline')) {
+    solverFeatures.push('physics_gesture_timeline');
+  }
+
   const defaultArticulation: VstArticulationMode = (() => {
     switch (chosen.kind) {
       case 'wind_bore':
@@ -1759,7 +1940,13 @@ export function buildMeshVstPreset(
       case 'plucked_string':
         return stringPreset?.waveguide?.excitation_type === 'hammer' ? 'mallet_strike' : 'pluck';
       case 'modal_percussion':
-        return rimSinging ? 'rim_rub' : membrane ? 'drum_center' : 'perc_mallet';
+        return hasChimeRuns
+          ? 'chime_run_up'
+          : rimSinging
+            ? 'rim_rub'
+            : membrane
+              ? 'drum_center'
+              : 'perc_mallet';
     }
   })();
 
@@ -1782,6 +1969,14 @@ export function buildMeshVstPreset(
           { midi_note: 28, mode: 'sul_tasto' },
         ];
       case 'modal_percussion':
+        if (hasChimeRuns) {
+          return [
+            { midi_note: 24, mode: 'chime_run_up' },
+            { midi_note: 25, mode: 'chime_run_down' },
+            { midi_note: 26, mode: 'perc_mallet' },
+            { midi_note: 27, mode: 'perc_choke', momentary: true },
+          ];
+        }
         if (membrane) {
           return [
             { midi_note: 24, mode: 'drum_center' },
@@ -1853,6 +2048,7 @@ export function buildMeshVstPreset(
     voicing,
     default_articulation: defaultArticulation,
     keyswitches,
+    ...(performance ? { performance } : {}),
     tags,
   };
 
