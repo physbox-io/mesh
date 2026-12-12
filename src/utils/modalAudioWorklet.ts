@@ -245,6 +245,7 @@ interface NativePluckedVoiceSlot {
   id: string;
   triggeredAtTime: number;
   expiresAtTime: number;
+  lastAmp: number;
   lastIrSig: string;
   workletNode: AudioWorkletNode | null;
   wgGain: GainNode;
@@ -2376,6 +2377,7 @@ function ensureNativePluckedBank(ctx: AudioContext): NativePluckedBankState | nu
       id: '',
       triggeredAtTime: 0,
       expiresAtTime: 0,
+      lastAmp: 0,
       lastIrSig: '',
       workletNode: null,
       wgGain,
@@ -2477,7 +2479,25 @@ export function postWorkletPluckTrigger(
   }
   if (!slot || !slot.workletNode) return false;
 
+  const isSlotRinging = now < slot.expiresAtTime;
+  const isHammer = payload.excitationType === 'hammer';
+  // Scale individual unison piano string gain cleanly so 3 simultaneous strings + rolled chords stay crisp & unclipped
+  const amp = safeClamp(payload.amplitude, 0.3, 0, 1.5) * (isHammer ? 0.52 : 1.0);
+
+  // Suppress weak MuJoCo hammer-rebound micro-grazes within 90 ms of a primary strike:
+  // without this guard, a tiny rebound graze sets `voiceGain` down by -20 dB in 3 ms and truncates the note!
+  if (
+    isHammer &&
+    isSlotRinging &&
+    slot.id === payload.id &&
+    now - slot.triggeredAtTime < 0.090 &&
+    amp < slot.lastAmp * 0.72
+  ) {
+    return true;
+  }
+
   slot.id = payload.id;
+  const prevTriggeredAt = slot.triggeredAtTime;
   slot.triggeredAtTime = now;
 
   // Route wet soundboard send to ONE shared ConvolverNode per physical soundboard bodyId
@@ -2516,12 +2536,10 @@ export function postWorkletPluckTrigger(
     }
   }
 
-  const isSlotRinging = now < slot.expiresAtTime;
   const hasIr = !!(wantIr && slot.bodyConvolver);
-  const isHammer = payload.excitationType === 'hammer';
-  // Real piano radiates ~86% through the spruce soundboard + ~14% direct upper-register clarity
-  const targetWet = hasIr ? (isHammer ? 1.38 : 1.55) : 0;
-  const targetDry = hasIr ? (isHammer ? 0.22 : 0.35) : 0.92;
+  // Real piano radiates ~80% through the spruce soundboard + ~20% direct upper-register clarity
+  const targetWet = hasIr ? (isHammer ? 1.08 : 1.55) : 0;
+  const targetDry = hasIr ? (isHammer ? 0.28 : 0.35) : 0.92;
   cancelParamHold(slot.wetBodyGain.gain, now);
   cancelParamHold(slot.dryWireGain.gain, now);
   if (isSlotRinging && typeof slot.wetBodyGain.gain.setTargetAtTime === 'function') {
@@ -2535,7 +2553,7 @@ export function postWorkletPluckTrigger(
   const pitchHz = clampAudioFreq(ctx, payload.pitchHz, 220, 28);
   const bright = safeClamp(payload.materialBrightness, 0.78, 0.15, 1.0);
   const lpHz = isHammer
-    ? clampAudioFreq(ctx, 5500 + bright * 6500, 10600, 300)
+    ? clampAudioFreq(ctx, 6800 + bright * 6200, 11200, 300)
     : clampAudioFreq(ctx, 4200 + bright * 9500, 11000, 300);
   cancelParamHold(slot.pluckLowpass.frequency, now);
   if (isSlotRinging && typeof slot.pluckLowpass.frequency.setTargetAtTime === 'function') {
@@ -2544,13 +2562,18 @@ export function postWorkletPluckTrigger(
     slot.pluckLowpass.frequency.setValueAtTime(lpHz, now);
   }
 
-  // Scale individual unison piano string gain cleanly so 3 simultaneous strings + rolled chords stay crisp & unclipped
-  const amp = safeClamp(payload.amplitude, 0.3, 0, 1.5) * (isHammer ? 0.58 : 1.0);
+  // On a legitimate piano re-strike while ringing, never drop `voiceGain` abruptly below the existing tail
+  // (dynamics are already encoded in `pluckVelocity` inside the Hunt-Crossley felt hammer ODE).
+  const effectiveAmp =
+    isHammer && isSlotRinging
+      ? Math.max(amp, slot.lastAmp * Math.exp(-Math.max(0, now - prevTriggeredAt) * 0.7))
+      : amp;
+  slot.lastAmp = effectiveAmp;
   cancelParamHold(slot.voiceGain.gain, now);
   if (isSlotRinging && typeof slot.voiceGain.gain.setTargetAtTime === 'function') {
-    slot.voiceGain.gain.setTargetAtTime(amp, now, 0.003);
+    slot.voiceGain.gain.setTargetAtTime(effectiveAmp, now, 0.003);
   } else {
-    slot.voiceGain.gain.setValueAtTime(amp, now);
+    slot.voiceGain.gain.setValueAtTime(effectiveAmp, now);
   }
 
   slot.spatial.apply(

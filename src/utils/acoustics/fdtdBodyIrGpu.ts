@@ -129,6 +129,7 @@ interface PreparedFdtdGrid {
   strideX: number;
   strideY: number;
   h: number;
+  maxSpan: number;
   dt: number;
   simRate: number;
   substepsPerOutSample: number;
@@ -200,7 +201,7 @@ export function computeHighResBodyIrSignature(
       ? 'bridge'
       : 'center';
   return [
-    'hr-stereo-v3',
+    'hr-stereo-v8',
     hostSig,
     `${hostMat.modulusGPa.toFixed(3)}:${hostMat.density.toFixed(0)}:${hostMat.qualityQ.toFixed(0)}:o${rOrtho.toFixed(2)}`,
     bridgeSig,
@@ -651,7 +652,12 @@ function prepareOrthotropicFdtdGrid(
     sKShear[s] = rawKShear * cflScale;
     sKArch[s] = rawKArch * cflScale;
 
-    const dampMass = Math.min(0.18 / dt, (2 * Math.PI * 145) / Q);
+    // Acoustic radiation damping of large thin soundboards (>0.65 m, e.g. concert grand piano)
+    // radiating into open air on both sides: gamma_rad = sigma_rad * (2 * rho_air * c_air) / (rho * h_w).
+    // Prevents unrealistically sharp Q>100 rectangular-plate standing waves while leaving violins/guitars untouched.
+    const largePlateFrac = !isBridge && hW < 0.025 ? Math.max(0, Math.min(1, (maxSpan - 0.65) / 0.55)) : 0;
+    const dampRad = largePlateFrac > 0 ? largePlateFrac * ((0.24 * 2 * 1.225 * C_AIR) / Math.max(0.5, rho * hW)) : 0;
+    const dampMass = Math.min(0.18 / dt, (2 * Math.PI * 145) / Q + dampRad);
     sDampMassMul[s] = dampMass * mass;
     const maxVoigt = (0.24 * mass) / (dt * 2 * degSafe);
     sDampVoigt[s] = Math.min(maxVoigt, (2 * Math.PI * 1950 * mass) / (Q * degSafe));
@@ -807,6 +813,7 @@ function prepareOrthotropicFdtdGrid(
     strideX,
     strideY,
     h,
+    maxSpan,
     dt,
     simRate,
     substepsPerOutSample,
@@ -850,7 +857,8 @@ function finalizeStereoIr(
   rawMicRight: Float32Array,
   rawBridgeVel: Float32Array,
 ): VibroAcousticIRResult | null {
-  const { nSteps, nOutSamples, simRate, substepsPerOutSample, dt, h, hasHollowCavity, signature } = grid;
+  const { nSteps, nOutSamples, simRate, substepsPerOutSample, dt, h, maxSpan, hasHollowCavity, signature } = grid;
+  const isLargeSoundboard = maxSpan > 0.75 && h > 0.012;
   const rateScale = 24000 / simRate;
   const pulseLen = Math.max(6, Math.round(6 * (simRate / 24000)));
   const velPotPole = Math.pow(0.985, rateScale);
@@ -925,11 +933,26 @@ function finalizeStereoIr(
     sumSqSolid += yS * yS;
   }
 
-  // Far-field M/S low-frequency phase coherence (< 780 Hz):
+  // Physical open-room radiation decay for large open soundboards (maxSpan > 0.75 m, e.g. concert grand piano):
+  // In a finite 3D FDTD box, horizontal air waves trapped inside a deep wooden rim reflect with artificially high Q
+  // (Q > 100 over 250 ms), creating +20 dB single-note spikes (e.g. C4 at 262 Hz). Real open piano soundboards
+  // radiate freely into the room with ~42 ms energy decay after the initial 18 ms of 3D early reflections.
+  if (isLargeSoundboard) {
+    const onsetStep = Math.round(0.018 * simRate);
+    const tauSamples = 0.042 * simRate;
+    for (let i = onsetStep; i < nSteps; i++) {
+      const env = Math.exp(-(i - onsetStep) / tauSamples);
+      irAirL[i] *= env;
+      irAirR[i] *= env;
+    }
+  }
+
+  // Far-field M/S low-frequency phase coherence (< 780 Hz; tight mono coherence < 520 Hz on large soundboards):
   // Near-field virtual mics placed on opposite sides of a large soundboard can straddle an antisymmetric
-  // bending nodal line and produce anti-phase L/R bass/low-mids (LR < 0). Real acoustic far-field miking is
-  // strongly phase-coherent below ~600 Hz while retaining 3D stereo decorrelation in the upper mids/treble.
-  const lfAlpha = 1 - Math.exp((-2 * Math.PI * 780) / simRate);
+  // bending nodal line and produce anti-phase L/R bass/low-mids (LR < 0), which also cancels mono `irSolid`
+  // on one ear (causing 8-10 dB L/R skew on C4/E4/G4). Real acoustic far-field miking is phase-coherent in
+  // the bass/low-mids while retaining rich 3D stereo decorrelation in the upper mids/treble.
+  const lfAlpha = 1 - Math.exp((-2 * Math.PI * (isLargeSoundboard ? 520 : 780)) / simRate);
   const lpL = new Float32Array(nSteps);
   const lpR = new Float32Array(nSteps);
   let sLpL = 0;
@@ -943,6 +966,7 @@ function finalizeStereoIr(
     lfDot += sLpL * sLpR;
   }
   const lfSign = lfDot < 0 ? -1 : 1;
+  const lfSideScale = isLargeSoundboard ? 0.04 : 0.14;
   sumSqAirL = 0;
   sumSqAirR = 0;
   for (let i = 0; i < nSteps; i++) {
@@ -950,7 +974,7 @@ function finalizeStereoIr(
     const hiR = irAirR[i] - lpR[i];
     const aLpR = lpR[i] * lfSign;
     const midLp = 0.5 * (lpL[i] + aLpR);
-    const sideLp = 0.5 * (lpL[i] - aLpR) * 0.25;
+    const sideLp = 0.5 * (lpL[i] - aLpR) * lfSideScale;
     const yL = midLp + sideLp + hiL;
     const yR = midLp - sideLp + hiR;
     irAirL[i] = yL;
@@ -963,14 +987,19 @@ function finalizeStereoIr(
   const rawRmsPa = Math.sqrt(meanSumSqAir / Math.max(1, nSteps));
   const airL2 = Math.sqrt(meanSumSqAir);
   const solidL2 = Math.sqrt(sumSqSolid);
-  const scaleAir = airL2 > 1e-14 ? 0.82 / airL2 : 0;
+  // On large soundboards (maxSpan > 0.75 m, e.g. 1.5 m concert grand), L2-normalizing a narrow 190-450 Hz air band
+  // to 0.82 creates a +20 dB transfer-function hump while open-bottom dipole cancellation creates a -20 dB hole
+  // below 220 Hz. Scale `airTargetL2` down smoothly so 3D FDTD modes add natural ±5-6 dB body character on top
+  // of the broadband direct bridge radiation below.
+  const largeAirScale = isLargeSoundboard ? Math.max(0.28, 1.0 - (h - 0.014) * 115.0) : 1.0;
+  const scaleAir = airL2 > 1e-14 ? (0.82 * largeAirScale) / airL2 : 0;
   // On large soundboards (h > 10 mm, e.g. 1.5 m concert grand on GPU), the 3D air voxel grid rolls off above ~2 kHz.
   // Blend more of the bridge's own 3D plate acceleration (`irSolid`) on GPU grids, while capping CPU coarse grids
   // (h > 30 mm) so coarse-grid plate aliasing at ~1.9 kHz never creates a narrow resonant spike.
   const coarseVoxelBoost = h <= 0.032
     ? Math.max(0, Math.min(0.22, (h - 0.010) * 14.0))
     : 0.06;
-  const solidBlend = (hasHollowCavity ? 0.20 : 0.26) + coarseVoxelBoost;
+  const solidBlend = ((hasHollowCavity ? 0.20 : 0.26) + coarseVoxelBoost) * (0.65 + 0.35 * largeAirScale);
   const scaleSolid = solidL2 > 1e-14 ? (airL2 > 1e-14 ? solidBlend : 0.84) / solidL2 : 0;
 
   const mixL = new Float32Array(nSteps);
@@ -981,20 +1010,25 @@ function finalizeStereoIr(
     mixR[i] = irAirR[i] * scaleAir + sTerm;
   }
 
-  // Sub-voxel HF direct radiation compensation for large bodies (h > 12 mm):
-  // Adds a gentle, minimum-phase >2.4 kHz direct bridge radiation component at the bridge arrival step
-  // so 3-8 kHz string partials aren't brick-walled by the coarse 3D FDTD voxel spacing.
-  if (h > 0.012 && sheenStartStep < nSteps - 8) {
-    const hfWeight = Math.min(0.14, (h - 0.012) * 10.0);
-    const hpPole = Math.exp((-2 * Math.PI * 2400) / simRate);
+  // Sub-voxel broadband direct bridge radiation compensation for large open soundboards (maxSpan > 0.75 m, h > 12 mm):
+  // On 1.5 m open-bottom soundboards (h ~ 20 mm), the finite 3D FDTD box has both open-dipole cancellation
+  // below ~220 Hz (which otherwise truncates C3/E3/G3 sustain) and voxel rolloff above ~800 Hz (which dulls
+  // C4..C7 upper harmonics). Add a smooth, notch-free minimum-phase 65 Hz..7.5 kHz direct bridge radiation
+  // foundation at `sheenStartStep` so bass, mids, and treble all sing evenly through the 3D spruce resonances!
+  if (isLargeSoundboard && sheenStartStep < nSteps - 16) {
+    const directGain = Math.min(0.92, (h - 0.012) * 112.0);
+    const hpPole = Math.exp((-2 * Math.PI * 65) / simRate);
+    const lpPole = Math.exp((-2 * Math.PI * 7500) / simRate);
     let hpState = 0;
-    const hfLen = Math.min(nSteps - sheenStartStep, Math.round(0.008 * simRate));
-    for (let k = 0; k < hfLen; k++) {
+    let lpState = 0;
+    const directLen = Math.min(nSteps - sheenStartStep, Math.round(0.024 * simRate));
+    for (let k = 0; k < directLen; k++) {
       const imp = k === 0 ? 1.0 : 0.0;
       hpState = hpPole * hpState + (1 - hpPole) * imp;
-      const hfSample = (imp - hpState) * hfWeight;
-      mixL[sheenStartStep + k] += hfSample;
-      mixR[sheenStartStep + k] += hfSample;
+      lpState = lpPole * lpState + (1 - lpPole) * (imp - hpState);
+      const directSample = lpState * directGain;
+      mixL[sheenStartStep + k] += directSample;
+      mixR[sheenStartStep + k] += directSample;
     }
   }
 

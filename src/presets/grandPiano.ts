@@ -75,17 +75,17 @@ export const grandPianoPreset: SceneGraph = (() => {
   const controllerScript = `// Concert Grand Piano Automaton — C3-E3-G3, C4-E4-G4, then reverse (Single-Shot Let-Off Escapement)
 // Notes: 0=C3, 1=E3, 2=G3, 3=C4, 4=E4, 5=G4
 const score = [
-  // Ascending: C3, E3, G3 then C4, E4, G4 (compensated torque for steeper treble return-spring angle)
+  // Ascending: C3, E3, G3 then C4, E4, G4 (calibrated torque for uniform crown strike velocity across register)
   [0, 0.10, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
   [1, 0.45, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
   [2, 0.80, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
-  [3, 1.20, ${(0.48 * TORQUE_SCALE).toFixed(2)}],
-  [4, 1.55, ${(0.52 * TORQUE_SCALE).toFixed(2)}],
-  [5, 1.90, ${(0.54 * TORQUE_SCALE).toFixed(2)}],
+  [3, 1.20, ${(0.42 * TORQUE_SCALE).toFixed(2)}],
+  [4, 1.55, ${(0.48 * TORQUE_SCALE).toFixed(2)}],
+  [5, 1.90, ${(0.58 * TORQUE_SCALE).toFixed(2)}],
   // Reverse: G4, E4, C4 then G3, E3, C3
-  [5, 2.40, ${(0.54 * TORQUE_SCALE).toFixed(2)}],
-  [4, 2.75, ${(0.52 * TORQUE_SCALE).toFixed(2)}],
-  [3, 3.10, ${(0.48 * TORQUE_SCALE).toFixed(2)}],
+  [5, 2.40, ${(0.58 * TORQUE_SCALE).toFixed(2)}],
+  [4, 2.75, ${(0.48 * TORQUE_SCALE).toFixed(2)}],
+  [3, 3.10, ${(0.42 * TORQUE_SCALE).toFixed(2)}],
   [2, 3.50, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
   [1, 3.85, ${(0.46 * TORQUE_SCALE).toFixed(2)}],
   [0, 4.20, ${(0.46 * TORQUE_SCALE).toFixed(2)}],

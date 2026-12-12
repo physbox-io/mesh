@@ -53,6 +53,18 @@ function clampFinite(v, lo, hi, fallback) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function lpPhaseDelaySamples(g, w) {
+  if (g <= 1e-6) return 0;
+  if (w < 1e-4) return g / Math.max(1e-4, 1 - g);
+  return Math.atan2(g * Math.sin(w), 1 - g * Math.cos(w)) / w;
+}
+
+function allpassPhaseDelaySamples(a, w) {
+  if (Math.abs(a) <= 1e-6) return 1.0;
+  if (w < 1e-4) return (1 - a) / Math.max(0.2, 1 + a);
+  return 1 - (2 * Math.atan2(a * Math.sin(w), 1 + a * Math.cos(w))) / w;
+}
+
 function createDelayLine() {
   return {
     buf: new Float32Array(MAX_DELAY_SAMPLES),
@@ -659,32 +671,45 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     this.pluckDroopCoeff = e0 > 1e-9 ? targetSq / e0 : 0;
     this.pluckEnergy = e0;
 
-    // Compute exact initial delay lengths (matching process() filter phase delays)
+    // Compute exact initial delay lengths (matching process() filter phase delays at initEffPitch)
     const osRate = this._osRate;
     const isStopped = stopFrac < 0.985;
     const brightScale = 0.55 + 0.55 * bright;
-    const fBridgeLp = Math.min(osRate * 0.38, Math.max(2200, pitch * 32 * brightScale));
+    const fBridgeLp = isHammer
+      ? Math.min(osRate * 0.46, Math.max(16000, pitch * 72 * brightScale))
+      : Math.min(osRate * 0.38, Math.max(2200, pitch * 32 * brightScale));
     const gBridgeLp = Math.exp((-2 * Math.PI * fBridgeLp) / osRate);
-    const fNutLp = Math.min(osRate * 0.38, Math.max(2000, pitch * (isStopped ? 24 : 38) * brightScale));
+    const fNutLp = isHammer
+      ? Math.min(osRate * 0.46, Math.max(20000, pitch * 84 * brightScale))
+      : Math.min(osRate * 0.38, Math.max(2000, pitch * (isStopped ? 24 : 38) * brightScale));
     const gNutLp = Math.exp((-2 * Math.PI * fNutLp) / osRate);
-    const dispCoeff = clampFinite(-Math.sqrt(inharm) * 1.4, -0.35, 0, 0);
-    const bridgeLpDelay = gBridgeLp / Math.max(1e-4, 1 - gBridgeLp);
-    const nutLpDelay = gNutLp / Math.max(1e-4, 1 - gNutLp);
-    const dispDelay = (1 - dispCoeff) / Math.max(0.2, 1 + dispCoeff);
-    const totalLoopFilterDelay = bridgeLpDelay + nutLpDelay + dispDelay;
+    const dispStages = isHammer ? 4 : 1;
+    const dispCoeff = isHammer
+      ? clampFinite(-Math.sqrt(Math.max(1e-7, inharm)) * 0.42, -0.085, -0.008, -0.025)
+      : clampFinite(-Math.sqrt(inharm) * 1.4, -0.35, 0, 0);
 
     const initEffPitch = Math.max(28, pitch * (1 + initDroopFrac));
+    const initW = (2 * Math.PI * initEffPitch) / osRate;
+    const bridgeLpDelay = lpPhaseDelaySamples(gBridgeLp, initW);
+    const nutLpDelay = lpPhaseDelaySamples(gNutLp, initW);
+    const dispDelay = dispStages * allpassPhaseDelaySamples(dispCoeff, initW);
+    const totalLoopFilterDelay = bridgeLpDelay + nutLpDelay + dispDelay;
+
     const periodSamples = osRate / initEffPitch;
     const availDelay = Math.max(12, periodSamples - totalLoopFilterDelay);
     const dBridgeOneWay = Math.max(2.6, 0.5 * availDelay * beta);
-    const dNutOneWay = Math.max(2.6, 0.5 * availDelay * (1 - beta));
+    const dNutOneWay = Math.max(2.6, 0.5 * availDelay - dBridgeOneWay);
     setThiranDelay(this.vbPlus, dBridgeOneWay);
     setThiranDelay(this.vbMinus, dBridgeOneWay);
     setThiranDelay(this.vnPlus, dNutOneWay);
     setThiranDelay(this.vnMinus, dNutOneWay);
 
-    const gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.36, Math.max(2600, pitch * 28 * brightScale))) / osRate);
-    const dPol = Math.max(6, (osRate / (initEffPitch * (1 + detuneRatio))) - (gPolLp / Math.max(1e-4, 1 - gPolLp)));
+    const fPolLp = isHammer
+      ? Math.min(osRate * 0.44, Math.max(12000, pitch * 54 * brightScale))
+      : Math.min(osRate * 0.36, Math.max(2600, pitch * 28 * brightScale));
+    const gPolLp = Math.exp((-2 * Math.PI * fPolLp) / osRate);
+    const initPolW = (2 * Math.PI * initEffPitch * (1 + detuneRatio)) / osRate;
+    const dPol = Math.max(6, (osRate / (initEffPitch * (1 + detuneRatio))) - lpPhaseDelaySamples(gPolLp, initPolW));
     setThiranDelay(this.vpLoop, dPol);
 
     if (isHammer) {
@@ -711,10 +736,10 @@ class BowedStringProcessor extends AudioWorkletProcessor {
       // pp strikes have long, round contact (warm fundamental), ff strikes compress sharply (bright bite).
       const pExp = 2.75;
       const v0 = Math.max(0.14, Math.min(2.6, vel * 1.10));
-      const regCurve = Math.pow(Math.max(55, pitch) / 261.63, 0.28);
+      const regCurve = Math.pow(Math.max(55, pitch) / 261.63, 0.22);
       const targetTau = Math.max(
-        0.00028,
-        Math.min(0.0040, (0.21 / feltHardness) * periodSec * regCurve * Math.pow(0.68 / v0, 0.44)),
+        0.00016,
+        Math.min(0.0036, (0.155 / feltHardness) * periodSec * regCurve * Math.pow(0.68 / v0, 0.44)),
       );
       // Solve K = m * (3.1 / targetTau)^(p+1) * v0^(1-p)
       const kFelt = mHammer * Math.pow(3.1 / targetTau, pExp + 1) * Math.pow(v0, 1 - pExp);
@@ -903,11 +928,11 @@ class BowedStringProcessor extends AudioWorkletProcessor {
     // Keeping loop lowpass high (~16-28 kHz) prevents quadratic f^2 killing of H3-H8 while the coupled
     // nonlinear felt hammer shapes the warm initial rolloff!
     const fBridgeLp = isHammerLoop
-      ? Math.min(osRate * 0.44, Math.max(16000, this.smoothPitchHz * 68 * brightScale))
+      ? Math.min(osRate * 0.46, Math.max(16000, this.smoothPitchHz * 72 * brightScale))
       : Math.min(osRate * 0.38, Math.max(2200, this.smoothPitchHz * 32 * brightScale));
     const gBridgeLp = Math.exp((-2 * Math.PI * fBridgeLp) / osRate);
     const fNutLp = isHammerLoop
-      ? Math.min(osRate * 0.45, Math.max(20000, this.smoothPitchHz * 80 * brightScale))
+      ? Math.min(osRate * 0.46, Math.max(20000, this.smoothPitchHz * 84 * brightScale))
       : Math.min(osRate * 0.38, Math.max(2000, this.smoothPitchHz * (isStopped ? 24 : 38) * brightScale));
     const gNutLp = Math.exp((-2 * Math.PI * fNutLp) / osRate);
 
@@ -938,7 +963,7 @@ class BowedStringProcessor extends AudioWorkletProcessor {
         rPol = Math.exp(-Math.PI / qHoriz);
         sinPol = 0.008 + 0.014 * this.bridgeCoupling;
         cosPol = Math.sqrt(1 - sinPol * sinPol);
-        gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.42, Math.max(12000, this.smoothPitchHz * 50 * brightScale))) / osRate);
+        gPolLp = Math.exp((-2 * Math.PI * Math.min(osRate * 0.44, Math.max(12000, this.smoothPitchHz * 54 * brightScale))) / osRate);
       } else {
         // Two-stage plucked decay: vertical polarization transfers energy rapidly into bridge/soundboard,
         // while horizontal polarization (parallel to soundboard) sees higher bridge impedance and rings longer!
@@ -1081,17 +1106,23 @@ class BowedStringProcessor extends AudioWorkletProcessor {
             this._lastDelayPitch = effPitch;
             this._lastDelayBeta = smoothBeta;
             const periodSamples = osRate / effPitch;
-            // Subtract filter phase delays so actual oscillating fundamental matches `effPitch`
-            const availDelay = Math.max(12, periodSamples - totalLoopFilterDelay);
+            // Subtract exact filter phase delays at `effPitch` so oscillating fundamental stays < 1 cent up to C7
+            const wEff = (2 * Math.PI * effPitch) / osRate;
+            const exactLoopDelay =
+              lpPhaseDelaySamples(gBridgeLp, wEff) +
+              lpPhaseDelaySamples(gNutLp, wEff) +
+              dispStages * allpassPhaseDelaySamples(dispCoeff, wEff);
+            const availDelay = Math.max(12, periodSamples - exactLoopDelay);
             const dBridgeOneWay = Math.max(2.6, 0.5 * availDelay * smoothBeta);
-            const dNutOneWay = Math.max(2.6, 0.5 * availDelay * (1 - smoothBeta));
+            const dNutOneWay = Math.max(2.6, 0.5 * availDelay - dBridgeOneWay);
             setThiranDelay(this.vbPlus, dBridgeOneWay);
             setThiranDelay(this.vbMinus, dBridgeOneWay);
             setThiranDelay(this.vnPlus, dNutOneWay);
             setThiranDelay(this.vnMinus, dNutOneWay);
             // Companion perpendicular polarization detuned by +0.13% (bow) or pluckDetuneRatio (pluck)
             const polDetune = isPluckMode ? (1 + pluckDetuneRatio) : 1.0013;
-            const dPol = Math.max(6, (osRate / (effPitch * polDetune)) - (gPolLp / Math.max(1e-4, 1 - gPolLp)));
+            const wPol = wEff * polDetune;
+            const dPol = Math.max(6, (osRate / (effPitch * polDetune)) - lpPhaseDelaySamples(gPolLp, wPol));
             setThiranDelay(this.vpLoop, dPol);
           }
         }
@@ -1147,6 +1178,10 @@ class BowedStringProcessor extends AudioWorkletProcessor {
             vBridgeModal += yClean;
           }
         }
+
+        // Heavy cast-iron-framed piano bridges have ~4-5x lower driving-point mobility than thin violin/guitar bridges;
+        // scaling `vBridgeModal` by 0.22 in HAMMER mode prevents high-Z0 bass strings (C3/E3) from draining in 80 ms!
+        if (isHammerLoop) vBridgeModal *= 0.22;
 
         // Record bridge velocity onto shared-body bus in O(1) via running sum (eliminates O(N^2) 22-voice CPU spike!)
         let vBridgeTotal = vBridgeModal;
