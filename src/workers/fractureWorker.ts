@@ -12,7 +12,7 @@
 // the browser pays for this. Same split as vhacdWorker over utils/vhacd.
 
 import { fractureSolid } from '../utils/fractureClip';
-import { loadManifold } from '../utils/sculptCut';
+import { engineFailure, loadManifold } from '../utils/sculptCut';
 import type { FractureRequest, FractureResponse } from './fractureProtocol';
 import { collectTransferables } from './transferables';
 
@@ -42,7 +42,7 @@ async function handleMessage(msg: FractureRequest): Promise<void> {
       collectTransferables(payload),
     );
   } catch (err) {
-    post({ type: 'FRACTURE_ERROR', id: msg.id, message: err instanceof Error ? err.message : String(err) });
+    post({ type: 'FRACTURE_ERROR', id: msg.id, message: engineFailure(err) });
   }
 }
 

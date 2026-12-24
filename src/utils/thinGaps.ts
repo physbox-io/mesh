@@ -20,6 +20,7 @@
 
 import type { CrossSection, Manifold, ManifoldToplevel, SimplePolygon } from 'manifold-3d';
 import type { PrintLimits } from './printLimits';
+import { sectionPieces } from './sectionPieces';
 
 export type ThinGapMode = 'leave' | 'close' | 'fix';
 
@@ -36,6 +37,8 @@ export interface ThinGapReport {
 const MIN_GAP_AREA_MM2 = 0.05;
 /** Heights closer than this are one flat face, mm. */
 const FLAT_SNAP_MM = 1e-3;
+/** A flat face smaller than this on a curved part is a facet that happens to lie level, mm². */
+const SPECK_MM2 = 1;
 /** Irrational sub-cell offsets so sloped-skin rays avoid axis-aligned edges/diagonals. */
 const RAY_NUDGE_X = 0.0137;
 const RAY_NUDGE_Y = 0.0193;
@@ -116,6 +119,32 @@ export function flatFaces(part: Manifold): Flats {
     }
   }
   return { up: mergeZBuckets(rawUp), down: mergeZBuckets(rawDown) };
+}
+
+/**
+ * Where the part's slice may change: its ends and its flat faces. A curved
+ * surface has specks of flat too, a facet or two wherever it is level, and each
+ * was a height: a 370k triangle koi with one real flat face was sliced 761
+ * times. So on a part with curves (`pitchMm` > 0) a speck counts only where
+ * nothing else is within `pitchMm`, which is as closely as curves are sliced.
+ */
+export function bandHeights(up: Flats['up'], down: Flats['down'], zMin: number, zMax: number, pitchMm: number): number[] {
+  const all = [...new Set([zMin, zMax, ...up.keys(), ...down.keys()])].sort((a, b) => a - b);
+  if (!(pitchMm > 0)) return all;
+  const areaAt = (z: number) => [...(up.get(z) ?? []), ...(down.get(z) ?? [])].reduce((a, [p, q, r]) =>
+    a + Math.abs((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])) / 2, 0);
+  const real = all.filter((z) => z === zMin || z === zMax || areaAt(z) >= SPECK_MM2);
+  const out: number[] = [];
+  let next = 0;
+  for (const z of all) {
+    if (z === real[next]) {
+      out.push(z);
+      next++;
+    } else if (z - out[out.length - 1] >= pitchMm && real[next] - z >= pitchMm) {
+      out.push(z);
+    }
+  }
+  return out;
 }
 
 /** The point of a cross-section's biggest piece nearest its centre, for saying where a gap is. */
@@ -567,7 +596,8 @@ export function treatThinGaps(wasm: ManifoldToplevel, part: Manifold, limits: Pr
     // equatorial/curved gaps are caught and 'close'/'fix' never extrudes vertical fins.
     const r = limits.minWallMm / 2;
     const minWallPieceArea = Math.max(MIN_GAP_AREA_MM2, 0.35 * limits.minWallMm * limits.minWallMm);
-    const heights = [...new Set([box.min[2], box.max[2], ...up.keys(), ...down.keys()])].sort((a, b) => a - b);
+    const subStep = mode === 'leave' ? 0.8 : 0.5;
+    const heights = bandHeights(up, down, box.min[2], box.max[2], hasNonPrismaticFace ? subStep : 0);
     let worstWallArea = 0;
     if (r > 1e-6) {
       for (let i = 0; i + 1 < heights.length; i++) {
@@ -583,7 +613,6 @@ export function treatThinGaps(wasm: ManifoldToplevel, part: Manifold, limits: Pr
             }
           }
         }
-        const subStep = mode === 'leave' ? 0.8 : 0.5;
         const steps = bandCurved ? Math.min(40, Math.max(1, Math.ceil((b - a) / subStep))) : 1;
         const dh = (b - a) / steps;
         let bandUnion: CrossSection | null = null;
@@ -633,7 +662,7 @@ export function treatThinGaps(wasm: ManifoldToplevel, part: Manifold, limits: Pr
               // a real gap between two walls is appreciably larger than a corner fillet and not
               // a wide-opening concave V-notch. Strip Clipper2 zero-width wall whiskers before
               // classifying each piece's open mouths and wall normals.
-              const rawPieces = gaps.decompose();
+              const rawPieces = sectionPieces(wasm, gaps, minWallPieceArea);
               gaps.delete(); gaps = null;
               const pieceWidths: number[] = [];
               for (const g of rawPieces) {

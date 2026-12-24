@@ -25,7 +25,7 @@ import {
   type MoldCastSimulationOptions,
 } from '../utils/moldCastSimulation';
 import type { SceneGraph, SceneNode } from '../types/scene';
-import { loadManifold } from '../utils/sculptCut';
+import { engineFailure, loadManifold } from '../utils/sculptCut';
 import { deviationMm, masterSoup, metalChain, siliconeChain } from '../utils/castChain';
 import type { CastOptions } from '../utils/castPatternExporter';
 import type { PourBoxOptions } from '../utils/siliconeMold';
@@ -64,7 +64,7 @@ async function handleMessage(msg: Incoming): Promise<void> {
       );
     } catch (e) {
       last = null;
-      scope.postMessage({ type: 'FAILED', id: msg.id, message: (e as Error)?.message ?? String(e) });
+      scope.postMessage({ type: 'FAILED', id: msg.id, message: engineFailure(e) });
     }
     return;
   }
@@ -117,7 +117,7 @@ async function handleMessage(msg: Incoming): Promise<void> {
       }
       scope.postMessage({ type: 'CAST', id: msg.id, result: castResult }, collectTransferables(castResult));
     } catch (e) {
-      scope.postMessage({ type: 'FAILED', id: msg.id, message: (e as Error)?.message ?? String(e) });
+      scope.postMessage({ type: 'FAILED', id: msg.id, message: engineFailure(e) });
     }
     return;
   }
@@ -129,7 +129,7 @@ async function handleMessage(msg: Incoming): Promise<void> {
         : await metalChain(msg.scene, msg.options);
       scope.postMessage({ type: 'CHAIN', id: msg.id, result }, collectTransferables(result));
     } catch (e) {
-      scope.postMessage({ type: 'FAILED', id: msg.id, message: (e as Error)?.message ?? String(e) });
+      scope.postMessage({ type: 'FAILED', id: msg.id, message: engineFailure(e) });
     }
     return;
   }
@@ -139,7 +139,7 @@ async function handleMessage(msg: Incoming): Promise<void> {
       const castResult = await simulateCastFromMoldNode(msg.node, msg.options);
       scope.postMessage({ type: 'CAST', id: msg.id, result: castResult }, collectTransferables(castResult));
     } catch (e) {
-      scope.postMessage({ type: 'FAILED', id: msg.id, message: (e as Error)?.message ?? String(e) });
+      scope.postMessage({ type: 'FAILED', id: msg.id, message: engineFailure(e) });
     }
   }
 }

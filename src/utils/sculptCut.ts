@@ -33,6 +33,7 @@
 
 import type { ManifoldToplevel, Manifold as ManifoldT } from 'manifold-3d';
 import manifoldWasmUrl from 'manifold-3d/manifold.wasm?url';
+import { installSafeDecompose } from './sectionPieces';
 import { createSculptMesh, meshBounds, type SculptMesh } from './sculptMesh';
 import { buildGroove, grooveAlongSurface, type CarveProfile, type GrooveSpec } from './sculptCarve';
 
@@ -58,12 +59,27 @@ export function loadManifold(): Promise<ManifoldToplevel> {
       }
       const wasm = await Module(config);
       wasm.setup();
+      installSafeDecompose(wasm);
       return wasm;
     })();
     // A failed load is not cached: the next attempt should try again.
     loading.catch(() => { loading = null; });
   }
   return loading;
+}
+
+/**
+ * What to say about an error out of the engine, for a worker's catch-all. One
+ * the wasm died of (its stack or its memory ran out) also drops the module, so
+ * the next request gets a fresh one: a dead module keeps answering, wrongly. A
+ * mold asked for after such a failure came back as a plain box, "not one closed
+ * solid", from a part that was.
+ */
+export function engineFailure(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  if (!(e instanceof RangeError || e instanceof WebAssembly.RuntimeError)) return message;
+  loading = null;
+  return `The geometry engine ran out of room on this part (${message}). Simplify its mesh and try again.`;
 }
 
 /**

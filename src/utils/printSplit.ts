@@ -1281,6 +1281,13 @@ const CONVEX_ENOUGH = 0.995;
 const MAX_PIECES = 16;
 /** Planes tried per piece: the largest flat regions of its surface. */
 const MAX_PLANES = 32;
+/**
+ * Triangles cut through before the search is given up, about 3 s. A part of
+ * flat faces needs a round or two; a curved one runs every round and is refused
+ * at the end regardless, which took 140 s of a 150 s split for a 380k triangle
+ * mold with a fish in it, past the worker's time limit.
+ */
+const MAX_TRIANGLES_CUT = 1_500_000;
 
 /**
  * A solid cut into convex pieces along the planes of its own faces.
@@ -1290,8 +1297,8 @@ const MAX_PLANES = 32;
  * A part built of flat faces comes out exact.
  *
  * Returns nothing when the solid is convex already, AND when it cannot be cut
- * exactly: a curved one stops when no plane helps any more, or at MAX_PIECES,
- * and a piece left concave would collide as its hull. Installed as the body's
+ * exactly: a curved one stops when no plane helps any more, at MAX_PIECES or at
+ * MAX_TRIANGLES_CUT, and a piece left concave would collide as its hull. Installed as the body's
  * colliders, that hull filled whatever it spanned (a knife cut along a bore
  * left one 0.83-solid piece filling the half-bore groove) and, being stamped
  * as the decomposition, kept the general one (convexDecomposition.ts: reflex
@@ -1304,6 +1311,7 @@ function convexPieces(m: Manifold): Manifold[] {
     try { return p.volume() / Math.max(1e-12, h.volume()); } finally { h.delete(); }
   };
   if (solidity(m) >= CONVEX_ENOUGH) return [];
+  let toCut = MAX_TRIANGLES_CUT;
   const done: Manifold[] = [];
   const todo: Manifold[] = [m.translate([0, 0, 0])];
   let current: Manifold | null = null;
@@ -1318,6 +1326,9 @@ function convexPieces(m: Manifold): Manifold[] {
         current = null;
         continue;
       }
+      // The whole round is paid for before it starts: half a round picks a worse plane.
+      toCut -= p.numTri() * MAX_PLANES;
+      if (toCut < 0) return [];
       // The surface's flat regions, largest first, as planes n·x = d.
       const mesh = p.getMesh();
       const planes = new Map<string, { n: Vec3; d: number; area: number }>();

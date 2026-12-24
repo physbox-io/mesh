@@ -7,7 +7,7 @@
 import { buildSlipMold } from '../utils/slipCastMold';
 import { simulateSlipCast } from '../utils/slipCastSimulation';
 import { masterSoupMm } from '../utils/pourBoxScene';
-import { loadManifold } from '../utils/sculptCut';
+import { engineFailure, loadManifold } from '../utils/sculptCut';
 import type { SceneGraph } from '../types/scene';
 import type { SlipMoldRequest, SlipMoldResponse } from './slipMoldProtocol';
 import { collectTransferables } from './transferables';
@@ -30,7 +30,7 @@ async function handleMessage(msg: SlipMoldRequest): Promise<void> {
     const mold = buildSlipMold(wasm, masterSoupMm(cachedScene, msg.ids), msg.options);
     post({ type: 'PLANNED', id: msg.id, mold }, collectTransferables(mold));
   } catch (e) {
-    post({ type: 'FAILED', id: msg.id, error: (e as Error)?.message ?? String(e) });
+    post({ type: 'FAILED', id: msg.id, error: engineFailure(e) });
   }
 }
 

@@ -8,7 +8,7 @@
 // utils/pipeSkeleton.ts and utils/tubeAndWireExporter.ts stay Worker-free, so
 // the tests call them directly.
 
-import { loadManifold } from '../utils/sculptCut';
+import { engineFailure, loadManifold } from '../utils/sculptCut';
 import { frameBodyInScene } from '../utils/pipeSkeleton';
 import { buildAllCustomHubNodes } from '../utils/tubeAndWireExporter';
 import type { SceneGraph } from '../types/scene';
@@ -37,7 +37,7 @@ async function handleMessage(msg: PipeFrameRequest): Promise<void> {
     const nodes = buildAllCustomHubNodes(msg.breakdown, msg.includeStandard === true);
     post({ type: 'HUBS_DONE', id: msg.id, nodes }, collectTransferables(nodes));
   } catch (err) {
-    post({ type: 'FAILED', id: msg.id, error: err instanceof Error ? err.message : String(err) });
+    post({ type: 'FAILED', id: msg.id, error: engineFailure(err) });
   }
 }
 

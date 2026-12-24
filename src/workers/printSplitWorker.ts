@@ -15,7 +15,7 @@
 import load_mujoco from '@mujoco/mujoco';
 // The asset the Emscripten glue would fetch, as a URL; see physicsWorker.ts.
 import mujocoWasmUrl from '@mujoco/mujoco/mujoco.wasm?url';
-import { loadManifold } from '../utils/sculptCut';
+import { engineFailure, loadManifold } from '../utils/sculptCut';
 import { checkSplit, cutAlongPlane, splitForPrint, type SplitSection } from '../utils/printSplit';
 import { runStage, type MujocoLike } from '../utils/printAssembly';
 import type { PrintSplitRequest, PrintSplitResponse } from './printSplitProtocol';
@@ -139,7 +139,7 @@ async function handleMessage(msg: PrintSplitRequest): Promise<void> {
     if (!activeAborted) post({ type: 'ASSEMBLE_DONE', id: msg.id });
   } catch (err) {
     if (!activeAborted) {
-      post({ type: 'FAILED', id: msg.id, error: err instanceof Error ? err.message : String(err) });
+      post({ type: 'FAILED', id: msg.id, error: msg.type === 'ASSEMBLE' ? (err instanceof Error ? err.message : String(err)) : engineFailure(err) });
     }
   } finally {
     activeJobId = null;

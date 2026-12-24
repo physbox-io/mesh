@@ -10,7 +10,7 @@
 // the browser pays for this. Same split as fractureWorker over utils/fracture.
 
 import { createSculptMesh } from '../utils/sculptMesh';
-import { cutSculptWith, loadManifold } from '../utils/sculptCut';
+import { cutSculptWith, engineFailure, loadManifold } from '../utils/sculptCut';
 import type { SculptCutRequest, SculptCutResponse } from './sculptCutProtocol';
 import { collectTransferables, isStandaloneView } from './transferables';
 
@@ -45,7 +45,7 @@ async function handleMessage(msg: SculptCutRequest): Promise<void> {
         : result.mesh.faces.slice(0, faceLen);
     post({ type: 'CUT_DONE', id: msg.id, positions, faces, pieces: result.pieces }, collectTransferables([positions, faces]));
   } catch (err) {
-    post({ type: 'CUT_REFUSED', id: msg.id, error: err instanceof Error ? err.message : String(err) });
+    post({ type: 'CUT_REFUSED', id: msg.id, error: engineFailure(err) });
   }
 }
 
