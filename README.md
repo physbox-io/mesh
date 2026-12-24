@@ -61,11 +61,14 @@ Open [http://localhost:5175](http://localhost:5175).
 
 ### Connecting AI Agents via MCP
 
+Paste this to your coding agent:
+
+> Read https://physbox.io/install-mcp.md and follow it to set up the PhysBox MCP server for me.
+
+Or, with [uv](https://docs.astral.sh/uv/) installed (`winget install --id=astral-sh.uv -e` on Windows), register it yourself:
+
 ```bash
-cd ~/physbox_mcp
-venv/bin/python server.py --stdio   # stdio mode for Claude Code
-# or
-venv/bin/python server.py           # HTTP on port 3141
+claude mcp add --scope user physbox-mcp -- uvx physbox-mcp@latest --stdio
 ```
 
 Open the app with `?mcpPort=3142` appended to the URL: `http://localhost:5175?mcpPort=3142`.
