@@ -40,6 +40,9 @@ export const DOCS_TABS = [
     { id: 'tutorial', label: '🎓 Scripting Tutorial' },
     { id: 'apiref', label: '📚 Full API Reference' },
   ]},
+  { group: 'Automation', items: [
+    { id: 'agents', label: '🤖 AI Agents (MCP)' },
+  ]},
   { group: 'Legal & Terms', items: [
     { id: 'license', label: '⚖️ License & Disclaimers' },
   ]},

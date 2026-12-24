@@ -2,6 +2,7 @@ import { Info, Sparkles, X } from 'lucide-react';
 import { useSoundStore } from '../../store/soundStore';
 import { DOCS_TABS, type DocsTabId } from '../../utils/docsTabs';
 import { START_TOUR_EVENT } from '../../utils/deepLink';
+import { AgentSetupPrompt } from './AgentSetupPrompt';
 import { QuickReference } from './QuickReference';
 
 /**
@@ -1322,6 +1323,26 @@ const wobble = Math.sin(api.getTime() * 4) * 3;`}
                     the same reason, rather than being resumed into a fiction.
                   </p>
                 </div>
+              </div>
+            )}
+
+            {tab === 'agents' && (
+              <div className="flex flex-col gap-4">
+                <h3 className="font-bold text-slate-800 text-lg flex items-center gap-1.5">🤖 AI Agents (MCP)</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Your own coding agent can drive Mesh: build a scene, run the physics, check a part
+                  and export it. Paste this to Claude Code, Codex, Cursor, Antigravity or any other
+                  agent that can run commands on this computer:
+                </p>
+                <AgentSetupPrompt />
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Then start a new agent session with Mesh open in this browser, and ask
+                  &ldquo;Which PhysBox apps are connected?&rdquo; This page connects by itself.
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  The agent runs a small server on this computer, and this page talks to it on{' '}
+                  <code>localhost:3142</code>. It needs no account.
+                </p>
               </div>
             )}
 

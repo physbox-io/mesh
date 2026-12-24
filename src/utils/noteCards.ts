@@ -829,6 +829,42 @@ Twenty-two linearly graduated solid **6061 aluminum-alloy chime rods** (Ø9 mm, 
 - Press **Run** (Sound is enabled automatically) to hear alternating ascending and descending starfall sweeps.
 - Grab and swipe the **Brass Sweeper Striker** (or flick individual silver chimes!) directly in the 3D viewport!`,
 
+  reed_and_slide_winds: `# 🎷 Harmonica, Oboe & Slide Trombone
+
+Three winds take turns through a **12-second loop**, each driven by a different kind of exciter:
+
+1. **Diatonic Harmonica (free reed)**: a short blues phrase around **C5**. On the third note the breath pressure more than doubles, which bends the **D5** down by about a semitone.
+2. **Conical Oboe (double reed)**: a five-step melody played by four hinged silver keys. Each key opens a real tonehole in the hollow grenadilla bore, and that changes the pitch.
+3. **Tenor Trombone (continuous slide)**: the outer slide runs out **0.42 m** and back on a slide joint. Its live position sets the bore length, so the pitch glides down from **B♭3** and returns.
+
+## Try it
+- Press **Run** (Sound is enabled automatically): harmonica first, oboe at 4 s, trombone at 8 s.
+- Select the harmonica and change its free-reed bend to hear the third note bend more or less.`,
+
+  bongo_drums: `# 🪘 Afro-Cuban Bongo Drums
+
+A pair of bongos with hollow, open-bottomed **hardwood shells** and **calfskin heads**, joined by a hardwood bridge and played by three hinged hands:
+
+1. **Macho and Hembra**: the small drum (Ø170 mm) is tuned to **F♯4** (~370 Hz) and the large one (Ø215 mm) to **B3** (~247 Hz), a perfect fifth below.
+2. **Open Tone and Slap**: one hand plays Macho's open tones while a separate finger strikes near the rim, fast, for the bright slap. The pitch of each head starts high and settles as it rings.
+3. **Martillo Groove**: a two-second bar at **120 BPM**, with slaps on beat 2 and the "and" of 3, and Hembra's low tone on beat 4.
+
+## Try it
+- Press **Run** (Sound is enabled automatically) and listen for the low Hembra tone at the end of each bar.
+- Select a drum head and change its material or size to retune it.`,
+
+  shaker_percussion: `# 🪇 Shaker & Granular Percussion
+
+Three instruments whose sound comes from many small grains colliding. How each body moves decides how hard its grains hit:
+
+1. **Gourd Maraca**: quick wrist flicks every 0.14 s in a strong–weak–medium–weak pattern. The sharp reversals throw the seeds against the shell.
+2. **Bamboo Rainstick**: a 480 mm tube that tilts slowly to about 50° each way over **6 seconds**, so gravity pours the seeds from end to end.
+3. **Concert Tambourine**: a snap and a smaller rebound, then stillness, so the **12 brass zill modes** ring on into the rest.
+
+## Try it
+- Press **Run** (Sound is enabled automatically).
+- Grab an instrument in the viewport and shake it yourself: faster reversals are louder.`,
+
   tuning_fork_c4: `# 🎵 Middle C Tuning Fork & Spruce Soundbox
 
 A machined **4140 steel U-shaped tuning fork** physically tuned to **Middle C (C4 = 261.63 Hz)** mounted over an open-ended **spruce Helmholtz resonance box**:
